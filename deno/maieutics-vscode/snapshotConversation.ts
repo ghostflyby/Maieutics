@@ -33,6 +33,8 @@ export class SnapshotConversation {
           ? "tool"
           : entry?.kind === "reasoning"
           ? "reasoning-summary"
+          : entry?.kind === "subagent"
+          ? "child-run"
           : part.error
           ? "diagnostic"
           : "message";

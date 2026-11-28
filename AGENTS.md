@@ -2,19 +2,19 @@
 
 ## Repository purpose
 
-Maieutics is a notebook-native LLM agent. Its primary frontend is the custom web protocol (HTTP + WebSocket,
-`docs/web-frontend-protocol.md`) consumed by the VSCode notebook extension (`deno/maieutics-vscode`). The reusable
+Maieutics is an LLM agent with a conversation frontend. The VS Code extension in `deno/maieutics-vscode`
+uses the custom web protocol (HTTP + WebSocket, `docs/web-frontend-protocol.md`). The reusable
 Jupyter implementation no longer lives here: it was extracted to the standalone
 [JupyterSharp](https://github.com/ghostflyby/JupyterSharp) repository, which owns the wire protocol, client, and kernel
 host and publishes them to NuGet (ADR 0023). Nothing in this solution may depend on it.
 
 The user model is:
 
-- one executable notebook cell submits one Agent turn;
+- one ordinary composer submission submits one Agent turn;
 - the executable owns the authoritative live conversation state;
 - assistant text, tool activity, rich values, and errors are emitted as typed frontend events (replayable by
   sequence, resumable after disconnects);
-- notebook frontends provide editing, execution, history, and rich rendering;
+- the conversation editor provides composition, execution, history, and rich rendering;
 - a `.maieuticsnb` file is a portable interaction snapshot, not the runtime database.
 
 The Agent runtime stays independent of Jupyter. Agent-specific behavior is composed above the frontend protocol, and
@@ -76,7 +76,7 @@ Do not solve a boundary problem with a reverse project reference. Put a small in
 Every change must preserve these invariants:
 
 1. The executable owns the authoritative live conversation history.
-2. One ordinary notebook cell corresponds to one submitted Agent turn.
+2. One ordinary composer submission corresponds to one Agent turn.
 3. Protocol requests are correlated by their protocol's correlation identity (run and message ids on the
     frontend wire).
 4. Agent turns are serialized by the session's single-run gate unless explicit parallel semantics are designed and tested.
@@ -88,7 +88,7 @@ Every change must preserve these invariants:
 10. Raw transport frames do not cross transport boundaries.
 11. Provider SDK objects do not cross provider adapters.
 12. Tool results remain structured until an output adapter renders them.
-13. Notebook snapshot creation does not mutate the live session it was taken from.
+13. Portable snapshot creation does not mutate the live session it was taken from.
 14. Binary data remains binary until its target representation requires encoding.
 15. Disposal stops owned loops, closes sockets, completes streams, and fails pending operations exactly once.
 16. Backpressure never silently drops protocol messages or Agent events.
@@ -149,7 +149,7 @@ The TypeScript runtime is a supervised real `deno run` child (REPL) speaking the
 independent Deno extensions use the same control plane and are not Agent tools or MCP servers. Treat Deno execution as
 privileged, allowlist its environment, and do not describe it as an untrusted-code sandbox.
 
-The live in-memory session is authoritative. Notebook snapshots and optional runtime state are separate persistence
+The live in-memory session is authoritative. Portable snapshots and optional runtime state are separate persistence
 forms. Version persisted runtime and IPC formats, tolerate unknown fields, and document migrations for breaking changes.
 
 ## Namespace domains in the executable
@@ -192,7 +192,7 @@ Configuration -> Agent, Execution, Mcp, Plugins, Providers, Terminal
 
 - Authenticate every frontend request with the per-process bearer token compared in constant time.
 - Never log provider secrets, authorization headers, or the frontend bearer token.
-- Treat notebook input, model output, tool arguments, and tool output as untrusted.
+- Treat conversation input, model output, tool arguments, and tool output as untrusted.
 - Execute cell text only through an explicitly selected runtime or tool.
 - Validate tool arguments and enforce filesystem, workspace, network, process, and environment policy inside tools.
 - Every child process gets its environment and permissions from the effective policy of its owning scope. No launch

@@ -13,7 +13,7 @@ advertise the supported output syntax and completion boundary to the model.
 
 Date: 2026-11-04
 
-Last updated: 2026-11-28
+Last updated: 2026-11-29
 
 The VS Code conversation editor is the sole live surface. Mounted session files open the same
 live conversation shell. Disk `.maieuticsnb` snapshots open read-only in that shell, using local
@@ -845,11 +845,10 @@ snapshot limits attempts, input and output. Later Markdown snapshots re-render f
 The generated SVG is isolated in an `<img>` data URL, with a native disclosure for source and the
 existing copy control. Browser image context keeps diagram links and scripts inert and prevents
 external resource loads. The renderer strips generated font imports, and the CSS selects a
-matching light or dark palette through the image's color scheme. Notebook and Conversation apply
-the same HTML, including compiled Vue Markdown and progressive render-function updates.
-Frontends need `img-src data:` where their content security policy restricts images. Diagram
-markup is derived presentation. Notebook snapshots store the original Markdown and use their
-existing native fallback until the rendering service is available.
+matching light or dark palette through the image's color scheme. The live conversation editor
+applies this HTML for passive and Vue Markdown, including progressive updates. The webview permits
+`img-src data:` for diagram images. Disk snapshots store Markdown source and render it through
+the local passive fallback.
 
 ## Upstream default content theme (implemented 2026-11-10)
 
@@ -944,27 +943,17 @@ renderer. Product labels and diagnostics come from message catalogs. VS Code cho
 language, and the browser receives only the selected strings. Standalone hosts can supply their
 own translation function, with English as the default.
 
-The standalone output client browser suite owns DOM behavior for passive Markdown, SSR revision
-ordering, stylesheet loading, Vue hydration, form state, and streaming fetch. Extension-host
-tests exercise native notebook Markdown, webview request routing, Actor actions, and live theme
-tokens. The conversation shell layout runs in Chromium at actual editor viewport widths.
+The standalone output client builds `dist/outputClient.js` and its declarations. CI loads that
+built ESM in a real browser to exercise passive Markdown, SSR ordering, Vue, forms, and streaming
+fetch. The extension webview compiles the shared source with the conversation components and a
+single Vue runtime. CI verifies the committed conversation bundle, styles, translation catalogs
+and Form Actor host assets. `build:media` regenerates those extension assets.
 
-The VS Code adapter maps MIME/items, injects protected native Markdown and forwards message/action
-services. The same built ESM is copied into media/outputClient.js; extension-host Node code does not
-import another workspace module. The conversation bundle compiles the same output client sources
-with the conversation components so both share one Vue runtime in the webview. CI inspects browser
-bundle source maps for that single runtime and retired renderer dependencies. build:media and CI
-rebuild/copy the browser assets, and CI rejects a stale committed
-artifact. At extraction time the widget/view renderers remained separate; ADR 0050 retires them in the
-subsequent Vue UI migration described below. Public frontend envelopes, capability
-versions, provenance and notebook persistence are unchanged: assistant/vue kinds are explicit host
-execution choices, never inferred from an unverified saved marker. CSS can still inherit editor
-variables, with browser defaults when absent.
-
-Coverage includes ESM shape/no external imports, headless import, direct standalone browser Markdown
-and SSR, progressive ClientOnly state, terminal/idempotent disposal, aborted preparation with no late
-commit, and the existing actual VS Code notebook/history paths. Registry publication, a custom element
-wrapper and a browser HTTP/clipboard transport adapter are not introduced by this extraction.
+Real VS Code tests exercise the registered snapshot editor, webview routing, Actor actions, and
+live theme tokens. The conversation shell also runs in Chromium at actual editor viewport widths.
+Live rendering authority comes from authenticated presentation descriptors. Disk snapshots
+display passive source and frozen form state. The renderer transport and snapshot format retain
+their existing versions.
 
 ## Standalone conversation host (prototype 2026-11-19)
 

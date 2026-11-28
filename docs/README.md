@@ -1,14 +1,14 @@
 # Maieutics Documentation
 
-The product frontend is the custom web protocol consumed by the VSCode notebook extension (ADR 0023). The reusable
+The product frontend is the custom web protocol consumed by the VS Code conversation editor. The reusable
 Jupyter libraries were extracted to the standalone JupyterSharp repository and are no longer part of this solution.
 
 ## Frontend
 
 - [Web frontend protocol](web-frontend-protocol.md) — the primary frontend: discovery, REST, and event streams
-- [ADR 0023: Custom web frontend protocol and the VSCode notebook frontend](architecture/decisions/0023-custom-web-frontend-protocol-and-vscode-notebook.md)
-- [Frontend migration gaps](frontend-migration-gaps.md) — remaining gaps from the Jupyter frontend, with priorities and acceptance criteria
-- [Streaming output rendering with VitePress](streaming-output-rendering-design.md) — integrated kernel-side Deno SSR demo, late bindings, cross references, and proposed presentation updates; [run the Notebook demo](../deno/maieutics-vscode/demo/README.md)
+- [ADR 0023: Custom web frontend protocol and the VSCode notebook frontend](architecture/decisions/0023-custom-web-frontend-protocol-and-vscode-notebook.md) (protocol decision and historical editor)
+- [Frontend migration gaps](frontend-migration-gaps.md) — historical migration record for the retired VS Code Notebook frontend
+- [Streaming output rendering with VitePress](streaming-output-rendering-design.md) — kernel-side Deno SSR, live rendering, and proposed presentation updates. [Rendering examples](../deno/maieutics-vscode/demo/README.md)
 - [Reusing VitePress upstream components](vitepress-upstream-reuse.md) — public packages, source extraction candidates, required policy adapters, and reproducible offline probes
 
 ## Operations

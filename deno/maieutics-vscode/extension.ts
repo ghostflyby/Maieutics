@@ -320,12 +320,17 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.window.showInformationMessage(`Maieutics: ${markdown.replace(/\*\*/g, "")}`);
     }),
     vscode.commands.registerCommand("maieutics.restartServer", async () => {
-      await stopConnection();
-      fsProvider?.reset();
-      await clientOf();
-      conversations?.reload();
+      await conversations?.resetInteractions();
+      try {
+        await stopConnection();
+        fsProvider?.reset();
+        await clientOf();
+      } finally {
+        conversations?.reload();
+      }
       treeProvider.refresh();
-      await vscode.window.showInformationMessage("Maieutics: server restarted.");
+      void Promise.resolve(vscode.window.showInformationMessage("Maieutics: server restarted."))
+        .catch((error) => output?.appendLine(`Server restart notification failed: ${error}`));
     }),
     vscode.commands.registerCommand(
       "maieutics.openSessionConversation",

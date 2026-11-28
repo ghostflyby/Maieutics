@@ -10,8 +10,9 @@ import {
   planApproval,
 } from "./approval.ts";
 import { coerceField, type ElicitField, planElicitation } from "./elicitation.ts";
+import { waitForStartup } from "./startupWait.ts";
 
-// Notebook and conversation views can observe the same request. One native dialog owns it.
+// Reconnects can replay a request. One native dialog owns it.
 const pending = new Map<string, Promise<void>>();
 const answered = new Set<string>();
 
@@ -51,6 +52,10 @@ async function present(
   signal?: AbortSignal,
 ): Promise<void> {
   const owner = new vscode.CancellationTokenSource();
+  const nativeDialog = <T>(dialog: Thenable<T>): Promise<T> => {
+    const result = Promise.resolve(dialog);
+    return signal ? waitForStartup(result, signal) : result;
+  };
   const abort = () => owner.cancel();
   signal?.addEventListener("abort", abort, { once: true });
   const answer = async (
@@ -81,11 +86,11 @@ async function present(
           return;
         }
         const accept = vscode.l10n.t("Run outside sandbox once");
-        const selected = await vscode.window.showWarningMessage(
+        const selected = await nativeDialog(vscode.window.showWarningMessage(
           vscode.l10n.t("Allow this command to run outside the process sandbox?"),
           { modal: true, detail: [plan.reason, command].filter(Boolean).join("\n\n") },
           accept,
-        );
+        ));
         await answer("", selected === accept ? "accept" : "cancel", true);
         return;
       }
@@ -147,9 +152,9 @@ async function present(
       }
       const value = coerceField(field, raw);
       if (!value.ok) {
-        await vscode.window.showWarningMessage(
+        await nativeDialog(vscode.window.showWarningMessage(
           `Maieutics: ${value.error} The request was cancelled.`,
-        );
+        ));
         await answer("", "cancel");
         return;
       }

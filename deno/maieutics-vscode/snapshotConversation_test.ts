@@ -1,0 +1,102 @@
+import { assertEquals } from "@std/assert";
+import { FormOutputMime, NativeViewMime, parseNotebook, VueOutputMime } from "./notebookFormat.ts";
+import { SnapshotConversation } from "./snapshotConversation.ts";
+
+function snapshot(cells: unknown[]): SnapshotConversation {
+  const bytes = new TextEncoder().encode(JSON.stringify({
+    maieutics: "maieutics-notebook",
+    version: 1,
+    cells,
+  }));
+  return new SnapshotConversation("saved", parseNotebook(bytes));
+}
+
+Deno.test("saved timeline kinds stay ordered across the newest and older pages", () => {
+  const view = snapshot([
+    { kind: "markdown", text: "# Notes" },
+    {
+      kind: "agent",
+      text: "Question",
+      output: {
+        text: "Final",
+        timeline: [
+          { kind: "reasoning", messageId: "m1" },
+          { kind: "tool", index: 0 },
+          { kind: "subagent", index: 0 },
+          { kind: "text", messageId: "m2", text: "Final" },
+        ],
+        reasoning: [{ messageId: "m1", text: "Summary" }],
+        tools: [{ tool: "read_file", status: "ok" }],
+        subagents: [{ status: "ok", text: "Child output", tools: [] }],
+      },
+    },
+    { kind: "agent", text: "", output: { error: { code: "failed", message: "Failed" } } },
+  ]);
+  const latest = view.page(undefined, 3);
+  const older = view.page(0, 5);
+  assertEquals(latest.total, 8);
+  assertEquals(latest.entries.map(({ ordinal, kind }) => [ordinal, kind]), [
+    [5, "message"],
+    [6, "input"],
+    [7, "diagnostic"],
+  ]);
+  assertEquals(older.entries.map(({ kind }) => kind), [
+    "display",
+    "input",
+    "reasoning-summary",
+    "tool",
+    "child-run",
+  ]);
+  assertEquals(view.page(8, 1).entries, []);
+  assertEquals(view.content(older.entries[3].id, "1")?.text, "read_file");
+  assertEquals(view.content(latest.entries[0].id, "2"), undefined);
+});
+
+Deno.test("saved MIME keeps frozen forms and passive fallback within the content budget", () => {
+  const view = snapshot([{
+    kind: "agent",
+    text: "Displays",
+    output: {
+      repl: [
+        {
+          displayId: "one",
+          data: {
+            [VueOutputMime]: { version: 1, source: "script" },
+            [NativeViewMime]: {
+              viewFamily: "maieutics/form",
+              modelId: "m",
+              state: { title: "Saved" },
+            },
+            "text/plain": "Fallback",
+          },
+        },
+        {
+          displayId: "two",
+          data: { "text/plain": "Large", "application/json": "x".repeat(200_000) },
+        },
+      ],
+    },
+  }]);
+  const [, form, oversized] = view.page(0, 4).entries;
+  assertEquals(form.kind, "display");
+  assertEquals(view.content(form.id, form.contentRevision), {
+    entryId: form.id,
+    revision: form.contentRevision,
+    text: "Fallback",
+    presentation: {
+      version: 1,
+      kind: "mime",
+      value: {
+        "text/plain": "Fallback",
+        [FormOutputMime]: {
+          version: 1,
+          modelId: "m",
+          state: { title: "Saved" },
+          snapshot: true,
+        },
+      },
+    },
+  });
+  assertEquals(view.content(oversized.id, oversized.contentRevision)?.text, "Large");
+  assertEquals(view.content(oversized.id, oversized.contentRevision)?.presentation, undefined);
+});

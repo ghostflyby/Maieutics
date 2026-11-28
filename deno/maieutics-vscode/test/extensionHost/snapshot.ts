@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
-import { ConversationPanel, SnapshotEditorType } from "../../conversationPanels.ts";
-import { parseNotebook, serializeNotebook } from "../../notebookFormat.ts";
-import { SnapshotConversation } from "../../snapshotConversation.ts";
+import { createServer } from "node:http";
+import { SnapshotEditorType } from "../../conversationPanels.ts";
+import { serializeNotebook } from "../../notebookFormat.ts";
+import { openWorkbenchProbe } from "./workbenchProbe.ts";
 
 export async function testSnapshotEditorAsync(root: vscode.Uri): Promise<void> {
   const extension = vscode.extensions.getExtension("ghostflyby.maieutics-vscode");
@@ -34,86 +35,92 @@ export async function testSnapshotEditorAsync(root: vscode.Uri): Promise<void> {
     ],
   });
   await vscode.workspace.fs.writeFile(uri, bytes);
-  await vscode.commands.executeCommand("vscode.open", uri);
-  const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
-  if (!(tab?.input instanceof vscode.TabInputCustom) || tab.input.viewType !== SnapshotEditorType) {
-    throw new Error("Opening a .maieuticsnb file must select the conversation editor by default");
-  }
-  await vscode.window.tabGroups.close(tab);
-
-  const panel = vscode.window.createWebviewPanel(
-    "maieutics.snapshot-test",
-    "Snapshot conformance",
-    vscode.ViewColumn.Active,
-  );
-  const closing: Promise<void>[] = [];
-  const verdict = Promise.withResolvers<void>();
-  const subscription = panel.webview.onDidReceiveMessage((message) => {
-    if (message.snapshotResult === "ok") verdict.resolve();
-    else if (typeof message.snapshotResult === "string") {
-      verdict.reject(new Error(message.snapshotResult));
-    }
-  });
-  const timeout = setTimeout(() => verdict.reject(new Error("Snapshot did not render")), 20_000);
-  try {
-    new ConversationPanel(
-      panel,
-      extension.extensionUri,
-      "offline-test",
-      () => {
-        verdict.reject(new Error("Opening saved history must never start the kernel"));
-        return Promise.reject(new Error("Unexpected kernel access"));
-      },
-      (message) => verdict.reject(new Error(message)),
-      (task) => closing.push(task),
-      (html) => {
-        const nonce = /nonce="([^"]+)"/.exec(html)?.[1];
-        return html.replace(
-          "</body>",
-          `<script nonce="${nonce}">
-          const original = acquireVsCodeApi;
-          let api;
-          acquireVsCodeApi = () => (api = original());
-          const config = JSON.parse(document.getElementById("configuration").textContent);
-          const locale = document.documentElement.lang.toLowerCase();
-          const expectedStatus = locale === "zh-cn" ? "只读快照" : "Read-only snapshot";
-          const bound = setTimeout(() => api.postMessage({
-            snapshotResult: "Saved headings, table and display did not appear in the shared history"
-          }), 10000);
-          const inspect = () => {
-            const blocks = [...document.querySelectorAll("[data-markdown-index]")];
-            const markup = blocks.map(node => node.shadowRoot ?? node);
-            if (!markup.some(node => node.querySelector("h2")?.textContent === "Saved answer" &&
-                node.querySelector("td")?.textContent === "Report") ||
-                !markup.some(node => node.querySelector("h2")?.textContent === "Saved note") ||
-                !markup.some(node => node.querySelector("p")?.textContent === "Saved display")) return;
-            observer.disconnect();
-            clearTimeout(bound);
-            if (document.getElementById("composer") || document.getElementById("cancel") ||
-                document.getElementById("status").textContent !== expectedStatus) {
-              api.postMessage({ snapshotResult: "The saved file must show localized, readonly history" });
-              return;
-            }
-            const id = 100000;
-            window.addEventListener("message", ({ data }) => {
-              if (data?.id === id) api.postMessage({ snapshotResult: data.error ? "ok" :
-                "Snapshot host accepted a live submission" });
-            });
-            api.postMessage({ ...config, id, method: "submit", params: { text: "unexpected" } });
-          };
-          const observer = new MutationObserver(inspect);
-          observer.observe(document.getElementById("history"), { childList: true, subtree: true });
-          inspect();
-        </script></body>`,
-        );
-      },
-      new SnapshotConversation("offline-test", parseNotebook(bytes)),
+  const signal = AbortSignal.timeout(20_000);
+  const probe = await openWorkbenchProbe(signal);
+  const contactedKernel = Promise.withResolvers<never>();
+  const server = createServer((_request, response) => {
+    response.writeHead(500);
+    response.end();
+    contactedKernel.reject(
+      new Error("Opening the registered snapshot editor contacted the kernel"),
     );
-    await verdict.promise;
+  });
+  // Observe immediately, including errors raised during the open command.
+  void contactedKernel.promise.catch(() => {});
+  const settings = vscode.workspace.getConfiguration("maieutics");
+  const previous = settings.inspect<string>("discoveryFile")?.workspaceValue;
+  let tab: vscode.Tab | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Kernel probe must use TCP");
+    }
+    const discovery = vscode.Uri.joinPath(root, "snapshot-kernel-probe.json");
+    await vscode.workspace.fs.writeFile(
+      discovery,
+      new TextEncoder().encode(JSON.stringify({
+        version: 1,
+        url: `http://127.0.0.1:${address.port}`,
+        token: "snapshot-probe",
+        pid: 0,
+      })),
+    );
+    await settings.update("discoveryFile", discovery.fsPath, vscode.ConfigurationTarget.Workspace);
+    await vscode.commands.executeCommand("vscode.open", uri);
+    tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    if (
+      !(tab?.input instanceof vscode.TabInputCustom) || tab.input.viewType !== SnapshotEditorType
+    ) {
+      throw new Error("Opening a .maieuticsnb file must select the conversation editor by default");
+    }
+    const inspected = probe.inspect(
+      `new Promise(resolve => {
+      const deadline = performance.now() + 10000;
+      const inspect = () => {
+        const doc = document.getElementById("configuration") ? document :
+          [...document.querySelectorAll("iframe")].map(frame => frame.contentDocument)
+            .find(frame => frame?.getElementById("configuration"));
+        const configuration = doc?.getElementById("configuration");
+        const config = configuration && JSON.parse(configuration.textContent);
+        const status = doc?.getElementById("status")?.textContent;
+        const markup = [...(doc?.querySelectorAll("[data-markdown-index]") ?? [])]
+          .map(node => node.shadowRoot ?? node);
+        if (config && config.readonly !== true) {
+          return resolve({ snapshot: true, problem: "The registered editor mounted a live conversation" });
+        }
+        const visible = markup.some(node => node.querySelector("h2")?.textContent === "Saved answer" &&
+            node.querySelector("td")?.textContent === "Report") &&
+          markup.some(node => node.querySelector("h2")?.textContent === "Saved note") &&
+          markup.some(node => node.querySelector("p")?.textContent === "Saved display");
+        if (visible) {
+          const expectedStatus = doc.documentElement.lang.toLowerCase() === "zh-cn"
+            ? "只读快照" : "Read-only snapshot";
+          const valid = !doc.getElementById("composer") &&
+            !doc.getElementById("cancel") && status === expectedStatus;
+          return resolve({ snapshot: true, problem: valid ? "" : "Expected localized readonly history" });
+        }
+        if (performance.now() > deadline) {
+          return resolve(config ? { snapshot: true, problem: "Saved history did not render (" +
+            status + ", visible markup: " + markup.map(node => node.textContent).join("|") + ")" } : null);
+        }
+        requestAnimationFrame(inspect);
+      };
+      inspect();
+    })`,
+      (value): value is { snapshot: true; problem: string } =>
+        typeof value === "object" && value !== null && "snapshot" in value,
+    );
+    const result = await Promise.race([inspected, contactedKernel.promise]);
+    if (result.problem) throw new Error(result.problem);
   } finally {
-    clearTimeout(timeout);
-    subscription.dispose();
-    panel.dispose();
-    await Promise.all(closing);
+    probe.dispose();
+    if (tab) await vscode.window.tabGroups.close(tab);
+    await settings.update("discoveryFile", previous, vscode.ConfigurationTarget.Workspace);
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }

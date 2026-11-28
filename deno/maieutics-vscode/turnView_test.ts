@@ -811,3 +811,28 @@ Deno.test("subagent reasoning never becomes parent reasoning or answer", () => {
   assertEquals(view.finalOutput().subagents?.[0].reasoning, [{ messageId: "m", text: "Summary" }]);
   assertEquals(view.markdown(), "");
 });
+
+Deno.test("expanded tool data is detached and bounded, including on cancellation", () => {
+  const view = new TurnView("r");
+  view.apply({
+    type: "tool.started",
+    runId: "r",
+    callId: "c",
+    tool: "read_file",
+    arguments: { path: "a.ts" },
+  });
+  view.apply({
+    type: "tool.finished",
+    runId: "r",
+    callId: "c",
+    result: { status: "ok", value: "x".repeat(30_000) },
+  });
+  view.apply({ type: "run.failed", runId: "r", code: "run_cancelled", message: "Cancelled" });
+  const snapshot = view.finalOutput();
+  assertEquals(snapshot.tools[0].detailsTruncated, true);
+  assertEquals(typeof snapshot.tools[0].result, "string");
+  assertEquals((snapshot.tools[0].result as string).length, 20_000);
+  const argumentsValue = snapshot.tools[0].arguments as { path: string };
+  argumentsValue.path = "mutated";
+  assertEquals(view.finalOutput().tools[0].arguments, { path: "a.ts" });
+});

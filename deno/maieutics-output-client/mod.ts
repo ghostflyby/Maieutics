@@ -62,7 +62,6 @@ export function createOutputRenderer(options: OutputRendererOptions): OutputRend
     stylesheetUrl: options.stylesheetUrl,
     localize: options.localize,
     offline: options.offline,
-    onAction: options.onAction,
   });
   return {
     async render(output, element, signal) {

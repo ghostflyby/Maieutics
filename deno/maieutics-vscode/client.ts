@@ -15,16 +15,13 @@ import type { ViewContent, ViewFrame, ViewPage } from "./conversationProtocol.ts
  */
 
 import { decodeCommEnvelope, encodeCommEnvelope } from "../shared/comm_codec.ts";
-import type { SkillInfo } from "./skillsCatalog.ts";
 import type {
   Capabilities,
-  CommandCompletion,
   CommFrame,
   CommHello,
   CommMessage,
   EventFrame,
   PluginsResponse,
-  QueueState,
   SessionInfo,
   StoredSession,
   TaskListEntry,
@@ -35,25 +32,6 @@ import { FrontendError, ProtocolVersion } from "./protocol.ts";
 import { IdeCapabilityVersion, IdeRequestOwner } from "./ide.ts";
 import type { RenderedMarkdown, TemplateContext, VueRequest } from "./outputRendering.ts";
 
-/** The server-owned queue snapshot (re-exported so queue consumers have one
- * import surface with the client's queue API). */
-export type { QueueState } from "./protocol.ts";
-
-/** One created queue item in the enqueue answer: its id (the projection key)
- * and its 1-based position in the queue at enqueue time. */
-export interface QueueItemAnswer {
-  id: string;
-  position: number;
-}
-
-/** One selectable model profile (read-only listing). */
-export interface ModelProfile {
-  id: string;
-  provider: string;
-  model: string;
-  selected: boolean;
-}
-
 export interface DiscoveryFile {
   version: number;
   url: string;
@@ -61,17 +39,10 @@ export interface DiscoveryFile {
   pid: number;
 }
 
-/** One ingested binary object: its content address (the marker grammar's
- * `sha256` and the `/v1/objects/{sha256}` fetch URL) and the stored size. */
-export interface UploadedObject {
-  sha256: string;
-  byteLength: number;
-}
-
 export type CommandAnswer = {
   kind: "command";
   markdown: string;
-  /** The session the notebook should target after the command: its own unless the command moved the foreground. */
+  /** The addressed session, or the new foreground when this command moved it. */
   sessionId?: string;
 };
 export type TurnAnswer = { kind: "turn"; runId: string };
@@ -102,10 +73,6 @@ export class FrontendClient {
     readonly baseUrl: string,
     private readonly token: string,
   ) {}
-
-  /** Content-addressed object fetches (see {@link fetchObject}); FIFO-capped
-   * so a long-lived extension host stays bounded. */
-  private readonly objectCache = new Map<string, Promise<Uint8Array>>();
 
   static fromDiscovery(value: unknown): FrontendClient {
     if (typeof value !== "object" || value === null) {
@@ -343,29 +310,6 @@ export class FrontendClient {
     return await this.post(`/v1/agent/sessions/${sessionId}/title-policy`, policy, signal);
   }
 
-  /** Forks a stored session at a committed turn and makes the fork the active
-   * session (not active-session-gated). The fork keeps the source's turns
-   * before the referenced run and re-runs it as its own first turn; the answer
-   * carries the new head's id and stored title. An optional `profileId`
-   * switches the model profile first (regenerate-with-model). */
-  async forkSession(
-    sessionId: string,
-    body: { runId?: string; seq?: number; profileId?: string },
-    signal?: AbortSignal,
-  ): Promise<{ id: string; title?: string }> {
-    return await this.post(
-      `/v1/agent/sessions/${sessionId}/fork`,
-      body,
-      signal,
-    );
-  }
-
-  /** Lists the server's selectable model profiles (read-only; absent on older
-   * servers, where the call fails with a typed error). */
-  async modelProfiles(signal?: AbortSignal): Promise<ModelProfile[]> {
-    return await this.get("/v1/model/profiles", signal);
-  }
-
   /** Prunes unreferenced objects of the given session (grace in hours). */
   async pruneObjects(
     sessionId: string,
@@ -395,76 +339,6 @@ export class FrontendClient {
 
   async transcript(sessionId: string, signal?: AbortSignal): Promise<Transcript> {
     return await this.get(`/v1/agent/sessions/${sessionId}/transcript`, signal);
-  }
-
-  /** Reads the session's server-owned turn queue: the waiting items in run
-   * order (with their texts) and the item currently running with the run id
-   * its frames travel under. */
-  async getQueue(sessionId: string, signal?: AbortSignal): Promise<QueueState> {
-    return await this.get(`/v1/agent/sessions/${sessionId}/queue`, signal);
-  }
-
-  /** Enqueues agent turn texts as one batch that runs server-side in order;
-   * the answer carries the created items' ids and 1-based positions. Command
-   * text, empty text, oversized payloads, and a full queue are typed errors. */
-  async enqueueTurns(
-    sessionId: string,
-    texts: readonly string[],
-    signal?: AbortSignal,
-  ): Promise<QueueItemAnswer[]> {
-    const response = await this.fetchJson(
-      "POST",
-      `/v1/agent/sessions/${sessionId}/queue`,
-      { items: texts.map((text) => ({ text })) },
-      signal,
-    );
-    if (response.status !== 202) throw await this.errorOf(response);
-    const body = await response.json() as { items?: unknown };
-    if (!Array.isArray(body.items)) {
-      throw new FrontendError("protocol_error", 202, "The queue answer carries no items.");
-    }
-    return body.items.map((value, index) => {
-      const record = typeof value === "object" && value !== null
-        ? value as Record<string, unknown>
-        : {};
-      if (typeof record.id !== "string" || record.id.length === 0) {
-        throw new FrontendError(
-          "protocol_error",
-          202,
-          "The queue answer carries an item without an id.",
-        );
-      }
-      return {
-        id: record.id,
-        position: typeof record.position === "number" ? record.position : index + 1,
-      };
-    });
-  }
-
-  /** Removes one waiting queue item. An item that already started running
-   * answers `item_running` — cancel its run instead. */
-  async dequeueItem(sessionId: string, itemId: string, signal?: AbortSignal): Promise<void> {
-    const response = await this.fetchJson(
-      "DELETE",
-      `/v1/agent/sessions/${sessionId}/queue/${encodeURIComponent(itemId)}`,
-      undefined,
-      signal,
-    );
-    if (!response.ok) throw await this.errorOf(response);
-    await response.body?.cancel();
-  }
-
-  /** Clears every waiting queue item of the session; the running item keeps
-   * going. */
-  async clearQueue(sessionId: string, signal?: AbortSignal): Promise<void> {
-    const response = await this.fetchJson(
-      "DELETE",
-      `/v1/agent/sessions/${sessionId}/queue`,
-      undefined,
-      signal,
-    );
-    if (!response.ok) throw await this.errorOf(response);
-    await response.body?.cancel();
   }
 
   /** Lists the session's live task-plane resources (ADR 0028): the subagent
@@ -549,82 +423,6 @@ export class FrontendClient {
     throw await this.errorOf(response);
   }
 
-  /** Fetches an immutable display object at its relative URL. The URL is
-   * content-addressed (same URL = same bytes forever) and served immutable,
-   * so entries are cached for the client's lifetime and shared across
-   * displays, runs, and notebooks; the promise cache also collapses
-   * concurrent paints of the same object. */
-  async fetchObject(relativeUrl: string, signal?: AbortSignal): Promise<Uint8Array> {
-    const cached = this.objectCache.get(relativeUrl);
-    if (cached !== undefined) return await cached;
-
-    const fetched = (async () => {
-      const response = await fetch(`${this.baseUrl}${relativeUrl}`, {
-        headers: { "Authorization": `Bearer ${this.token}` },
-        signal,
-      });
-      if (!response.ok) throw await this.errorOf(response);
-      return new Uint8Array(await response.arrayBuffer());
-    })();
-    this.objectCache.set(relativeUrl, fetched);
-    // A failed fetch must not pin its rejection: drop the entry so the next
-    // paint retries instead of replaying a transient error forever.
-    fetched.catch(() => {
-      if (this.objectCache.get(relativeUrl) === fetched) this.objectCache.delete(relativeUrl);
-    });
-    while (this.objectCache.size > ObjectCacheCapacity) {
-      const oldest = this.objectCache.keys().next();
-      if (oldest.done === true) break;
-      this.objectCache.delete(oldest.value);
-    }
-    return await fetched;
-  }
-
-  /** Uploads one binary object into the session's object library (the
-   * attachment path of the turn-reference grammar). The bytes travel natively
-   * in the request body — never base64 (invariant 26) — with the object's
-   * media type as the Content-Type and its display name as `?name=`. The
-   * answer carries the content address the marker grammar references. A
-   * server without the endpoint (404), an oversized payload, or a malformed
-   * answer is a typed error. */
-  async uploadObject(
-    sessionId: string,
-    bytes: Uint8Array,
-    mediaType: string,
-    name?: string,
-    signal?: AbortSignal,
-  ): Promise<UploadedObject> {
-    const query = name === undefined ? "" : `?name=${encodeURIComponent(name)}`;
-    const response = await fetch(
-      `${this.baseUrl}/v1/agent/sessions/${encodeURIComponent(sessionId)}/objects${query}`,
-      {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${this.token}`,
-          "Content-Type": mediaType,
-        },
-        // The view is request-owned and never mutated by the fetch; the
-        // ArrayBufferLike → ArrayBuffer narrowing is a TS-lib pin (node's
-        // BodyInit), not a runtime conversion.
-        body: bytes as Uint8Array<ArrayBuffer>,
-        signal,
-      },
-    );
-    if (!response.ok) throw await this.errorOf(response);
-    const body = await response.json() as { sha256?: unknown; byteLength?: unknown };
-    if (typeof body.sha256 !== "string" || /^[0-9a-f]{64}$/.test(body.sha256) === false) {
-      throw new FrontendError(
-        "protocol_error",
-        response.status,
-        "The object upload answer carries no sha256 content address.",
-      );
-    }
-    return {
-      sha256: body.sha256,
-      byteLength: typeof body.byteLength === "number" ? body.byteLength : bytes.byteLength,
-    };
-  }
-
   /** Answers a pending input request announced by an `input.request` frame.
    * A REPL prompt posts a string; an MCP elicitation posts its field values
    * as an object, or refuses with action `decline`/`cancel` (ADR 0029). A tool
@@ -698,53 +496,6 @@ export class FrontendClient {
     if (!response.ok) throw await this.errorOf(response);
     const body = await response.json() as { markdown?: string };
     return typeof body.markdown === "string" ? body.markdown : "";
-  }
-
-  async complete(text: string, cursor: number, signal?: AbortSignal): Promise<CommandCompletion> {
-    const response = await this.fetchJson("POST", "/v1/agent/complete", { text, cursor }, signal);
-    if (!response.ok) throw await this.errorOf(response);
-    const body = await response.json() as CommandCompletion;
-    if (
-      !Array.isArray(body.matches) || !body.matches.every((match) => typeof match === "string") ||
-      !Number.isInteger(body.tokenStart) || !Number.isInteger(body.tokenEnd) ||
-      body.tokenStart < 0 || body.tokenStart > cursor || body.tokenEnd < cursor ||
-      body.tokenEnd > text.length
-    ) {
-      throw new FrontendError(
-        "protocol_error",
-        response.status,
-        "Invalid command completion range.",
-      );
-    }
-    return body;
-  }
-
-  /**
-   * The kernel's live skill catalog for `$` completion and skill pickers; a
-   * host without skills answers an empty list.
-   */
-  async listSkills(
-    signal?: AbortSignal,
-  ): Promise<{ skills: SkillInfo[]; diagnostics: number }> {
-    const response = await this.fetchJson("GET", "/v1/skills", undefined, signal);
-    if (!response.ok) throw await this.errorOf(response);
-    const body = await response.json() as { skills?: unknown; diagnostics?: unknown };
-    const skills = Array.isArray(body.skills) ? body.skills : [];
-    return {
-      skills: skills.flatMap((skill) => {
-        const candidate = skill as { name?: unknown; description?: unknown; source?: unknown };
-        return typeof candidate.name === "string" &&
-            typeof candidate.description === "string" &&
-            typeof candidate.source === "string"
-          ? [{
-            name: candidate.name,
-            description: candidate.description,
-            source: candidate.source,
-          }]
-          : [];
-      }),
-      diagnostics: typeof body.diagnostics === "number" ? body.diagnostics : 0,
-    };
   }
 
   /**
@@ -1056,9 +807,6 @@ const MaxBackoffMs = 8000;
 /** A connection that delivered frames and stayed up at least this long counts
  * as healthy: the next outage retries from the shortest backoff again. */
 const HealthyConnectionMs = 10_000;
-/** Cached immutable object fetches per client (see {@link FrontendClient.fetchObject}). */
-const ObjectCacheCapacity = 64;
-
 /** The reconnect offset: the last sequence of a top-level run that is still
  * live — a run that produced no terminal frame. Settled runs drop out of the
  * map, so their numbers cannot leak into the next run's replay request

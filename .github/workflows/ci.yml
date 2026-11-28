@@ -107,7 +107,7 @@ jobs:
         working-directory: deno/maieutics-plugin-sdk
         run: deno task test:actor:browser
 
-      - name: Shared output client in a real browser
+      - name: Build and test the standalone output client in a real browser
         working-directory: deno/maieutics-output-client
         run: deno task test:browser
 

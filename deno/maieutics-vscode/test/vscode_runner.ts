@@ -73,6 +73,51 @@ async function isFileAsync(path: string): Promise<boolean> {
   }
 }
 
+/** The workspace-save tests use an independent file-backed Notebook provider. */
+async function createNotebookFixture(scratch: string): Promise<string> {
+  const root = join(scratch, "notebook-fixture");
+  await Deno.mkdir(root);
+  await Deno.writeTextFile(
+    join(root, "package.json"),
+    JSON.stringify({
+      name: "maieutics-notebook-test-fixture",
+      version: "1.0.0",
+      publisher: "ghostflyby",
+      engines: { vscode: "^1.101.0" },
+      main: "./extension.cjs",
+      contributes: {
+        notebooks: [{
+          type: "maieutics-test-notebook",
+          displayName: "Notebook Save Fixture",
+          selector: [{ filenamePattern: "*.maieutics-test-nb" }],
+        }],
+      },
+    }),
+  );
+  await Deno.writeTextFile(
+    join(root, "extension.cjs"),
+    `
+    const vscode = require("vscode");
+    exports.activate = context => {
+      context.subscriptions.push(vscode.workspace.registerNotebookSerializer(
+        "maieutics-test-notebook",
+        {
+          deserializeNotebook: bytes => new vscode.NotebookData(
+            JSON.parse(new TextDecoder().decode(bytes)).map(
+              value => new vscode.NotebookCellData(vscode.NotebookCellKind.Code, value, "markdown")
+            )
+          ),
+          serializeNotebook: notebook => new TextEncoder().encode(
+            JSON.stringify(notebook.cells.map(cell => cell.value))
+          )
+        }
+      ));
+    };
+  `,
+  );
+  return root;
+}
+
 async function isDirectoryAsync(path: string): Promise<boolean> {
   try {
     return (await Deno.stat(path)).isDirectory;
@@ -236,6 +281,7 @@ function launchFlags(
     `--extensionTestsPath=${testsPath}`,
     "--disable-extensions",
     "--disable-gpu",
+    "--remote-debugging-port=0",
     // Hidden Launch Services windows still need to deliver Chromium's layout frames.
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
@@ -516,6 +562,7 @@ async function mainAsync(): Promise<number> {
     : Intl.getCanonicalLocales(requestedLocale)[0].toLowerCase();
 
   const scratch = await makeScratchDirAsync();
+  const notebookFixture = await createNotebookFixture(scratch);
   const userDataDir = join(scratch, "user-data-dir");
   const extensionsDir = join(scratch, "extensions-dir");
   const workspaceDir = join(scratch, "workspace");
@@ -545,6 +592,7 @@ async function mainAsync(): Promise<number> {
         "maieutics.executablePath": join(scratch, "not-a-real-kernel"),
         "maieutics.testFilter": Deno.env.get("MAIEUTICS_VSCODE_TEST_FILTER"),
         "maieutics.testLocale": locale,
+        "maieutics.testDevToolsPortFile": join(userDataDir, "DevToolsActivePort"),
       },
     }),
   );
@@ -563,6 +611,7 @@ async function mainAsync(): Promise<number> {
       install,
       [
         ...launchFlags(extensionRoot, testsPath, userDataDir, extensionsDir),
+        `--extensionDevelopmentPath=${notebookFixture}`,
         ...(locale ? [`--locale=${locale}`] : []),
       ],
       workspaceFile,

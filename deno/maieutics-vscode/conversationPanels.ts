@@ -11,11 +11,9 @@ import {
   type ViewRequest,
   type ViewResponse,
 } from "./conversationProtocol.ts";
-import { presentFrontendInput } from "./inputPresentation.ts";
 import { waitForStartup } from "./startupWait.ts";
-import { executeIdeMethod } from "./ideExecution.ts";
-import { extractIdeRequest } from "./ide.ts";
 
+import { ConversationInteractions } from "./conversationInteractions.ts";
 import { ConversationPresentation } from "./conversationPresentation.ts";
 import { parseNotebook } from "./notebookFormat.ts";
 import { SessionActivity } from "./runActivity.ts";
@@ -31,6 +29,7 @@ const MaximumSnapshotBytes = 32 * 1024 * 1024;
 export class ConversationPanels implements vscode.Disposable {
   readonly activity = new SessionActivity();
   private readonly panels = new Set<ConversationPanel>();
+  private readonly interactions = new Map<string, ConversationInteractions>();
   private readonly closing = new Set<Promise<void>>();
   private readonly registrations: vscode.Disposable[];
   private readonly owner = new AbortController();
@@ -48,12 +47,7 @@ export class ConversationPanels implements vscode.Disposable {
             panel.dispose();
             return Promise.resolve();
           }
-          if (this.find(saved.sessionId)) {
-            panel.dispose();
-            return Promise.resolve();
-          }
-          this.attach(panel, saved.sessionId);
-          return Promise.resolve();
+          return this.openLive(saved.sessionId, panel);
         },
       }),
       vscode.window.registerCustomEditorProvider(
@@ -81,8 +75,12 @@ export class ConversationPanels implements vscode.Disposable {
               dispose() {},
             };
           },
-          resolveCustomEditor: (document, panel) => {
-            this.attach(panel, document.sessionId, document.snapshot);
+          resolveCustomEditor: (document, panel, token) => {
+            if (document.snapshot) {
+              this.attach(panel, document.sessionId, document.snapshot);
+              return;
+            }
+            return this.openLive(document.sessionId, panel, token);
           },
         } satisfies vscode.CustomReadonlyEditorProvider<ConversationDocument>,
       ),
@@ -95,7 +93,7 @@ export class ConversationPanels implements vscode.Disposable {
 
   reload(): void {
     for (const view of this.panels) {
-      if (view.isLive && view.panel.visible) view.reload();
+      if (view.isLive) view.resume();
     }
   }
 
@@ -103,31 +101,80 @@ export class ConversationPanels implements vscode.Disposable {
     return [...this.panels].find((view) => view.isLive && view.sessionId === sessionId);
   }
 
-  async open(sessionId: string): Promise<void> {
-    if (this.closed) return;
+  open(sessionId: string): Promise<void> {
+    return this.openLive(sessionId);
+  }
+
+  private async openLive(
+    sessionId: string,
+    offered?: vscode.WebviewPanel,
+    token?: vscode.CancellationToken,
+  ): Promise<void> {
+    const cancelled = () => this.closed || token?.isCancellationRequested;
+    if (cancelled()) return;
     if (!/^[a-f0-9]{32}$/.test(sessionId)) throw new Error(vscode.l10n.t(messages.invalidSession));
-    const existing = this.find(sessionId);
-    if (existing) {
+    const reuse = () => {
+      const existing = this.find(sessionId);
+      if (!existing) return false;
+      if (offered !== existing.panel) offered?.dispose();
       existing.panel.reveal();
-      return;
-    }
+      return true;
+    };
+    if (reuse()) return;
     const client = await waitForStartup(this.clientOf(), this.owner.signal);
-    if ((await client.capabilities(this.owner.signal)).conversationView?.version !== 1) {
-      throw new Error(vscode.l10n.t(messages.updateExecutable));
-    }
-    if (this.closed) return;
-    const competing = this.find(sessionId);
-    if (competing) {
-      competing.panel.reveal();
+    const capabilities = await client.capabilities(this.owner.signal);
+    if (cancelled() || reuse()) return;
+    if (capabilities.conversationView?.version !== 1) {
+      const message = vscode.l10n.t(messages.updateExecutable);
+      if (!offered) throw new Error(message);
+      offered.webview.html = `<!doctype html><html><head><meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'">
+</head><body><p role="alert">${escapeHtml(message)}</p></body></html>`;
       return;
     }
-    const panel = vscode.window.createWebviewPanel(
+    const panel = offered ?? vscode.window.createWebviewPanel(
       PanelType,
       "Maieutics",
       vscode.ViewColumn.Active,
       { enableScripts: true },
     );
     this.attach(panel, sessionId);
+  }
+
+  async resetInteractions(): Promise<void> {
+    for (const view of this.panels) {
+      if (view.isLive) view.suspend();
+    }
+    await Promise.all([...this.interactions.values()].map((session) => session.stop()));
+  }
+
+  private nativeSession(sessionId: string): ConversationInteractions {
+    const existing = this.interactions.get(sessionId);
+    if (existing) return existing;
+    const session = new ConversationInteractions(
+      sessionId,
+      this.log,
+      (running) => running ? this.activity.markBusy(sessionId) : this.activity.markIdle(sessionId),
+      (outcome) => {
+        const label = outcome === "completed"
+          ? messages.backgroundCompleted
+          : outcome === "failed"
+          ? messages.backgroundFailed
+          : messages.backgroundUnavailable;
+        const notification = vscode.l10n.t(label, sessionId.slice(0, 8));
+        this.log(notification);
+        void Promise.resolve(vscode.window.showInformationMessage(notification)).catch((error) =>
+          this.log(`Conversation notification failed: ${String(error)}`)
+        );
+      },
+      () => {
+        if (this.interactions.get(sessionId) !== session) return;
+        this.interactions.delete(sessionId);
+        this.track(session.stop());
+      },
+    );
+    this.interactions.set(sessionId, session);
+    return session;
   }
 
   private attach(
@@ -139,11 +186,6 @@ export class ConversationPanels implements vscode.Disposable {
       panel.dispose();
       return;
     }
-    const updateActivity = () => {
-      if ([...this.panels].some((view) => view.sessionId === sessionId && view.isRunning)) {
-        this.activity.markBusy(sessionId);
-      } else this.activity.markIdle(sessionId);
-    };
     const view = new ConversationPanel(
       panel,
       this.root,
@@ -153,12 +195,11 @@ export class ConversationPanels implements vscode.Disposable {
       (task) => this.track(task),
       undefined,
       snapshot,
-      updateActivity,
+      snapshot ? undefined : this.nativeSession(sessionId),
     );
     this.panels.add(view);
     panel.onDidDispose(() => {
       this.panels.delete(view);
-      updateActivity();
     });
   }
   private track(task: Promise<void>): void {
@@ -174,6 +215,8 @@ export class ConversationPanels implements vscode.Disposable {
     for (const registration of this.registrations) registration.dispose();
     for (const view of this.panels) view.panel.dispose();
     this.panels.clear();
+    for (const session of this.interactions.values()) this.track(session.stop());
+    this.interactions.clear();
   }
   async settled(): Promise<void> {
     await Promise.all(this.closing);
@@ -197,7 +240,8 @@ export class ConversationPanel {
   private draft = "";
   private presentation: ConversationPresentation | undefined;
   private ready = false;
-  private submitting = false;
+  private suspended = false;
+  private readonly native?: ConversationInteractions;
   private readonly viewId = randomUUID();
   private lastRequestId = 0;
 
@@ -210,9 +254,21 @@ export class ConversationPanel {
     private readonly closing: (task: Promise<void>) => void,
     private readonly decorateHtml: (html: string) => string = (html) => html,
     private readonly snapshot?: SnapshotConversation,
-    private readonly activityChanged?: () => void,
+    native?: ConversationInteractions,
   ) {
     this.address = this.newAddress();
+    if (!snapshot) {
+      this.native = native ?? new ConversationInteractions(
+        sessionId,
+        log,
+        () => {},
+        () => {},
+        () => {
+          if (this.native) this.closing(this.native.stop());
+        },
+      );
+      this.native.attach({ visible: () => panel.visible, title: (value) => panel.title = value });
+    }
     panel.webview.options = {
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(root, "media")],
@@ -223,10 +279,11 @@ export class ConversationPanel {
     }));
     this.listeners.push(panel.onDidChangeViewState(() => {
       if (!panel.visible) this.stop();
-      else if (this.owner.signal.aborted) this.reload();
+      else if (!this.suspended && this.owner.signal.aborted) this.reload();
     }));
     this.listeners.push(panel.onDidDispose(() => {
       this.stop();
+      this.native?.detach();
       for (const listener of this.listeners) listener.dispose();
     }));
     this.render();
@@ -236,8 +293,14 @@ export class ConversationPanel {
     return this.snapshot === undefined;
   }
 
-  get isRunning(): boolean {
-    return this.activeRunId !== undefined;
+  suspend(): void {
+    this.suspended = true;
+    this.stop();
+  }
+
+  resume(): void {
+    this.suspended = false;
+    if (this.panel.visible) this.reload();
   }
 
   reload(): void {
@@ -254,7 +317,7 @@ export class ConversationPanel {
   }
   private stop(): void {
     this.owner.abort();
-    this.updateRun(undefined);
+    this.activeRunId = undefined;
     if (this.presentation) {
       this.closing(this.presentation.dispose());
       this.presentation = undefined;
@@ -357,18 +420,8 @@ export class ConversationPanel {
       signal.throwIfAborted();
       this.panel.title = session.title || "Maieutics";
       await this.post({ ...this.address, event: "draft", value: this.draft });
-      const nativeReady = Promise.withResolvers<void>();
-      const native = this.interactions(client, signal, nativeReady.resolve).then(
-        () => nativeReady.reject(new Error("Native interaction channel closed")),
-        (error) => {
-          nativeReady.reject(error);
-          throw error;
-        },
-      );
-      this.track(native, this.address);
-      // The hello follows the server's IDE capability announcement. Do not expose a
-      // submit-capable browser before the first turn can use that native channel.
-      await waitForStartup(nativeReady.promise, signal);
+      // The native stream announces IDE capability before the browser can submit.
+      await this.native?.ready(client, signal);
       this.track(this.pump(client, signal), this.address);
       return null;
     }
@@ -396,13 +449,7 @@ export class ConversationPanel {
       return null;
     }
     if (request.method === "submit") {
-      if (this.submitting) throw new Error(vscode.l10n.t(messages.pending));
-      this.submitting = true;
-      try {
-        return await client.submitTurn(this.sessionId, text(params.text, 64_000), signal);
-      } finally {
-        this.submitting = false;
-      }
+      return await this.native?.submit(client, text(params.text, 64_000));
     }
     throw new Error(vscode.l10n.t(messages.unsupported));
   }
@@ -434,59 +481,14 @@ export class ConversationPanel {
     throw new Error(vscode.l10n.t(messages.unsupported));
   }
 
-  private updateRun(runId: string | undefined): void {
-    if (this.activeRunId === runId) return;
-    this.activeRunId = runId;
-    this.activityChanged?.();
-  }
-
   private async pump(client: FrontendClient, signal: AbortSignal): Promise<void> {
     const address = this.address;
-    try {
-      for await (const frame of client.conversationEvents(this.sessionId, signal)) {
-        if (signal.aborted) return;
-        if (frame.type === "view.snapshot") this.epoch = frame.page.epoch;
-        this.updateRun(frame.activeRunId);
-        await this.post({ ...address, event: "frame", value: frame });
-      }
-    } finally {
-      if (address.generation === this.address.generation) this.updateRun(undefined);
-    }
-  }
-  private async interactions(
-    client: FrontendClient,
-    signal: AbortSignal,
-    ready: () => void,
-  ): Promise<void> {
-    const pending = new Set<Promise<void>>();
-    try {
-      for await (const frame of client.events(this.sessionId, { signal })) {
-        if (frame.type === "hello") ready();
-        if (frame.type === "session.updated" && frame.session?.id === this.sessionId) {
-          this.panel.title = frame.session.title || "Maieutics";
-        }
-        if (pending.size >= 64) await Promise.race(pending);
-        const ide = extractIdeRequest(frame);
-        const operation = frame.type === "input.request"
-          ? presentFrontendInput(frame, client, signal)
-          : ide
-          ? client.ideRequests.respond(ide, {
-            execute: executeIdeMethod,
-            submit: (id, answer, cancellation) => client.submitIdeAnswer(id, answer, cancellation),
-            log: this.log,
-          }, signal)
-          : undefined;
-        if (operation) {
-          const task = operation.then(() => {}).catch((error) => {
-            if (!signal.aborted && !(error instanceof FrontendError && error.status === 404)) {
-              this.log(`Conversation input failed: ${String(error)}`);
-            }
-          }).finally(() => pending.delete(task));
-          pending.add(task);
-        }
-      }
-    } finally {
-      await Promise.all(pending);
+    for await (const frame of client.conversationEvents(this.sessionId, signal)) {
+      if (signal.aborted) return;
+      if (frame.type === "view.snapshot") this.epoch = frame.page.epoch;
+      this.activeRunId = frame.activeRunId;
+      if (frame.activeRunId) this.native?.observeRun(frame.activeRunId);
+      await this.post({ ...address, event: "frame", value: frame });
     }
   }
   private async post(message: ViewResponse | ViewEvent): Promise<void> {

@@ -19,6 +19,7 @@
 import * as vscode from "vscode";
 import { executeIdeMethod } from "../../ideExecution.ts";
 import { ConversationPanel } from "../../conversationPanels.ts";
+import { testBackgroundConversationInput } from "./conversationInput.ts";
 import { FrontendClient } from "../../client.ts";
 import { MaieuticsFileSystemProvider } from "../../vfs.ts";
 import { emptyNotebook, parseNotebook } from "../../notebookFormat.ts";
@@ -500,7 +501,10 @@ const tests: HostTest[] = [
     run: testVfsLookupFailureAsync,
   },
   { name: "the IDE executor reaches the real language services", run: testIdeExecutorAsync },
-  { name: "save all persists dirty text across every IDE project", run: testWorkspaceSaving },
+  {
+    name: "save all persists dirty text and notebooks across IDE projects",
+    run: testWorkspaceSaving,
+  },
   {
     name: "IDE edits use versioned documents, undo, and unsaved TypeScript buffers",
     run: testDocumentEditing,
@@ -517,6 +521,10 @@ const tests: HostTest[] = [
   {
     name: "conversation webview bridges SSR and live form actions",
     run: testConversationRenderingAsync,
+  },
+  {
+    name: "an approval can be answered after hiding and closing its conversation",
+    run: testBackgroundConversationInput,
   },
   {
     name: "hidden conversation views retain one connection-owned IDE answer",

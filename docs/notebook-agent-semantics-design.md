@@ -1,5 +1,8 @@
 # Notebook Agent Semantics: Cells as Conversation History (Design)
 
+> Historical design for the retired VS Code Notebook editor. Existing files now open as read-only
+> conversation history. Live turns are submitted from the conversation composer.
+
 Implemented — Phases A–C shipped on the `feat/notebook-agent-semantics`
 branch (cell states + run gate + interrupt; server fork; tree lineage).
 Companion to `docs/session-views-design.md`

@@ -141,7 +141,8 @@ bridge fences each request/reply by session, view, document generation and reque
 
 The executable's passive projection supplies real HTTP index pages and exact current text reads. Its
 WebSocket atomically subscribes with a newest-page snapshot, then publishes contiguous session
-revisions. Closing/hiding a panel aborts and joins its view work without cancelling the run.
+revisions. Closing or hiding a panel releases its browser work. The native observer remains
+session-owned and tracks a detached run through inputs, approvals, and terminal notification.
 Reconnecting replaces the projection baseline and fences old replies; a timed-out submission is
 never automatically resent. Accepted submissions clear only their captured draft revision. Drafts
 remain bounded in host memory across hide/reveal and reconnect, while editor restoration persists

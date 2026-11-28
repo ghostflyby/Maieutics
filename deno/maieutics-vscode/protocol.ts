@@ -89,13 +89,6 @@ export interface Transcript {
   turns: TranscriptTurn[];
 }
 
-/** Command candidates and their replacement token in UTF-16 code units. */
-export interface CommandCompletion {
-  matches: string[];
-  tokenStart: number;
-  tokenEnd: number;
-}
-
 /** Token usage a provider reported for one run. */
 export interface UsageSummary {
   inputTokens: number;

@@ -36,14 +36,18 @@ authentication. Its CSP admits the extension-owned form gateway origin, and the 
 compiler supplies live component code. Raw model HTML remains inert. Saved files disable network
 access and code evaluation in the webview.
 
-Hiding, reloading, or closing a tab releases the view's work. Reconnecting obtains a fresh snapshot
-and a new document generation. Drafts survive hiding and reconnecting in host memory. Reloading the
-extension clears drafts. Restored tabs reopen at the newest history page. A confirmed submission
-clears the revision that was sent. An uncertain submission requires checking history before sending
-again.
+Hiding, reloading, or closing a tab releases its browser rendering and forms. The native session
+stream keeps tracking an active run through input and approval dialogs, even after the last tab
+closes. Background terminal results appear in a VS Code notification and the Maieutics output
+channel. A detached session observer releases its stream after the run and its input work settle.
 
-Accepted IDE actions belong to the shared connection. Closing or hiding an observer detaches its
-wait while the accepted action continues under its 30-second budget. Connection shutdown cancels and
+Reconnecting the browser obtains a fresh snapshot and document generation. Drafts survive hiding and
+reconnecting in host memory. Reloading the extension clears drafts. Restored tabs reopen at the
+newest history page. A confirmed submission clears the revision that was sent. An uncertain
+submission requires checking history before sending again.
+
+Accepted IDE actions belong to the shared connection. Releasing the session stream detaches its wait
+while the accepted action continues under its 30-second budget. Connection shutdown cancels and
 joins those actions. Connection-owned receipts prevent repeated physical actions.
 
 Live forms use a generation-bound Actor connection to the addressed session. A one-use capability

@@ -76,8 +76,6 @@ export interface OutputRendererOptions {
     element: HTMLElement,
     context: MarkdownContext,
   ): void | Promise<void>;
-  /** Handle explicitly rendered action links, such as the notebook retry command. */
-  onAction?(href: string): void;
 }
 
 /** One browser rendering scope. Hosts own transport subscriptions and must release this scope. */

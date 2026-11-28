@@ -1,7 +1,7 @@
 {
   "name": "maieutics-vscode",
   "displayName": "Maieutics",
-  "description": "Conversation and notebook frontend for the Maieutics agent over the custom web protocol",
+  "description": "Conversation frontend for the Maieutics agent over the custom web protocol",
   "version": "0.1.0",
   "publisher": "ghostflyby",
   "license": "SEE LICENSE IN ../LICENSE",
@@ -10,7 +10,6 @@
     "vscode": "^1.101.0"
   },
   "categories": [
-    "Notebooks",
     "AI"
   ],
   "main": "./dist/extension.js",
@@ -18,7 +17,6 @@
     "virtualWorkspaces": true
   },
   "activationEvents": [
-    "onNotebook:maieutics-notebook",
     "onCommand:maieutics.newSession",
     "onCommand:maieutics.showStatus",
     "onCommand:maieutics.listSessions",
@@ -32,56 +30,22 @@
     "onCommand:maieutics.mountSessionsFolder",
     "onCommand:maieutics.toggleCurrentWorkspaceFilter",
     "onFileSystem:maieutics",
-    "onRenderer:maieutics-turn-renderer",
     "onView:maieutics.sessions",
     "onCommand:maieutics.switchBranch",
-    "onCommand:maieutics.queueTurn",
-    "onCommand:maieutics.attachFile",
     "onCommand:maieutics.titleSettings",
-    "onRenderer:maieutics-form-renderer",
     "onWebviewPanel:maieutics.conversation"
   ],
   "contributes": {
-    "notebooks": [
+    "customEditors": [
       {
-        "type": "maieutics-notebook",
-        "displayName": "Maieutics Notebook",
+        "viewType": "maieutics.snapshot",
+        "displayName": "Maieutics Conversation",
         "selector": [
           {
             "filenamePattern": "*.maieuticsnb"
           }
-        ]
-      }
-    ],
-    "notebookRenderer": [
-      {
-        "id": "maieutics-turn-renderer",
-        "displayName": "Maieutics Turn Timeline",
-        "entrypoint": "./media/turnRenderer.js",
-        "mimeTypes": [
-          "application/vnd.maieutics.turn+json",
-          "application/vnd.maieutics.template+json",
-          "application/vnd.maieutics.vue+json",
-          "application/vnd.maieutics.live-assistant+json"
         ],
-        "requiresMessaging": "always"
-      },
-      {
-        "id": "maieutics-form-renderer",
-        "displayName": "Maieutics Form",
-        "entrypoint": "./media/formRenderer.js",
-        "mimeTypes": [
-          "application/vnd.maieutics.form+json"
-        ],
-        "requiresMessaging": "always"
-      },
-      {
-        "id": "maieutics-markdown-safety",
-        "displayName": "Maieutics Markdown safety",
-        "entrypoint": {
-          "extends": "vscode.markdown-it-renderer",
-          "path": "./media/markdownSafety.js"
-        }
+        "priority": "default"
       }
     ],
     "commands": [
@@ -165,35 +129,6 @@
         "icon": "$(git-branch)"
       },
       {
-        "command": "maieutics.queueTurn",
-        "title": "Queue Follow-up Turn",
-        "category": "Maieutics",
-        "icon": "$(add)"
-      },
-      {
-        "command": "maieutics.dequeueCell",
-        "title": "Remove Cell from Queue",
-        "category": "Maieutics"
-      },
-      {
-        "command": "maieutics.clearQueuedCells",
-        "title": "Clear Queued Cells",
-        "category": "Maieutics",
-        "icon": "$(clear-all)"
-      },
-      {
-        "command": "maieutics.retryTurn",
-        "title": "Retry Turn",
-        "icon": "$(refresh)",
-        "enablement": "notebookType == maieutics-notebook"
-      },
-      {
-        "command": "maieutics.attachFile",
-        "title": "Attach File to Cell",
-        "category": "Maieutics",
-        "icon": "$(paperclip)"
-      },
-      {
         "command": "maieutics.titleSettings",
         "title": "Task Title Settings",
         "category": "Maieutics"
@@ -201,11 +136,6 @@
       {
         "command": "maieutics.openSessionConversation",
         "title": "Open Conversation",
-        "category": "Maieutics"
-      },
-      {
-        "command": "maieutics.openSessionNotebook",
-        "title": "Open Session Notebook",
         "category": "Maieutics"
       }
     ],
@@ -221,11 +151,6 @@
           "type": "string",
           "default": "",
           "markdownDescription": "Attach to an externally launched executable through this discovery file instead of launching one. Leave empty to let the extension own the process."
-        },
-        "maieutics.confirmFork": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Ask before running a committed cell (which forks the session and continues from that point)."
         }
       }
     },
@@ -248,28 +173,6 @@
       ]
     },
     "menus": {
-      "notebook/toolbar": [
-        {
-          "command": "maieutics.newSession",
-          "group": "maieutics@1",
-          "when": "notebookType == 'maieutics-notebook'"
-        },
-        {
-          "command": "maieutics.showStatus",
-          "group": "maieutics@2",
-          "when": "notebookType == 'maieutics-notebook'"
-        },
-        {
-          "command": "maieutics.queueTurn",
-          "group": "maieutics@3",
-          "when": "notebookType == 'maieutics-notebook'"
-        },
-        {
-          "command": "maieutics.clearQueuedCells",
-          "group": "maieutics@4",
-          "when": "notebookType == 'maieutics-notebook'"
-        }
-      ],
       "view/title": [
         {
           "command": "maieutics.refreshSessions",
@@ -304,7 +207,7 @@
       ],
       "view/item/context": [
         {
-          "command": "maieutics.openSessionNotebook",
+          "command": "maieutics.openSessionConversation",
           "group": "navigation",
           "when": "view == maieutics.sessions && (viewItem == maieutics.storedSession || viewItem == maieutics.activeSession)"
         },
@@ -317,16 +220,6 @@
           "command": "maieutics.copySessionId",
           "group": "1_session@2",
           "when": "view == maieutics.sessions && (viewItem == maieutics.storedSession || viewItem == maieutics.activeSession)"
-        }
-      ],
-      "commandPalette": [
-        {
-          "command": "maieutics.retryTurn",
-          "when": "false"
-        },
-        {
-          "command": "maieutics.attachFile",
-          "when": "false"
         }
       ]
     }

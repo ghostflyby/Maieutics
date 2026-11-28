@@ -14,6 +14,9 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
   await vscode.workspace.fs.createDirectory(bad);
   await vscode.workspace.fs.createDirectory(added);
   const commands: string[] = [];
+  const activeSession = "a".repeat(32);
+  const mountedSession = "b".repeat(32);
+  const openedMountedSession = Promise.withResolvers<void>();
   let capabilities = 0;
   let statuses = 0;
   let markAdded: () => void = () => {};
@@ -32,7 +35,8 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         protocolVersion: 1,
         serverVersion: "test",
         workspaceRoot: root.fsPath + "-home",
-        session: { id: "a".repeat(32), turns: 0, persistenceEnabled: false },
+        session: { id: activeSession, turns: 0, persistenceEnabled: false },
+        conversationView: { version: 1 },
       });
     }
     if (request.url === "/v1/status") {
@@ -40,6 +44,18 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       return reply(200, { markdown: "Kernel remains usable" });
     }
     if (request.url === "/v1/agent/sessions") return reply(200, { sessions: [] });
+    if (request.url === `/v1/agent/sessions/${mountedSession}/transcript`) {
+      return reply(200, { sessionId: mountedSession, turns: [], version: 1 });
+    }
+    if (request.url === `/v1/agent/sessions/${mountedSession}`) {
+      openedMountedSession.resolve();
+      return reply(200, {
+        id: mountedSession,
+        turns: 0,
+        persistenceEnabled: true,
+        title: "Mounted session",
+      });
+    }
     if (request.url === "/v1/agent/commands") {
       let body = "";
       request.setEncoding("utf8");
@@ -141,6 +157,27 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       "folder-change and clientOf share successful registrations",
     );
     assert(capabilities === 1, "folder changes and retries do not re-fetch capabilities");
+
+    const uri = vscode.Uri.from({
+      scheme: "maieutics",
+      path: `/sessions/${mountedSession}.maieuticsnb`,
+    });
+    await vscode.commands.executeCommand("vscode.open", uri);
+    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    assert(tab?.input instanceof vscode.TabInputCustom, "mounted session opens in a custom editor");
+    try {
+      const timeout = AbortSignal.timeout(10_000);
+      await Promise.race([
+        openedMountedSession.promise,
+        new Promise<never>((_resolve, reject) => {
+          timeout.addEventListener("abort", () => {
+            reject(new Error("The mounted editor did not connect to its addressed live session"));
+          }, { once: true });
+        }),
+      ]);
+    } finally {
+      await vscode.window.tabGroups.close(tab);
+    }
   } finally {
     if (budget !== undefined) clearTimeout(budget);
     try {

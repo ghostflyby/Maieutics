@@ -8,7 +8,7 @@
  * `workspace://local` / 1-based conventions — so this side dispatches, filters
  * Problems to the workspace, normalizes hover contents, and returns data
  * verbatim. Pure: no vscode imports, so the dispatch table and normalizers are
- * unit-testable; the executor that touches `vscode.*` lives in controller.ts. */
+ * unit-testable; the executor that touches `vscode.*` lives in ideExecution.ts. */
 
 import type { EventFrame } from "./protocol.ts";
 import { waitForStartup } from "./startupWait.ts";

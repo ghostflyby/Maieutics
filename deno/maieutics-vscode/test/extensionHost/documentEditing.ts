@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { executeIdeMethod } from "../../controller.ts";
+import { executeIdeMethod } from "../../ideExecution.ts";
 import { sha256Hex } from "../../ide.ts";
 
 function assert(value: unknown, message: string): asserts value {

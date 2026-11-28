@@ -5,8 +5,8 @@
  * `--extensionTestsPath` and invokes as `exports.run()`; a rejected run makes
  * the host exit non-zero (validated by the /tmp/vscode-spike spike). The
  * tests drive the real extension inside the same kind of host a user session
- * runs in: activation through the extension registry, the `.maieuticsnb`
- * serializer, and the IDE executor (ADR 0042 stage A) against the built-in
+ * runs in: extension activation, conversation and snapshot editors,
+ * and the IDE executor (ADR 0042 stage A) against the built-in
  * TypeScript language service.
  *
  * The runner's macOS launch (`open -n -g -j`, see test/vscode_runner.ts)
@@ -17,31 +17,16 @@
  */
 
 import * as vscode from "vscode";
-import { SessionTitles } from "../../sessionTitles.ts";
-import { MaieuticsSessionsProvider } from "../../sessionsTree.ts";
-import { executeIdeMethod, MaieuticsNotebookController } from "../../controller.ts";
-import { QueueProjection } from "../../queueProjection.ts";
+import { executeIdeMethod } from "../../ideExecution.ts";
+import { ConversationPanel } from "../../conversationPanels.ts";
 import { FrontendClient } from "../../client.ts";
-import { readTurnBinding } from "../../cellHistory.ts";
 import { MaieuticsFileSystemProvider } from "../../vfs.ts";
-import { emptyNotebook, mergeOutputSnapshots, parseNotebook } from "../../notebookFormat.ts";
-import {
-  MaieuticsNotebookSerializer,
-  readStoredSessionId,
-  ReplDisplayMetadataKey,
-  timelineSnapshotFromOutput,
-} from "../../serializer.ts";
+import { emptyNotebook, parseNotebook } from "../../notebookFormat.ts";
+import { testSnapshotEditorAsync } from "./snapshot.ts";
 import { FrontendError } from "../../protocol.ts";
-import { registerCommandCompletion } from "../../completion.ts";
-import { testNotebookFormActorAsync, testNotebookVueFormAsync } from "./forms.ts";
-import { testFormSessionsAsync } from "./formSessions.ts";
-import { testTurnRendererAsync } from "./turnRenderer.ts";
-import { testNotebookSsrAsync, testSsrRenderingAsync } from "./ssrRendering.ts";
 import { testProjectRegistrationAsync } from "./projectRegistration.ts";
 import { testDocumentEditing } from "./documentEditing.ts";
 import { testWorkspaceSaving } from "./workspaceSaving.ts";
-import { testRenderingDuringConnectionAsync } from "./renderingRecovery.ts";
-import { testHistoricalVueAsync } from "./historyRendering.ts";
 import { testConversationRenderingAsync } from "./conversationRendering.ts";
 import { testConversationPanelAsync } from "./conversation.ts";
 import { testHiddenConversationIdeAsync } from "./conversationIde.ts";
@@ -76,14 +61,6 @@ function workspaceRoot(): vscode.Uri {
   return folders[0].uri;
 }
 
-/** The `.maieuticsnb` fixture: the version-1 shape notebookFormat.ts owns
- * (kind constants at notebookFormat.ts:15). */
-const notebookFixture = {
-  maieutics: "maieutics-notebook",
-  version: 1,
-  cells: [{ kind: "agent", text: "hello" }],
-};
-
 /** The extension is installed in the host's registry and activates. */
 async function testActivationAsync(): Promise<void> {
   assert(
@@ -101,147 +78,6 @@ async function testActivationAsync(): Promise<void> {
   assert(extension !== undefined, "the maieutics-vscode extension is installed");
   if (!extension.isActive) await extension.activate();
   assert(extension.isActive, "the extension reports isActive after activate()");
-}
-
-/** The registered serializer opens a fixture as a Maieutics notebook. */
-async function testSerializerAsync(): Promise<void> {
-  const uri = vscode.Uri.joinPath(workspaceRoot(), "demo.maieuticsnb");
-  await vscode.workspace.fs.writeFile(
-    uri,
-    new TextEncoder().encode(JSON.stringify(notebookFixture)),
-  );
-  const notebook = await vscode.workspace.openNotebookDocument(uri);
-  assert(
-    notebook.notebookType === "maieutics-notebook",
-    "opened as a maieutics-notebook document",
-  );
-  assert(notebook.cellCount === 1, "the notebook has one cell");
-  assert(
-    notebook.cellAt(0).document.getText() === "hello",
-    "the agent cell's text round-trips through the serializer",
-  );
-}
-
-async function testRestoredMarkdownWithoutKernelAsync(): Promise<void> {
-  const channel = vscode.notebooks.createRendererMessaging("maieutics-turn-renderer");
-  const seen: string[] = [];
-  const uri = vscode.Uri.joinPath(workspaceRoot(), "restored-renderer.maieuticsnb");
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let subscription: vscode.Disposable | undefined;
-  const rendered = new Promise<void>((resolve, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`Restored renderer did not finish: ${seen.join(", ")}`)),
-      20_000,
-    );
-    subscription = channel.onDidReceiveMessage(({ editor, message }) => {
-      if (editor.notebook.uri.toString() !== uri.toString()) return;
-      if (message?.source !== "maieutics-output") return;
-      seen.push(message.type + (message.engine ? `:${message.engine}` : ""));
-      if (message.type === "render") {
-        void channel.postMessage({ ...message, type: "unavailable" });
-      }
-      if (message.type === "applied" && message.engine === "native") {
-        if (
-          message.native?.headings >= 1 && message.native?.tables === 1 && !message.native?.error
-        ) resolve();
-        else {
-          reject(
-            new Error(`Restored Markdown structure missing: ${JSON.stringify(message.native)}`),
-          );
-        }
-      }
-    });
-  });
-  try {
-    const notebook = emptyNotebook();
-    notebook.cells[0].text = "Saved question";
-    notebook.cells[0].output = {
-      text:
-        "<script setup>\nconst count = 0;\n</script>\n\n# Restored heading\n\n| Key | Value |\n| --- | --- |\n| a | **bold** |",
-    };
-    await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(JSON.stringify(notebook)));
-    const document = await vscode.workspace.openNotebookDocument(uri);
-    await vscode.window.showNotebookDocument(document, { preview: false });
-    await rendered;
-  } finally {
-    if (timer) clearTimeout(timer);
-    subscription?.dispose();
-  }
-}
-
-function testRichDisplaySnapshotsAsync(): void {
-  const serializer = new MaieuticsNotebookSerializer();
-  const cancellation = new vscode.CancellationTokenSource();
-  try {
-    const notebook = emptyNotebook();
-    notebook.cells[0].output = {
-      text: "Answer",
-      timeline: [{ kind: "text", messageId: "m", text: "Answer" }],
-      repl: [{
-        displayId: "d",
-        data: {
-          "text/plain": "Rich value",
-          "application/vnd.maieutics.template+json": {
-            version: 1,
-            source: "{{ report.total }}",
-            bindings: [{ name: "report", state: "ready", value: { total: 42 } }],
-          },
-          "application/vnd.maieutics.view+json": {
-            family: "custom",
-            esmSource: "private executable source",
-            cssSource: "private CSS",
-          },
-        },
-      }],
-    };
-    const bytes = new TextEncoder().encode(JSON.stringify(notebook));
-    const data = serializer.deserializeNotebook(bytes, cancellation.token);
-    const outputs = data.cells[0].outputs ?? [];
-    assert(
-      outputs[0].metadata?.[ReplDisplayMetadataKey]?.displayId === "d",
-      "rich data belongs to its own output metadata",
-    );
-    assert(
-      outputs[0].items.some((item) => item.mime === "application/vnd.maieutics.template+json"),
-      "templates restore through the production MIME adapter",
-    );
-    const header = JSON.parse(new TextDecoder().decode(outputs[1].items[0].data));
-    assert(
-      header.repl === undefined && header.text === undefined,
-      "timeline header contains no invisible rich or answer payload",
-    );
-    const reply = outputs.find((output) => {
-      const item = output.items.find((item) =>
-        ["application/vnd.maieutics.turn+json", "application/vnd.maieutics.live-assistant+json"]
-          .includes(item.mime)
-      );
-      return item !== undefined &&
-        JSON.parse(new TextDecoder().decode(item.data)).timeline?.[0]?.kind === "text";
-    });
-    assert(reply !== undefined, "restored assistant text must enter the SSR-capable turn renderer");
-    const updated = JSON.parse(new TextDecoder().decode(reply.items[0].data));
-    updated.timeline[0].text = "Latest live reply";
-    reply.items = [
-      vscode.NotebookCellOutputItem.json(updated, "application/vnd.maieutics.turn+json"),
-    ];
-    const saved = serializer.serializeNotebook(data, cancellation.token);
-    const restored = parseNotebook(saved).cells[0].output;
-    assert(
-      restored?.text === "Latest live reply" && restored.repl?.[0].displayId === "d",
-      "save reconstructs answer and rich display data independently",
-    );
-    assert(
-      restored?.repl?.[0].data["application/vnd.maieutics.template+json"] !== undefined,
-      "template source and frozen binding data round-trip without producer code",
-    );
-    const plain = new TextDecoder().decode(saved);
-    assert(
-      !plain.includes("private executable source") && !plain.includes("private CSS"),
-      "moving rich snapshots into metadata preserves source stripping",
-    );
-  } finally {
-    cancellation.dispose();
-  }
 }
 
 /** VS Code stats a session notebook before its first read. Empty sessions are live
@@ -272,12 +108,12 @@ async function testFreshSessionVfsAsync(): Promise<void> {
     });
     const stat = await vscode.workspace.fs.stat(uri);
     assert(stat.type === vscode.FileType.File, "a fresh zero-turn session exists before readFile");
-    const notebook = await vscode.workspace.openNotebookDocument(uri);
+    const snapshot = parseNotebook(await vscode.workspace.fs.readFile(uri));
     assert(
-      readStoredSessionId(notebook.metadata) === sessionId,
-      "the opened notebook keeps the fresh session id",
+      snapshot.session?.serverSessionId === sessionId,
+      "the materialized snapshot keeps the fresh session id",
     );
-    assert(fetched === 1, "stat and notebook read share the materialized transcript");
+    assert(fetched === 1, "stat and snapshot read share the materialized transcript");
     provider.syncSessions([]);
     assert(
       (await vscode.workspace.fs.stat(uri)).type === vscode.FileType.File,
@@ -318,371 +154,6 @@ async function testVfsLookupFailureAsync(): Promise<void> {
   }
 }
 
-/** Runs real notebook cell executions against a controlled protocol peer. Admission
- * completes after its run has finished, matching a fast provider / delayed HTTP response. */
-async function testQueueExecutionAsync(
-  failBeforeRun: boolean,
-  supportsRecovery = true,
-  missingReplay = false,
-  interrupted = false,
-  truncated = false,
-): Promise<void> {
-  const streamingVisible = Promise.withResolvers<void>();
-  const requireStreamingPreview = supportsRecovery && !missingReplay && !failBeforeRun &&
-    !interrupted && !truncated;
-  const sessionId = "a".repeat(32);
-  const runId = "b".repeat(32);
-  const itemId = "queued-item";
-  let admitted = false;
-  let scopedReplay = false;
-  const titles = new SessionTitles();
-  let announceTitle = () => {};
-  let appliedTitle = () => {};
-  const titleReady = new Promise<void>((resolve) => {
-    announceTitle = resolve;
-  });
-  const titleApplied = new Promise<void>((resolve) => {
-    appliedTitle = resolve;
-  });
-  const expectTitle = !interrupted && !missingReplay && supportsRecovery && !failBeforeRun;
-  const client = FrontendClient.fromDiscovery({
-    version: 1,
-    url: "http://127.0.0.1:9",
-    token: "test",
-    pid: 0,
-  });
-  client.capabilities = () =>
-    Promise.resolve({
-      protocolVersion: 1,
-      serverVersion: "test",
-      multiSession: true,
-      session: { id: sessionId, turns: 0, persistenceEnabled: true },
-    });
-  client.session = () => Promise.resolve({ id: sessionId, turns: 0, persistenceEnabled: true });
-  client.enqueueTurns = () => {
-    admitted = true;
-    return Promise.resolve([{ id: itemId, position: 1 }]);
-  };
-  client.getQueue = () =>
-    Promise.resolve(JSON.parse(JSON.stringify({
-      sessionId,
-      items: [],
-      capacity: 64,
-      version: admitted ? 2 : 0,
-      outcomes: !supportsRecovery ? undefined : !admitted ? [] : failBeforeRun
-        ? [{
-          itemId,
-          state: "failed",
-          error: { code: "configuration_error", message: "No model configured." },
-        }]
-        : [{ itemId, state: "completed", runId }],
-    })));
-  client.events = async function* (_sessionId, options = {}) {
-    yield { type: "hello" };
-    if (options.runId !== undefined) {
-      assert(options.runId === runId, "replay targets the retained run identity");
-      scopedReplay = true;
-      if (missingReplay) {
-        yield { type: "run.missing", runId };
-        return;
-      }
-      yield { type: "run.started", runId };
-      yield { type: "reasoning.delta", runId, messageId: "m0", text: "Check evidence" };
-      yield { type: "text.delta", runId, messageId: "m0", text: "Checking files" };
-      yield {
-        type: "message.completed",
-        runId,
-        messageId: "m0",
-        agentMessage: { role: "assistant", parts: [{ kind: "text", text: "Checking files" }] },
-      };
-      yield { type: "tool.started", runId, callId: "c", tool: "list_directory" };
-      yield { type: "tool.finished", runId, callId: "c", result: { status: "ok" } };
-      yield { type: "text.delta", runId, messageId: "m", text: "Recovered reply" };
-      yield {
-        type: "message.completed",
-        runId,
-        messageId: "m",
-        agentMessage: { role: "assistant", parts: [{ kind: "text", text: "Recovered reply" }] },
-      };
-      if (requireStreamingPreview) await streamingVisible.promise;
-      if (truncated) yield { type: "turn.truncated", runId };
-      try {
-        yield interrupted
-          ? { type: "run.failed", runId, code: "run_cancelled", message: "Cancelled" }
-          : { type: "run.completed", runId };
-      } finally {
-        if (expectTitle) announceTitle();
-      }
-      return;
-    }
-    if (expectTitle) {
-      const aborted = new Promise<void>((resolve) => {
-        if (options.signal?.aborted) resolve();
-        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
-      });
-      await Promise.race([titleReady, aborted]);
-      if (options.signal?.aborted) return;
-      yield {
-        type: "session.updated",
-        session: {
-          id: sessionId,
-          turns: 1,
-          persistenceEnabled: true,
-          title: "Recover queued replies",
-          titleRevision: 1,
-          titleMode: "auto",
-          titleLocked: false,
-          titleSource: "initial",
-        },
-      };
-    }
-    if (options.signal?.aborted) return;
-    await new Promise<void>((resolve) =>
-      options.signal?.addEventListener("abort", () => resolve(), { once: true })
-    );
-  };
-  const id = truncated
-    ? "queue-truncated-test"
-    : interrupted
-    ? "queue-interrupt-test"
-    : missingReplay
-    ? "queue-missing-test"
-    : !supportsRecovery
-    ? "queue-upgrade-test"
-    : failBeforeRun
-    ? "queue-failure-test"
-    : "queue-replay-test";
-  const output = vscode.window.createOutputChannel(id);
-  const owner = new MaieuticsNotebookController(
-    {
-      client: () => Promise.resolve(client),
-      session: () => client.session(),
-      sessionUpdated: (session) => {
-        titles.apply(session);
-        if (session.title === "Recover queued replies") appliedTitle();
-      },
-      fetchObject: () => Promise.resolve(new Uint8Array()),
-    },
-    output,
-    new QueueProjection(),
-    id,
-  );
-  try {
-    const data = new vscode.NotebookData([
-      new vscode.NotebookCellData(vscode.NotebookCellKind.Code, "Question", "maieutics"),
-    ]);
-    data.metadata = { maieuticsSessionId: sessionId };
-    const notebook = await vscode.workspace.openNotebookDocument("maieutics-notebook", data);
-    await vscode.window.showNotebookDocument(notebook);
-    await vscode.commands.executeCommand("notebook.selectKernel", { id, extension: ExtensionId });
-    const budget = AbortSignal.timeout(15_000);
-    let outputChanged: vscode.Disposable | undefined;
-    const visibleOutput = new Promise<void>((resolve) => {
-      outputChanged = vscode.workspace.onDidChangeNotebookDocument((event) => {
-        if (event.notebook !== notebook) return;
-        if (
-          notebook.cellAt(0).outputs.some((entry) =>
-            entry.items.some((item) =>
-              item.mime === "application/vnd.maieutics.live-assistant+json" &&
-              JSON.parse(new TextDecoder().decode(item.data)).streaming === true
-            )
-          )
-        ) streamingVisible.resolve();
-        const frames = notebook.cellAt(0).outputs.flatMap((entry) => entry.items)
-          .filter((item) =>
-            ["application/vnd.maieutics.turn+json", "application/vnd.maieutics.live-assistant+json"]
-              .includes(item.mime)
-          )
-          .map((item) => JSON.parse(new TextDecoder().decode(item.data)));
-        frames.push(
-          ...notebook.cellAt(0).outputs.map(timelineSnapshotFromOutput).filter((node) =>
-            node !== undefined
-          ),
-        );
-        const terminal = frames.some((frame) =>
-          frame.nodeId === undefined ||
-          (frame.nodeId === "header" && frame.streaming === false)
-        );
-        const text = terminal ? frames.map((frame) => JSON.stringify(frame)).join("\n") : "";
-        if (
-          text.includes(
-            interrupted
-              ? "run_cancelled"
-              : missingReplay
-              ? "run_missing"
-              : !supportsRecovery
-              ? "queue_recovery_unavailable"
-              : failBeforeRun
-              ? "configuration_error"
-              : "Recovered reply",
-          )
-        ) resolve();
-      });
-    });
-    try {
-      await Promise.race([
-        (async () => {
-          await owner.runAsync([notebook.cellAt(0)], notebook);
-          await visibleOutput;
-          if (expectTitle) await titleApplied;
-        })(),
-        new Promise<never>((_, reject) =>
-          budget.addEventListener(
-            "abort",
-            () => reject(new Error("The queue item did not reach a visible terminal output.")),
-            { once: true },
-          )
-        ),
-      ]);
-      const text = notebook.cellAt(0).outputs.flatMap((entry) => entry.items)
-        .map((item) => new TextDecoder().decode(item.data)).join("\n");
-      if (interrupted) {
-        assert(text.includes("run_cancelled"), "cancellation preserves a visible error");
-      } else if (missingReplay) {
-        assert(text.includes("run_missing"), "expired run replay is an explicit cell failure");
-      } else if (!supportsRecovery) {
-        assert(
-          !admitted && text.includes("queue_recovery_unavailable"),
-          "an old kernel must fail visibly before admitting work",
-        );
-      } else if (failBeforeRun) {
-        assert(
-          text.includes("configuration_error") && text.includes("No model configured."),
-          "a failure before run creation is visible in the cell",
-        );
-      } else {
-        assert(
-          scopedReplay && text.includes("Recovered reply"),
-          "a completed early run replays into its cell",
-        );
-        const titled = titles.get(sessionId);
-        assert(
-          titled?.title === "Recover queued replies",
-          "session.updated on the idle session socket reaches the title display after run completion",
-        );
-        const tree = new MaieuticsSessionsProvider(
-          () => Promise.resolve(client),
-          () => ({ caseInsensitive: false, currentOnly: false }),
-        );
-        assert(
-          tree.getTreeItem({ kind: "active", session: titled }).label === "Recover queued replies",
-          "the real VS Code tree item displays the generated task title",
-        );
-        assert(
-          !text.includes("Recover queued replies"),
-          "session metadata is not rendered as assistant output",
-        );
-        assert(
-          readTurnBinding({ metadata: notebook.cellAt(0).metadata, text: "Question" })?.runId ===
-            runId,
-          "the execution commits the accepted run identity",
-        );
-      }
-      if (supportsRecovery && !missingReplay && !failBeforeRun) {
-        const items = notebook.cellAt(0).outputs.flatMap((entry) => entry.items);
-        const snapshots = items.filter((item) =>
-          ["application/vnd.maieutics.turn+json", "application/vnd.maieutics.live-assistant+json"]
-            .includes(item.mime)
-        );
-        assert(
-          snapshots.length === 5,
-          "turn status and all four timeline nodes are separate notebook outputs",
-        );
-        assert(
-          items.every((item) => item.mime !== "text/markdown"),
-          "live assistant messages must enter the SSR-capable turn renderer without a Markdown sibling",
-        );
-        assert(
-          items.filter((item) => item.mime === "application/vnd.maieutics.live-assistant+json")
-            .length === (interrupted || truncated ? 0 : 2),
-          "only successful completed live assistant messages select interactive compilation",
-        );
-        const codec = new MaieuticsNotebookSerializer();
-        const persistence = new vscode.CancellationTokenSource();
-        try {
-          const frozen = codec.deserializeNotebook(
-            await codec.serializeNotebook(
-              new vscode.NotebookData([
-                Object.assign(
-                  new vscode.NotebookCellData(vscode.NotebookCellKind.Code, "Question", "markdown"),
-                  { outputs: [...notebook.cellAt(0).outputs] },
-                ),
-              ]),
-              persistence.token,
-            ),
-            persistence.token,
-          );
-          const frozenOutputs = frozen.cells[0].outputs;
-          assert(
-            frozenOutputs && frozenOutputs.length > 0,
-            "reopening must retain readable assistant output",
-          );
-          assert(
-            frozenOutputs.every((output) =>
-              output.items.every((item) =>
-                item.mime !== "application/vnd.maieutics.live-assistant+json"
-              )
-            ),
-            "saving and reopening live replies retains source without executable provenance",
-          );
-        } finally {
-          persistence.dispose();
-        }
-        const fragments = snapshots.map((item) => JSON.parse(new TextDecoder().decode(item.data)));
-        assert(
-          new Set(fragments.map((fragment) => fragment.nodeId)).size === 5,
-          "each output has its own stable node identity",
-        );
-        const orderedFragments = notebook.cellAt(0).outputs.map((output) =>
-          timelineSnapshotFromOutput(output) ??
-            JSON.parse(new TextDecoder().decode(output.items[0].data))
-        );
-        const snapshot = mergeOutputSnapshots(orderedFragments);
-        assert(
-          snapshot?.timeline?.length === 4 && snapshot.reasoning?.length === 1 &&
-            snapshot.tools?.length === 1,
-          "frozen success and cancellation preserve model rounds, summary and tool",
-        );
-        const data = new vscode.NotebookData([
-          new vscode.NotebookCellData(vscode.NotebookCellKind.Code, "Question", "markdown"),
-        ]);
-        data.cells[0].outputs = [...notebook.cellAt(0).outputs];
-        const serializer = new MaieuticsNotebookSerializer();
-        const cancellation = new vscode.CancellationTokenSource();
-        try {
-          const saved = serializer.serializeNotebook(
-            data,
-            cancellation.token,
-          );
-          const restored = parseNotebook(saved).cells[0].output;
-          assert(
-            restored?.timeline?.length === 4 && restored.tools?.length === 1,
-            "saving separate output blocks rejoins every node without loss or duplication",
-          );
-          const reopened = serializer.deserializeNotebook(
-            saved,
-            cancellation.token,
-          );
-          assert(
-            reopened.cells[0].outputs?.length === 5,
-            "reopening restores one notebook output per timeline node",
-          );
-        } finally {
-          cancellation.dispose();
-        }
-      }
-    } finally {
-      streamingVisible.resolve();
-      outputChanged?.dispose();
-    }
-  } finally {
-    await owner.dispose();
-    output.dispose();
-  }
-}
-
-/** Standalone requests belong to the session even when no Agent run exists.
- * The generator's next frame pins dispatch; completion follows the answer log. */
 async function testStandaloneIdeRequestsAsync(): Promise<void> {
   const sessionId = "d".repeat(32);
   const file = vscode.Uri.joinPath(workspaceRoot(), "ide-bridge-fixture.txt");
@@ -704,10 +175,10 @@ async function testStandaloneIdeRequestsAsync(): Promise<void> {
     { requestId: "ide-unsupported", method: "workspace/executeCommand", params: {} },
   ];
   const answers = new Map<string, { value?: unknown; error?: { code: string; message: string } }>();
+  const dispatched = new Set<string>();
   const dispatchedBeforeNextFrame: boolean[] = [];
   let releaseRoots = () => {};
   const rootsReleased = new Promise<void>((resolve) => releaseRoots = resolve);
-  let statusHandledWhilePending = false;
   let completed = () => {};
   const allAnswersLogged = new Promise<void>((resolve) => completed = resolve);
   const loggedAnswers = new Set<string>();
@@ -724,6 +195,11 @@ async function testStandaloneIdeRequestsAsync(): Promise<void> {
     token: "test",
     pid: 0,
   });
+  const respond = client.ideRequests.respond.bind(client.ideRequests);
+  client.ideRequests.respond = (request, host, signal) => {
+    dispatched.add(request.requestId);
+    return respond(request, host, signal);
+  };
   client.capabilities = () =>
     Promise.resolve({
       protocolVersion: 1,
@@ -731,9 +207,18 @@ async function testStandaloneIdeRequestsAsync(): Promise<void> {
       multiSession: true,
       session: { id: sessionId, turns: 0, persistenceEnabled: true },
     });
-  client.session = () => Promise.resolve({ id: sessionId, turns: 0, persistenceEnabled: true });
-  client.getQueue = () =>
-    Promise.resolve({ sessionId, running: null, items: [], capacity: 64, outcomes: [] });
+  client.sessionInfo = () => Promise.resolve({ id: sessionId, turns: 0, persistenceEnabled: true });
+  client.conversationEvents = async function* (_id, signal) {
+    yield {
+      type: "view.snapshot",
+      page: { sessionId, epoch: "test", revision: "0", total: 0, entries: [] },
+    };
+    if (signal && !signal.aborted) {
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true })
+      );
+    }
+  };
   client.submitIdeAnswer = async (id, answer, signal) => {
     if (id === "ide-stalled") {
       stalledSignal = signal;
@@ -749,14 +234,7 @@ async function testStandaloneIdeRequestsAsync(): Promise<void> {
     yield { type: "hello" };
     for (const request of requests) {
       yield { type: "ide.request", data: request };
-      dispatchedBeforeNextFrame.push(
-        logs.some((line) => line.includes(request.requestId) && line.includes("received")),
-      );
-      if (request.requestId === "ide-roots") {
-        yield { type: "run.status", state: "busy" };
-        statusHandledWhilePending = owner.activity.isBusy(sessionId);
-        releaseRoots();
-      }
+      dispatchedBeforeNextFrame.push(dispatched.has(request.requestId));
     }
     reached();
     await stallAllowed;
@@ -783,29 +261,24 @@ async function testStandaloneIdeRequestsAsync(): Promise<void> {
     }
     if (loggedAnswers.size === requests.length) completed();
   };
-  const owner = new MaieuticsNotebookController(
-    {
-      client: () => Promise.resolve(client),
-      session: () => client.session(),
-      fetchObject: () => Promise.resolve(new Uint8Array()),
-    },
-    output,
-    new QueueProjection(),
-    "standalone-ide-test",
+  const panel = vscode.window.createWebviewPanel(
+    "maieutics.ide-test",
+    "IDE Test",
+    vscode.ViewColumn.Active,
+  );
+  const closing: Promise<void>[] = [];
+  const extension = vscode.extensions.getExtension(ExtensionId);
+  assert(extension, "extension is available");
+  new ConversationPanel(
+    panel,
+    extension.extensionUri,
+    sessionId,
+    () => Promise.resolve(client),
+    (message) => output.appendLine(message),
+    (task) => closing.push(task),
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const data = new vscode.NotebookData([
-      new vscode.NotebookCellData(vscode.NotebookCellKind.Code, "", "maieutics"),
-    ]);
-    data.metadata = { maieuticsSessionId: sessionId };
-    const notebook = await vscode.workspace.openNotebookDocument("maieutics-notebook", data);
-    await vscode.window.showNotebookDocument(notebook);
-    await vscode.commands.executeCommand("notebook.selectKernel", {
-      id: "standalone-ide-test",
-      extension: ExtensionId,
-    });
-    await owner.runAsync([notebook.cellAt(0)], notebook);
     await Promise.race([
       (async () => {
         await allRequestsConsumed;
@@ -813,11 +286,12 @@ async function testStandaloneIdeRequestsAsync(): Promise<void> {
           dispatchedBeforeNextFrame.every(Boolean),
           "each standalone IDE request is dispatched before its strict successor",
         );
-        assert(statusHandledWhilePending, "a pending IDE reply cannot block session status frames");
+        releaseRoots();
         await allAnswersLogged;
         startStall();
         await stallSubmitted;
-        await owner.resetConnections();
+        panel.dispose();
+        await Promise.all(closing);
         assert(
           stalledSignal !== undefined && !stalledSignal.aborted,
           "stream disposal detaches its wait without cancelling the connection-owned submission",
@@ -870,7 +344,8 @@ async function testStandaloneIdeRequestsAsync(): Promise<void> {
     if (timer !== undefined) clearTimeout(timer);
     releaseRoots();
     startStall();
-    await owner.dispose();
+    panel.dispose();
+    await Promise.all(closing);
     await client.ideRequests.dispose();
     output.dispose();
   }
@@ -1009,162 +484,23 @@ function describeProblems(): string {
     .join("; ");
 }
 
-async function testCommandCompletionAsync(): Promise<void> {
-  const cases = [
-    { text: "/se", match: "%session", start: 0, filter: "/session", trigger: "/" },
-    { text: "%session ", match: "current", start: 9, filter: "current", trigger: " " },
-    {
-      text: "%model use @ven/dra",
-      match: "@ven/dragon",
-      start: 11,
-      filter: "@ven/dragon",
-      trigger: "/",
-    },
-  ];
-  for (const [index, entry] of cases.entries()) {
-    let calls = 0;
-    const logs: string[] = [];
-    const registration = registerCommandCompletion(
-      () =>
-        Promise.resolve({
-          complete: (text: string, cursor: number) => {
-            calls++;
-            assert(
-              text === entry.text && cursor === text.length,
-              "the complete cell and UTF-16 cursor reach the server",
-            );
-            return Promise.resolve({
-              matches: [entry.match],
-              tokenStart: entry.start,
-              tokenEnd: text.length,
-            });
-          },
-        } as unknown as FrontendClient),
-      (message) => logs.push(message),
-    );
-    try {
-      // VS Code auto-opens dirty notebooks after a debounce. Untitled
-      // fixtures would leave unawaited editor opens racing the next test.
-      const uri = vscode.Uri.joinPath(workspaceRoot(), `completion-${index}.maieuticsnb`);
-      const fixture = emptyNotebook();
-      fixture.cells[0].text = entry.text;
-      await vscode.workspace.fs.writeFile(
-        uri,
-        new TextEncoder().encode(JSON.stringify(fixture)),
-      );
-      const notebook = await vscode.workspace.openNotebookDocument(uri);
-      assert(
-        !notebook.isUntitled && !notebook.isDirty,
-        "completion fixtures stay clean so VS Code cannot schedule background editor opens",
-      );
-      const cell = notebook.cellAt(0);
-      const completions = await vscode.commands.executeCommand<vscode.CompletionList>(
-        "vscode.executeCompletionItemProvider",
-        cell.document.uri,
-        new vscode.Position(0, entry.text.length),
-        entry.trigger,
-      );
-      assert(
-        calls > 0,
-        `the notebook command provider is invoked for ${JSON.stringify(entry.trigger)}`,
-      );
-      const item = completions?.items.find((item) =>
-        item.label === entry.match && item.range instanceof vscode.Range &&
-        item.range.start.character === entry.start
-      );
-      assert(
-        item !== undefined,
-        `the candidate replaces the server's complete command token (${logs.join("; ")})`,
-      );
-      assert(
-        (item.filterText ?? item.label) === entry.filter,
-        "slash discovery remains visible to the editor's prefix filter",
-      );
-    } finally {
-      registration.dispose();
-    }
-  }
-}
-
 const tests: HostTest[] = [
-  {
-    name: "actual notebook restores frozen forms through the registered Vue MIME renderer",
-    run: testNotebookVueFormAsync,
-  },
-  {
-    name: "notebook form adapter routes Actor actions and follows the VS Code display language",
-    run: testNotebookFormActorAsync,
-  },
   { name: "extension is installed and activates", run: testActivationAsync },
   {
-    name: "restored Markdown waits for the connection already starting during reload",
-    run: () => testRenderingDuringConnectionAsync(workspaceRoot()),
-  },
-  {
-    name: "live notebook forms use their pinned sessions and release only their own connections",
-    run: testFormSessionsAsync,
+    name: "saved snapshots open in the conversation editor and follow the VS Code display language",
+    run: () => testSnapshotEditorAsync(workspaceRoot()),
   },
   {
     name: "the actual extension tolerates broken projects and registers folder changes",
     run: () => testProjectRegistrationAsync(workspaceRoot()),
   },
-  {
-    name: "verified historical Vue restores from saved files and virtual sessions",
-    run: () => testHistoricalVueAsync(workspaceRoot()),
-  },
-  {
-    name: "the notebook renderer delegates to native Markdown and forwards addressed SSR and retry",
-    run: testTurnRendererAsync,
-  },
-  {
-    name: "restored headings and tables render without a connected kernel",
-    run: testRestoredMarkdownWithoutKernelAsync,
-  },
-  {
-    name:
-      "SSR snapshots reach the turn renderer under webview CSP and follow the VS Code display language",
-    run: testSsrRenderingAsync,
-  },
-  { name: "the .maieuticsnb serializer round-trips the fixture", run: testSerializerAsync },
-  {
-    name: "rich output metadata survives saves without bloating headers or persisting code",
-    run: testRichDisplaySnapshotsAsync,
-  },
-  { name: "notebook command completion reaches its provider", run: testCommandCompletionAsync },
-  { name: "a fresh session notebook survives stat before read", run: testFreshSessionVfsAsync },
+  { name: "a fresh session snapshot survives stat before read", run: testFreshSessionVfsAsync },
   {
     name: "VFS distinguishes missing sessions from unavailable servers",
     run: testVfsLookupFailureAsync,
   },
-  {
-    name: "a run finished before admission still replies in the cell",
-    run: () => testQueueExecutionAsync(false),
-  },
-  {
-    name: "a pre-run queue failure is visible in the cell",
-    run: () => testQueueExecutionAsync(true),
-  },
-  {
-    name: "cancellation freezes partial ordered activity into one snapshot",
-    run: () => testQueueExecutionAsync(false, true, false, true),
-  },
-  {
-    name: "truncated live replies never acquire component execution provenance",
-    run: () => testQueueExecutionAsync(false, true, false, false, true),
-  },
-  {
-    name: "an older kernel requests an upgrade before accepting queued work",
-    run: () => testQueueExecutionAsync(true, false),
-  },
-  {
-    name: "expired run replay fails visibly instead of painting an empty success",
-    run: () => testQueueExecutionAsync(false, true, true),
-  },
   { name: "the IDE executor reaches the real language services", run: testIdeExecutorAsync },
-  {
-    name: "save all persists dirty text and notebooks across every IDE project",
-    run: testWorkspaceSaving,
-  },
+  { name: "save all persists dirty text across every IDE project", run: testWorkspaceSaving },
   {
     name: "IDE edits use versioned documents, undo, and unsaved TypeScript buffers",
     run: testDocumentEditing,
@@ -1201,27 +537,6 @@ export async function run(): Promise<void> {
     const filter = vscode.workspace.getConfiguration("maieutics").get<string>("testFilter");
     const selected = tests.filter((test) => filter === undefined || test.name.includes(filter));
     if (!selected.length) throw new Error(`No extension-host tests match ${filter}`);
-    const liveRenderer = vscode.workspace.getConfiguration("maieutics").get<string>(
-      "testRenderingDiscovery",
-    );
-    if (liveRenderer !== undefined) {
-      selected.push({
-        name: "the production notebook renderer applies live kernel SSR",
-        run: () => testNotebookSsrAsync(liveRenderer),
-      });
-      selected.push({
-        name: "live Vue notebook output mounts the official client runtime",
-        run: () => testNotebookSsrAsync(liveRenderer, false, true),
-      });
-      selected.push({
-        name: "Completed live assistant Vue uses the production output factory and kernel",
-        run: () => testNotebookSsrAsync(liveRenderer, false, false, true),
-      });
-      selected.push({
-        name: "the production notebook template MIME applies live kernel interpolation",
-        run: () => testNotebookSsrAsync(liveRenderer, true),
-      });
-    }
     for (const test of selected) {
       console.log("  START -", test.name);
       try {

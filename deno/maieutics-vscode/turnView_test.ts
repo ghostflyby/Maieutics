@@ -1,15 +1,7 @@
 /// <reference lib="deno.window" />
 
 import { assert, assertEquals } from "@std/assert";
-import {
-  fencedDiffLines,
-  MaximumSubagents,
-  subagentSnapshotLines,
-  turnOutputItems,
-  type TurnOutputItemSpec,
-  TurnOutputMime,
-  TurnView,
-} from "./turnView.ts";
+import { fencedDiffLines, MaximumSubagents, subagentSnapshotLines, TurnView } from "./turnView.ts";
 import { MaximumDisplayTools } from "./turnTimeline.ts";
 
 Deno.test("repl.clear marks removals dirty even with no subsequent frame", () => {
@@ -557,36 +549,6 @@ Deno.test("diff fences cap the preview and honor the server truncation flag", ()
     truncated: true,
   });
   assertEquals(flagged.some((line) => line.startsWith("… diff preview truncated")), true);
-});
-
-Deno.test("structured output composition: exactly the single turn+json item", () => {
-  // The shared composition of the live paint (controller structuredOutput)
-  // and the snapshot restore (serializer renderSnapshotOutputs): the timeline
-  // renderer is the default view, and a text/markdown sibling would always
-  // win VS Code's mime display order — so there must be exactly one item,
-  // and it must be the turn+json item the serializer round-trips and the
-  // usage badge scans.
-  const snapshot = {
-    runId: "run-1",
-    input: "question",
-    text: "answer",
-    tools: [{ tool: "workspace_list", status: "ok" as const }],
-    truncated: false,
-  };
-  const items: readonly TurnOutputItemSpec[] = turnOutputItems(snapshot);
-  assertEquals(items.length, 1);
-  const [item] = items;
-  assertEquals(item.mime, TurnOutputMime);
-  assert(item.mime !== "text/markdown");
-  assertEquals(item.encoding, "json");
-  // The payload is embedded verbatim, so save round-trips the full snapshot.
-  assertEquals(item.value, snapshot);
-
-  // The restore path feeds the persisted OutputSnapshot shape (all fields
-  // optional); the composition accepts it unchanged.
-  const persisted = turnOutputItems({ truncated: true, tools: [{ tool: "x", status: "error" }] });
-  assertEquals(persisted.length, 1);
-  assertEquals(persisted[0].mime, TurnOutputMime);
 });
 
 Deno.test("subagent deltas fold in order into their child view", () => {

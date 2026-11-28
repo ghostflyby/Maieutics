@@ -1,7 +1,7 @@
 # Maieutics Frontend Protocol (v1)
 
 Draft — implemented by the `Maieutics.Frontend` domain in the executable and
-consumed by the VSCode extension (`deno/maieutics-vscode`). Companion to
+consumed by the VS Code conversation editor (`deno/maieutics-vscode`). Companion to
 ADR 0023.
 
 The protocol is an internal web application API surface (invariant 27): every

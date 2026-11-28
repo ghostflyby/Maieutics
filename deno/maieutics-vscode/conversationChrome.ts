@@ -3,20 +3,21 @@ export function conversationChrome(labels: {
   conversation: string;
   connecting: string;
   actions: string;
-  reload: string;
-  stop: string;
+  reload?: string;
+  stop?: string;
 }): string {
+  const actions = labels.reload && labels.stop
+    ? `<div class="conversation-actions" role="group" aria-label="${
+      escapeHtml(labels.actions)
+    }"><button id="reload" type="button">${escapeHtml(labels.reload)}</button>
+    <button id="cancel" type="button" hidden disabled>${escapeHtml(labels.stop)}</button></div>`
+    : "";
+  const composer = labels.reload ? '<div id="composer"></div>' : "";
   return `<main id="app" aria-label="${
     escapeHtml(labels.conversation)
   }"><header class="conversation-toolbar"><span id="status" role="status">${
     escapeHtml(labels.connecting)
-  }</span><div class="conversation-actions" role="group" aria-label="${
-    escapeHtml(labels.actions)
-  }"><button id="reload" type="button">${
-    escapeHtml(labels.reload)
-  }</button><button id="cancel" type="button" hidden disabled>${
-    escapeHtml(labels.stop)
-  }</button></div></header><div id="history"></div><div id="composer"></div><p id="notice" role="alert"></p></main>`;
+  }</span>${actions}</header><div id="history"></div>${composer}<p id="notice" role="alert"></p></main>`;
 }
 
 /** Escape text in HTML and quoted attributes. */

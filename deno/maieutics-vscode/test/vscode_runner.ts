@@ -543,7 +543,6 @@ async function mainAsync(): Promise<number> {
       folders: [{ path: workspaceDir }],
       settings: {
         "maieutics.executablePath": join(scratch, "not-a-real-kernel"),
-        "maieutics.testRenderingDiscovery": Deno.env.get("MAIEUTICS_RENDERING_DEMO_DISCOVERY"),
         "maieutics.testFilter": Deno.env.get("MAIEUTICS_VSCODE_TEST_FILTER"),
         "maieutics.testLocale": locale,
       },
@@ -553,9 +552,6 @@ async function mainAsync(): Promise<number> {
   console.log(`VS Code: ${install.target} (${install.source})`);
   console.log(`scratch: ${scratch}`);
   console.log(`timeout: ${timeoutMs}ms`);
-  if (Deno.env.get("MAIEUTICS_RENDERING_DEMO_DISCOVERY")) {
-    console.log("SSR probe target: live kernel (required).");
-  }
 
   let result = "Editor launch request did not complete";
   try {

@@ -1,7 +1,6 @@
 import * as vscode from "vscode";
-import { executeIdeMethod } from "../../controller.ts";
+import { executeIdeMethod } from "../../ideExecution.ts";
 import type { DocumentSaveResult, DocumentSaveTarget } from "../../documentSaving.ts";
-import { emptyNotebook } from "../../notebookFormat.ts";
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -54,29 +53,13 @@ export async function testWorkspaceSaving(): Promise<void> {
       edit.insert(uri, new vscode.Position(0, 0), "// unsaved edit\n");
       assert(await vscode.workspace.applyEdit(edit), "test edit applied");
     }
-    const notebookUri = vscode.Uri.joinPath(root, "save-notebook.maieuticsnb");
-    await vscode.workspace.fs.writeFile(
-      notebookUri,
-      new TextEncoder().encode(JSON.stringify(emptyNotebook())),
-    );
-    const notebook = await vscode.workspace.openNotebookDocument(notebookUri);
-    const edit = new vscode.WorkspaceEdit();
-    edit.set(notebookUri, [vscode.NotebookEdit.replaceCells(new vscode.NotebookRange(0, 1), [
-      new vscode.NotebookCellData(
-        vscode.NotebookCellKind.Code,
-        "unsaved notebook input",
-        "markdown",
-      ),
-    ])]);
-    assert(await vscode.workspace.applyEdit(edit), "notebook dirty edit applied");
-
     const targets = await executeIdeMethod("maieutics/documents/dirty", {}) as {
       documents: DocumentSaveTarget[];
     };
-    for (const uri of [first, second, notebookUri]) {
+    for (const uri of [first, second]) {
       assert(
         targets.documents.some((target) => target.uri === uri.toString()),
-        "all project text/notebook documents are enumerated",
+        "all project text documents are enumerated",
       );
     }
     assert(
@@ -100,13 +83,6 @@ export async function testWorkspaceSaving(): Promise<void> {
         "saved text document is clean",
       );
     }
-    assert(!notebook.isDirty, "notebook is saved through its document API");
-    assert(
-      new TextDecoder().decode(await vscode.workspace.fs.readFile(notebookUri)).includes(
-        "unsaved notebook input",
-      ),
-      "notebook serializer persisted the edited document",
-    );
     assert(
       (await vscode.workspace.openTextDocument(outside)).isDirty,
       "unrelated buffer remains unsaved",

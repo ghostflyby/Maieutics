@@ -41,7 +41,7 @@ export class MaieuticsSessionsProvider implements vscode.TreeDataProvider<Elemen
     private readonly clientOf: () => Promise<FrontendClient>,
     private readonly environment: () => TreeEnvironment,
     /** Run-activity registry: a busy session renders a spinner badge so a
-     * background run is visible without opening its notebook. */
+     * background run can be shown in the sessions tree. */
     private readonly activity?: { isBusy(sessionId: string): boolean },
   ) {}
 

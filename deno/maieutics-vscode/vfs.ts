@@ -35,17 +35,11 @@ import {
   SessionLenses,
 } from "./vfsPaths.ts";
 
-/** The virtual filesystem scheme backing Maieutics session notebooks. */
+/** The virtual filesystem scheme backing Maieutics sessions. */
 export const VfsScheme = "maieutics";
 
 export type { SessionLens };
 export { SessionLenses };
-
-/** The virtual document path for one session (the canonical handle; the
- * caller wraps it in vscode.Uri). */
-export function sessionNotebookPath(sessionId: string): string {
-  return `/sessions/${sessionId}.maieuticsnb`;
-}
 
 /** Host callbacks the provider needs from the extension. */
 export interface VfsHost {
@@ -137,7 +131,7 @@ export class MaieuticsFileSystemProvider implements vscode.FileSystemProvider {
     const cached = this.content.get(entry.sessionId);
     if (cached !== undefined) return cached;
 
-    // Lazy materialization: opening a file costs exactly the transcript it
+    // Lazy materialization: reading a file costs exactly the transcript it
     // renders, never a speculative fetch. A session absent from the cache (a
     // just-created session with no stored row yet) still gets its one server
     // chance — the server, not the cache, decides what exists.

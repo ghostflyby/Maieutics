@@ -1,7 +1,4 @@
-/** Package the same standalone artifact in the notebook extension; never fork its implementation. */
-const source = new URL("./dist/outputClient.js", import.meta.url);
-const target = new URL("../maieutics-vscode/media/outputClient.js", import.meta.url);
-await Deno.copyFile(source, target);
+/** Stage the shared Form Actor host for the VS Code extension. */
 const hostDirectory = new URL("../maieutics-vscode/runtime/", import.meta.url);
 await Deno.mkdir(hostDirectory, { recursive: true });
 await Deno.copyFile(

@@ -64,20 +64,25 @@ Deno.test("public UI entry points exclude the retired rendering engine", async (
     json<{ imports: Record<string, string> }>("deno.json"),
     json<{ exports: Record<string, string> }>("maieutics-plugin-sdk/deno.json"),
     json<{
-      contributes: {
-        notebookRenderer: { id: string; entrypoint: string | { path: string } }[];
-      };
+      activationEvents: string[];
+      contributes: Record<string, unknown>;
     }>("maieutics-vscode/package.json"),
     json<{ specifiers: Record<string, string>; npm: Record<string, unknown> }>("deno.lock"),
   ]);
   assertEquals(Object.keys(workspace.imports).filter((key) => retiredPackage.test(key)), []);
   assertEquals(Object.keys(sdk.exports).filter((key) => /^\.\/widgets(?:\/|$)/.test(key)), []);
-  const renderers = extension.contributes.notebookRenderer;
+  assertEquals(extension.contributes.notebooks, undefined);
+  assertEquals(extension.contributes.notebookRenderer, undefined);
   assertEquals(
-    renderers.map(({ id }) => id).sort(),
-    ["maieutics-form-renderer", "maieutics-markdown-safety", "maieutics-turn-renderer"],
-    "Expected the three supported Notebook renderer IDs",
+    extension.activationEvents.filter((event) => /^on(?:Notebook|Renderer):/.test(event)),
+    [],
   );
+  assertEquals(extension.contributes.customEditors, [{
+    viewType: "maieutics.snapshot",
+    displayName: "Maieutics Conversation",
+    selector: [{ filenamePattern: "*.maieuticsnb" }],
+    priority: "default",
+  }]);
   assertEquals(
     [...Object.keys(lock.specifiers), ...Object.keys(lock.npm)].filter((entry) =>
       retiredPackage.test(entry)
@@ -85,14 +90,13 @@ Deno.test("public UI entry points exclude the retired rendering engine", async (
     [],
     "Workspace lockfile contains a retired UI dependency",
   );
-  assertEquals(
-    renderers.map(({ entrypoint }) => typeof entrypoint === "string" ? entrypoint : entrypoint.path)
-      .filter((path) => retiredSource.test(path)),
-    [],
-  );
   for (
     const path of [
       "maieutics-vscode/renderer",
+      "maieutics-vscode/media/turnRenderer.js",
+      "maieutics-vscode/media/formRenderer.js",
+      "maieutics-vscode/media/markdownSafety.js",
+      "maieutics-vscode/media/outputClient.js",
       "maieutics-vscode/media/viewRenderer.js",
       "maieutics-vscode/media/widgetRenderer.js",
       "maieutics-plugin-sdk/widgets",

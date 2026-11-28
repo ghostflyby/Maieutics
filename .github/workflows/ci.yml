@@ -126,11 +126,11 @@ jobs:
           git diff --exit-code --stat -- bundle/ styles.css
           deno task smoke:offline
 
-      - name: Verify committed browser output client
+      - name: Verify committed Form Actor host
         working-directory: deno/maieutics-output-client
         run: |
           deno task build:vscode
-          git diff --exit-code --stat -- ../maieutics-vscode/media/outputClient.js ../maieutics-vscode/runtime/
+          git diff --exit-code --stat -- ../maieutics-vscode/runtime/
 
       - name: Verify committed conversation webview
         working-directory: deno/maieutics-vscode
@@ -140,7 +140,7 @@ jobs:
           deno fmt --no-config --line-width 100 --check webview/
           deno lint --no-config webview/ buildConversation.ts
           deno task build:conversation
-          git diff --exit-code --stat -- media/conversation.js media/conversation.css media/conversationTheme.css media/conversationOutput.css media/notebookTranslations.js l10n/
+          git diff --exit-code --stat -- media/conversation.js media/conversation.css media/conversationTheme.css media/conversationOutput.css l10n/
 
       - name: JSR publish dry-run (plugin SDK)
         working-directory: deno/maieutics-plugin-sdk

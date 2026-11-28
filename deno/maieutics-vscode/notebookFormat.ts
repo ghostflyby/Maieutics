@@ -22,7 +22,6 @@ import {
 
 export const NotebookKind = "maieutics-notebook";
 export const NotebookVersion = 1;
-export const NotebookLanguage = "markdown";
 
 /** The per-cell turn binding: the run a committed cell created and the text
  * that was submitted, so stale detection needs no server round trip. */

@@ -519,7 +519,14 @@ function render(turn, markdownToHtml = plainMarkdown, t = formatOutputMessage) {
 
 /** Browser-only renderer; its owner supplies transport and native Markdown adaptation. */
 export function createRenderer(
-  { sendMessage, renderMarkdown, onAction, stylesheetUrl, localize = formatOutputMessage },
+  {
+    sendMessage,
+    renderMarkdown,
+    onAction,
+    stylesheetUrl,
+    offline = false,
+    localize = formatOutputMessage,
+  },
 ) {
   const t = localize;
   const states = new Map();
@@ -964,7 +971,7 @@ export function createRenderer(
             fallback.dataset.nativeRenderError = error instanceof Error ? error.name : "Error";
           }
           if (!current(output.id, state, revision, signal)) return;
-          const reply = node.closest(".assistant-reply");
+          const reply = !offline && node.closest(".assistant-reply");
           let target = node;
           if (!reply || !previous?.ready || previous.mode !== mode) {
             releaseRegion(previous);

@@ -13,18 +13,26 @@ import {
 } from "./conversationProtocol.ts";
 import { presentFrontendInput } from "./inputPresentation.ts";
 import { waitForStartup } from "./startupWait.ts";
-import { executeIdeMethod } from "./controller.ts";
+import { executeIdeMethod } from "./ideExecution.ts";
 import { extractIdeRequest } from "./ide.ts";
 
 import { ConversationPresentation } from "./conversationPresentation.ts";
+import { parseNotebook } from "./notebookFormat.ts";
+import { SessionActivity } from "./runActivity.ts";
+import { SnapshotConversation } from "./snapshotConversation.ts";
+import { VfsScheme } from "./vfs.ts";
+import { parseSessionEntry } from "./vfsPaths.ts";
 
 const PanelType = "maieutics.conversation";
+export const SnapshotEditorType = "maieutics.snapshot";
+const MaximumSnapshotBytes = 32 * 1024 * 1024;
 
 /** Editor-area host; browser code receives only addressed capabilities, never kernel credentials. */
 export class ConversationPanels implements vscode.Disposable {
-  private readonly panels = new Map<string, ConversationPanel>();
+  readonly activity = new SessionActivity();
+  private readonly panels = new Set<ConversationPanel>();
   private readonly closing = new Set<Promise<void>>();
-  private readonly serializer: vscode.Disposable;
+  private readonly registrations: vscode.Disposable[];
   private readonly owner = new AbortController();
   private closed = false;
   constructor(
@@ -32,27 +40,73 @@ export class ConversationPanels implements vscode.Disposable {
     private readonly clientOf: () => Promise<FrontendClient>,
     private readonly log: (message: string) => void,
   ) {
-    this.serializer = vscode.window.registerWebviewPanelSerializer(PanelType, {
-      deserializeWebviewPanel: (panel, state: unknown) => {
-        const saved = state as { sessionId?: unknown } | undefined;
-        if (typeof saved?.sessionId !== "string" || !/^[a-f0-9]{32}$/.test(saved.sessionId)) {
-          panel.dispose();
+    this.registrations = [
+      vscode.window.registerWebviewPanelSerializer(PanelType, {
+        deserializeWebviewPanel: (panel, state: unknown) => {
+          const saved = state as { sessionId?: unknown } | undefined;
+          if (typeof saved?.sessionId !== "string" || !/^[a-f0-9]{32}$/.test(saved.sessionId)) {
+            panel.dispose();
+            return Promise.resolve();
+          }
+          if (this.find(saved.sessionId)) {
+            panel.dispose();
+            return Promise.resolve();
+          }
+          this.attach(panel, saved.sessionId);
           return Promise.resolve();
-        }
-        if (this.panels.has(saved.sessionId)) {
-          panel.dispose();
-          return Promise.resolve();
-        }
-        this.attach(panel, saved.sessionId);
-        return Promise.resolve();
-      },
-    });
+        },
+      }),
+      vscode.window.registerCustomEditorProvider(
+        SnapshotEditorType,
+        {
+          openCustomDocument: async (uri, _context, token) => {
+            if (uri.scheme === VfsScheme) {
+              const entry = parseSessionEntry(uri.path);
+              if (!entry) throw new Error(vscode.l10n.t(messages.invalidSession));
+              return { uri, sessionId: entry.sessionId, dispose() {} };
+            }
+            if ((await vscode.workspace.fs.stat(uri)).size > MaximumSnapshotBytes) {
+              throw new Error(vscode.l10n.t(messages.snapshotTooLarge));
+            }
+            const bytes = await vscode.workspace.fs.readFile(uri);
+            if (token.isCancellationRequested) throw new vscode.CancellationError();
+            if (bytes.byteLength > MaximumSnapshotBytes) {
+              throw new Error(vscode.l10n.t(messages.snapshotTooLarge));
+            }
+            const sessionId = randomUUID();
+            return {
+              uri,
+              sessionId,
+              snapshot: new SnapshotConversation(sessionId, parseNotebook(bytes)),
+              dispose() {},
+            };
+          },
+          resolveCustomEditor: (document, panel) => {
+            this.attach(panel, document.sessionId, document.snapshot);
+          },
+        } satisfies vscode.CustomReadonlyEditorProvider<ConversationDocument>,
+      ),
+    ];
+  }
+
+  get activeSessionId(): string | undefined {
+    return [...this.panels].find((view) => view.isLive && view.panel.active)?.sessionId;
+  }
+
+  reload(): void {
+    for (const view of this.panels) {
+      if (view.isLive && view.panel.visible) view.reload();
+    }
+  }
+
+  private find(sessionId: string): ConversationPanel | undefined {
+    return [...this.panels].find((view) => view.isLive && view.sessionId === sessionId);
   }
 
   async open(sessionId: string): Promise<void> {
     if (this.closed) return;
     if (!/^[a-f0-9]{32}$/.test(sessionId)) throw new Error(vscode.l10n.t(messages.invalidSession));
-    const existing = this.panels.get(sessionId);
+    const existing = this.find(sessionId);
     if (existing) {
       existing.panel.reveal();
       return;
@@ -62,7 +116,7 @@ export class ConversationPanels implements vscode.Disposable {
       throw new Error(vscode.l10n.t(messages.updateExecutable));
     }
     if (this.closed) return;
-    const competing = this.panels.get(sessionId);
+    const competing = this.find(sessionId);
     if (competing) {
       competing.panel.reveal();
       return;
@@ -76,7 +130,20 @@ export class ConversationPanels implements vscode.Disposable {
     this.attach(panel, sessionId);
   }
 
-  private attach(panel: vscode.WebviewPanel, sessionId: string): void {
+  private attach(
+    panel: vscode.WebviewPanel,
+    sessionId: string,
+    snapshot?: SnapshotConversation,
+  ): void {
+    if (this.closed) {
+      panel.dispose();
+      return;
+    }
+    const updateActivity = () => {
+      if ([...this.panels].some((view) => view.sessionId === sessionId && view.isRunning)) {
+        this.activity.markBusy(sessionId);
+      } else this.activity.markIdle(sessionId);
+    };
     const view = new ConversationPanel(
       panel,
       this.root,
@@ -84,10 +151,14 @@ export class ConversationPanels implements vscode.Disposable {
       this.clientOf,
       this.log,
       (task) => this.track(task),
+      undefined,
+      snapshot,
+      updateActivity,
     );
-    this.panels.set(sessionId, view);
+    this.panels.add(view);
     panel.onDidDispose(() => {
-      if (this.panels.get(sessionId) === view) this.panels.delete(sessionId);
+      this.panels.delete(view);
+      updateActivity();
     });
   }
   private track(task: Promise<void>): void {
@@ -100,13 +171,18 @@ export class ConversationPanels implements vscode.Disposable {
     if (this.closed) return;
     this.closed = true;
     this.owner.abort();
-    this.serializer.dispose();
-    for (const view of this.panels.values()) view.panel.dispose();
+    for (const registration of this.registrations) registration.dispose();
+    for (const view of this.panels) view.panel.dispose();
     this.panels.clear();
   }
   async settled(): Promise<void> {
     await Promise.all(this.closing);
   }
+}
+
+interface ConversationDocument extends vscode.CustomDocument {
+  readonly sessionId: string;
+  readonly snapshot?: SnapshotConversation;
 }
 
 /** One physical webview and its cancellable bridge; also exercised by real-editor conformance. */
@@ -128,11 +204,13 @@ export class ConversationPanel {
   constructor(
     readonly panel: vscode.WebviewPanel,
     private readonly root: vscode.Uri,
-    private readonly sessionId: string,
+    readonly sessionId: string,
     private readonly clientOf: () => Promise<FrontendClient>,
     private readonly log: (message: string) => void,
     private readonly closing: (task: Promise<void>) => void,
     private readonly decorateHtml: (html: string) => string = (html) => html,
+    private readonly snapshot?: SnapshotConversation,
+    private readonly activityChanged?: () => void,
   ) {
     this.address = this.newAddress();
     panel.webview.options = {
@@ -145,12 +223,7 @@ export class ConversationPanel {
     }));
     this.listeners.push(panel.onDidChangeViewState(() => {
       if (!panel.visible) this.stop();
-      else if (this.owner.signal.aborted) {
-        this.owner = new AbortController();
-        this.address = this.newAddress();
-        this.ready = false;
-        this.render();
-      }
+      else if (this.owner.signal.aborted) this.reload();
     }));
     this.listeners.push(panel.onDidDispose(() => {
       this.stop();
@@ -158,12 +231,30 @@ export class ConversationPanel {
     }));
     this.render();
   }
+
+  get isLive(): boolean {
+    return this.snapshot === undefined;
+  }
+
+  get isRunning(): boolean {
+    return this.activeRunId !== undefined;
+  }
+
+  reload(): void {
+    this.stop();
+    this.owner = new AbortController();
+    this.address = this.newAddress();
+    this.ready = false;
+    this.render();
+  }
+
   private newAddress(): ViewAddress {
     this.lastRequestId = 0;
     return { version: 1, sessionId: this.sessionId, viewId: this.viewId, generation: randomUUID() };
   }
   private stop(): void {
     this.owner.abort();
+    this.updateRun(undefined);
     if (this.presentation) {
       this.closing(this.presentation.dispose());
       this.presentation = undefined;
@@ -194,11 +285,7 @@ export class ConversationPanel {
     if (request.id <= this.lastRequestId) return;
     this.lastRequestId = request.id;
     if (request.method === "reload") {
-      this.stop();
-      this.owner = new AbortController();
-      this.address = this.newAddress();
-      this.ready = false;
-      this.render();
+      this.reload();
       return;
     }
     if (request.method === "abort") {
@@ -248,16 +335,17 @@ export class ConversationPanel {
   }
   private async execute(request: ViewRequest, signal: AbortSignal): Promise<unknown> {
     const params = request.params ?? {};
+    if (request.method === "copy") {
+      await vscode.env.clipboard.writeText(text(params.text, 8_000_000));
+      return null;
+    }
+    if (this.snapshot) return await this.executeSnapshot(request.method, params, this.snapshot);
     if (request.method === "presentation") {
       await this.presentation?.receive(params.message);
       return null;
     }
     if (request.method === "draft") {
       this.draft = text(params.text, 64_000);
-      return null;
-    }
-    if (request.method === "copy") {
-      await vscode.env.clipboard.writeText(text(params.text, 8_000_000));
       return null;
     }
     const client = await waitForStartup(this.clientOf(), signal);
@@ -285,18 +373,11 @@ export class ConversationPanel {
       return null;
     }
     if (request.method === "page") {
-      const offset = params.offset;
-      if (offset !== undefined && (!Number.isSafeInteger(offset) || Number(offset) < 0)) {
-        throw new Error(vscode.l10n.t(messages.invalidOffset));
-      }
-      const limit = Number(params.limit);
-      if (!Number.isInteger(limit) || limit < 1 || limit > 80) {
-        throw new Error(vscode.l10n.t(messages.invalidLimit));
-      }
+      const { offset, limit } = pageParameters(params);
       return await client.conversationPage(
         this.sessionId,
         this.epoch,
-        offset as number | undefined,
+        offset,
         limit,
         signal,
       );
@@ -325,12 +406,51 @@ export class ConversationPanel {
     }
     throw new Error(vscode.l10n.t(messages.unsupported));
   }
+
+  private async executeSnapshot(
+    method: ViewRequest["method"],
+    params: Record<string, unknown>,
+    snapshot: SnapshotConversation,
+  ): Promise<unknown> {
+    if (method === "ready") {
+      if (this.ready) return null;
+      this.ready = true;
+      await this.post({
+        ...this.address,
+        event: "frame",
+        value: { type: "view.snapshot", page: snapshot.page(undefined, 80) },
+      });
+      return null;
+    }
+    if (method === "page") {
+      const { offset, limit } = pageParameters(params);
+      return snapshot.page(offset, limit);
+    }
+    if (method === "content") {
+      const content = snapshot.content(text(params.id, 256), text(params.revision, 24));
+      if (content) return content;
+      throw new Error(vscode.l10n.t(messages.snapshotContentUnavailable));
+    }
+    throw new Error(vscode.l10n.t(messages.unsupported));
+  }
+
+  private updateRun(runId: string | undefined): void {
+    if (this.activeRunId === runId) return;
+    this.activeRunId = runId;
+    this.activityChanged?.();
+  }
+
   private async pump(client: FrontendClient, signal: AbortSignal): Promise<void> {
     const address = this.address;
-    for await (const frame of client.conversationEvents(this.sessionId, signal)) {
-      if (frame.type === "view.snapshot") this.epoch = frame.page.epoch;
-      this.activeRunId = frame.activeRunId;
-      await this.post({ ...address, event: "frame", value: frame });
+    try {
+      for await (const frame of client.conversationEvents(this.sessionId, signal)) {
+        if (signal.aborted) return;
+        if (frame.type === "view.snapshot") this.epoch = frame.page.epoch;
+        this.updateRun(frame.activeRunId);
+        await this.post({ ...address, event: "frame", value: frame });
+      }
+    } finally {
+      if (address.generation === this.address.generation) this.updateRun(undefined);
     }
   }
   private async interactions(
@@ -374,6 +494,10 @@ export class ConversationPanel {
     await this.panel.webview.postMessage(message);
   }
   private render(): void {
+    if (this.snapshot) {
+      this.renderDocument("'none'");
+      return;
+    }
     const address = this.address;
     const presentation = new ConversationPresentation({
       sessionId: this.sessionId,
@@ -409,23 +533,30 @@ export class ConversationPanel {
     const uri = (name: string) =>
       webview.asWebviewUri(vscode.Uri.joinPath(this.root, "media", name)).toString();
     const nonce = randomUUID();
-    const config = JSON.stringify(this.address).replaceAll("<", "\\u003c");
+    const config = JSON.stringify(
+      this.snapshot ? { ...this.address, readonly: true } : this.address,
+    ).replaceAll(
+      "<",
+      "\\u003c",
+    );
     const localization = JSON.stringify(vscode.l10n.bundle ?? {}).replaceAll("<", "\\u003c");
     this.panel.webview.html = this.decorateHtml(
       `<!doctype html><html lang="${
         escapeHtml(vscode.env.language)
       }"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}' 'unsafe-eval'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; img-src ${webview.cspSource} data:; connect-src ${connectionSource};">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'${
+        this.isLive ? " 'unsafe-eval'" : ""
+      }; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; img-src ${webview.cspSource} data:; connect-src ${connectionSource};">
 <link rel="stylesheet" href="${uri("conversation.css")}"><link rel="stylesheet" href="${
         uri("conversationTheme.css")
       }"><link id="output-theme" rel="stylesheet" href="${uri("conversationOutput.css")}"></head>
 <body>${
         conversationChrome({
           conversation: vscode.l10n.t(messages.conversation),
-          connecting: vscode.l10n.t(messages.connecting),
+          connecting: vscode.l10n.t(this.isLive ? messages.connecting : messages.snapshot),
           actions: vscode.l10n.t(messages.actions),
-          reload: vscode.l10n.t(messages.reload),
-          stop: vscode.l10n.t(messages.stop),
+          reload: this.isLive ? vscode.l10n.t(messages.reload) : undefined,
+          stop: this.isLive ? vscode.l10n.t(messages.stop) : undefined,
         })
       }
 <script id="localization" nonce="${nonce}" type="application/json">${localization}</script>
@@ -434,6 +565,18 @@ export class ConversationPanel {
       }"></script></body></html>`,
     );
   }
+}
+
+function pageParameters(params: Record<string, unknown>): { offset?: number; limit: number } {
+  const offset = params.offset;
+  if (offset !== undefined && (!Number.isSafeInteger(offset) || Number(offset) < 0)) {
+    throw new Error(vscode.l10n.t(messages.invalidOffset));
+  }
+  const limit = Number(params.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 80) {
+    throw new Error(vscode.l10n.t(messages.invalidLimit));
+  }
+  return { offset: offset as number | undefined, limit };
 }
 
 function text(value: unknown, limit: number): string {

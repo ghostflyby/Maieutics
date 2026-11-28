@@ -10,8 +10,6 @@
  *   executable is launched outside the extension. The process is not owned.
  */
 
-import { waitForStartup } from "./startupWait.ts";
-export { waitForStartup } from "./startupWait.ts";
 import { randomUUID } from "node:crypto";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
@@ -41,17 +39,6 @@ export interface Connection {
   capabilities(signal?: AbortSignal): Promise<Capabilities>;
   syncProjects(paths: readonly string[]): Promise<void>;
   dispose(): Promise<void>;
-}
-
-/** Join existing startup without starting a kernel or transferring connection ownership. */
-export async function renderingConnection(
-  current: Connection | undefined,
-  starting: Promise<Connection> | undefined,
-  signal: AbortSignal,
-): Promise<Connection | undefined> {
-  signal.throwIfAborted();
-  if (current !== undefined || starting === undefined) return current;
-  return await waitForStartup(starting, signal);
 }
 
 export async function connect(options: ConnectionOptions): Promise<Connection> {

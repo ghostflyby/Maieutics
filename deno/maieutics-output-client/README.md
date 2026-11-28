@@ -86,24 +86,22 @@ renderer for revision checks, pending preparation, diagnostics and source/respon
 
 ## Integration and verification
 
-`deno task build:vscode` rebuilds and copies the JS into the extension's `media/outputClient.js`.
-Its hand-written `media/turnRenderer.js` only maps notebook MIME/items to this API, injects native
-Markdown and forwards messages/retry commands. No extension-host source imports this workspace
-module. `build:media` invokes the same copy task. CI verifies that committed browser assets match
-their sources. Tests cover ESM exports, no external module imports, headless import/disposal, and
-direct browser use without VS Code renderer services. The real browser/kernel suite also exercises
-SSR, progressive ClientOnly state, abort during preparation and adapter/history compatibility.
+The VS Code conversation webview compiles the shared renderer and conversation components into one
+browser bundle. The read-only snapshot editor uses the renderer's `offline` option to display
+passive Markdown with the bundled parser. `deno task build:vscode` stages the shared Form Actor host
+and its metadata for the extension's Node runtime. CI verifies rebuild freshness. Browser tests
+exercise the standalone ESM, SSR, progressive state, and abort during preparation.
 
 Run `deno task test:browser` for shared Markdown, SSR replies, form state, and native browser
 streaming. The runner needs a Chromium executable, loopback HTTP, and permission to read sources,
 write a temporary browser profile and bundles, and launch Deno and Chromium.
 
 This browser module needs no Deno permissions at runtime. Its build reads source/dependencies and
-writes local dist/; build:vscode additionally writes the one copied media artifact. No new runtime
-filesystem, environment or process permission is introduced. Plugin Fetch requires the browser host
-to allow its specific gateway connection, or to inject a streaming native Fetch adapter.
-Source-level Deno tests allow NODE_ENV for Vue's Node entry; the bundled browser artifact has no
-environment permission dependency.
+writes local `dist/`. `build:vscode` additionally writes the extension's local Actor host files. No
+new runtime filesystem, environment or process permission is introduced. Plugin Fetch requires the
+browser host to allow its specific gateway connection, or to inject a streaming native Fetch
+adapter. Source-level Deno tests allow NODE_ENV for Vue's Node entry; the bundled browser artifact
+has no environment permission dependency.
 
 ## Declarative Vue forms
 

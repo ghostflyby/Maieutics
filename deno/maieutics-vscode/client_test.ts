@@ -4,7 +4,6 @@ import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { FrontendClient } from "./client.ts";
 import type { QueueState } from "./client.ts";
 import { FrontendError, ProtocolVersion } from "./protocol.ts";
-import { isCommandCellText, QueueWatcher } from "./queueProjection.ts";
 import {
   CommKind,
   type CommMessage,
@@ -290,7 +289,7 @@ function startMockServer(): Promise<{
             return json(400, { code: "invalid_request", message: "items required" });
           }
           const texts = body.items.map((item) => String(item.text ?? ""));
-          if (texts.some((text) => isCommandCellText(text))) {
+          if (texts.some((text) => text.trimStart().startsWith("%"))) {
             return json(400, { code: "invalid_request", message: "command text is not queueable" });
           }
           if (texts.some((text) => text.trim().length === 0)) {
@@ -1238,168 +1237,6 @@ Deno.test("queue.updated frames flow through the events stream unfiltered", asyn
     assertEquals(frame?.queue?.items as unknown, [{ id: "item-1", future: 7 }]);
     controller.abort();
     await new Promise((resolve) => setTimeout(resolve, 25));
-  } finally {
-    await shutdown();
-  }
-});
-
-/** Drives one watcher over the mock's event stream until aborted. */
-function pumpWatcher(
-  client: FrontendClient,
-  watcher: QueueWatcher,
-  signal: AbortSignal,
-): Promise<void> {
-  return (async () => {
-    for await (const frame of client.events("a".repeat(32), { signal })) {
-      if (await watcher.handleFrame(frame)) continue;
-    }
-  })();
-}
-
-Deno.test("queue watcher reconciles once per (re)connect and applies snapshots", async () => {
-  const { discovery, shutdown, eventConnections, queue } = await startMockServer();
-  const client = FrontendClient.fromDiscovery(discovery);
-  try {
-    const controller = new AbortController();
-    const snapshots: QueueState[] = [];
-    const applied = [
-      Promise.withResolvers<void>(),
-      Promise.withResolvers<void>(),
-      Promise.withResolvers<void>(),
-    ];
-    const waitApplied = async (index: number) => {
-      const deadline = setTimeout(
-        () => applied[index].reject(new Error("Queue snapshot was not applied")),
-        5000,
-      );
-      try {
-        await applied[index].promise;
-      } finally {
-        clearTimeout(deadline);
-      }
-    };
-    const watcher = new QueueWatcher(client, "a".repeat(32), (snapshot) => {
-      snapshots.push(snapshot);
-      applied[snapshots.length - 1]?.resolve();
-    }, () => {});
-    const pump = pumpWatcher(client, watcher, controller.signal);
-
-    // The connect hello reconciles with exactly one GET /queue.
-    await waitApplied(0);
-    assertEquals(queue.getHits(), 1);
-    assertEquals(watcher.lastSnapshot?.sessionId, "a".repeat(32));
-
-    // A scripted mutation frame applies as full state.
-    eventConnections()[0].send({
-      type: "queue.updated",
-      queue: {
-        sessionId: "a".repeat(32),
-        running: null,
-        items: [{ id: "item-1" }, { id: "item-2" }],
-        capacity: 8,
-      },
-    });
-    await waitApplied(1);
-    assertEquals(watcher.lastSnapshot?.items.map((item) => item.id), ["item-1", "item-2"]);
-    assertEquals(snapshots.at(-1)?.items.length, 2);
-
-    // The reconnect hello reconciles again: one GET per (re)connect, and the
-    // GET applies the server's truth — the scripted frame (as if its frame
-    // had been missed) is replaced wholesale.
-    eventConnections()[0].close();
-    await waitApplied(2);
-    assertEquals(queue.getHits(), 2);
-    assertEquals(eventConnections().length, 2);
-    assertEquals(eventConnections()[1].sinceSequence, 0);
-    assertEquals(snapshots.at(-1)?.items.length, 0);
-
-    controller.abort();
-    await pump;
-  } finally {
-    await shutdown();
-  }
-});
-
-Deno.test("drain waits resolve only from snapshots after the enqueue", async () => {
-  const { discovery, shutdown, queue } = await startMockServer();
-  const client = FrontendClient.fromDiscovery(discovery);
-  try {
-    const controller = new AbortController();
-    const watcher = new QueueWatcher(client, "a".repeat(32), () => {}, () => {});
-    const pump = pumpWatcher(client, watcher, controller.signal);
-    await waitFor(() => queue.getHits() === 1);
-
-    // The wait is registered against the pre-enqueue snapshot version, so the
-    // current (stale, empty) state cannot resolve it.
-    const version = watcher.snapshotVersion;
-    const wait = watcher.awaitDrainedAsync(version, ["item-1", "item-2"]);
-    const stillWaiting = await Promise.race([
-      wait.then(() => "drained" as const),
-      new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 50)),
-    ]);
-    assertEquals(stillWaiting, "pending");
-
-    // The enqueue's own mutation frame postdates the wait and carries the
-    // items: still waiting.
-    await client.enqueueTurns("a".repeat(32), ["one", "two"]);
-    await waitFor(() => watcher.lastSnapshot?.items.length === 2);
-    const queuedStillWaiting = await Promise.race([
-      wait.then(() => "drained" as const),
-      new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 50)),
-    ]);
-    assertEquals(queuedStillWaiting, "pending");
-
-    // item-1 starts running (it still holds its id): the batch keeps waiting.
-    assertEquals(queue.startNext("b".repeat(32)), "item-1");
-    await waitFor(() => (watcher.lastSnapshot?.running ?? null) !== null);
-    const runningStillWaiting = await Promise.race([
-      wait.then(() => "drained" as const),
-      new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 50)),
-    ]);
-    assertEquals(runningStillWaiting, "pending");
-
-    // item-1 settles (its id leaves), but item-2 is still queued.
-    queue.finishRunning();
-    await waitFor(() => watcher.lastSnapshot?.running === null);
-    const settledStillWaiting = await Promise.race([
-      wait.then(() => "drained" as const),
-      new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 50)),
-    ]);
-    assertEquals(settledStillWaiting, "pending");
-
-    // item-2 is dequeued: every id has left the queue, so the wait drains.
-    await client.dequeueItem("a".repeat(32), "item-2");
-    assertEquals(await wait, true);
-
-    controller.abort();
-    await pump;
-  } finally {
-    await shutdown();
-  }
-});
-
-Deno.test("drain waits evaluate a snapshot that beat the registration", async () => {
-  const { discovery, shutdown, queue } = await startMockServer();
-  const client = FrontendClient.fromDiscovery(discovery);
-  try {
-    const controller = new AbortController();
-    const watcher = new QueueWatcher(client, "a".repeat(32), () => {}, () => {});
-    const pump = pumpWatcher(client, watcher, controller.signal);
-    await waitFor(() => queue.getHits() === 1);
-
-    // The HTTP answer and the events frame race: here the enqueue frame and
-    // the completion frames all apply BEFORE the waiter registers. The
-    // captured version predates them, so the post-enqueue absence drains.
-    const version = watcher.snapshotVersion;
-    await client.enqueueTurns("a".repeat(32), ["fast turn"]);
-    assertEquals(queue.startNext("b".repeat(32)), "item-1");
-    queue.finishRunning();
-    await waitFor(() => watcher.lastSnapshot?.items.length === 0);
-    const wait = watcher.awaitDrainedAsync(version, ["item-1"]);
-    assertEquals(await wait, true);
-
-    controller.abort();
-    await pump;
   } finally {
     await shutdown();
   }

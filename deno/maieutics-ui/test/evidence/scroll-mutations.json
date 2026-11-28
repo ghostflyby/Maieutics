@@ -3,7 +3,7 @@
   "source": {
     "kind": "worktree-snapshot",
     "files_sha256": {
-      "../deno.json": "b3813845ca64a57296e5c1fd49104b072fcbcb54e37d0fdb9ddaddf872594e3e",
+      "../deno.json": "1663e4e59ed86e3c699f91c7d8e01dfefba084407e299c9f404f82f17d6b4e71",
       "../deno.lock": "a27359eedacdef82dd2ba619411165799602e82e4274e336377e766e2fa4a8dc",
       "../test/browser_runner.ts": "54c3b5c70a7dc50d9822d0b1b46acf2d6e568e4fa9aad0d1ab215edfe1603924",
       ".gitignore": "ed19d3c9c8a5e34d0179e0b1a9c2907d2e657738733e4a432a8cf81c76ce56f1",

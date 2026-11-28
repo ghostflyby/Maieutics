@@ -1,0 +1,106 @@
+import type { ViewContent, ViewEntry, ViewPage } from "./conversationProtocol.ts";
+import { type MaieuticsNotebook, type OutputSnapshot } from "./notebookFormat.ts";
+import { timelineOutputSnapshots } from "./timelineOutputs.ts";
+
+/** A fixed, local catalog. It never resolves file-authored ids against the kernel. */
+export class SnapshotConversation {
+  private readonly entries: ViewEntry[] = [];
+  private readonly contents = new Map<string, ViewContent>();
+
+  constructor(private readonly sessionId: string, notebook: MaieuticsNotebook) {
+    for (const [index, cell] of notebook.cells.entries()) {
+      const interactionId = String(index);
+      const input = cell.text;
+      if (input || cell.output !== undefined) {
+        this.add(
+          interactionId,
+          cell.kind === "markdown" ? "display" : "input",
+          input,
+          cell.kind === "markdown"
+            ? { version: 1, kind: "snapshot-turn", value: { text: input } }
+            : undefined,
+        );
+      }
+      const output = cell.output;
+      if (output === undefined) continue;
+      for (const part of timelineOutputSnapshots(output)) {
+        if (
+          part.nodeId === "header" && !part.model && !part.usage && !part.error &&
+          !part.timelineTruncated && !part.truncated
+        ) continue;
+        const entry = part.timeline?.[0];
+        const kind = entry?.kind === "tool"
+          ? "tool"
+          : entry?.kind === "reasoning"
+          ? "reasoning-summary"
+          : part.error
+          ? "diagnostic"
+          : "message";
+        this.add(interactionId, kind, summary(part), {
+          version: 1,
+          kind: "snapshot-turn",
+          value: part,
+        });
+      }
+      for (const display of output.repl ?? []) {
+        const preview = display.data["text/plain"] ?? display.data["text/markdown"];
+        this.add(interactionId, "display", typeof preview === "string" ? preview : "", {
+          version: 1,
+          kind: "mime",
+          value: display.data,
+        });
+      }
+    }
+  }
+
+  page(offset: number | undefined, limit: number): ViewPage {
+    const start = offset ?? Math.max(0, this.entries.length - limit);
+    return {
+      sessionId: this.sessionId,
+      epoch: this.sessionId,
+      revision: "1",
+      total: this.entries.length,
+      entries: this.entries.slice(start, start + limit),
+    };
+  }
+
+  content(id: string, revision: string): ViewContent | undefined {
+    const content = this.contents.get(id);
+    if (content?.revision !== revision) return undefined;
+    // Let the history index open without serializing every rich value. Exact
+    // reads use the browser runtime's presentation limit.
+    if (content.presentation && JSON.stringify(content.presentation).length > 200_000) {
+      return { ...content, presentation: undefined };
+    }
+    return content;
+  }
+
+  private add(
+    interactionId: string,
+    kind: ViewEntry["kind"],
+    text: string,
+    presentation?: ViewContent["presentation"],
+  ): void {
+    const ordinal = this.entries.length;
+    const id = String(ordinal);
+    const contentRevision = "1";
+    const bounded = text.slice(0, 200_000);
+    this.entries.push({
+      id,
+      ordinal,
+      interactionId,
+      kind,
+      state: "sealed",
+      preview: bounded.slice(0, 1024),
+      contentRevision,
+    });
+    this.contents.set(id, { entryId: id, revision: contentRevision, text: bounded, presentation });
+  }
+}
+
+function summary(output: OutputSnapshot): string {
+  const entry = output.timeline?.[0];
+  return (entry?.kind === "text" ? entry.text : undefined) ?? output.error?.message ??
+    output.text ?? output.tools?.[0]?.tool ?? output.reasoning?.[0]?.text ??
+    output.subagents?.[0]?.text ?? "";
+}

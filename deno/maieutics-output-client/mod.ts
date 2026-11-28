@@ -61,6 +61,7 @@ export function createOutputRenderer(options: OutputRendererOptions): OutputRend
         renderMarkdown(text, element, context, options.stylesheetUrl)),
     stylesheetUrl: options.stylesheetUrl,
     localize: options.localize,
+    offline: options.offline,
     onAction: options.onAction,
   });
   return {

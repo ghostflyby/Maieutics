@@ -15,7 +15,7 @@ internal sealed class FrontendConversationView(string sessionId)
     private const int MaximumEntries = 100_000;
     private const int MaximumTextCharacters = 64_000;
     private const int MaximumRetainedCharacters = 4_000_000;
-    private const string Truncation = "\n[此视图仅显示有界正文预览；完整记录请在 Notebook 中打开。]";
+    private const string Truncation = "\n[此视图仅显示有界正文预览。]";
     private readonly Lock _gate = new();
     private readonly string _epoch = Guid.NewGuid().ToString("N");
     private readonly List<Row> _rows = [];
@@ -122,7 +122,7 @@ internal sealed class FrontendConversationView(string sessionId)
                         (row.Entry.State == "open" ||
                          frame.Type == "run.completed" && frame.Truncated is not true && row.Entry.Kind == "message" && !row.Truncated)).ToArray())
                     {
-                        // Match Notebook provenance: failed, interrupted and truncated replies stay passive.
+                        // Failed, interrupted and truncated replies stay passive.
                         if (row.Entry.Kind == "message" && !row.Truncated && frame.Type == "run.completed" && frame.Truncated is not true)
                         {
                             PutLocked(row.Entry.Id, run, "message", row.Text, "sealed", operations, new FrontendViewPresentation(1, "assistant"));
@@ -143,7 +143,7 @@ internal sealed class FrontendConversationView(string sessionId)
                 case "repl.error":
                     var displayText = frame.Data is { ValueKind: JsonValueKind.Object } data &&
                         data.TryGetProperty("text/plain", out var plain) && plain.ValueKind == JsonValueKind.String
-                        ? plain.GetString() ?? "" : "[富内容请在 Notebook 中查看]";
+                        ? plain.GetString() ?? "" : "[富内容]";
                     PutLocked($"{run}:display:{frame.DisplayId ?? _rows.Count.ToString(CultureInfo.InvariantCulture)}",
                         run, frame.Type == "repl.error" ? "diagnostic" : "display", displayText, "sealed", operations,
                         frame.Data is { } bundle ? new FrontendViewPresentation(1, "mime", bundle.Clone()) : null);
@@ -215,7 +215,7 @@ internal sealed class FrontendConversationView(string sessionId)
             if (_overflowed) return;
             _overflowed = true;
             id = "view:capacity"; run = "view"; kind = "unavailable";
-            text = "此视图已达到索引容量；请在 Notebook 中打开完整历史。"; state = "sealed"; presentation = null;
+            text = "此会话已达到历史索引容量。"; state = "sealed"; presentation = null;
         }
         var available = MaximumRetainedCharacters - _retainedCharacters + (row?.Size ?? 0);
         var presentationSize = presentation?.Value?.GetRawText().Length ?? 0;
@@ -231,7 +231,7 @@ internal sealed class FrontendConversationView(string sessionId)
         { text = ""; kind = "unavailable"; truncated = true; presentation = null; presentationSize = 0; }
         var contentRevision = Revision(++_revision);
         var entry = new FrontendViewEntry(id, row?.Entry.Ordinal ?? _rows.Count, run, kind,
-            contentRevision, kind == "unavailable" && text.Length == 0 ? "正文超出视图缓存容量；请在 Notebook 中查看。" : text[..Math.Min(text.Length, 240)], state);
+            contentRevision, kind == "unavailable" && text.Length == 0 ? "正文超出视图缓存容量。" : text[..Math.Min(text.Length, 240)], state);
         _retainedCharacters += text.Length + presentationSize - (row?.Size ?? 0);
         if (row is null) { row = new Row(entry, text, truncated, presentation, text.Length + presentationSize); _rows.Add(row); _byId.Add(id, row); }
         else { row.Entry = entry; row.Text = text; row.Truncated = truncated; row.Presentation = presentation; row.Size = text.Length + presentationSize; }

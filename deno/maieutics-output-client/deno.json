@@ -24,6 +24,6 @@
     "build": "deno bundle --platform=browser --format esm --minify -o dist/outputClient.js mod.ts && deno task build:metadata",
     "build:host": "deno bundle --platform=browser --format esm --minify -o dist/formActorHost.js formActorHost.ts && deno task build:metadata",
     "build:metadata": "deno run --allow-read=types.d.ts,formActorHost.d.ts,../maieutics-plugin-sdk/actor-runtime/LICENSE,../maieutics-plugin-sdk/actor-runtime/NOTICE --allow-write=dist build_types.ts",
-    "build:vscode": "deno task build && deno task build:host && deno run --allow-read=dist,formActorHost.d.ts --allow-write=../maieutics-vscode/media/outputClient.js,../maieutics-vscode/runtime copy_vscode.ts"
+    "build:vscode": "deno task build:host && deno run --allow-read=dist,formActorHost.d.ts --allow-write=../maieutics-vscode/runtime copy_vscode.ts"
   }
 }

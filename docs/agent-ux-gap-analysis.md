@@ -1,6 +1,10 @@
 # Agent UX Gap Analysis — vs. Mainstream Coding Agents
 
-Status: Draft (living document — tick items off as they land)
+> This analysis records the retired VS Code Notebook frontend. The current entry point is the
+> conversation editor. Implementation references below describe the earlier editor at the time of
+> the analysis.
+
+Status: Historical migration record
 
 Date: 2026-09-09
 

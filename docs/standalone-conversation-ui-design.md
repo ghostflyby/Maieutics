@@ -130,26 +130,34 @@ on request abort, with an injected early-failure scenario proving disposal does 
 runner's outer timeout.
 
 The VS Code extension now ships a separately bundled browser adapter in an editor-area
-`WebviewPanel`. The Sessions tree and New Session action open that view; Open Session Notebook
-remains available for existing rich output and snapshots. History and composer use separate mount
+`WebviewPanel`. The Sessions tree, New Session, and Resume Session open that view. Mounted session
+files use a resource custom editor with the same live shell. Local `.maieuticsnb` files use the
+history component in a read-only custom editor, powered by the version-one snapshot decoder. They
+have no composer, live capabilities, or server connection. File reads on the mounted filesystem
+still materialize version-one snapshots. History and composer use separate mount
 roots sharing one view attachment. One host stylesheet maps the component tokens onto VS Code's live
 light/dark/high-contrast theme. Kernel credentials remain in the extension host, and its versioned
 bridge fences each request/reply by session, view, document generation and request ID.
 
 The executable's passive projection supplies real HTTP index pages and exact current text reads. Its
 WebSocket atomically subscribes with a newest-page snapshot, then publishes contiguous session
-revisions. Closing/hiding a panel aborts and joins its view work without cancelling the run.
+revisions. Closing or hiding a panel releases its browser work. The native observer remains
+session-owned and tracks a detached run through inputs, approvals, and terminal notification.
 Reconnecting replaces the projection baseline and fences old replies; a timed-out submission is
 never automatically resent. Accepted submissions clear only their captured draft revision. Drafts
 remain bounded in host memory across hide/reveal and reconnect, while editor restoration persists
 only session/view identifiers. Scroll position resets to the newest page on a new document. Stdin,
 approvals, elicitation and IDE requests use the existing run-events channel; native input
-presentation is shared with notebooks and deduplicates simultaneous observers.
+presentation deduplicates simultaneous observers. A process sandbox approval uses a cancellable
+picker, which closes when its request owner is cancelled. For background notifications, the observer
+tracks runs confirmed active by the native start frame, view state, or submission receipt.
 
-Bootstrap waits for extension-owned startup and native readiness without a webview request
-deadline; hide/reload/close still cancel that document's wait. Normal reads and submissions retain
-their bounded request deadline. Accepted IDE actions are connection-owned, with the existing
-30-second action budget and bounded receipts. Notebook and conversation streams cancel only their
+Restored conversation tabs and mounted session editors install their webview before connecting.
+Bootstrap checks the executable's capability and waits for extension-owned startup and native
+readiness without a webview request deadline. The shell displays failures and keeps Reconnect
+available. Hiding, reloading, or closing the tab cancels that document's wait. Normal reads and
+submissions retain their bounded request deadline. Accepted IDE actions are connection-owned, with the existing
+30-second action budget and bounded receipts. Conversation streams cancel only their
 own waits, including the first and last observers; accepted actions continue to answer the kernel
 once. Connection shutdown cancels and joins physical work before transport disposal. Thus the
 shared lifetime is an explicit contract, rather than a side effect of deduplication.
@@ -162,8 +170,8 @@ rebuilding from canonical committed history starts a new epoch. A missing old bo
 explicitly, and transient output is not persisted. The HTTP/wire contract and limitations are
 specified in [the frontend protocol](web-frontend-protocol.md#passive-conversation-view-version-1).
 
-History now offers a host-owned `mountBlock` surface. The VS Code adapter uses the existing
-`maieutics-output-client` artifact and Notebook's `OutputRenderingBridge`, `FormActorHost`,
+History now offers a host-owned `mountBlock` surface. The VS Code adapter uses the shared
+`maieutics-output-client` source with `OutputRenderingBridge`, `FormActorHost`,
 `FormActorGateway` and `UiBridgeViews`; no alternate Markdown parser, Vue runtime adapter, form
 engine or virtual history is introduced. Exact content reads include optional version-one
 presentation descriptors for Markdown, assistant output, structured tools and REPL MIME bundles.

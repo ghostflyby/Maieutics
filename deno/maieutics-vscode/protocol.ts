@@ -89,13 +89,6 @@ export interface Transcript {
   turns: TranscriptTurn[];
 }
 
-/** Command candidates and their replacement token in UTF-16 code units. */
-export interface CommandCompletion {
-  matches: string[];
-  tokenStart: number;
-  tokenEnd: number;
-}
-
 /** Token usage a provider reported for one run. */
 export interface UsageSummary {
   inputTokens: number;
@@ -267,6 +260,8 @@ export type EventFrameType =
 export interface EventFrame {
   type: EventFrameType | (string & Record<never, never>);
   runId?: string;
+  /** Whether the top-level run was active when this start frame entered the subscription. */
+  runActive?: boolean;
   sequence?: number;
   messageId?: string;
   text?: string;

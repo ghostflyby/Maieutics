@@ -61,7 +61,7 @@ export function createOutputRenderer(options: OutputRendererOptions): OutputRend
         renderMarkdown(text, element, context, options.stylesheetUrl)),
     stylesheetUrl: options.stylesheetUrl,
     localize: options.localize,
-    onAction: options.onAction,
+    offline: options.offline,
   });
   return {
     async render(output, element, signal) {

@@ -1,5 +1,8 @@
 # Multi-Session Migration Research
 
+> This is the historical migration record. The VS Code conversation editor now addresses sessions
+> directly, and mounted session files open the same live editor.
+
 Status: Implemented (all four phases) on `feat/multi-active-session` —
 registry with lazy resolve and soft-cap eviction, per-session run hubs,
 per-session profile overrides, command addressing, extension de-pinning via

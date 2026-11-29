@@ -1,15 +1,7 @@
 /// <reference lib="deno.window" />
 
 import { assert, assertEquals } from "@std/assert";
-import {
-  fencedDiffLines,
-  MaximumSubagents,
-  subagentSnapshotLines,
-  turnOutputItems,
-  type TurnOutputItemSpec,
-  TurnOutputMime,
-  TurnView,
-} from "./turnView.ts";
+import { fencedDiffLines, MaximumSubagents, subagentSnapshotLines, TurnView } from "./turnView.ts";
 import { MaximumDisplayTools } from "./turnTimeline.ts";
 
 Deno.test("repl.clear marks removals dirty even with no subsequent frame", () => {
@@ -559,36 +551,6 @@ Deno.test("diff fences cap the preview and honor the server truncation flag", ()
   assertEquals(flagged.some((line) => line.startsWith("… diff preview truncated")), true);
 });
 
-Deno.test("structured output composition: exactly the single turn+json item", () => {
-  // The shared composition of the live paint (controller structuredOutput)
-  // and the snapshot restore (serializer renderSnapshotOutputs): the timeline
-  // renderer is the default view, and a text/markdown sibling would always
-  // win VS Code's mime display order — so there must be exactly one item,
-  // and it must be the turn+json item the serializer round-trips and the
-  // usage badge scans.
-  const snapshot = {
-    runId: "run-1",
-    input: "question",
-    text: "answer",
-    tools: [{ tool: "workspace_list", status: "ok" as const }],
-    truncated: false,
-  };
-  const items: readonly TurnOutputItemSpec[] = turnOutputItems(snapshot);
-  assertEquals(items.length, 1);
-  const [item] = items;
-  assertEquals(item.mime, TurnOutputMime);
-  assert(item.mime !== "text/markdown");
-  assertEquals(item.encoding, "json");
-  // The payload is embedded verbatim, so save round-trips the full snapshot.
-  assertEquals(item.value, snapshot);
-
-  // The restore path feeds the persisted OutputSnapshot shape (all fields
-  // optional); the composition accepts it unchanged.
-  const persisted = turnOutputItems({ truncated: true, tools: [{ tool: "x", status: "error" }] });
-  assertEquals(persisted.length, 1);
-  assertEquals(persisted[0].mime, TurnOutputMime);
-});
-
 Deno.test("subagent deltas fold in order into their child view", () => {
   const view = new TurnView("run-1");
   assert(view.applySubagent({ type: "run.started", runId: "child-1" }));
@@ -848,4 +810,29 @@ Deno.test("subagent reasoning never becomes parent reasoning or answer", () => {
   assertEquals(view.finalOutput().reasoning, undefined);
   assertEquals(view.finalOutput().subagents?.[0].reasoning, [{ messageId: "m", text: "Summary" }]);
   assertEquals(view.markdown(), "");
+});
+
+Deno.test("expanded tool data is detached and bounded, including on cancellation", () => {
+  const view = new TurnView("r");
+  view.apply({
+    type: "tool.started",
+    runId: "r",
+    callId: "c",
+    tool: "read_file",
+    arguments: { path: "a.ts" },
+  });
+  view.apply({
+    type: "tool.finished",
+    runId: "r",
+    callId: "c",
+    result: { status: "ok", value: "x".repeat(30_000) },
+  });
+  view.apply({ type: "run.failed", runId: "r", code: "run_cancelled", message: "Cancelled" });
+  const snapshot = view.finalOutput();
+  assertEquals(snapshot.tools[0].detailsTruncated, true);
+  assertEquals(typeof snapshot.tools[0].result, "string");
+  assertEquals((snapshot.tools[0].result as string).length, 20_000);
+  const argumentsValue = snapshot.tools[0].arguments as { path: string };
+  argumentsValue.path = "mutated";
+  assertEquals(view.finalOutput().tools[0].arguments, { path: "a.ts" });
 });

@@ -97,7 +97,7 @@ Deno.test("diff and tool-detail limits remain explicit in expanded nodes", () =>
   assert(html.includes('<div class="note">'), html);
 });
 
-Deno.test("turn status has one collapsed block with model, usage, failure and scoped retry", () => {
+Deno.test("saved failure shows one read-only status block without the retired Retry action", () => {
   const html = render({
     nodeId: "header",
     text: "[Retry](command:maieutics.retryTurn?%5B%22a%22%2C0%5D)",
@@ -111,7 +111,8 @@ Deno.test("turn status has one collapsed block with model, usage, failure and sc
     html.includes("run_cancelled") && html.includes("prov/m") && html.includes("900↑ 1.2k↓"),
     html,
   );
-  assert(html.includes('data-retry="1"') && html.includes("Cancelled &lt;safe&gt;"), html);
+  assert(html.includes("Cancelled &lt;safe&gt;"), html);
+  assert(!html.includes("command:") && !html.includes("data-retry"), html);
   assertEquals(html.match(/<div class="note">/g)?.length, 2);
 });
 

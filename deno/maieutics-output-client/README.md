@@ -1,9 +1,8 @@
 # Browser output client
 
-Standalone browser ES Module for Maieutics output. It shares the exact implementation used by the VS
-Code notebook adapter: timeline DOM, passive Markdown fallback, SSR snapshots, scoped CSS,
-progressive Vue templates, ClientOnly, code controls, diagnostics, declarative Vue forms and
-component disposal.
+Standalone browser ES Module for Maieutics output. The VS Code conversation webview uses the same
+implementation for timeline DOM, passive Markdown fallback, SSR snapshots, scoped CSS, progressive
+Vue templates, ClientOnly, code controls, diagnostics, declarative Vue forms and component disposal.
 
 ```sh
 deno task build
@@ -65,14 +64,13 @@ its chosen Vue factory execution policy. Source, factory, HTML/CSS bounds and pr
 checks are unchanged from the [frontend protocol](../../docs/web-frontend-protocol.md).
 
 The default Markdown renderer disables HTML and executable links, including command URLs. Hosts can
-inject `renderMarkdown(text, element, context)` for native rendering, and `onAction(href)` for
-explicit timeline action links. A trusted host can supply `stylesheetUrl` for its packaged CSS; the
-default Markdown shadow root loads it, and SSR roots load it after backend styles. Preload that
-sheet in the host document to avoid a cold first-render style change. A custom `renderMarkdown`
-adapter owns its own styles. CSS inherits optional VS Code theme variables with browser defaults;
-hosts can set those variables or `.dark` without installing any editor integration. `renderTurn` and
-`renderSubagents` are pure timeline markup helpers; their default Markdown fallback is escaped
-source. They do not grant trust to arbitrary HTML callbacks.
+inject `renderMarkdown(text, element, context)` for native rendering. A trusted host can supply
+`stylesheetUrl` for its packaged CSS; the default Markdown shadow root loads it, and SSR roots load
+it after backend styles. Preload that sheet in the host document to avoid a cold first-render style
+change. A custom `renderMarkdown` adapter owns its own styles. CSS inherits optional VS Code theme
+variables with browser defaults; hosts can set those variables or `.dark` without installing any
+editor integration. `renderTurn` and `renderSubagents` are pure timeline markup helpers; their
+default Markdown fallback is escaped source. They do not grant trust to arbitrary HTML callbacks.
 
 Both output and form renderers accept `localize(message, ...args)` for renderer-owned labels,
 diagnostics, and default form actions. English message sources and the Simplified Chinese catalog
@@ -86,24 +84,22 @@ renderer for revision checks, pending preparation, diagnostics and source/respon
 
 ## Integration and verification
 
-`deno task build:vscode` rebuilds and copies the JS into the extension's `media/outputClient.js`.
-Its hand-written `media/turnRenderer.js` only maps notebook MIME/items to this API, injects native
-Markdown and forwards messages/retry commands. No extension-host source imports this workspace
-module. `build:media` invokes the same copy task. CI verifies that committed browser assets match
-their sources. Tests cover ESM exports, no external module imports, headless import/disposal, and
-direct browser use without VS Code renderer services. The real browser/kernel suite also exercises
-SSR, progressive ClientOnly state, abort during preparation and adapter/history compatibility.
+The VS Code conversation webview compiles the shared renderer and conversation components into one
+browser bundle. The read-only snapshot editor uses the renderer's `offline` option to display
+passive Markdown with the bundled parser. `deno task build:vscode` stages the shared Form Actor host
+and its metadata for the extension's Node runtime. CI verifies rebuild freshness. Browser tests
+exercise the standalone ESM, SSR, progressive state, and abort during preparation.
 
 Run `deno task test:browser` for shared Markdown, SSR replies, form state, and native browser
 streaming. The runner needs a Chromium executable, loopback HTTP, and permission to read sources,
 write a temporary browser profile and bundles, and launch Deno and Chromium.
 
 This browser module needs no Deno permissions at runtime. Its build reads source/dependencies and
-writes local dist/; build:vscode additionally writes the one copied media artifact. No new runtime
-filesystem, environment or process permission is introduced. Plugin Fetch requires the browser host
-to allow its specific gateway connection, or to inject a streaming native Fetch adapter.
-Source-level Deno tests allow NODE_ENV for Vue's Node entry; the bundled browser artifact has no
-environment permission dependency.
+writes local `dist/`. `build:vscode` additionally writes the extension's local Actor host files. No
+new runtime filesystem, environment or process permission is introduced. Plugin Fetch requires the
+browser host to allow its specific gateway connection, or to inject a streaming native Fetch
+adapter. Source-level Deno tests allow NODE_ENV for Vue's Node entry; the bundled browser artifact
+has no environment permission dependency.
 
 ## Declarative Vue forms
 
@@ -122,10 +118,10 @@ closure makes retained content readonly. Up to 128 views and 128 fields/options 
 accepted. The VS Code host translates the form contract to the existing authenticated session comm
 endpoint; generic action-result RPC is not supplied by this API.
 
-## Notebook form Actors
+## Conversation form Actors
 
-The notebook uses `createActorFormRenderer`, backed by the same Vue components and the product-owned
-Actor runtime (ADR 0054). A standalone embedding host can use it too:
+The conversation webview uses `createActorFormRenderer`, backed by shared Vue components and the
+product-owned Actor runtime (ADR 0054). A standalone embedding host can use it too:
 
 ```js
 import { createActorFormRenderer } from "/assets/outputClient.js";
@@ -172,9 +168,9 @@ host-issued endpoint and host CSP. Kernel Deno permission flags remain unchanged
 The build copies the original Actor runtime LICENSE/NOTICE into `dist/` and the extension's
 `runtime/`; distribute them with these bundled artifacts.
 
-The notebook data channel uses `maieutics-binary-graph/1` over a one-use authenticated WebSocket
-(ADR 0055). The JSON renderer bridge carries request/offer/release/closed controls only. An
-embedding host supplies `FormActorHost`'s `listen(owner, signal, accept)` hook: return the
+The conversation form data channel uses `maieutics-binary-graph/1` over a one-use authenticated
+WebSocket (ADR 0055). The JSON renderer bridge carries request/offer/release/closed controls only.
+An embedding host supplies `FormActorHost`'s `listen(owner, signal, accept)` hook: return the
 host-authorized endpoint and pass an OPEN standard WebSocket to `accept`. Abort revokes that
 endpoint and closes the peer. Without `listen`, a standalone adapter must preserve native byte
 arrays in `postMessage`; a JSON message adapter is insufficient.
@@ -236,5 +232,5 @@ host-wide gateway token or another plugin's client. `install(app)` is available 
 using the same Vue runtime. SSR receives no transport, and requests reject explicitly; imports,
 ordinary assistant output and saved files gain no authority automatically.
 
-Approved reusable plugin component delivery and automatic notebook-side context assignment remain
-subsequent work; this change supplies the public transport and low-level mounting primitives.
+Approved reusable plugin component delivery and automatic context assignment in the conversation
+remain subsequent work; this change supplies the public transport and low-level mounting primitives.

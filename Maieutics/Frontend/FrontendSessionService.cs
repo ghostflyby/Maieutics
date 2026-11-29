@@ -59,7 +59,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             if (!_views.TryGetValue(sessionId, out var view))
             {
                 if (_hubs.TryGetValue(sessionId, out var hub) && hub.Latest is { } current && !current.Settled.IsCompleted)
-                    throw new FrontendFailureException("view_unavailable", "This run started without a view projection; reopen after it settles, or use the Notebook.");
+                    throw new FrontendFailureException("view_unavailable", "This run started without a view projection. Reopen the conversation after the run finishes.");
                 if (_views.Count >= 16)
                 {
                     var victim = _views.FirstOrDefault(pair => pair.Value.CanEvict);

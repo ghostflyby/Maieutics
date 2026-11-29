@@ -7,6 +7,7 @@ import {
   formatProcessApprovalContext,
   isApprovalRequest,
   planApproval,
+  processApprovalDetailRows,
 } from "./approval.ts";
 
 Deno.test("only an explicit approval kind is an approval request", () => {
@@ -135,4 +136,11 @@ Deno.test("process approval shows Unicode and keeps invisible argument controls 
   assertEquals(details?.includes(String.raw`line\nbreak`), true);
   assertEquals(details?.includes(String.raw`left\u{202e}right`), true);
   assertEquals(formatProcessApprovalContext('{"workingDirectory":"/tmp","argv":[]}'), undefined);
+});
+
+Deno.test("process approval rows keep long arguments readable and prevent icon substitution", () => {
+  const argument = "界".repeat(31) + "😀".repeat(40);
+  const rows = processApprovalDetailRows(argument + "$(warning)");
+  assertEquals(rows[0], "界".repeat(31) + "😀");
+  assertEquals(rows.join(""), argument + String.raw`\u0024(warning)`);
 });

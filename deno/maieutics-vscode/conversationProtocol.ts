@@ -8,6 +8,7 @@ export interface ViewEntry {
     | "message"
     | "tool"
     | "reasoning-summary"
+    | "child-run"
     | "display"
     | "diagnostic"
     | "unavailable";

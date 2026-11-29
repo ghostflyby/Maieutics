@@ -1030,6 +1030,18 @@ internal sealed class FrontendHost : IAsyncDisposable
         var singleRunId = context.Request.Query.TryGetValue("runId", out var rawRun)
             ? rawRun.ToString()
             : null;
+        Guid? resumeRunId = null;
+        if (context.Request.Query.TryGetValue("resumeRunId", out var rawResume))
+        {
+            if (singleRunId is not null || !Guid.TryParseExact(rawResume.ToString(), "N", out var resume) ||
+                resume == Guid.Empty)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            resumeRunId = resume;
+        }
         // Events are per session: the addressed session need not be the foreground.
         if (!Guid.TryParseExact(sessionId, "N", out var addressedSession) || addressedSession == Guid.Empty)
         {
@@ -1155,6 +1167,23 @@ internal sealed class FrontendHost : IAsyncDisposable
             }
             else
             {
+                var agentSession = new AgentSessionId(addressedSession);
+                async Task LoseResumeCursorAsync(Guid runId)
+                {
+                    await SendAsync(
+                        () => SendFrameAsync(socket,
+                            new FrontendEventFrame("run.missing", RunId: runId.ToString("N")),
+                            serving.Token),
+                        serving.Token).ConfigureAwait(false);
+                    since = 0;
+                }
+
+                if (resumeRunId is { } missing && !_service.TryGetLatestRun(agentSession, out _))
+                {
+                    await LoseResumeCursorAsync(missing).ConfigureAwait(false);
+                    resumeRunId = null;
+                }
+
                 FrontendRunStream? previous = null;
                 var queueVersion = 0L;
 
@@ -1194,7 +1223,7 @@ internal sealed class FrontendHost : IAsyncDisposable
                     // neither be missed nor double-served); a queue wake writes one
                     // full-state queue.updated frame straight on the socket.
                     var runWait = pendingRunWait ??=
-                        _service.WaitForRunAsync(new AgentSessionId(addressedSession), previous, serving.Token);
+                        _service.WaitForRunAsync(agentSession, previous, serving.Token);
                     var queueWait = _turnQueue.WaitForChangeAsync(sessionId, queueVersion, serving.Token);
                     var settled = await Task.WhenAny(drain, queueWait, runWait).ConfigureAwait(false);
                     if (ReferenceEquals(settled, drain)) break;
@@ -1213,6 +1242,10 @@ internal sealed class FrontendHost : IAsyncDisposable
                         // the run just served.
                         pendingRunWait = null;
                         var stream = await runWait.ConfigureAwait(false);
+                        if (resumeRunId is { } resumed && resumed != stream.RunId.Value)
+                            await LoseResumeCursorAsync(resumed).ConfigureAwait(false);
+
+                        resumeRunId = null;
                         await ServeStreamAsync(
                             socket,
                             SendAsync,
@@ -1364,6 +1397,11 @@ internal sealed class FrontendHost : IAsyncDisposable
             foreach (var frame in initial)
             {
                 if (clientClosed.IsCompleted) return;
+                // A tool may have answered or expired while its run is still active.
+                if (frame.Type == "input.request" && frame.RequestId is { } requestId &&
+                    FrontendToolApprovalPresenter.OwnsRequestId(requestId) &&
+                    _toolApprovalPresenter?.IsPending(requestId) != true)
+                    continue;
                 await send(() => SendFrameAsync(socket, frame, cancellationToken), cancellationToken).ConfigureAwait(false);
             }
 

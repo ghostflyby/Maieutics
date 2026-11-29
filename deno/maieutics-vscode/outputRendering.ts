@@ -16,8 +16,6 @@ export interface VueRequest {
   format: "markdown" | "sfc";
 }
 
-export const TemplateOutputMime = "application/vnd.maieutics.template+json";
-
 /** Stateless SSR snapshots returned by the optional kernel presentation service. */
 export interface RenderedMarkdown {
   version: 1;

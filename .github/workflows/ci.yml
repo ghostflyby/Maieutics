@@ -107,7 +107,7 @@ jobs:
         working-directory: deno/maieutics-plugin-sdk
         run: deno task test:actor:browser
 
-      - name: Shared output client in a real browser
+      - name: Build and test the standalone output client in a real browser
         working-directory: deno/maieutics-output-client
         run: deno task test:browser
 
@@ -126,11 +126,11 @@ jobs:
           git diff --exit-code --stat -- bundle/ styles.css
           deno task smoke:offline
 
-      - name: Verify committed browser output client
+      - name: Verify committed Form Actor host
         working-directory: deno/maieutics-output-client
         run: |
           deno task build:vscode
-          git diff --exit-code --stat -- ../maieutics-vscode/media/outputClient.js ../maieutics-vscode/runtime/
+          git diff --exit-code --stat -- ../maieutics-vscode/runtime/
 
       - name: Verify committed conversation webview
         working-directory: deno/maieutics-vscode
@@ -140,7 +140,7 @@ jobs:
           deno fmt --no-config --line-width 100 --check webview/
           deno lint --no-config webview/ buildConversation.ts
           deno task build:conversation
-          git diff --exit-code --stat -- media/conversation.js media/conversation.css media/conversationTheme.css media/conversationOutput.css media/notebookTranslations.js l10n/
+          git diff --exit-code --stat -- media/conversation.js media/conversation.css media/conversationTheme.css media/conversationOutput.css l10n/
 
       - name: JSR publish dry-run (plugin SDK)
         working-directory: deno/maieutics-plugin-sdk
@@ -395,11 +395,16 @@ jobs:
           path: deno/maieutics-vscode/.vscode-test
           key: ${{ runner.os }}-vscode-stable
 
-      # test:vscode builds both bundles. Its runner owns the display server on Linux.
+      # test:vscode builds both bundles. Headless Linux supplies a display for Electron.
       - name: Test in VS Code
         env:
           MAIEUTICS_VSCODE_DIAGNOSTICS_DIR: ${{ github.workspace }}/extension-test-logs
-        run: deno task --config deno/maieutics-vscode/deno.json test:vscode
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a deno task --config deno/maieutics-vscode/deno.json test:vscode
+          else
+            deno task --config deno/maieutics-vscode/deno.json test:vscode
+          fi
 
       - name: Test localized conversation in VS Code
         if: runner.os == 'Linux'
@@ -409,7 +414,7 @@ jobs:
           MAIEUTICS_VSCODE_TEST_LANGUAGE_PACK: MS-CEINTL.vscode-language-pack-zh-hans
           MAIEUTICS_VSCODE_TEST_FILTER: VS Code display language
           MAIEUTICS_VSCODE_DIAGNOSTICS_DIR: ${{ github.workspace }}/extension-test-logs/localized
-        run: deno run -A test/vscode_runner.ts
+        run: xvfb-run -a deno run -A test/vscode_runner.ts
 
       - name: Upload VS Code diagnostics
         if: failure() || github.event_name == 'schedule'

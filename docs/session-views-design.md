@@ -1,5 +1,8 @@
 # Session Titles, Workspace Metadata, and Session Views (Design)
 
+> This design records the original Notebook implementation. The Sessions tree and mounted resources
+> now open the conversation editor. Disk snapshots open as read-only history.
+
 Draft — pre-implementation design for review; **the v1 scope is now
 implemented** (store schema v3, rename endpoint + `%session rename`, workspace
 grouping with the current-only filter, VFS lenses with lazy materialization,

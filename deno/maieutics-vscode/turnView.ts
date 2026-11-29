@@ -921,42 +921,6 @@ function formatDuration(ms: number): string {
   return `${minutes}m ${Math.round(seconds - minutes * 60)}s`;
 }
 
-/** Structured timeline nodes use one renderer throughout streaming and completion.
- * text/markdown is retained as a legacy snapshot compatibility constant. */
-export const AgentOutputMime = "text/markdown";
-export const ToolOutputMime = "application/vnd.maieutics.tool+json";
-export const LiveAssistantOutputMime = "application/vnd.maieutics.live-assistant+json";
-export const TurnOutputMime = "application/vnd.maieutics.turn+json";
-
-/** A transport-neutral description of one item of a structured turn output:
- * the payload plus its mime and encoding. Pure data so the live paint and the
- * snapshot restore share one composition that tests can assert without a
- * vscode runtime. */
-export interface TurnOutputItemSpec {
-  readonly mime: string;
-  /** "text" items carry the string payload verbatim; "json" items serialize
-   * the payload value. */
-  readonly encoding: "text" | "json";
-  readonly value: unknown;
-}
-
-/** Each timeline output block carries one structured item; the serializer joins
- * node fragments back into the portable turn snapshot. Whole-turn items remain readable. */
-export function turnOutputItems(snapshot: {
-  text?: string;
-  reasoning?: readonly ReasoningSummaryView[];
-  tools?: readonly ToolSnapshotView[];
-  truncated?: boolean;
-  error?: { code: string; message: string };
-  subagents?: readonly SubagentSnapshotView[];
-}, liveAssistant = false): readonly [TurnOutputItemSpec] {
-  return [{
-    mime: liveAssistant ? LiveAssistantOutputMime : TurnOutputMime,
-    encoding: "json",
-    value: snapshot,
-  }];
-}
-
 function isFailureResult(result: unknown): boolean {
   if (typeof result !== "object" || result === null) return false;
   const status = (result as Record<string, unknown>).status;

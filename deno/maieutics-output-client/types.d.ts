@@ -64,6 +64,8 @@ export declare const formatOutputMessage: OutputLocalizer;
 /** Host services. No VS Code APIs, credentials, network or clipboard globals are captured. */
 export interface OutputRendererOptions {
   readonly localize?: OutputLocalizer;
+  /** Use passive Markdown locally without requesting backend rendering. */
+  readonly offline?: boolean;
   /** Dispatch synchronously; the host owns asynchronous delivery and observes its failures. */
   sendMessage(message: OutputMessage): void;
   /** Trusted host stylesheet applied after SSR styles and to default Markdown shadow roots. */
@@ -74,8 +76,6 @@ export interface OutputRendererOptions {
     element: HTMLElement,
     context: MarkdownContext,
   ): void | Promise<void>;
-  /** Handle explicitly rendered action links, such as the notebook retry command. */
-  onAction?(href: string): void;
 }
 
 /** One browser rendering scope. Hosts own transport subscriptions and must release this scope. */

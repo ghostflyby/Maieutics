@@ -5,7 +5,6 @@ import {
   emptyNotebook,
   FormOutputMime,
   freezeOutputDisplays,
-  mergeOutputSnapshots,
   NativeViewMime,
   NotebookFormatError,
   type OutputSnapshot,
@@ -262,19 +261,6 @@ Deno.test("reading oversized timeline entries or text preserves a truncation mar
     assertEquals(parsed.cells[0].output?.timelineTruncated, true);
     assertEquals(parseNotebook(serializeNotebook(parsed)).cells[0].output?.timelineTruncated, true);
   }
-});
-
-Deno.test("saving live summary segments keeps parent, child and partial answer together", () => {
-  const reasoning = [{ messageId: "parent", text: "Checking." }];
-  const subagents = [{ status: "ok" as const, text: "Report", tools: [], reasoning }];
-  const merged = mergeOutputSnapshots([{ reasoning }, { subagents }], "Partial answer");
-  assertEquals(merged, { text: "Partial answer", reasoning, subagents });
-  assertEquals(mergeOutputSnapshots([{ reasoning }, { text: "", tools: [] }], "obsolete"), {
-    reasoning,
-    text: "",
-    tools: [],
-  });
-  assertEquals(mergeOutputSnapshots([], "legacy"), undefined);
 });
 
 Deno.test("untrusted notebook Vue sources are stripped on read and live sources are stripped on save", () => {

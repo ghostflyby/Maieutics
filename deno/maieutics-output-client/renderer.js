@@ -37,8 +37,6 @@ const STYLE = `
 .maieutics-turn .note { opacity: 0.8; margin-top: 8px; }
 .maieutics-turn .detail { opacity: 0.75; }
 .maieutics-turn .meta { opacity: 0.8; margin-top: 8px; }
-.maieutics-turn .actions { margin-top: 8px; }
-.maieutics-turn .actions a { color: var(--vscode-textLink-foreground); }
 .maieutics-turn .md { line-height: 1.5; }
 .maieutics-turn .md h1, .maieutics-turn .md h2, .maieutics-turn .md h3,
 .maieutics-turn .md h4, .maieutics-turn .md h5, .maieutics-turn .md h6 { margin: 10px 0 4px; }
@@ -132,28 +130,6 @@ function diffHtml(diff, t) {
 /** Safe fallback for hosts without a Markdown renderer (never a partial parser). */
 function plainMarkdown(text) {
   return `<pre class="markdown-unavailable">${escapeHtml(text)}</pre>`;
-}
-
-/** Command affordances ([label](command:...)) inside a snapshot's markdown
- * text — the only actionable content of a failure body in the timeline. */
-function commandLinks(text) {
-  const links = [];
-  const pattern = /\[([^\]]+)\]\((command:[^()\s]*(?:\([^()]*\)[^()\s]*)*)\)/g;
-  for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
-    links.push({ label: match[1], href: match[2] });
-  }
-  return links;
-}
-
-function retryHtml(text) {
-  const retry = commandLinks(text).find((link) =>
-    link.href.startsWith("command:maieutics.retryTurn?")
-  );
-  return retry === undefined
-    ? ""
-    : `<div class="actions"><a href="${escapeHtml(retry.href)}" data-retry="1">${
-      escapeHtml(retry.label)
-    }</a></div>`;
 }
 
 /** One tool row of a timeline (parent or subagent): status mark, name,
@@ -277,23 +253,12 @@ function renderExpanded(turn, markdownToHtml = plainMarkdown, t = formatOutputMe
       parts.push(subagentsHtml(turn.subagents, turn.subagentsOverflow === true, markdownToHtml, t));
     }
   }
-  if (typeof turn.text === "string" && turn.text.length > 0) {
-    // A failed turn's text duplicates the structured error note below in two
-    // ways the reviewers proved with deno eval: the whole failure markdown
-    // re-renders the message the error note already shows, and unlinked
-    // failure text renders a second time in the default timeline view. Keep
-    // only the Retry affordance (through the messaging bridge, which alone
-    // can execute commands from a renderer) and drop the duplicated text.
-    const retry = turn.error ? retryHtml(turn.text) : "";
-    if (retry) {
-      parts.push(retry);
-    } else if (
-      !turn.error &&
-      !(Array.isArray(turn.timeline) &&
-        turn.timeline.some((entry) => entry?.kind === "text" && entry.text === turn.text))
-    ) {
-      parts.push(`<div class="text">${markdownToHtml(turn.text)}</div>`);
-    }
+  if (
+    !turn.error && typeof turn.text === "string" && turn.text.length > 0 &&
+    !(Array.isArray(turn.timeline) &&
+      turn.timeline.some((entry) => entry?.kind === "text" && entry.text === turn.text))
+  ) {
+    parts.push(`<div class="text">${markdownToHtml(turn.text)}</div>`);
   }
   if (turn.truncated) {
     parts.push(
@@ -519,7 +484,13 @@ function render(turn, markdownToHtml = plainMarkdown, t = formatOutputMessage) {
 
 /** Browser-only renderer; its owner supplies transport and native Markdown adaptation. */
 export function createRenderer(
-  { sendMessage, renderMarkdown, onAction, stylesheetUrl, localize = formatOutputMessage },
+  {
+    sendMessage,
+    renderMarkdown,
+    stylesheetUrl,
+    offline = false,
+    localize = formatOutputMessage,
+  },
 ) {
   const t = localize;
   const states = new Map();
@@ -964,7 +935,7 @@ export function createRenderer(
             fallback.dataset.nativeRenderError = error instanceof Error ? error.name : "Error";
           }
           if (!current(output.id, state, revision, signal)) return;
-          const reply = node.closest(".assistant-reply");
+          const reply = !offline && node.closest(".assistant-reply");
           let target = node;
           if (!reply || !previous?.ready || previous.mode !== mode) {
             releaseRegion(previous);
@@ -1059,14 +1030,6 @@ export function createRenderer(
           } else state.openNodes.delete(detail.dataset.nodeId);
         }, { signal: state.interactions.signal });
       }
-      content.addEventListener("click", (event) => {
-        const action = event.target instanceof Element
-          ? event.target.closest("[data-retry]")
-          : null;
-        if (action === null) return;
-        event.preventDefault();
-        onAction?.(action.getAttribute("href"));
-      }, { signal: state.interactions.signal });
       flush();
     },
     disposeOutput(id) {

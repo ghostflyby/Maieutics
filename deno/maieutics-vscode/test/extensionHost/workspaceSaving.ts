@@ -1,7 +1,6 @@
 import * as vscode from "vscode";
-import { executeIdeMethod } from "../../controller.ts";
+import { executeIdeMethod } from "../../ideExecution.ts";
 import type { DocumentSaveResult, DocumentSaveTarget } from "../../documentSaving.ts";
-import { emptyNotebook } from "../../notebookFormat.ts";
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -54,29 +53,30 @@ export async function testWorkspaceSaving(): Promise<void> {
       edit.insert(uri, new vscode.Position(0, 0), "// unsaved edit\n");
       assert(await vscode.workspace.applyEdit(edit), "test edit applied");
     }
-    const notebookUri = vscode.Uri.joinPath(root, "save-notebook.maieuticsnb");
-    await vscode.workspace.fs.writeFile(
-      notebookUri,
-      new TextEncoder().encode(JSON.stringify(emptyNotebook())),
-    );
+    const notebookUri = vscode.Uri.joinPath(secondRoot, "save-fixture.maieutics-test-nb");
+    await vscode.workspace.fs.writeFile(notebookUri, new TextEncoder().encode('["old cell"]'));
     const notebook = await vscode.workspace.openNotebookDocument(notebookUri);
-    const edit = new vscode.WorkspaceEdit();
-    edit.set(notebookUri, [vscode.NotebookEdit.replaceCells(new vscode.NotebookRange(0, 1), [
-      new vscode.NotebookCellData(
-        vscode.NotebookCellKind.Code,
-        "unsaved notebook input",
-        "markdown",
-      ),
-    ])]);
-    assert(await vscode.workspace.applyEdit(edit), "notebook dirty edit applied");
-
+    const notebookEdit = new vscode.WorkspaceEdit();
+    notebookEdit.set(notebookUri, [
+      vscode.NotebookEdit.replaceCells(new vscode.NotebookRange(0, 1), [
+        new vscode.NotebookCellData(vscode.NotebookCellKind.Code, "unsaved cell", "markdown"),
+      ]),
+    ]);
+    assert(await vscode.workspace.applyEdit(notebookEdit), "test notebook edit applied");
     const targets = await executeIdeMethod("maieutics/documents/dirty", {}) as {
       documents: DocumentSaveTarget[];
     };
-    for (const uri of [first, second, notebookUri]) {
+    assert(
+      targets.documents.some((target) =>
+        target.uri === notebookUri.toString() &&
+        target.kind === "notebook"
+      ),
+      "save-all enumerates notebooks from other extensions",
+    );
+    for (const uri of [first, second]) {
       assert(
         targets.documents.some((target) => target.uri === uri.toString()),
-        "all project text/notebook documents are enumerated",
+        "all project text documents are enumerated",
       );
     }
     assert(
@@ -88,6 +88,12 @@ export async function testWorkspaceSaving(): Promise<void> {
       targets,
     ) as DocumentSaveResult;
     assert(result.status === "saved", `workspace save succeeded: ${JSON.stringify(result)}`);
+    assert(
+      !notebook.isDirty &&
+        new TextDecoder().decode(await vscode.workspace.fs.readFile(notebookUri)) ===
+          '["unsaved cell"]',
+      "save-all persists an independent notebook through its registered serializer",
+    );
     for (const uri of [first, second]) {
       assert(
         new TextDecoder().decode(await vscode.workspace.fs.readFile(uri)).startsWith(
@@ -100,13 +106,6 @@ export async function testWorkspaceSaving(): Promise<void> {
         "saved text document is clean",
       );
     }
-    assert(!notebook.isDirty, "notebook is saved through its document API");
-    assert(
-      new TextDecoder().decode(await vscode.workspace.fs.readFile(notebookUri)).includes(
-        "unsaved notebook input",
-      ),
-      "notebook serializer persisted the edited document",
-    );
     assert(
       (await vscode.workspace.openTextDocument(outside)).isDirty,
       "unrelated buffer remains unsaved",

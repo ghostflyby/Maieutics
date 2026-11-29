@@ -1,11 +1,11 @@
 # Streaming Output Rendering with VitePress
 
-Status: Passive SSR integrated with the kernel and actual Notebook renderer; upstream TOC, anchors,
+Status: Passive SSR integrated with the kernel and VS Code conversation editor; upstream TOC, anchors,
 containers, and alerts integrated. Explicit data-only template snapshots and interpolation are implemented;
 explicit live Vue components compile, SSR and hydrate with scoped styles. Bounded YAML/JSON
 frontmatter now supplies `$frontmatter` paths and readonly Vue template data. Successful completed live
 assistant replies now select Vue-in-Markdown automatically when they contain authored top-level scripts.
-Connected history restoration can renew this selection after verifying exact assistant source against
+The live history view can renew this selection after verifying exact assistant source against
 the kernel-owned committed transcript. Progressive Vue template prefixes now preserve one client setup scope after a complete script.
 The broader document runtime and revisioned presentation protocol remain proposed. Append-only passive previews now commit
 completed SSR prefixes while newer text continues arriving. Built-in per-run instructions now
@@ -13,14 +13,13 @@ advertise the supported output syntax and completion boundary to the model.
 
 Date: 2026-11-04
 
-Last updated: 2026-11-21
+Last updated: 2026-11-29
 
-The standalone conversation UI now has a live VS Code editor-area Webview host with independent
-history/composer mounts, real bounded kernel index pages and a projection snapshot/change socket.
-This first host renders inert text and explicit rich-content fallbacks. The existing Notebook
-renderer remains the shipped SSR, Vue and form host; its rendering APIs and persisted snapshot
-formats are unchanged. Integrating this output renderer into the new block surface remains a
-separate stage of [the standalone UI design](standalone-conversation-ui-design.md).
+The VS Code conversation editor is the sole live surface. Mounted session files open the same
+live conversation shell. Disk `.maieuticsnb` snapshots open read-only in that shell, using local
+Markdown and frozen forms. Their version-one format remains supported. The Notebook controller,
+serializer, and MIME renderer assets are retired. The chronology below records earlier stages of
+the renderer migration.
 
 Related: [Frontend protocol](web-frontend-protocol.md),
 [custom UI framework](custom-ui-framework-design.md),
@@ -61,33 +60,25 @@ implicitly require adopting VitePress's site runtime or ownership of the host `<
 
 ## Existing integration boundary
 
-The VS Code frontend currently projects events into ordered timeline entries in
-`deno/maieutics-vscode/turnTimeline.ts`. `timelineOutputs.ts` assigns independent output identities and
-retains unchanged output payloads. `media/turnRenderer.js` immediately renders changed assistant text
-with VS Code's default Markdown renderer, with the protections in `markdownSafety.js`, then requests
-shared SSR through the extension's existing connection when available.
-Both live controller output and snapshot restoration use `serializer.ts`'s
-`timelineNotebookOutput`: assistant text must carry the structured turn MIME, just like other timeline
-nodes. A direct `text/markdown` item bypasses this bridge and cannot receive shared SSR. Older
-Markdown-node output metadata remains readable for snapshot compatibility.
+The executable publishes ordered entries and bounded, versioned presentation descriptors. Live
+assistant source selects passive Markdown or the authenticated assistant endpoint according to
+run provenance. Tools carry structured activity; REPL displays carry their existing MIME bundle.
+The conversation block adapter mounts the shared browser renderer against each admitted row.
 
-The renderer replaces assistant Markdown inside these existing output boundaries. Successful live
-turn completion now selects the assistant endpoint described below; streaming partials and restored
-notebook snapshots decode through the passive lane; connected history can renew assistant provenance
-only after canonical transcript verification as described below.
-Tool activity, permitted reasoning summaries and rich MIME values retain their owning contracts.
-Built-in forms now use ordinary Vue components and a separate data-only contract (ADR 0050);
-the old family/widget engine is retired.
+For a saved file, the extension decodes its stored timeline into sealed rows with exact local
+content reads. These rows use the shared renderer's passive Markdown path and readonly forms.
+Stored Vue source and file-authored execution markers confer no capabilities. The offline editor
+does not call the rendering service. Live VitePress extensions, including Mermaid, use the kernel
+presentation bridge.
 
 The first rendering primitive is now implemented in
 [`deno/maieutics-output-renderer`](../deno/maieutics-output-renderer/README.md), a Deno workspace member.
 It renders complete passive Markdown snapshots and heading metadata with independent parser and
 highlighter ownership. The executable embeds its offline service bundle and starts an owned Deno
 child lazily for authenticated rendering requests. The VS Code bridge applies complete SSR snapshots
-only to the current output revision; unsupported or failed rendering retains native Markdown.
-Opening an offline notebook never starts a kernel solely for rendering.
+only to the current output revision; unsupported or failed rendering retains bundled passive Markdown.
 
-The editor-area conversation view also reuses this same client artifact. Its existing virtual
+The editor-area conversation view compiles the shared output client source. Its existing virtual
 history mounts one host-owned rendering surface per admitted block. The executable's exact-content
 reply carries optional versioned presentation data; Markdown/assistant source stays in `text`, tools
 retain structured arguments/results, and REPL displays retain their MIME bundle. The extension
@@ -246,12 +237,11 @@ readiness, and asserts child and staging-directory cleanup. Missing Deno and den
 environment permissions produce recoverable rendering failures without disabling other frontend
 routes. A process smoke test renders through the published executable's embedded offline child.
 
-### Initial Notebook demo
+### Rendering examples
 
-The [demo instructions and snapshot](../deno/maieutics-vscode/demo/README.md) exercise the production
-path without a model request: Notebook MIME renderer → extension bridge → authenticated executable
-API → supervised Deno child → HTML/CSS → the same Notebook output. The fixture includes containers,
-a table, highlighted TypeScript, details, and reference links. No derived HTML is persisted.
+The [example files](../deno/maieutics-vscode/demo/README.md) exercise saved-file restoration in the
+read-only conversation editor. Real-editor conformance exercises kernel presentation integration
+through the live history surface with controlled transport replies.
 
 Each mounted output has a stable document identity and a monotonically increasing local request
 revision. One extension-owned request pump permits one active request and at most 64 pending
@@ -269,11 +259,9 @@ disposed responses still cannot commit. A changed outer activity layout is stage
 shell replacement. This retains the existing layout for ordinary text streaming, not arbitrary
 structural DOM reconciliation. The initial native-to-SSR transition remains available for immediate
 readability; no fixed delay hides output. A matching commit emits a local application acknowledgement.
-The extension-host tests verify actual DOM output under CSP, require the live controller to produce
-structured text nodes, and round-trip updated text through the production serializer. An optional
-live-kernel test restores output through that serializer and waits for the application acknowledgement
-from the production Notebook renderer. It must not manufacture a custom MIME output that bypasses the
-serializer's routing decision. Neither signal affects Agent completion.
+Extension-host conformance verifies actual DOM output under the conversation webview's CSP. The
+kernel renderer tests exercise the authenticated endpoint and supervised child. Application
+acknowledgements do not affect Agent completion.
 
 This demo reparses the complete source, so later reference definitions correct earlier text. It has
 no persistent server-side document or local subtree patching. The explicit template display lane
@@ -857,11 +845,10 @@ snapshot limits attempts, input and output. Later Markdown snapshots re-render f
 The generated SVG is isolated in an `<img>` data URL, with a native disclosure for source and the
 existing copy control. Browser image context keeps diagram links and scripts inert and prevents
 external resource loads. The renderer strips generated font imports, and the CSS selects a
-matching light or dark palette through the image's color scheme. Notebook and Conversation apply
-the same HTML, including compiled Vue Markdown and progressive render-function updates.
-Frontends need `img-src data:` where their content security policy restricts images. Diagram
-markup is derived presentation. Notebook snapshots store the original Markdown and use their
-existing native fallback until the rendering service is available.
+matching light or dark palette through the image's color scheme. The live conversation editor
+applies this HTML for passive and Vue Markdown, including progressive updates. The webview permits
+`img-src data:` for diagram images. Disk snapshots store Markdown source and render it through
+the local passive fallback.
 
 ## Upstream default content theme (implemented 2026-11-10)
 
@@ -932,8 +919,8 @@ There are no external runtime imports, VS Code APIs, transport credentials or au
 is the shared presentation implementation, not a second Markdown compiler or a move of SSR to the
 browser. Compilation, highlighting, math and initial SSR remain in the executable-owned Deno service.
 
-createOutputRenderer accepts host message dispatch, optional native Markdown and explicit action
-handling. render takes an id, output kind, value, element and optional cancellation signal; receive
+createOutputRenderer accepts host message dispatch and optional native Markdown. render takes an
+id, output kind, value, element and optional cancellation signal; receive
 applies correlated backend replies and returns the asynchronous Vue-update work. render completion
 means fallback preparation/request dispatch, while the existing applied envelope means a committed
 presentation. disposeOutput releases selected outputs; terminal dispose aborts owned preparation,
@@ -956,27 +943,18 @@ renderer. Product labels and diagnostics come from message catalogs. VS Code cho
 language, and the browser receives only the selected strings. Standalone hosts can supply their
 own translation function, with English as the default.
 
-The standalone output client browser suite owns DOM behavior for passive Markdown, SSR revision
-ordering, stylesheet loading, Vue hydration, form state, and streaming fetch. Extension-host
-tests exercise native notebook Markdown, webview request routing, Actor actions, and live theme
-tokens. The conversation shell layout runs in Chromium at actual editor viewport widths.
+The standalone output client builds `dist/outputClient.js` and its declarations. CI loads that
+built ESM in a real browser to exercise passive Markdown, SSR ordering, Vue, forms, and streaming
+fetch. The extension webview compiles the shared source with the conversation components and a
+single Vue runtime. CI verifies the committed conversation bundle, styles, translation catalogs
+and Form Actor host assets. `build:media` regenerates those extension assets.
 
-The VS Code adapter maps MIME/items, injects protected native Markdown and forwards message/action
-services. The same built ESM is copied into media/outputClient.js; extension-host Node code does not
-import another workspace module. The conversation bundle compiles the same output client sources
-with the conversation components so both share one Vue runtime in the webview. CI inspects browser
-bundle source maps for that single runtime and retired renderer dependencies. build:media and CI
-rebuild/copy the browser assets, and CI rejects a stale committed
-artifact. At extraction time the widget/view renderers remained separate; ADR 0050 retires them in the
-subsequent Vue UI migration described below. Public frontend envelopes, capability
-versions, provenance and notebook persistence are unchanged: assistant/vue kinds are explicit host
-execution choices, never inferred from an unverified saved marker. CSS can still inherit editor
-variables, with browser defaults when absent.
-
-Coverage includes ESM shape/no external imports, headless import, direct standalone browser Markdown
-and SSR, progressive ClientOnly state, terminal/idempotent disposal, aborted preparation with no late
-commit, and the existing actual VS Code notebook/history paths. Registry publication, a custom element
-wrapper and a browser HTTP/clipboard transport adapter are not introduced by this extraction.
+Real VS Code tests exercise the registered snapshot editor, webview routing, Actor actions, and
+live theme tokens. The conversation shell also runs in Chromium at actual editor viewport widths.
+Live rendering authority comes from authenticated presentation descriptors. Disk snapshots
+display passive source and frozen form state. MIME bundles with only a plain-text fallback
+preserve that text and its whitespace without parsing Markdown. The renderer transport and
+snapshot format retain their existing versions.
 
 ## Standalone conversation host (prototype 2026-11-19)
 

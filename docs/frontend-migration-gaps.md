@@ -1,6 +1,9 @@
 # Frontend Migration Gaps
 
-Status: Draft (living document — tick items off as they land)
+> This migration record describes the retired Notebook UI. The current conversation editor keeps
+> the native session observer during a tracked run, including when its tab is hidden or closed.
+
+Status: Historical migration record
 
 Date: 2026-09-05
 

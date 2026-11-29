@@ -18,7 +18,8 @@ export async function testHiddenConversationIdeAsync(): Promise<void> {
   const announce = Promise.withResolvers<void>();
   const actionStarted = Promise.withResolvers<AbortSignal>();
   const actionFinished = Promise.withResolvers<unknown>();
-  const observerClosed = Promise.withResolvers<void>();
+  const projectionClosed = Promise.withResolvers<void>();
+  let observerSignal: AbortSignal | undefined;
   const answered = Promise.withResolvers<void>();
   const cleanup: Promise<void>[] = [];
   let executions = 0, answers = 0;
@@ -30,6 +31,7 @@ export async function testHiddenConversationIdeAsync(): Promise<void> {
       else signal.addEventListener("abort", () => resolve(), { once: true });
     });
   const fake = {
+    capabilities: () => Promise.resolve({ conversationView: { version: 1 } }),
     sessionInfo: () => Promise.resolve({ id: sessionId, turns: 0 }),
     async *conversationEvents(_id: string, signal: AbortSignal) {
       projectionStarted.resolve();
@@ -38,6 +40,7 @@ export async function testHiddenConversationIdeAsync(): Promise<void> {
         page: { sessionId, epoch: "hidden", revision: "0", total: 0, entries: [] },
       };
       await abort(signal);
+      projectionClosed.resolve();
     },
     async *events(_id: string, options: { signal: AbortSignal }) {
       yield { type: "hello" };
@@ -51,7 +54,7 @@ export async function testHiddenConversationIdeAsync(): Promise<void> {
         host: Parameters<IdeRequestOwner["respond"]>[1],
         signal: AbortSignal,
       ) => {
-        signal.addEventListener("abort", () => observerClosed.resolve(), { once: true });
+        observerSignal = signal;
         return owner.respond(value, {
           ...host,
           execute: (_method, _params, actionSignal) => {
@@ -97,8 +100,8 @@ export async function testHiddenConversationIdeAsync(): Promise<void> {
       panel.viewColumn ?? vscode.ViewColumn.Active,
       {},
     );
-    await waitForStartup(observerClosed.promise, deadline.signal);
-    if (actionSignal.aborted) {
+    await waitForStartup(projectionClosed.promise, deadline.signal);
+    if (actionSignal.aborted || observerSignal?.aborted !== false) {
       throw new Error("Hiding a webview cancelled its connection-owned edit");
     }
     actionFinished.resolve({ applied: true });

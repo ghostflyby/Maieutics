@@ -1,77 +1,18 @@
-# Kernel rendering demo
+# Rendering examples
 
-This demo uses the actual Notebook renderer, extension messaging bridge, executable API, and owned
-offline Deno child. It needs no model request: the notebook contains a portable output snapshot.
+Open `ssr.maieuticsnb` in VS Code with the Maieutics extension to see saved Markdown in the
+read-only conversation editor. `template.maieuticsnb` shows frozen pending and ready display values.
+Both files open offline.
 
-Build the executable and extension from the repository root:
-
-```sh
-dotnet build Maieutics.slnx
-deno task --config deno/maieutics-vscode/deno.json build
-```
-
-Load this extension in VS Code using its development workflow or a locally packaged VSIX. Start a
-kernel in another terminal from the repository root, with private demo state:
+Open a live Maieutics conversation to exercise kernel-rendered VitePress content and Vue.
+Real-editor conformance covers the conversation rendering bridge and saved files.
 
 ```sh
-render_demo_root="$(mktemp -d)"
-printf 'Discovery file: %s/discovery.json\n' "$render_demo_root"
-MAIEUTICS_PLUGINS_ROOT="$render_demo_root/plugins" \
-MAIEUTICS_PLUGIN_APPROVALS="$render_demo_root/approvals.json" \
-Maieutics/bin/Debug/net10.0/maieutics \
-  --config deno/maieutics-vscode/demo/maieutics.json \
-  --frontend-discovery "$render_demo_root/discovery.json" \
-  --Maieutics:DataRoot "$render_demo_root/data"
-```
-
-On Windows, use the corresponding `maieutics.exe` and an explicitly created temporary directory. In
-VS Code set `maieutics.discoveryFile` to the printed absolute path, then run **Maieutics: New
-Session** to attach the extension. Open `ssr.maieuticsnb` from this directory. Its output should
-show a clickable table of contents, custom heading anchors, a tip with an inline Markdown title, a
-GitHub Note alert, a table, highlighted TypeScript, expandable details, filename tabs with line
-numbers, and diff/focus annotations. Outline clicks scroll and focus the heading inside the output.
-Switch a code tab to inspect the alternative JSON example. The fixture does not need to be executed.
-The demo model configuration supplies an unused local placeholder endpoint; normal Agent turns need
-a real provider configuration.
-
-Open the same snapshot without an attached connection to inspect its native Markdown fallback. These
-unbound demo snapshots never start a kernel solely for rendering. Session/run-bound history can
-reconnect the kernel to verify and restore its assistant components. Stop the demo kernel with
-Ctrl+C; its child and staging directory are released with the host. Clear the temporary discovery
-setting when returning to an ordinary workspace configuration.
-
-## Automated verification
-
-With a kernel running, this command also verifies the production extension bridge and actual
-Notebook MIME renderer against that kernel, in an isolated VS Code instance:
-
-```sh
-MAIEUTICS_RENDERING_DEMO_DISCOVERY="/absolute/path/discovery.json" \
+deno task --config deno/maieutics-vscode/deno.json build:media
 deno task --config deno/maieutics-vscode/deno.json test:vscode
 ```
 
-The probe restores assistant text through the production serializer and waits for the renderer's
-application acknowledgement after it replaces the output DOM. Standard controller tests also require
-live text nodes to enter this same structured output route. Without the environment variable, the
-standard webview test uses a snapshot fixture. Other coverage checks coalescing, stale-result
-rejection, cancellation, native fallback, raw HTML remaining inert, real child startup/disposal, and
-published NativeAOT rendering.
-
-To exercise historical Vue recovery specifically, set `MAIEUTICS_HISTORY_RENDERING_DISCOVERY` to an
-isolated demo kernel's discovery file when running `test:vscode`. The fixture owns its test history
-and delegates only rendering to the real kernel; it verifies saved files, virtual session views and
-passive rejection paths without a model request.
-
-This initial demo updates complete text regions. Revisioned document patches, late TS bindings,
-automatic producer subscriptions and frontend resource URL rewriting remain future stages in the
-[design document](../../../docs/streaming-output-rendering-design.md).
-
 ## Template interpolation and producer updates
-
-`template.maieuticsnb` contains frozen pending and ready rich-display snapshots. Open it with an
-already attached kernel to inspect SSR. Without one, the source remains readable in native Markdown.
-Restoring it starts no producer. The `pending` snapshot intentionally remains pending; it is saved
-presentation data, not a live task registration.
 
 To publish a live value, run this code through the explicitly selected `repl_execute` tool. It uses
 the existing authorized REPL and display update channel; rendering never evaluates the producer.
@@ -109,10 +50,8 @@ represents ready undefined; `pending` never substitutes for it and never selects
 Arbitrary scripts, function calls, directives and SFC execution are not enabled by template MIME.
 Numeric `.toFixed()` is the initial explicit pure formatting operation.
 
-The live VS Code suite also verifies this MIME through the production notebook serializer, applies a
-binding-only update through the actual kernel, and checks that later independent prose remains. The
-protocol remains a full-snapshot API; automatic subscriptions, cancellation settlement and local DOM
-patching require the later document runtime.
+Kernel renderer integration tests verify template bindings and passive history. The template
+protocol remains a full-snapshot API.
 
 ## Live Vue counter
 
@@ -157,11 +96,10 @@ preserves client state; while SSR is pending, the existing app stays visible and
 `format:"sfc"` with a complete `<template>` block for ordinary Vue SFC input. Async setup/Suspense
 and external resources are not verified.
 
-This MIME intentionally cannot be a frozen executable demo: notebook saving and reading remove its
-source and retain the plain-text fallback. Reopening runs no component; redisplay from a live
-producer. The live-kernel VS Code suite checks the real notebook MIME route, SSR, click/reactive
-updates, scoped CSS and replacement/disposal cleanup. Revisioned source patches and automatic late
-producer binding remain later work.
+Opening a saved `.maieuticsnb` snapshot shows the plain-text fallback. Redisplay from a live
+producer to run the component. Kernel renderer tests cover isolated SSR and scoped client code. VS
+Code extension-host tests exercise the conversation webview bridge with SSR results and live form
+actions.
 
 ## Direct live assistant counter
 
@@ -175,7 +113,5 @@ explicit tools.
 After rebuilding/updating both kernel and extension, reload the window and restart the kernel. A
 fresh completed reply should show real buttons, initial zero, computed disabled decrement/reset and
 reactive conditional hints. Source frontmatter is omitted; common VitePress color variables follow
-the host theme. Opening `vue-counter.md` as an ordinary Markdown file or restoring a saved notebook
-does not execute it. Notebook saving preserves answer source, then reopening uses passive rendering;
-a new explicit live run/replay can recreate component state. This is not automatic execution of
-saved code or progressive evaluation of partial scripts.
+the host theme. Opening `vue-counter.md` as an ordinary Markdown file or restoring saved history
+renders the answer source passively. A new explicit live run can recreate component state.

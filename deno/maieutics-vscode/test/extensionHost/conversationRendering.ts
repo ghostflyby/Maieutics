@@ -65,6 +65,7 @@ export async function testConversationRenderingAsync(): Promise<void> {
           progressiveVersion: 1,
         },
         comm: { version: 1 },
+        conversationView: { version: 1 },
       }),
     sessionInfo: () =>
       Promise.resolve({ id: sessionId, title: "Conversation rich rendering", turns: 1 }),

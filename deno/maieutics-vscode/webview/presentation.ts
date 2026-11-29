@@ -14,18 +14,37 @@ const templateMime = "application/vnd.maieutics.template+json";
 const vueMime = "application/vnd.maieutics.vue+json";
 const formMime = "application/vnd.maieutics.form+json";
 
-/** Reuse the shared browser renderer used by Notebook output, with one surface per virtual row. */
+/** A shared output surface per virtual conversation row. */
 export function createConversationSurfaces(
   post: (message: unknown) => void,
   stylesheetUrl: string,
   localize: ConversationLocalizer,
+  readonly = false,
+  copy?: (text: string) => Promise<unknown>,
 ) {
-  const renderer = createOutputRenderer({ sendMessage: post, stylesheetUrl, localize });
-  const forms = createActorFormRenderer({ postMessage: post, localize });
+  const renderer = createOutputRenderer({
+    sendMessage(message) {
+      if (!readonly) post(message);
+      else if (message.type === "copy" && copy) {
+        const reply = (ok: boolean) =>
+          renderer.receive({
+            source: message.source,
+            requestId: message.requestId,
+            type: "copy-result",
+            ok,
+          });
+        void copy(message.text).then(() => reply(true), () => reply(false));
+      }
+    },
+    stylesheetUrl,
+    localize,
+    offline: readonly,
+  });
+  const forms = createActorFormRenderer({ postMessage: readonly ? () => {} : post, localize });
   return {
     mountBlock(element: HTMLElement): ConversationBlockSurface {
       let id: string | undefined;
-      let family: "output" | "form" | undefined;
+      let family: "output" | "form" | "text" | undefined;
       let closed = false;
       const clear = () => {
         if (id) {
@@ -42,23 +61,32 @@ export function createConversationSurfaces(
           let kind: "turn" | "assistant" | "vue" | "template" =
             presentation?.version === 1 && presentation.kind === "assistant" ? "assistant" : "turn";
           let value: unknown = { text: content.text, streaming: entry.state === "open" };
-          let nextFamily: "output" | "form" = "output";
-          if (presentation?.version === 1 && presentation.kind === "tool") {
+          let nextFamily: "output" | "form" | "text" = "output";
+          if (readonly && presentation?.version === 1 && presentation.kind === "snapshot-turn") {
+            value = presentation.value;
+          } else if (presentation?.version === 1 && presentation.kind === "tool") {
             value = { nodeId: entry.id, tools: [presentation.value] };
           } else if (presentation?.version === 1 && presentation.kind === "mime") {
             const bundle = record(presentation.value);
-            if (record(bundle[formMime]).version === 1) {
+            const form = record(bundle[formMime]);
+            if (form.version === 1 && (!readonly || form.snapshot === true)) {
               nextFamily = "form";
               value = bundle[formMime];
-            } else if (record(bundle[vueMime]).version === 1) {
+            } else if (!readonly && record(bundle[vueMime]).version === 1) {
               kind = "vue";
               value = bundle[vueMime];
-            } else if (record(bundle[templateMime]).version === 1) {
+            } else if (!readonly && record(bundle[templateMime]).version === 1) {
               kind = "template";
               value = bundle[templateMime];
+            } else if (
+              typeof bundle["text/markdown"] !== "string" &&
+              typeof bundle["text/plain"] === "string"
+            ) {
+              nextFamily = "text";
+              value = bundle["text/plain"];
             } else {
               // HTML remains inert source; only the authenticated compiler produces executable DOM.
-              const text = bundle["text/markdown"] ?? bundle["text/plain"];
+              const text = bundle["text/markdown"];
               value = {
                 text: typeof text === "string"
                   ? text
@@ -71,7 +99,12 @@ export function createConversationSurfaces(
           id = entry.id;
           family = nextFamily;
           if (family === "form") forms.render(id, value, element);
-          else await renderer.render({ id, kind, value }, element, signal);
+          else if (family === "text") {
+            const plain = document.createElement("pre");
+            plain.className = "maieutics-plain-output";
+            plain.textContent = String(value);
+            element.replaceChildren(plain);
+          } else await renderer.render({ id, kind, value }, element, signal);
         },
         dispose() {
           if (closed) return;

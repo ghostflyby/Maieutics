@@ -12,7 +12,6 @@
 
 import type { ReasoningSummaryView, SubagentSnapshotView } from "./turnView.ts";
 import type { ModelIdentity, UsageSummary } from "./protocol.ts";
-import { mergeTimelineOutputSnapshots } from "./timelineOutputs.ts";
 import {
   MaximumDisplayTools,
   MaximumTimelineCharacters,
@@ -22,7 +21,6 @@ import {
 
 export const NotebookKind = "maieutics-notebook";
 export const NotebookVersion = 1;
-export const NotebookLanguage = "markdown";
 
 /** The per-cell turn binding: the run a committed cell created and the text
  * that was submitted, so stale detection needs no server round trip. */
@@ -32,9 +30,6 @@ export interface TurnBinding {
 }
 
 export interface OutputSnapshot {
-  /** Live node identity; consumed when joining outputs, never persisted as a node wrapper. */
-  nodeId?: string;
-  streaming?: boolean;
   runId?: string;
   input?: string;
   model?: ModelIdentity;
@@ -153,7 +148,18 @@ export function parseNotebook(bytes: Uint8Array): MaieuticsNotebook {
 
 export function serializeNotebook(notebook: MaieuticsNotebook): Uint8Array {
   return new TextEncoder().encode(
-    `${JSON.stringify(notebook, null, 2)}\n`,
+    `${
+      JSON.stringify(
+        {
+          ...notebook,
+          cells: notebook.cells.map((cell) =>
+            cell.output ? { ...cell, output: freezeOutputDisplays(cell.output) } : cell
+          ),
+        },
+        null,
+        2,
+      )
+    }\n`,
   );
 }
 
@@ -342,23 +348,6 @@ function parseReasoning(value: unknown): ReasoningSummaryView[] | undefined {
       room -= text.length;
       return { messageId: entry.messageId as string, text };
     }).filter((entry) => entry.text.length > 0);
-}
-
-/** Combines independent live display segments when saving a running cell. A final turn
- * already carries text; partial summary segments use the streamed answer as a fallback. */
-export function mergeOutputSnapshots(
-  snapshots: readonly OutputSnapshot[],
-  streamedText?: string,
-): OutputSnapshot | undefined {
-  if (snapshots.length === 0) return undefined;
-  const merged = snapshots.some((snapshot) => typeof snapshot.nodeId === "string")
-    ? mergeTimelineOutputSnapshots(snapshots)
-    : snapshots.reduce<OutputSnapshot>(
-      (result, snapshot) => ({ ...result, ...snapshot }),
-      {},
-    );
-  if (merged.text === undefined && streamedText !== undefined) merged.text = streamedText;
-  return merged;
 }
 
 /** Executable Vue sources never gain authority from an untrusted notebook file. */

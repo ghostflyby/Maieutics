@@ -436,7 +436,8 @@ internal sealed record FrontendEventFrame(
     [property: JsonPropertyName("alwaysAllow")]
     bool? AlwaysAllow = null,
     [property: JsonPropertyName("kind")] FrontendInputKind? Kind = null,
-    [property: JsonPropertyName("allowAlways")] bool? AllowAlways = null);
+    [property: JsonPropertyName("allowAlways")] bool? AllowAlways = null,
+    [property: JsonPropertyName("runActive")] bool? RunActive = null);
 
 /// <summary>One active skill of the catalog, as served by <c>GET /v1/skills</c> for
 /// frontend completion and pickers (ADR 0039): name doubles as the <c>skill://</c> host

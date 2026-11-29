@@ -1,7 +1,7 @@
 # Maieutics Frontend Protocol (v1)
 
 Draft — implemented by the `Maieutics.Frontend` domain in the executable and
-consumed by the VSCode extension (`deno/maieutics-vscode`). Companion to
+consumed by the VS Code conversation editor (`deno/maieutics-vscode`). Companion to
 ADR 0023.
 
 The protocol is an internal web application API surface (invariant 27): every
@@ -63,9 +63,9 @@ notice. Body capacity produces visible unavailable entries; index capacity reser
 explicit capacity marker. The cache admits sixteen projections, evicting only idle, unsubscribed,
 unreserved projections. Each session admits eight sockets with 256 queued transactions per socket;
 overflow closes that connection with code 1011 (`view_backpressure`) and requires a fresh snapshot.
-Saturated admission is `429 view_capacity`. Presentation cache admission never prevents ordinary
-Notebook turns. If such a turn started without a projection, opening one mid-run is
-`503 view_unavailable`; reopen after settlement or use the Notebook.
+Saturated admission is `429 view_capacity`. Presentation cache admission never prevents an ordinary
+turn. If a turn started without a projection, opening its view mid-run returns
+`503 view_unavailable`. Reopen the conversation after the run finishes.
 
 Current bodies and display-only history are ephemeral. Eviction/process restart creates a new epoch
 seeded from committed transcript messages; cancelled partial output, permitted display-only
@@ -326,7 +326,7 @@ strict, and both sides must agree exactly:
 
 Markers ride unchanged through the queue (items carry `text`, so attached
 turns enqueue like any other), the transcript (the user message keeps the
-text part plus one data part per marker), and notebook turn bindings.
+text part plus one data part per marker).
 Object lifetime is the object store's: an upload becomes referenced when its
 turn commits, and unreferenced objects are pruned by `%session gc` after the
 grace period — a marker whose object was pruned fails typed (`not_found`),
@@ -488,10 +488,10 @@ Process launches also report recoverable failures using these codes.
 | `process_approval_denied` | The approval was denied or a single-use request received session-wide consent |
 
 If the run ends before an answer arrives, the request is cancelled
-server-side and any late answer is `404`. A detached presentation scope
-cancels REPL stdin and elicitation; a tool-approval request keeps waiting for
-its budget (it is bounded by `Maieutics:Agent:ToolApproval:WaitTimeout`, so a
-closed notebook denies rather than executing).
+server-side and any late answer is `404`. The VS Code host keeps the native
+session event stream and its pending dialogs alive through hide and close
+during a tracked run. A detached run stays observed until its terminal frame.
+Approval remains bounded by `Maieutics:Agent:ToolApproval:WaitTimeout`.
 Dismissing the input box should post an empty value.
 
 ## IDE requests (Problems and language services, ADR 0042)
@@ -813,18 +813,17 @@ zero-turn session may be absent until its first turn is committed or it is renam
 Clients must not interpret absence from this listing as `not_found`. The foreground
 session response or the addressed transcript endpoint (which may return an empty
 `turns` array) establishes that a session is usable, with or without persistence.
-Only an addressed `404 not_found` invalidates a multi-session notebook's pin;
-transient or authentication failures must not replace it with another session.
-Virtual notebook files also resolve unknown ids through the addressed transcript
-when VS Code requests `stat` before `readFile`.
+Each conversation view retains its addressed session. Mounted session files
+resolve through the same live editor; file metadata and content reads can
+still use the addressed transcript to materialize a portable snapshot.
 
 `POST /v1/agent/sessions/{sid}/turns` body: `{"text": "..."}`. Empty text is
 `400`. `%`-command text is executed as a command (the same `Maieutics.Commands`
 semantics every frontend shares) and answered with `200 {markdown, sessionId}`
 instead of starting a run. `sessionId` is the addressed session unless the
 command moved the foreground (`%session new` / `resume` / `fork`), in which
-case it is the new foreground — a notebook frontend re-pins only when it
-differs from its pinned session. Session-aware commands (`%session current`,
+case it is the new foreground. The open conversation retains its original
+address and reports the foreground change. Session-aware commands (`%session current`,
 `%model use/current/reset`) are scoped to the addressed session.
 
 Session `title` can be manual or automatic. `titleMode` is `auto`, `initial`, or `manual`;
@@ -973,7 +972,7 @@ JSON text:
 
 ```json
 {"type": "hello", "session": {"id": "…", "turns": 2}, "replayed": false}
-{"type": "run.started", "runId": "…"}
+{"type": "run.started", "runId": "…", "runActive": true}
 {"type": "reasoning.delta", "runId": "…", "sequence": 3, "messageId": "…", "text": "Displayable summary fragment"}
 {"type": "text.delta", "runId": "…", "sequence": 4, "messageId": "…", "text": "…"}
 {"type": "message.completed", "runId": "…", "sequence": 5, "messageId": "…",
@@ -1016,29 +1015,18 @@ unanswered function calls receive `{"status":"cancelled"}` results for subsequen
 Cancellation still terminates with `run.failed` (code `run_cancelled`), after the transcript commit.
 Display summaries remain outside the public transcript.
 
-The VS Code frontend renders summaries as collapsed, escaped plain text separately
-from the answer, including child runs. Per-run view retention is bounded to 20,000
-UTF-16 characters and 64 summary messages. The optional `output.reasoning` member in
-notebook v1 snapshots stores `{messageId,text}` entries, including under subagent
-reports. Older snapshots remain valid; older readers may ignore this member. These
-are display snapshots, never canonical model history. Server transcript restore alone
-does not reconstruct them; event replay or a saved notebook supplies them.
+The live history projection displays permitted summaries, assistant messages, tools, and REPL
+displays in ordered rows. Exact content reads carry the current source and optional presentation.
+The shared output client starts with passive Markdown and applies matching SSR results. Live Vue
+execution requires authenticated presentation provenance.
 
-VS Code keeps one ordered timeline throughout streaming and completion. Each assistant
-message, permitted summary, tool invocation and child run gets an independent notebook
-output block in first-appearance order. Assistant reply blocks are always expanded, initially use
-VS Code's default Markdown renderer, and replace their text region with shared passive SSR when the
-connected kernel supports it. Source revisions reject obsolete responses; failure or offline viewing
-retains native Markdown. Activity nodes default to collapsed summaries; expanding one reveals the original content. Expansion
-survives output updates. Saving joins node fragments into one portable snapshot; reopening
-restores separate collapsed outputs. Tool parameters, latest progress and results retain
-up to 20,000 characters per detail and mark truncation explicitly. Notebook v1 snapshots
-may also carry `output.timeline`: entries `{kind:"text",messageId,text}`,
-`{kind:"reasoning",messageId}`, `{kind:"tool",index}` and `{kind:"subagent",index}`.
-Indexes reference the corresponding output arrays. Retention is bounded to 2,048 entries
-and 200,000 text characters, plus 256 tool records per run; `timelineTruncated` marks a capped preview. Old files remain
-valid and use grouped activity. Public transcript restoration reconstructs message/tool
-order without inventing missing display summaries. This adds no frontend wire fields.
+Legacy version-one files may carry `output.reasoning` and `output.timeline`. The ordered entries
+are `{kind:"text",messageId,text}`, `{kind:"reasoning",messageId}`, `{kind:"tool",index}`,
+and `{kind:"subagent",index}`. Indexes address the corresponding stored arrays. The snapshot
+decoder bounds timelines to 2,048 entries, 200,000 text characters, and 256 tools per turn.
+`timelineTruncated` marks capped previews. Files without a timeline show grouped saved activity.
+The canonical transcript can reconstruct message and tool order; historical display-only summaries
+come from saved files or retained event replay.
 
 Rules:
 
@@ -1047,6 +1035,19 @@ Rules:
   retained buffer. Frames older than the buffer produce `{"type":
   "run.missing", "runId": "…"}` so the client can refetch from the transcript
   endpoint instead of rendering a gap.
+- A session-stream reconnect can include `resumeRunId` with `sinceSequence`,
+  including sequence zero before the first delta. If the latest run has a
+  different ID, the server sends `run.missing` for the requested run and
+  starts the latest run's replay at zero. If the session has no retained run,
+  it sends `run.missing` and waits for the next run. A run-scoped stream uses
+  `runId` instead and cannot combine it with `resumeRunId`.
+- On a top-level `run.started`, `runActive: true` identifies a live start or a
+  replay subscription taken while that run was active. A retained start from
+  a settled run carries `runActive: false` and is history only. Older servers
+  omit the field. Subagent starts omit it as well.
+- A settled run replays its terminal and retained display history without
+  replaying input requests. During an active run, retained tool approval
+  requests are sent only while their request IDs are still pending.
 - Frames whose `runId` differs from the serving run's id belong to **subagent
   child runs** the run spawned (ADR 0030): they use the same frame vocabulary
   and the child's own run-local sequence, plus child lifecycle frames
@@ -1063,34 +1064,38 @@ Rules:
 - Runs started before any connection existed are buffered regardless of
   connections, so a late client can still catch up.
 - Tool activity, presentation, and status frames route by `runId`; REPL
-  presentation frames use the display id as the tracking key (the extension
-  maps it onto one updatable notebook output).
+  presentation frames use the display id as the tracking key. The live
+  projection uses it to update the corresponding display row.
 - `run.completed` carries the run's model identity and the provider-reported
   token usage (additive; absent on older servers, on failures, and when the
   provider reports nothing). The chat-completions wire flavor only returns
   usage when the client asks for it — the executable's OpenAI adapter asks on
   the Responses flavor, which always reports it.
 
-## Notebook snapshot (frontend-owned)
+## Portable interaction snapshot (frontend-owned)
 
-`.maieuticsnb` is a frontend-owned portable interaction snapshot; the server
-never reads or writes it. Save/load must not mutate the live session
-(invariant 13). Shape (frontend-side schema, informative here):
+`.maieuticsnb` remains a version-one portable interaction snapshot. The VS Code
+extension opens disk files as offline read-only conversation history. The server
+owns the live session (invariant 13). The file shape is informative here.
 
 ```json
 {
-  "kind": "maieutics-notebook",
+  "maieutics": "maieutics-notebook",
   "version": 1,
-  "session": {"serverSessionId": "…", "createdAt": "…"},
+  "session": {"serverSessionId": "…"},
   "cells": [
     {
-      "kind": "agent" | "markdown",
+      "kind": "agent",
       "text": "…",
-      "output": {"kind": "agent", "turn": {"text": "…", "tools": ["…"]}}
+      "output": {"text": "…", "tools": [{"tool": "read_file", "status": "ok"}]}
     }
   ]
 }
 ```
+
+A cell may instead have `kind: "markdown"` for a saved note. A stored session ID
+is file metadata. Snapshot views have no live submission or presentation
+credentials and restore forms as frozen data.
 
 ## Renderer process failure and retry
 
@@ -1167,9 +1172,10 @@ A REPL rich display can carry `application/vnd.maieutics.template+json`:
 
 Pair it with `text/plain` fallback. It travels through existing `repl.display`/`repl.updateDisplay`
 frames and notebook-v1 MIME snapshots unchanged. A later update with the same display ID replaces
-source and the complete binding list; it never merges partial binding lists. VS Code recognizes this
-MIME through the production serializer/renderer and requests the explicit template API when supported;
-otherwise it retains native Markdown. The bridge additionally bounds serialized template context to
+source and the complete binding list; it never merges partial binding lists. The live VS Code
+conversation webview recognizes the MIME and requests the explicit template API when supported.
+Readonly snapshots show their local fallback, preserving literal text for `text/plain` displays.
+The bridge additionally bounds serialized template context to
 128,000 UTF-16 units. Persistence includes source/data, not rendered HTML or producer code. Opening or
 re-rendering a snapshot never launches a producer. An interrupted producer may leave a frozen pending
 snapshot; automatic producer registration, cancellation settlement and late subscriptions are not
@@ -1247,32 +1253,16 @@ not select component execution. Invalid source is `400 invalid_request`; worker 
 The internal child endpoint is authenticated `POST /v1/assistant` and returns component-only CSS;
 the executable adds baseline styling. This endpoint does not change Agent history or event order.
 
-The initial completed-only policy emitted local `application/vnd.maieutics.live-assistant+json`
-after a successful terminal frame. The optional progressive policy below also admits streaming
-text and preserves established setup through completion. Payload remains the existing turn snapshot. Unsupported frontends keep streaming text passive; failed/cancelled/truncated terminal snapshots
-use passive MIME. A partial component may already have run before its terminal outcome is known. The final
-text cache invalidates even if text bytes match its last streaming delta. The renderer sends the
-local bridge request with `assistant:true`; template/Vue selectors cannot be combined with that
-flag. The extension selects the endpoint only when advertised; older kernels retain passive SSR.
-Optional compiled metadata is accepted only for the current selected assistant/component request.
+A live session's version-one content descriptor distinguishes authenticated assistant text
+from passive Markdown. The extension sends a local rendering request with `assistant:true`
+for that descriptor and selects the assistant endpoint when the executable advertises it.
+Template and Vue selectors are separate. An older executable retains passive SSR.
 
-Notebook v1 saving recognizes this local MIME and extracts ordinary source/timeline data. Restoration
-through the pure codec emits passive turn MIME; a stored marker or source text alone cannot select
-execution. A VS Code client may renew assistant provenance for session/run-bound history by reconnecting the
-kernel and reading the
-session-addressed canonical transcript: session ID, run ID, submitted input and the entire
-assistant text node must match a committed non-truncated turn. Only that verified text node is
-reconstructed as runtime assistant MIME; tool/user text and additional file-authored fields are not
-promoted. The transcript `version` is a changing history revision, not a protocol selector.
-Missing/unavailable history, changed source and offline files stay passive. This applies
-to saved files and virtual session notebooks, including older history; it changes no notebook or
-HTTP payload shape. Recovery re-compiles and hydrates the component with initial local state, without
-submitting Agent turns, calling models/tools or starting external producers. An explicit live replay
-from the authenticated kernel can also recreate presentation state. Component setup
-still runs for SSR and hydration and must have deterministic initial state; external producers remain
-explicit tools. This version waits for full source/turn completion and introduces no partial-script
-execution, automatic binding subscriptions or document patches. The dedicated Vue-rich-display MIME
-and explicit SFC format remain available for producer-driven output.
+Live history can use assistant provenance carried by the kernel for its canonical,
+committed, non-truncated turns. Mounted session files open that same live view. Disk
+snapshot rendering uses passive source and frozen data. A stored marker, source string,
+or compiled field from a file grants no execution authority. Restored live components
+hydrate with initial local state.
 
 The shared content pipeline recognizes bounded frontmatter headers through the public mdit-vue plugin
 with explicit uncached data parsers: YAML/YML/JSON bodies (at most 16,000 UTF-16 units) provide
@@ -1317,7 +1307,7 @@ can also update an existing matching scope without re-running setup. Script rewr
 source epoch and require a full initial factory. Template changes invalidate compiler render caches.
 Complete synchronous setup is required; arbitrary later declarations and async setup are unsupported.
 
-The notebook bridge enables `compileOnly` only after a correlated local `applied` acknowledgement
+The conversation rendering bridge enables `compileOnly` only after a correlated local `applied` acknowledgement
 confirms a Vue commit for a current progressive result. Message delivery alone is insufficient.
 Correlated current fallback commits invalidate that hint, including admission-overload fallbacks;
 stale acknowledgements after rewrites, newer commits or
@@ -1325,11 +1315,10 @@ disposal cannot restore it. Receipt retention is bounded, and an evicted hint re
 result. Receipts store identities, epoch, sequence and accepted prefix length rather than retaining
 source snapshots. This is frontend-local coordination; the authenticated stateless HTTP shapes are unchanged.
 
-Supporting VS Code controllers emit the existing runtime assistant MIME during live text streaming.
-Model HTML/source text or persisted marker fields cannot opt into this provenance. Clients without
-the advertised capability keep streaming passive. Failure/cancellation/truncation return to passive
-output and stop owned Vue effects. Successful completion preserves a progressive instance already
-mounted. Notebook decoding remains passive; verified canonical history can renew provenance.
+The live content descriptor selects assistant rendering according to kernel provenance.
+Model HTML and stored marker fields remain inert. An unsupported executable keeps streaming
+passive. Failure, cancellation, and truncation return to passive output and stop owned Vue effects.
+Successful completion can preserve an already mounted progressive instance.
 
 The local bridge may deliver accepted prefix snapshots before the newest source finishes. It uses
 source epochs, revision ancestry and monotonic commits, rejects obsolete generations and sealed

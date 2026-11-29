@@ -1,5 +1,7 @@
 # MCP prompt 选用交互 — 设计文档
 
+> 本文记录旧 Notebook 前端时期的交互设计。当前 VS Code 会话编辑器没有沿用单元格补全入口。
+
 状态：草案 v2（经双视角对抗评审修订；与 ADR 0041 配套）
 日期：2026-10-08（v2 同日）
 关联：ADR 0026（资源平面与 `mcp://` 逃逸舱）、ADR 0039（skill 选用闭环）、ADR 0040（贡献框架）、`docs/web-frontend-protocol.md`（Skill references 章节）

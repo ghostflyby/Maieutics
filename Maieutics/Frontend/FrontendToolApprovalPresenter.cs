@@ -238,6 +238,14 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     internal static bool OwnsRequestId(string requestId) =>
         requestId.StartsWith(RequestIdPrefix, StringComparison.Ordinal);
 
+    internal bool IsPending(string requestId)
+    {
+        lock (_gate)
+        {
+            return _pending.ContainsKey(requestId);
+        }
+    }
+
     private static AgentToolApprovalDecision MapDecision(string? action, string value, bool allowAlways)
     {
         var normalized = action?.Trim().ToLowerInvariant();

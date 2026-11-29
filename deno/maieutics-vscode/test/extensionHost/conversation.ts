@@ -58,6 +58,7 @@ export async function testConversationPanelAsync(): Promise<void> {
   const updates: ViewFrame[] = [];
   let wake: (() => void) | undefined;
   const fake = {
+    capabilities: () => Promise.resolve({ conversationView: { version: 1 } }),
     sessionInfo: () =>
       Promise.resolve({ id: sessionId, title: "Conversation bridge conformance", turns: 5000 }),
     async *conversationEvents(_id: string, signal: AbortSignal) {

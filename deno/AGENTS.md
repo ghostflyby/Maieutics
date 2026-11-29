@@ -23,24 +23,19 @@
   plugin export subpath, scans workers for extension points, and bridges `extension.*` bus messages
   between the kernel and the workers. Domains: worker lifecycle, permission grant mapping (positive
   grants only), postMessage invoke protocol, crash/restart policy.
-- `maieutics-vscode/` — VS Code notebook and conversation frontend over the custom web protocol (ADR
-  0023, `docs/web-frontend-protocol.md`). Owns the `.maieuticsnb` snapshot, launches or attaches to
-  the kernel through the discovery file, and executes cells as Agent turns. Self-contained: it must
-  not import other workspace modules into the extension host, because it ships through `deno bundle`
-  to the Node runtime, not into the kernel. Notebook renderers load the standalone
-  `media/outputClient.js` artifact. The conversation webview compiles the same output client sources
-  with the conversation components into `media/conversation.js`, sharing one Vue runtime within that
-  browser bundle. Both artifacts ship in the VSIX. `package.json` is the extension manifest only;
-  dependencies live in `deno.json`.
+- `maieutics-vscode/` — VS Code conversation frontend over the custom web protocol (ADR 0023,
+  `docs/web-frontend-protocol.md`). Owns the `.maieuticsnb` snapshot codec and readonly editor, and
+  launches or attaches to the kernel through the discovery file. The extension host bundles for Node
+  and must stay self-contained. The conversation webview compiles the shared output client and
+  conversation components into `media/conversation.js` with one Vue runtime. `package.json` is the
+  extension manifest. Dependencies live in `deno.json`.
 - `maieutics-output-client/` — standalone browser ESM output renderer. Owns timeline DOM, SSR
   snapshot application, progressive Vue hydration/state, built-in data-only Vue forms and disposal.
-  No VS Code APIs or transport credentials; hosts supply message delivery, optional Markdown and
-  action handling. Build emits dist/outputClient.js plus declarations; build:vscode copies the
-  identical JS artifact into the extension for notebooks. The conversation browser build consumes
-  the same source entry. Commit both browser artifacts and enforce rebuild freshness in CI. Form
-  Actor attachments also produce a self-contained host ESM/declaration pair copied into the
-  extension's runtime/; extension-host code imports that local artifact, never the output-client
-  workspace sources. Rebuild and check the browser and host artifacts together (ADR 0054).
+  Hosts supply message delivery, optional Markdown and action handling. The standalone build emits
+  `dist/outputClient.js` and declarations. The conversation browser build consumes the same source
+  entry. Form Actor attachments produce a self-contained host ESM/declaration pair copied into the
+  extension's `runtime/`. Extension-host code imports that local artifact. Rebuild and verify the
+  committed conversation and host assets together (ADR 0054).
 - `maieutics-output-renderer/` — executable-owned passive Markdown, explicit data-template and Vue
   SSR primitives for `docs/streaming-output-rendering-design.md`. Owns offline content rendering and
   highlighter lifetime. The executable embeds its committed `bundle/service.js`; regenerate that

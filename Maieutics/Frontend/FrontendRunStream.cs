@@ -216,7 +216,17 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
             (_oldestSequence == 0 || sinceSequence + 1 < _oldestSequence))
             snapshot.Add(MissingFrame());
 
-        snapshot.AddRange(_replay.Where(frame => IsReplayable(frame, sinceSequence)));
+        foreach (var frame in _replay)
+        {
+            if (!IsReplayable(frame, sinceSequence) || (_publishClosed && frame.Type == "input.request"))
+                continue;
+
+            // The start frame describes activity at subscription time. A retained start
+            // from a settled run must not create a new foreground or background observer.
+            snapshot.Add(_publishClosed && frame.Type == "run.started" && frame.RunId == _ownRunId
+                ? frame with { RunActive = false }
+                : frame);
+        }
         return snapshot;
     }
 
@@ -333,7 +343,7 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
         _logger.LogDebug("Frontend event pump started for run {RunId}.", _run.Id);
         try
         {
-            Publish(new FrontendEventFrame("run.started", RunId: _ownRunId));
+            Publish(new FrontendEventFrame("run.started", RunId: _ownRunId, RunActive: true));
             Publish(new FrontendEventFrame("run.status", State: "busy"));
             var truncated = false;
             await foreach (var agentEvent in _run.Events
@@ -593,8 +603,7 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
         // Unsequenced frames are presentation, not run history. A pending request is the one
         // kind a reconnecting client must still see: without it the request is answerable in
         // principle but invisible in practice, so the user cannot decide and the request can
-        // only time out. Replaying an already-answered request is harmless — its answer
-        // endpoint is idempotent and answers 404, which clients absorb silently.
+        // only time out. The snapshot and events host suppress settled input requests.
         return frame.Type is "run.completed" or "run.failed" or "run.missing" or "input.request";
     }
 

@@ -11,6 +11,7 @@ using Maieutics.Configuration;
 using Maieutics.Control;
 using Maieutics.Frontend;
 using Maieutics.Persistence;
+using Maieutics.Processes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -301,6 +302,52 @@ public sealed class FrontendApiIntegrationTests
             .Where(value => value is not null), value => Assert.True(value == runId));
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task ReconnectingAfterANewerRunRetiresTheOldCursorBeforeReplayingTheReplacement()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var cancellation = deadline.Token;
+        await using var harness = await FrontendHarness.StartAsync(
+            cancellation,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+                answer: Answer, requestCount: 2),
+            hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(cancellation);
+        var first = await harness.SubmitTurnAsync(sessionId, "first", cancellation);
+        await harness.WaitForTurnCommittedAsync(sessionId, cancellation, first);
+        var replacement = await harness.SubmitTurnAsync(sessionId, "replacement", cancellation);
+        Assert.True(harness.SessionService.TryGetRun(replacement, out var replacementStream));
+        Assert.NotNull(replacementStream);
+        await replacementStream.Settled.WaitAsync(cancellation);
+
+        await using var replay = await harness.OpenEventsAsync(
+            sessionId, cancellation, sinceSequence: 1, resumeRunId: first);
+        var frames = await replay.CollectUntilAsync(
+            frame => frame.GetProperty("type").GetString() == "run.completed", cancellation);
+        Assert.Collection(frames,
+            hello => Assert.Equal("hello", hello.GetProperty("type").GetString()),
+            missing =>
+            {
+                Assert.Equal("run.missing", missing.GetProperty("type").GetString());
+                Assert.Equal(first, missing.GetProperty("runId").GetString());
+            },
+            started =>
+            {
+                Assert.Equal("run.started", started.GetProperty("type").GetString());
+                Assert.Equal(replacement, started.GetProperty("runId").GetString());
+                Assert.False(started.GetProperty("runActive").GetBoolean());
+            },
+            busy => Assert.Equal("busy", busy.GetProperty("state").GetString()),
+            delta =>
+            {
+                Assert.Equal("text.delta", delta.GetProperty("type").GetString());
+                Assert.Equal(1, delta.GetProperty("sequence").GetInt64());
+            },
+            message => Assert.Equal("message.completed", message.GetProperty("type").GetString()),
+            terminal => Assert.Equal(replacement, terminal.GetProperty("runId").GetString()));
+    }
+
     [Theory(Timeout = 60_000)]
     [InlineData(false)]
     [InlineData(true)]
@@ -465,6 +512,60 @@ public sealed class FrontendApiIntegrationTests
             content: null,
             TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ActiveRunReplayOffersOnlyPendingProcessApprovals()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var cancellation = deadline.Token;
+        await using var harness = await StartHostWithHangingProviderAsync(cancellation);
+        var sessionId = await harness.GetSessionIdAsync(cancellation);
+        await using var live = await harness.OpenEventsAsync(sessionId, cancellation);
+        await live.ReceiveFrameAsync(cancellation);
+        var runId = await harness.SubmitTurnAsync(sessionId, "hold", cancellation);
+        var session = new AgentSessionId(Guid.ParseExact(sessionId, "N"));
+        var command = JsonSerializer.SerializeToElement(new { workingDirectory = "/fixture", argv = new[] { "echo" } });
+
+        async Task<string> ReceiveApprovalAsync(FrontendEventsConnection connection, string reason)
+        {
+            var frames = await connection.CollectUntilAsync(
+                frame => frame.GetProperty("type").GetString() == "input.request" &&
+                         frame.GetProperty("reason").GetString() == reason,
+                cancellation);
+            var approval = Assert.Single(frames, frame => frame.GetProperty("type").GetString() == "input.request");
+            Assert.False(approval.GetProperty("allowAlways").GetBoolean());
+            return Assert.IsType<string>(approval.GetProperty("requestId").GetString());
+        }
+
+        async Task DeclineAsync(string id)
+        {
+            using var response = await harness.Client.PostAsJsonAsync(
+                $"/v1/agent/inputs/{id}", new { action = "decline", value = "" }, cancellation);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        try
+        {
+            var answered = harness.ProcessApproval.RequestAsync(
+                new ProcessExecutionApprovalRequest(session, "fixture", "first approval", command), cancellation);
+            await DeclineAsync(await ReceiveApprovalAsync(live, "first approval"));
+            Assert.False((await answered).Approved);
+
+            var pending = harness.ProcessApproval.RequestAsync(
+                new ProcessExecutionApprovalRequest(session, "fixture", "pending approval", command), cancellation);
+            var pendingId = await ReceiveApprovalAsync(live, "pending approval");
+            await using var reconnect = await harness.OpenEventsAsync(sessionId, cancellation);
+            Assert.Equal(pendingId, await ReceiveApprovalAsync(reconnect, "pending approval"));
+            await DeclineAsync(pendingId);
+            Assert.False((await pending).Approved);
+        }
+        finally
+        {
+            harness.ReleaseProvider();
+        }
+        await harness.WaitForTurnCommittedAsync(sessionId, cancellation, runId);
     }
 
     [Fact(Timeout = 60_000)]
@@ -2002,6 +2103,9 @@ public sealed class FrontendApiIntegrationTests
         public FrontendSessionService SessionService =>
             _host.Services.GetRequiredService<FrontendSessionService>();
 
+        internal IProcessExecutionApproval ProcessApproval =>
+            _host.Services.GetRequiredService<FrontendToolApprovalPresenter>();
+
         internal FrontendOutputRenderer OutputRenderer =>
             _host.Services.GetRequiredService<FrontendOutputRenderer>();
 
@@ -2093,14 +2197,16 @@ public sealed class FrontendApiIntegrationTests
             string sessionId,
             CancellationToken cancellationToken,
             long sinceSequence = 0,
-            bool announceIde = false)
+            bool announceIde = false,
+            string? resumeRunId = null)
         {
             var socket = new ClientWebSocket();
             socket.Options.SetRequestHeader("Authorization", $"Bearer {Token}");
             var ide = announceIde ? "&ide=1" : string.Empty;
+            var resume = resumeRunId is null ? string.Empty : $"&resumeRunId={resumeRunId}";
             await socket.ConnectAsync(
                 new Uri(
-                    $"{Url.Replace("http://", "ws://")}/v1/agent/sessions/{sessionId}/events?sinceSequence={sinceSequence}{ide}"),
+                    $"{Url.Replace("http://", "ws://")}/v1/agent/sessions/{sessionId}/events?sinceSequence={sinceSequence}{ide}{resume}"),
                 cancellationToken);
             return new FrontendEventsConnection(socket);
         }

@@ -16,7 +16,7 @@ interface Options {
   log(message: string): void;
 }
 
-/** One document generation reuses the Notebook's rendering and binary form bridges. */
+/** Owns the rendering and binary form bridges for one document generation. */
 export class ConversationPresentation {
   private readonly gateway: FormActorGateway;
   private readonly rendering: OutputRenderingBridge;

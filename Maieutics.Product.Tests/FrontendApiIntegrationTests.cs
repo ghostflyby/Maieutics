@@ -539,9 +539,9 @@ public sealed class FrontendApiIntegrationTests
             return Assert.IsType<string>(approval.GetProperty("requestId").GetString());
         }
 
-        async Task DeclineAsync(string id)
+        static async Task DeclineAsync(HttpClient client, string id, CancellationToken cancellation)
         {
-            using var response = await harness.Client.PostAsJsonAsync(
+            using var response = await client.PostAsJsonAsync(
                 $"/v1/agent/inputs/{id}", new { action = "decline", value = "" }, cancellation);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         }
@@ -550,7 +550,7 @@ public sealed class FrontendApiIntegrationTests
         {
             var answered = harness.ProcessApproval.RequestAsync(
                 new ProcessExecutionApprovalRequest(session, "fixture", "first approval", command), cancellation);
-            await DeclineAsync(await ReceiveApprovalAsync(live, "first approval"));
+            await DeclineAsync(harness.Client, await ReceiveApprovalAsync(live, "first approval"), cancellation);
             Assert.False((await answered).Approved);
 
             var pending = harness.ProcessApproval.RequestAsync(
@@ -558,7 +558,7 @@ public sealed class FrontendApiIntegrationTests
             var pendingId = await ReceiveApprovalAsync(live, "pending approval");
             await using var reconnect = await harness.OpenEventsAsync(sessionId, cancellation);
             Assert.Equal(pendingId, await ReceiveApprovalAsync(reconnect, "pending approval"));
-            await DeclineAsync(pendingId);
+            await DeclineAsync(harness.Client, pendingId, cancellation);
             Assert.False((await pending).Approved);
         }
         finally

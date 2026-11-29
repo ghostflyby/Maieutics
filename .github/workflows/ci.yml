@@ -395,11 +395,16 @@ jobs:
           path: deno/maieutics-vscode/.vscode-test
           key: ${{ runner.os }}-vscode-stable
 
-      # test:vscode builds both bundles. Its runner owns the display server on Linux.
+      # test:vscode builds both bundles. Headless Linux supplies a display for Electron.
       - name: Test in VS Code
         env:
           MAIEUTICS_VSCODE_DIAGNOSTICS_DIR: ${{ github.workspace }}/extension-test-logs
-        run: deno task --config deno/maieutics-vscode/deno.json test:vscode
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a deno task --config deno/maieutics-vscode/deno.json test:vscode
+          else
+            deno task --config deno/maieutics-vscode/deno.json test:vscode
+          fi
 
       - name: Test localized conversation in VS Code
         if: runner.os == 'Linux'
@@ -409,7 +414,7 @@ jobs:
           MAIEUTICS_VSCODE_TEST_LANGUAGE_PACK: MS-CEINTL.vscode-language-pack-zh-hans
           MAIEUTICS_VSCODE_TEST_FILTER: VS Code display language
           MAIEUTICS_VSCODE_DIAGNOSTICS_DIR: ${{ github.workspace }}/extension-test-logs/localized
-        run: deno run -A test/vscode_runner.ts
+        run: xvfb-run -a deno run -A test/vscode_runner.ts
 
       - name: Upload VS Code diagnostics
         if: failure() || github.event_name == 'schedule'

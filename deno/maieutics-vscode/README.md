@@ -106,13 +106,13 @@ on VS Code's Node runtime and the conversation bundle runs in the webview.
 Debug: open this folder in VS Code and use "Run Extension" (F5) after `deno task build` —
 `launch.json` points the extension host at `dist/`.
 
-`deno task test:vscode` runs the real editor with isolated settings and a scratch workspace. On
-macOS the runner captures the detached editor's stdout/stderr and prints their final output, so test
-starts, results, and startup errors remain visible after a timeout. Set
-`MAIEUTICS_VSCODE_DIAGNOSTICS_DIR` to enable debug logging and preserve the editor logs and verdict
-before termination and scratch cleanup. CI uploads these diagnostics for failed extension jobs and
-scheduled runs. `MAIEUTICS_VSCODE_TEST_FILTER` selects scenarios by a case-sensitive name substring
-and fails if none match; omit it for the complete suite.
+`deno task test:vscode` uses Microsoft's `@vscode/test-electron` to run the real editor with
+isolated settings and a scratch workspace. VS Code exits when its test host returns or reports a
+failure. On headless Linux, supply a display with `xvfb-run -a deno task test:vscode`.
+`MAIEUTICS_VSCODE_TIMEOUT_MS` bounds the suite inside the test host. Set
+`MAIEUTICS_VSCODE_DIAGNOSTICS_DIR` to preserve editor logs and the verdict before scratch cleanup.
+`MAIEUTICS_VSCODE_TEST_FILTER` selects scenarios by a case-sensitive name substring. Omit it for the
+complete suite.
 
 ## Permissions
 
@@ -139,10 +139,6 @@ permission grants.
 
 The tests use a loopback mock server, temporary bundles, and discovery files. The packaged extension
 connects to the executable over HTTP and WebSocket, and starts it via Node's child process API.
-
-On macOS the real-editor runner normally launches a hidden window. Set
-`MAIEUTICS_VSCODE_FOREGROUND=1` for a visible instance when verifying native focus behavior; the
-runner still owns and closes that isolated instance.
 
 Conversation assets are packaged locally. Kernel-authenticated HTTP/WebSocket activity remains in
 the extension host. For live forms, the webview CSP admits only the resolved origin of the

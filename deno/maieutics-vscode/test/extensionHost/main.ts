@@ -3,20 +3,17 @@
  * `deno task build:test` into a zero-dependency CJS module
  * (`dist/test/extensionHost.cjs`) that a real VS Code loads through
  * `--extensionTestsPath` and invokes as `exports.run()`; a rejected run makes
- * the host exit non-zero (validated by the /tmp/vscode-spike spike). The
- * tests drive the real extension inside the same kind of host a user session
+ * VS Code exit non-zero. The tests drive the real extension in the same host a user session
  * runs in: extension activation, conversation and snapshot editors,
  * and the IDE executor (ADR 0042 stage A) against the built-in
  * TypeScript language service.
  *
- * The runner's macOS launch (`open -n -g -j`, see test/vscode_runner.ts)
- * hands the app to Launch Services and cannot observe the exit code, so the
- * finally block of `run()` always writes the verdict — ok, first error,
- * failed names — into `sentinel.json` at the workspace folder root, where the
- * runner polls for it.
+ * The final verdict records the first error and failed test names for diagnostics.
  */
 
 import * as vscode from "vscode";
+import { env } from "node:process";
+import { waitForStartup } from "../../startupWait.ts";
 import { executeIdeMethod } from "../../ideExecution.ts";
 import { ConversationPanel } from "../../conversationPanels.ts";
 import {
@@ -545,15 +542,12 @@ const tests: HostTest[] = [
   },
 ];
 
-/** VS Code's extension-tests contract: the host calls exports.run() and a
- * rejection exits the process non-zero. Tests run sequentially and every
- * failure is reported before the run rejects. Because the runner's
- * `open -g -j` launch cannot observe that exit code, the finally block
- * writes the same verdict into <workspace>/sentinel.json for the runner to
- * poll — on every path, including an unexpected throw outside the loop. */
+/** VS Code exits through its test lifecycle when this function returns or rejects. */
 export async function run(): Promise<void> {
   const failed: string[] = [];
   let firstError: string | null = null;
+  const timeoutMs = Number(env.MAIEUTICS_VSCODE_TIMEOUT_MS ?? "600000");
+  const budget = AbortSignal.timeout(timeoutMs);
   try {
     const filter = vscode.workspace.getConfiguration("maieutics").get<string>("testFilter");
     const selected = tests.filter((test) => filter === undefined || test.name.includes(filter));
@@ -561,7 +555,8 @@ export async function run(): Promise<void> {
     for (const test of selected) {
       console.log("  START -", test.name);
       try {
-        await test.run();
+        budget.throwIfAborted();
+        await waitForStartup(Promise.resolve(test.run()), budget);
         console.log("  ok -", test.name);
       } catch (error) {
         failed.push(test.name);
@@ -569,6 +564,11 @@ export async function run(): Promise<void> {
         firstError ??= `${test.name}: ${message}`;
         console.log("  FAIL -", test.name);
         console.log(message);
+        if (budget.aborted) {
+          throw new Error(`Extension-host tests exceeded ${timeoutMs}ms during ${test.name}`, {
+            cause: error,
+          });
+        }
       }
     }
     if (failed.length > 0) {
@@ -588,9 +588,7 @@ export async function run(): Promise<void> {
   }
 }
 
-/** The runner's only verdict channel: the sentinel into the workspace folder
- * root. A failed write is logged loudly — the runner will time out, and this
- * log line is the why. */
+/** Preserve named failures alongside the editor's exit code and logs. */
 async function writeSentinelAsync(verdict: {
   ok: boolean;
   error: string | null;

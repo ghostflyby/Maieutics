@@ -106,7 +106,9 @@ export class ConversationInteractions {
   ): Promise<void> {
     const { signal } = owner;
     try {
-      for await (const frame of client.events(this.sessionId, { signal })) {
+      for await (
+        const frame of client.events(this.sessionId, { signal, observedRunId: () => this.runId })
+      ) {
         if (signal.aborted) break;
         if (frame.type === "hello") ready();
         if (frame.type === "session.updated" && frame.session?.id === this.sessionId) {

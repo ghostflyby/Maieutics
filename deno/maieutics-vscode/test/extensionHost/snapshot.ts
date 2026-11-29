@@ -27,7 +27,7 @@ export async function testSnapshotEditorAsync(root: vscode.Uri): Promise<void> {
                 version: 1,
                 source: "<script>bad()</script>",
               },
-              "text/plain": "Saved display",
+              "text/plain": "Saved **display**\n  [literal](https://example.invalid)",
             },
           }],
         },
@@ -95,7 +95,10 @@ export async function testSnapshotEditorAsync(root: vscode.Uri): Promise<void> {
         const visible = markup.some(node => node.querySelector("h2")?.textContent === "Saved answer" &&
             node.querySelector("td")?.textContent === "Report") &&
           markup.some(node => node.querySelector("h2")?.textContent === "Saved note") &&
-          markup.some(node => node.querySelector("p")?.textContent === "Saved display");
+          [...(doc?.querySelectorAll("pre.maieutics-plain-output") ?? [])].some(node =>
+            node.textContent === "Saved **display**\\n  [literal](https://example.invalid)" &&
+            node.childElementCount === 0 &&
+            doc.defaultView.getComputedStyle(node).whiteSpace === "pre-wrap");
         if (visible) {
           const expectedStatus = doc.documentElement.lang.toLowerCase() === "zh-cn"
             ? "只读快照" : "Read-only snapshot";

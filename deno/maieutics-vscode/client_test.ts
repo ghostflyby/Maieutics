@@ -15,6 +15,7 @@ import {
  * sender for scripted frames, and a server-side close. */
 interface MockEventsConnection {
   sinceSequence: number;
+  resumeRunId: string | null;
   send(frame: unknown): void;
   close(): void;
 }
@@ -229,6 +230,7 @@ function startMockServer(): Promise<{
           broadcast({ type: "hello", session: { id: "a".repeat(32), turns: 0 } });
           const connection: MockEventsConnection = {
             sinceSequence,
+            resumeRunId: url.searchParams.get("resumeRunId"),
             send: (frame) => socket.send(JSON.stringify(frame)),
             close: () => socket.close(),
           };
@@ -416,6 +418,7 @@ Deno.test("events resume passes the live run's last sequence, not an earlier run
     // The offset is run B's mark (5), never run A's high-water (60): one
     // monotonic offset would filter every remaining frame of the live run.
     assertEquals(eventConnections()[1].sinceSequence, 5);
+    assertEquals(eventConnections()[1].resumeRunId, runB);
     controller.abort();
     await iterator.next();
   } finally {
@@ -445,12 +448,41 @@ Deno.test("events resume starts from zero when no run is still live", async () =
     assertEquals((await iterator.next()).value?.type, "hello");
     assertEquals(eventConnections().length, 2);
     assertEquals(eventConnections()[1].sinceSequence, 0);
+    assertEquals(eventConnections()[1].resumeRunId, null);
     controller.abort();
     await iterator.next();
   } finally {
     await shutdown();
   }
 });
+
+for (const observed of ["projection", "native start"] as const) {
+  Deno.test(`events resume identifies a run observed by the ${observed} before any delta`, async () => {
+    const { discovery, shutdown, eventConnections } = await startMockServer();
+    const client = FrontendClient.fromDiscovery(discovery);
+    const controller = new AbortController();
+    const runId = "1".repeat(32);
+    const iterator = client.events("a".repeat(32), {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+      observedRunId: () => observed === "projection" ? runId : undefined,
+    });
+    try {
+      await iterator.next();
+      if (observed === "native start") {
+        eventConnections()[0].send({ type: "run.started", runId, runActive: true });
+        assertEquals((await iterator.next()).value?.runId, runId);
+      }
+      eventConnections()[0].close();
+      assertEquals((await iterator.next()).value?.type, "hello");
+      assertEquals(eventConnections()[1].sinceSequence, 0);
+      assertEquals(eventConnections()[1].resumeRunId, runId);
+    } finally {
+      controller.abort();
+      await iterator.return(undefined);
+      await shutdown();
+    }
+  });
+}
 
 Deno.test("replayed frames within a run are delivered exactly once", async () => {
   const { discovery, shutdown, onEventsConnection } = await startMockServer();
@@ -562,38 +594,45 @@ Deno.test("child run.started keeps the parent's dedupe mark across reconnects", 
   }
 });
 
-Deno.test("child replay dedupes against the child's own mark", async () => {
-  const { discovery, shutdown, onEventsConnection } = await startMockServer();
+Deno.test("zero-offset parent replay keeps the child's own dedupe mark", async () => {
+  const { discovery, shutdown, eventConnections } = await startMockServer();
   const client = FrontendClient.fromDiscovery(discovery);
+  const controller = new AbortController();
+  const iterator = client.events("a".repeat(32), {
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+  });
   try {
+    assertEquals((await iterator.next()).value?.type, "hello");
     const parent = "1".repeat(32);
     const child = "3".repeat(32);
-    onEventsConnection((connection) => {
-      if (connection.sinceSequence === 0) {
-        connection.send({ type: "run.started", runId: parent });
-        connection.send({ type: "run.started", runId: child });
-        for (let sequence = 1; sequence <= 3; sequence++) {
-          connection.send({ type: "text.delta", runId: child, sequence, text: "c" });
-        }
-        setTimeout(() => connection.close(), 25);
-        return;
-      }
-      // The child's replay window overlaps (2 and 3 again): its own mark
-      // dedupes it without dragging the offset up (child marks never claim
-      // the reconnect offset, so the reconnect restarts from 0 here).
-      for (let sequence = 2; sequence <= 4; sequence++) {
-        connection.send({ type: "text.delta", runId: child, sequence, text: "c" });
-      }
-    });
-
-    const sequences: number[] = [];
-    for await (const frame of client.events("a".repeat(32))) {
-      if (frame.runId !== child || typeof frame.sequence !== "number") continue;
-      sequences.push(frame.sequence);
-      if (frame.sequence === 4) break;
+    const parentStart = { type: "run.started", runId: parent, runActive: true };
+    const childStart = { type: "run.started", runId: child };
+    eventConnections()[0].send(parentStart);
+    eventConnections()[0].send(childStart);
+    for (let sequence = 1; sequence <= 3; sequence++) {
+      eventConnections()[0].send({ type: "text.delta", runId: child, sequence, text: "c" });
     }
-    assertEquals(sequences, [1, 2, 3, 4]);
+    assertEquals((await iterator.next()).value?.runId, parent);
+    assertEquals((await iterator.next()).value?.runId, child);
+    for (let sequence = 1; sequence <= 3; sequence++) {
+      assertEquals((await iterator.next()).value?.sequence, sequence);
+    }
+
+    eventConnections()[0].close();
+    assertEquals((await iterator.next()).value?.type, "hello");
+    assertEquals(eventConnections()[1].resumeRunId, parent);
+    assertEquals(eventConnections()[1].sinceSequence, 0);
+    eventConnections()[1].send(parentStart);
+    eventConnections()[1].send(childStart);
+    for (let sequence = 2; sequence <= 4; sequence++) {
+      eventConnections()[1].send({ type: "text.delta", runId: child, sequence, text: "c" });
+    }
+    assertEquals((await iterator.next()).value?.runId, parent);
+    assertEquals((await iterator.next()).value?.runId, child);
+    assertEquals((await iterator.next()).value?.sequence, 4);
   } finally {
+    controller.abort();
+    await iterator.return(undefined);
     await shutdown();
   }
 });

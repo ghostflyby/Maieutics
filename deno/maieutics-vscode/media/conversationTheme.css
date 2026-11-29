@@ -192,3 +192,10 @@ body.vscode-high-contrast #app {
 #notice:not(:empty) {
   padding-block: 0 12px;
 }
+.maieutics-plain-output {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-family: var(--mui-font-family-mono);
+}

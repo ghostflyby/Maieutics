@@ -63,6 +63,8 @@ export interface EventsOptions {
   /** Scope replay to an accepted run, including a run that already completed. */
   runId?: string;
   sinceSequence?: number;
+  /** A live run known to the frontend before its first events frame is received. */
+  observedRunId?: () => string | undefined;
   signal?: AbortSignal;
 }
 
@@ -518,12 +520,20 @@ export class FrontendClient {
       // One monotonic offset would mix run-local sequence spaces and hide
       // every frame of the next run; only a still-live run's mark is a
       // meaningful resume point (see resumeOffset).
-      const sinceSequence = firstConnect
-        ? options.sinceSequence ?? 0
-        : resumeOffset(lastSeenByRun, childRuns);
+      const cursor = firstConnect ? undefined : resumeCursor(lastSeenByRun, childRuns);
+      const sinceSequence = firstConnect ? options.sinceSequence ?? 0 : cursor?.sequence ?? 0;
+      const resumeRunId = !firstConnect && options.runId === undefined
+        ? cursor?.runId ?? options.observedRunId?.()
+        : undefined;
       firstConnect = false;
       const connectedAt = Date.now();
-      const handle = this.openSocket(sessionId, sinceSequence, options.signal, options.runId);
+      const handle = this.openSocket(
+        sessionId,
+        sinceSequence,
+        options.signal,
+        options.runId,
+        resumeRunId,
+      );
 
       // Open failures are consumed here: reconnect is driven by the message
       // loop ending (onclose/onerror), not by the open promise.
@@ -672,6 +682,7 @@ export class FrontendClient {
     sinceSequence: number,
     signal?: AbortSignal,
     runId?: string,
+    resumeRunId?: string,
   ): {
     socket: WebSocket;
     opened: Promise<void>;
@@ -684,7 +695,8 @@ export class FrontendClient {
     const url = `${this.baseUrl}/v1/agent/sessions/${sessionId}/events` +
       `?sinceSequence=${sinceSequence}&token=${encodeURIComponent(this.token)}` +
       `&ide=${IdeCapabilityVersion}` +
-      (runId === undefined ? "" : `&runId=${encodeURIComponent(runId)}`);
+      (runId === undefined ? "" : `&runId=${encodeURIComponent(runId)}`) +
+      (resumeRunId === undefined ? "" : `&resumeRunId=${encodeURIComponent(resumeRunId)}`);
     const socket = new WebSocket(url.replace("http://", "ws://"));
 
     // Frames can arrive in the same network turn as the handshake response, so every
@@ -807,19 +819,24 @@ const MaxBackoffMs = 8000;
 /** A connection that delivered frames and stayed up at least this long counts
  * as healthy: the next outage retries from the shortest backoff again. */
 const HealthyConnectionMs = 10_000;
-/** The reconnect offset: the last sequence of a top-level run that is still
+/** The reconnect cursor: the identity and last sequence of a top-level run that is still
  * live — a run that produced no terminal frame. Settled runs drop out of the
  * map, so their numbers cannot leak into the next run's replay request
  * (sequences are strictly run-local); child runs are skipped — their marks
  * dedupe only child replay, and letting a child-local number claim the offset
  * would make the server filter away the live parent's frames; 0 means "no run
  * is live". Run-less sequenced frames (keyed "") never claim the offset. */
-function resumeOffset(lastSeenByRun: Map<string, number>, childRuns: ReadonlySet<string>): number {
-  let offset = 0;
-  for (const [runId, mark] of lastSeenByRun) {
-    if (runId !== "" && !childRuns.has(runId) && mark > offset) offset = mark;
+function resumeCursor(
+  lastSeenByRun: Map<string, number>,
+  childRuns: ReadonlySet<string>,
+): { runId: string; sequence: number } | undefined {
+  let cursor: { runId: string; sequence: number } | undefined;
+  for (const [runId, sequence] of lastSeenByRun) {
+    if (runId !== "" && !childRuns.has(runId) && (!cursor || sequence > cursor.sequence)) {
+      cursor = { runId, sequence };
+    }
   }
-  return offset;
+  return cursor;
 }
 
 /** Records one frame against its run's high-water mark; returns whether the
@@ -834,6 +851,7 @@ function markDelivered(
   childRuns: Set<string>,
 ): boolean {
   const runId = typeof frame.runId === "string" ? frame.runId : "";
+  const knownRun = lastSeenByRun.has(runId);
   if (typeof frame.sequence === "number") {
     const mark = lastSeenByRun.get(runId);
     if (mark !== undefined && frame.sequence <= mark) return true;
@@ -841,6 +859,9 @@ function markDelivered(
   }
 
   if (frame.type === "run.started") {
+    // A zero-offset reconnect can replay the same root start followed by child frames.
+    // Keep the child's existing marks for that root.
+    if (knownRun && !childRuns.has(runId)) return false;
     // The session's single-run gate keeps one TOP-LEVEL run in flight: a
     // run.started arriving while another run's marks are live is a subagent
     // child run (ADR 0030) — it runs on its own run-local sequence space and
@@ -849,11 +870,15 @@ function markDelivered(
     // With no live run it is the next top-level run: earlier runs' marks are
     // stale and go. Run-less frames ("") stay — their numbers are not a
     // run's and still dedupe.
-    if (liveTopLevelRun(lastSeenByRun, childRuns, runId) === undefined) {
+    if (
+      frame.runActive !== undefined ||
+      liveTopLevelRun(lastSeenByRun, childRuns, runId) === undefined
+    ) {
       childRuns.clear();
       for (const key of [...lastSeenByRun.keys()]) {
         if (key !== runId && key !== "") lastSeenByRun.delete(key);
       }
+      if (runId && !lastSeenByRun.has(runId)) lastSeenByRun.set(runId, 0);
     } else {
       childRuns.add(runId);
     }

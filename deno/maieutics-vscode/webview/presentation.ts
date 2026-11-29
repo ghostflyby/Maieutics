@@ -44,7 +44,7 @@ export function createConversationSurfaces(
   return {
     mountBlock(element: HTMLElement): ConversationBlockSurface {
       let id: string | undefined;
-      let family: "output" | "form" | undefined;
+      let family: "output" | "form" | "text" | undefined;
       let closed = false;
       const clear = () => {
         if (id) {
@@ -61,7 +61,7 @@ export function createConversationSurfaces(
           let kind: "turn" | "assistant" | "vue" | "template" =
             presentation?.version === 1 && presentation.kind === "assistant" ? "assistant" : "turn";
           let value: unknown = { text: content.text, streaming: entry.state === "open" };
-          let nextFamily: "output" | "form" = "output";
+          let nextFamily: "output" | "form" | "text" = "output";
           if (readonly && presentation?.version === 1 && presentation.kind === "snapshot-turn") {
             value = presentation.value;
           } else if (presentation?.version === 1 && presentation.kind === "tool") {
@@ -78,9 +78,15 @@ export function createConversationSurfaces(
             } else if (!readonly && record(bundle[templateMime]).version === 1) {
               kind = "template";
               value = bundle[templateMime];
+            } else if (
+              typeof bundle["text/markdown"] !== "string" &&
+              typeof bundle["text/plain"] === "string"
+            ) {
+              nextFamily = "text";
+              value = bundle["text/plain"];
             } else {
               // HTML remains inert source; only the authenticated compiler produces executable DOM.
-              const text = bundle["text/markdown"] ?? bundle["text/plain"];
+              const text = bundle["text/markdown"];
               value = {
                 text: typeof text === "string"
                   ? text
@@ -93,7 +99,12 @@ export function createConversationSurfaces(
           id = entry.id;
           family = nextFamily;
           if (family === "form") forms.render(id, value, element);
-          else await renderer.render({ id, kind, value }, element, signal);
+          else if (family === "text") {
+            const plain = document.createElement("pre");
+            plain.className = "maieutics-plain-output";
+            plain.textContent = String(value);
+            element.replaceChildren(plain);
+          } else await renderer.render({ id, kind, value }, element, signal);
         },
         dispose() {
           if (closed) return;

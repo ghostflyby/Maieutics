@@ -1035,6 +1035,12 @@ Rules:
   retained buffer. Frames older than the buffer produce `{"type":
   "run.missing", "runId": "…"}` so the client can refetch from the transcript
   endpoint instead of rendering a gap.
+- A session-stream reconnect can include `resumeRunId` with `sinceSequence`,
+  including sequence zero before the first delta. If the latest run has a
+  different ID, the server sends `run.missing` for the requested run and
+  starts the latest run's replay at zero. If the session has no retained run,
+  it sends `run.missing` and waits for the next run. A run-scoped stream uses
+  `runId` instead and cannot combine it with `resumeRunId`.
 - On a top-level `run.started`, `runActive: true` identifies a live start or a
   replay subscription taken while that run was active. A retained start from
   a settled run carries `runActive: false` and is history only. Older servers
@@ -1166,9 +1172,10 @@ A REPL rich display can carry `application/vnd.maieutics.template+json`:
 
 Pair it with `text/plain` fallback. It travels through existing `repl.display`/`repl.updateDisplay`
 frames and notebook-v1 MIME snapshots unchanged. A later update with the same display ID replaces
-source and the complete binding list; it never merges partial binding lists. VS Code recognizes this
-MIME through the production serializer/renderer and requests the explicit template API when supported;
-otherwise it retains native Markdown. The bridge additionally bounds serialized template context to
+source and the complete binding list; it never merges partial binding lists. The live VS Code
+conversation webview recognizes the MIME and requests the explicit template API when supported.
+Readonly snapshots show their local fallback, preserving literal text for `text/plain` displays.
+The bridge additionally bounds serialized template context to
 128,000 UTF-16 units. Persistence includes source/data, not rendered HTML or producer code. Opening or
 re-rendering a snapshot never launches a producer. An interrupted producer may leave a frozen pending
 snapshot; automatic producer registration, cancellation settlement and late subscriptions are not

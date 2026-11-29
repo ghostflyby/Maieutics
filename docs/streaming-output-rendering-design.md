@@ -952,8 +952,9 @@ and Form Actor host assets. `build:media` regenerates those extension assets.
 Real VS Code tests exercise the registered snapshot editor, webview routing, Actor actions, and
 live theme tokens. The conversation shell also runs in Chromium at actual editor viewport widths.
 Live rendering authority comes from authenticated presentation descriptors. Disk snapshots
-display passive source and frozen form state. The renderer transport and snapshot format retain
-their existing versions.
+display passive source and frozen form state. MIME bundles with only a plain-text fallback
+preserve that text and its whitespace without parsing Markdown. The renderer transport and
+snapshot format retain their existing versions.
 
 ## Standalone conversation host (prototype 2026-11-19)
 

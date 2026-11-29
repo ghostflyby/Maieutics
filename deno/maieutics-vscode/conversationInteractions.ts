@@ -113,6 +113,10 @@ export class ConversationInteractions {
           this.view?.title(frame.session.title || "Maieutics");
         }
         this.handleRun(frame);
+        // Older peers can replay input from an already settled run without marking its start active.
+        if (frame.type === "run.status" && frame.state === "idle" && !this.runId && this.inputs) {
+          this.retireInput();
+        }
         if (this.pending.size >= 64) await Promise.race(this.pending);
         if (signal.aborted) break;
         const input = frame.type === "input.request";
@@ -159,7 +163,7 @@ export class ConversationInteractions {
   private handleRun(frame: EventFrame): void {
     const id = frame.runId;
     if (!id) return;
-    if (frame.type === "run.started") this.observeRun(id);
+    if (frame.type === "run.started" && frame.runActive === true) this.observeRun(id);
     if (
       frame.type !== "run.completed" && frame.type !== "run.failed" && frame.type !== "run.missing"
     ) return;

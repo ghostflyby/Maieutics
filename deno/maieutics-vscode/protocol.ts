@@ -260,6 +260,8 @@ export type EventFrameType =
 export interface EventFrame {
   type: EventFrameType | (string & Record<never, never>);
   runId?: string;
+  /** Whether the top-level run was active when this start frame entered the subscription. */
+  runActive?: boolean;
   sequence?: number;
   messageId?: string;
   text?: string;

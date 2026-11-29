@@ -32,7 +32,6 @@ export class ConversationPanels implements vscode.Disposable {
   private readonly interactions = new Map<string, ConversationInteractions>();
   private readonly closing = new Set<Promise<void>>();
   private readonly registrations: vscode.Disposable[];
-  private readonly owner = new AbortController();
   private closed = false;
   constructor(
     private readonly root: vscode.Uri,
@@ -47,7 +46,8 @@ export class ConversationPanels implements vscode.Disposable {
             panel.dispose();
             return Promise.resolve();
           }
-          return this.openLive(saved.sessionId, panel);
+          this.openLive(saved.sessionId, panel);
+          return Promise.resolve();
         },
       }),
       vscode.window.registerCustomEditorProvider(
@@ -80,7 +80,7 @@ export class ConversationPanels implements vscode.Disposable {
               this.attach(panel, document.sessionId, document.snapshot);
               return;
             }
-            return this.openLive(document.sessionId, panel, token);
+            if (!token.isCancellationRequested) this.openLive(document.sessionId, panel);
           },
         } satisfies vscode.CustomReadonlyEditorProvider<ConversationDocument>,
       ),
@@ -101,35 +101,17 @@ export class ConversationPanels implements vscode.Disposable {
     return [...this.panels].find((view) => view.isLive && view.sessionId === sessionId);
   }
 
-  open(sessionId: string): Promise<void> {
-    return this.openLive(sessionId);
+  open(sessionId: string): void {
+    this.openLive(sessionId);
   }
 
-  private async openLive(
-    sessionId: string,
-    offered?: vscode.WebviewPanel,
-    token?: vscode.CancellationToken,
-  ): Promise<void> {
-    const cancelled = () => this.closed || token?.isCancellationRequested;
-    if (cancelled()) return;
+  private openLive(sessionId: string, offered?: vscode.WebviewPanel): void {
+    if (this.closed) return;
     if (!/^[a-f0-9]{32}$/.test(sessionId)) throw new Error(vscode.l10n.t(messages.invalidSession));
-    const reuse = () => {
-      const existing = this.find(sessionId);
-      if (!existing) return false;
+    const existing = this.find(sessionId);
+    if (existing) {
       if (offered !== existing.panel) offered?.dispose();
       existing.panel.reveal();
-      return true;
-    };
-    if (reuse()) return;
-    const client = await waitForStartup(this.clientOf(), this.owner.signal);
-    const capabilities = await client.capabilities(this.owner.signal);
-    if (cancelled() || reuse()) return;
-    if (capabilities.conversationView?.version !== 1) {
-      const message = vscode.l10n.t(messages.updateExecutable);
-      if (!offered) throw new Error(message);
-      offered.webview.html = `<!doctype html><html><head><meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'">
-</head><body><p role="alert">${escapeHtml(message)}</p></body></html>`;
       return;
     }
     const panel = offered ?? vscode.window.createWebviewPanel(
@@ -211,7 +193,6 @@ export class ConversationPanels implements vscode.Disposable {
   dispose(): void {
     if (this.closed) return;
     this.closed = true;
-    this.owner.abort();
     for (const registration of this.registrations) registration.dispose();
     for (const view of this.panels) view.panel.dispose();
     this.panels.clear();
@@ -318,6 +299,7 @@ export class ConversationPanel {
   private stop(): void {
     this.owner.abort();
     this.activeRunId = undefined;
+    this.epoch = "";
     if (this.presentation) {
       this.closing(this.presentation.dispose());
       this.presentation = undefined;
@@ -411,11 +393,17 @@ export class ConversationPanel {
       this.draft = text(params.text, 64_000);
       return null;
     }
-    const client = await waitForStartup(this.clientOf(), signal);
-    signal.throwIfAborted();
     if (request.method === "ready") {
       if (this.ready) return null;
       this.ready = true;
+      const client = await waitForStartup(this.clientOf(), signal);
+      if ((await client.capabilities(signal)).conversationView?.version !== 1) {
+        throw new FrontendError(
+          "conversation_view_unsupported",
+          0,
+          vscode.l10n.t(messages.updateExecutable),
+        );
+      }
       const session = await client.sessionInfo(this.sessionId, signal);
       signal.throwIfAborted();
       this.panel.title = session.title || "Maieutics";
@@ -425,6 +413,11 @@ export class ConversationPanel {
       this.track(this.pump(client, signal), this.address);
       return null;
     }
+    if (!this.epoch) {
+      throw new FrontendError("view_not_ready", 0, vscode.l10n.t(messages.interrupted));
+    }
+    const client = await waitForStartup(this.clientOf(), signal);
+    signal.throwIfAborted();
     if (request.method === "page") {
       const { offset, limit } = pageParameters(params);
       return await client.conversationPage(

@@ -195,4 +195,8 @@ globalThis.addEventListener("pagehide", () => {
   void surfaces.dispose().catch(fail);
   owner.abort();
 }, { once: true });
-void request("ready").catch(fail);
+void request("ready").catch((error) => {
+  if (owner.signal.aborted) return;
+  status.textContent = localize(messages.interrupted);
+  fail(error);
+});

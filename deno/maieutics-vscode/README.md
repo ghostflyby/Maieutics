@@ -41,8 +41,9 @@ stream keeps tracking an active run through input and approval dialogs, even aft
 closes. Background terminal results appear in a VS Code notification and the Maieutics output
 channel. A detached session observer releases its stream after the run and its input work settle.
 
-Reconnecting the browser obtains a fresh snapshot and document generation. Drafts survive hiding and
-reconnecting in host memory. Reloading the extension clears drafts. Restored tabs reopen at the
+Restored tabs and mounted session editors show a Reconnect button even if the executable is
+unavailable. Reconnecting obtains a fresh snapshot and document generation. Drafts survive hiding
+and reconnecting in host memory. Reloading the extension clears drafts. Restored tabs reopen at the
 newest history page. A confirmed submission clears the revision that was sent. An uncertain
 submission requires checking history before sending again.
 

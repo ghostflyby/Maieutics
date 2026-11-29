@@ -78,6 +78,18 @@ export function formatProcessApprovalContext(context: string | undefined): strin
   }
 }
 
+/** Keep the whole command readable in the scrolling picker, including long arguments. */
+export function processApprovalDetailRows(text: string): string[] {
+  const rows: string[] = [];
+  for (const line of text.replaceAll("$(", "\\u0024(").split("\n")) {
+    const characters = Array.from(line);
+    for (let start = 0; start < characters.length; start += 32) {
+      rows.push(characters.slice(start, start + 32).join(""));
+    }
+  }
+  return rows;
+}
+
 /** The quick-pick rows for one plan, most-permissive first: `always` is the
  * shortcut a user reaches for on a tool they trust, and putting it first makes
  * the destructive default (`decline` on dismissal) a deliberate choice. */

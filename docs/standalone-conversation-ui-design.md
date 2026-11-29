@@ -148,11 +148,15 @@ never automatically resent. Accepted submissions clear only their captured draft
 remain bounded in host memory across hide/reveal and reconnect, while editor restoration persists
 only session/view identifiers. Scroll position resets to the newest page on a new document. Stdin,
 approvals, elicitation and IDE requests use the existing run-events channel; native input
-presentation deduplicates simultaneous observers.
+presentation deduplicates simultaneous observers. A process sandbox approval uses a cancellable
+picker, which closes when its request owner is cancelled. For background notifications, the observer
+tracks runs confirmed active by the native start frame, view state, or submission receipt.
 
-Bootstrap waits for extension-owned startup and native readiness without a webview request
-deadline; hide/reload/close still cancel that document's wait. Normal reads and submissions retain
-their bounded request deadline. Accepted IDE actions are connection-owned, with the existing
+Restored conversation tabs and mounted session editors install their webview before connecting.
+Bootstrap checks the executable's capability and waits for extension-owned startup and native
+readiness without a webview request deadline. The shell displays failures and keeps Reconnect
+available. Hiding, reloading, or closing the tab cancels that document's wait. Normal reads and
+submissions retain their bounded request deadline. Accepted IDE actions are connection-owned, with the existing
 30-second action budget and bounded receipts. Conversation streams cancel only their
 own waits, including the first and last observers; accepted actions continue to answer the kernel
 once. Connection shutdown cancels and joins physical work before transport disposal. Thus the

@@ -11,6 +11,7 @@ using Maieutics.Configuration;
 using Maieutics.Control;
 using Maieutics.Frontend;
 using Maieutics.Persistence;
+using Maieutics.Processes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -465,6 +466,60 @@ public sealed class FrontendApiIntegrationTests
             content: null,
             TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ActiveRunReplayOffersOnlyPendingProcessApprovals()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var cancellation = deadline.Token;
+        await using var harness = await StartHostWithHangingProviderAsync(cancellation);
+        var sessionId = await harness.GetSessionIdAsync(cancellation);
+        await using var live = await harness.OpenEventsAsync(sessionId, cancellation);
+        await live.ReceiveFrameAsync(cancellation);
+        var runId = await harness.SubmitTurnAsync(sessionId, "hold", cancellation);
+        var session = new AgentSessionId(Guid.ParseExact(sessionId, "N"));
+        var command = JsonSerializer.SerializeToElement(new { workingDirectory = "/fixture", argv = new[] { "echo" } });
+
+        async Task<string> ReceiveApprovalAsync(FrontendEventsConnection connection, string reason)
+        {
+            var frames = await connection.CollectUntilAsync(
+                frame => frame.GetProperty("type").GetString() == "input.request" &&
+                         frame.GetProperty("reason").GetString() == reason,
+                cancellation);
+            var approval = Assert.Single(frames, frame => frame.GetProperty("type").GetString() == "input.request");
+            Assert.False(approval.GetProperty("allowAlways").GetBoolean());
+            return Assert.IsType<string>(approval.GetProperty("requestId").GetString());
+        }
+
+        async Task DeclineAsync(string id)
+        {
+            using var response = await harness.Client.PostAsJsonAsync(
+                $"/v1/agent/inputs/{id}", new { action = "decline", value = "" }, cancellation);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        try
+        {
+            var answered = harness.ProcessApproval.RequestAsync(
+                new ProcessExecutionApprovalRequest(session, "fixture", "first approval", command), cancellation);
+            await DeclineAsync(await ReceiveApprovalAsync(live, "first approval"));
+            Assert.False((await answered).Approved);
+
+            var pending = harness.ProcessApproval.RequestAsync(
+                new ProcessExecutionApprovalRequest(session, "fixture", "pending approval", command), cancellation);
+            var pendingId = await ReceiveApprovalAsync(live, "pending approval");
+            await using var reconnect = await harness.OpenEventsAsync(sessionId, cancellation);
+            Assert.Equal(pendingId, await ReceiveApprovalAsync(reconnect, "pending approval"));
+            await DeclineAsync(pendingId);
+            Assert.False((await pending).Approved);
+        }
+        finally
+        {
+            harness.ReleaseProvider();
+        }
+        await harness.WaitForTurnCommittedAsync(sessionId, cancellation, runId);
     }
 
     [Fact(Timeout = 60_000)]
@@ -2001,6 +2056,9 @@ public sealed class FrontendApiIntegrationTests
         /// that need precise control over inputs such as cancellation tokens.</summary>
         public FrontendSessionService SessionService =>
             _host.Services.GetRequiredService<FrontendSessionService>();
+
+        internal IProcessExecutionApproval ProcessApproval =>
+            _host.Services.GetRequiredService<FrontendToolApprovalPresenter>();
 
         internal FrontendOutputRenderer OutputRenderer =>
             _host.Services.GetRequiredService<FrontendOutputRenderer>();

@@ -19,7 +19,11 @@
 import * as vscode from "vscode";
 import { executeIdeMethod } from "../../ideExecution.ts";
 import { ConversationPanel } from "../../conversationPanels.ts";
-import { testBackgroundConversationInput } from "./conversationInput.ts";
+import {
+  testBackgroundConversationInput,
+  testHistoricalConversationReplay,
+  testProcessApprovalCancellation,
+} from "./conversationInput.ts";
 import { FrontendClient } from "../../client.ts";
 import { MaieuticsFileSystemProvider } from "../../vfs.ts";
 import { emptyNotebook, parseNotebook } from "../../notebookFormat.ts";
@@ -206,6 +210,7 @@ async function testStandaloneIdeRequestsAsync(): Promise<void> {
       protocolVersion: 1,
       serverVersion: "test",
       multiSession: true,
+      conversationView: { version: 1 },
       session: { id: sessionId, turns: 0, persistenceEnabled: true },
     });
   client.sessionInfo = () => Promise.resolve({ id: sessionId, turns: 0, persistenceEnabled: true });
@@ -492,7 +497,7 @@ const tests: HostTest[] = [
     run: () => testSnapshotEditorAsync(workspaceRoot()),
   },
   {
-    name: "the actual extension tolerates broken projects and registers folder changes",
+    name: "the extension reconnects offline conversation tabs and registers folder changes",
     run: () => testProjectRegistrationAsync(workspaceRoot()),
   },
   { name: "a fresh session snapshot survives stat before read", run: testFreshSessionVfsAsync },
@@ -525,6 +530,14 @@ const tests: HostTest[] = [
   {
     name: "an approval can be answered after hiding and closing its conversation",
     run: testBackgroundConversationInput,
+  },
+  {
+    name: "settled replay neither marks hidden conversations busy nor sends notifications",
+    run: testHistoricalConversationReplay,
+  },
+  {
+    name: "a live terminal dismisses process approval without sending an answer",
+    run: testProcessApprovalCancellation,
   },
   {
     name: "hidden conversation views retain one connection-owned IDE answer",

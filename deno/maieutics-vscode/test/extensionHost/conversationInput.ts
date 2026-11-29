@@ -24,6 +24,7 @@ export async function testBackgroundConversationInput(): Promise<void> {
   const closing: Promise<void>[] = [];
   const answers: { id: string; action?: string; explicit?: boolean }[] = [];
   const fake = {
+    capabilities: () => Promise.resolve({ conversationView: { version: 1 } }),
     sessionInfo: () => Promise.resolve({ id: sessionId, turns: 0 }),
     async *conversationEvents(_id: string, viewSignal: AbortSignal) {
       try {
@@ -144,6 +145,109 @@ export async function testBackgroundConversationInput(): Promise<void> {
     await interactions.stop();
     await Promise.all(closing);
     lifetime.abort();
+    probe.dispose();
+  }
+}
+
+export async function testHistoricalConversationReplay(): Promise<void> {
+  const signal = AbortSignal.timeout(10_000);
+  const replayed = Promise.withResolvers<void>();
+  const activity: boolean[] = [];
+  const outcomes: string[] = [];
+  const client = {
+    async *events(_id: string, { signal }: { signal: AbortSignal }): AsyncGenerator<EventFrame> {
+      yield { type: "hello" };
+      yield { type: "run.started", runId: "history", runActive: false };
+      yield { type: "run.completed", runId: "history" };
+      yield { type: "run.started", runId: "legacy-history" };
+      yield { type: "run.failed", runId: "legacy-history" };
+      replayed.resolve();
+      await waitForStartup(new Promise<void>(() => {}), signal);
+    },
+  } as unknown as FrontendClient;
+  const interactions = new ConversationInteractions(
+    "d".repeat(32),
+    console.log,
+    (running) => activity.push(running),
+    (outcome) => outcomes.push(outcome),
+    () => {},
+  );
+  interactions.attach({ visible: () => false, title: () => {} });
+  try {
+    await interactions.ready(client, signal);
+    await waitForStartup(replayed.promise, signal);
+    if (activity.length || outcomes.length) {
+      throw new Error("Replaying settled runs marked the hidden conversation busy or notified it");
+    }
+  } finally {
+    await interactions.stop();
+  }
+}
+
+export async function testProcessApprovalCancellation(): Promise<void> {
+  const signal = AbortSignal.timeout(20_000);
+  const probe = await openWorkbenchProbe(signal);
+  const settle = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<void>();
+  const activity: boolean[] = [];
+  const outcomes: string[] = [];
+  const answers: string[] = [];
+  const client = {
+    async *events(_id: string, { signal }: { signal: AbortSignal }): AsyncGenerator<EventFrame> {
+      yield { type: "hello" };
+      yield { type: "run.started", runId: "live", runActive: true };
+      yield {
+        type: "input.request",
+        kind: "approval",
+        requestId: "approve-cancellable-process",
+        tool: "process_spawn",
+        allowAlways: false,
+        schema: {
+          description: JSON.stringify({ workingDirectory: "/fixture-work", argv: ["/bin/echo"] }),
+        },
+      };
+      await waitForStartup(settle.promise, signal);
+      yield { type: "run.failed", runId: "live" };
+      settled.resolve();
+      await waitForStartup(new Promise<void>(() => {}), signal);
+    },
+    submitInput(id: string) {
+      answers.push(id);
+      return Promise.resolve();
+    },
+  } as unknown as FrontendClient;
+  const interactions = new ConversationInteractions(
+    "d".repeat(32),
+    console.log,
+    (running) => activity.push(running),
+    (outcome) => outcomes.push(outcome),
+    () => {},
+  );
+  interactions.attach({ visible: () => false, title: () => {} });
+  try {
+    await interactions.ready(client, signal);
+    await waitForQuickPick(probe, "Allow this command to run outside the process sandbox?");
+    settle.resolve();
+    await waitForStartup(settled.promise, signal);
+    await probe.inspect(
+      `new Promise(resolve => {
+        if (location.protocol !== "vscode-file:") return resolve(null);
+        const check = () => {
+          const widget = document.querySelector(".quick-input-widget");
+          if (!widget?.getBoundingClientRect().height) resolve(true);
+          else requestAnimationFrame(check);
+        };
+        check();
+      })`,
+      (value): value is true => value === true,
+    );
+    if (answers.length || activity.join(",") !== "true,false" || outcomes.join(",") !== "failed") {
+      throw new Error(
+        "A live terminal must close process approval without answering and report once",
+      );
+    }
+  } finally {
+    await interactions.stop();
     probe.dispose();
   }
 }

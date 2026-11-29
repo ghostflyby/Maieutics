@@ -1,9 +1,8 @@
 # Browser output client
 
-Standalone browser ES Module for Maieutics output. It shares the exact implementation used by the VS
-Code notebook adapter: timeline DOM, passive Markdown fallback, SSR snapshots, scoped CSS,
-progressive Vue templates, ClientOnly, code controls, diagnostics, declarative Vue forms and
-component disposal.
+Standalone browser ES Module for Maieutics output. The VS Code conversation webview uses the same
+implementation for timeline DOM, passive Markdown fallback, SSR snapshots, scoped CSS, progressive
+Vue templates, ClientOnly, code controls, diagnostics, declarative Vue forms and component disposal.
 
 ```sh
 deno task build
@@ -119,10 +118,10 @@ closure makes retained content readonly. Up to 128 views and 128 fields/options 
 accepted. The VS Code host translates the form contract to the existing authenticated session comm
 endpoint; generic action-result RPC is not supplied by this API.
 
-## Notebook form Actors
+## Conversation form Actors
 
-The notebook uses `createActorFormRenderer`, backed by the same Vue components and the product-owned
-Actor runtime (ADR 0054). A standalone embedding host can use it too:
+The conversation webview uses `createActorFormRenderer`, backed by shared Vue components and the
+product-owned Actor runtime (ADR 0054). A standalone embedding host can use it too:
 
 ```js
 import { createActorFormRenderer } from "/assets/outputClient.js";
@@ -169,9 +168,9 @@ host-issued endpoint and host CSP. Kernel Deno permission flags remain unchanged
 The build copies the original Actor runtime LICENSE/NOTICE into `dist/` and the extension's
 `runtime/`; distribute them with these bundled artifacts.
 
-The notebook data channel uses `maieutics-binary-graph/1` over a one-use authenticated WebSocket
-(ADR 0055). The JSON renderer bridge carries request/offer/release/closed controls only. An
-embedding host supplies `FormActorHost`'s `listen(owner, signal, accept)` hook: return the
+The conversation form data channel uses `maieutics-binary-graph/1` over a one-use authenticated
+WebSocket (ADR 0055). The JSON renderer bridge carries request/offer/release/closed controls only.
+An embedding host supplies `FormActorHost`'s `listen(owner, signal, accept)` hook: return the
 host-authorized endpoint and pass an OPEN standard WebSocket to `accept`. Abort revokes that
 endpoint and closes the peer. Without `listen`, a standalone adapter must preserve native byte
 arrays in `postMessage`; a JSON message adapter is insufficient.
@@ -233,5 +232,5 @@ host-wide gateway token or another plugin's client. `install(app)` is available 
 using the same Vue runtime. SSR receives no transport, and requests reject explicitly; imports,
 ordinary assistant output and saved files gain no authority automatically.
 
-Approved reusable plugin component delivery and automatic notebook-side context assignment remain
-subsequent work; this change supplies the public transport and low-level mounting primitives.
+Approved reusable plugin component delivery and automatic context assignment in the conversation
+remain subsequent work; this change supplies the public transport and low-level mounting primitives.

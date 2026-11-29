@@ -1,5 +1,7 @@
 import * as vscode from "vscode";
 import { createServer } from "node:http";
+// @deno-types="@types/ws"
+import { WebSocketServer } from "ws";
 import { openWorkbenchProbe, waitForQuickPick } from "./workbenchProbe.ts";
 import { waitForStartup } from "../../startupWait.ts";
 
@@ -32,6 +34,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
     persistenceEnabled: true,
   });
   let conversationSupported = true;
+  let capabilitiesUnavailable = false;
   let capabilities = 0;
   let statuses = 0;
   let markAdded: () => void = () => {};
@@ -46,6 +49,9 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
     if (request.headers.authorization !== "Bearer test-registration") return reply(401, {});
     if (request.url === "/v1/agent/capabilities") {
       capabilities++;
+      if (capabilitiesUnavailable) {
+        return reply(503, { code: "unavailable", message: "Kernel temporarily unavailable" });
+      }
       return reply(200, {
         protocolVersion: 1,
         serverVersion: "test",
@@ -92,6 +98,26 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       return;
     }
     reply(404, {});
+  });
+  const peers = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (request, socket, head) => {
+    const url = new URL(request.url ?? "", "http://localhost");
+    const route = /^\/v1\/agent\/sessions\/([a-f0-9]{32})\/(view\/)?events$/.exec(url.pathname);
+    if (url.searchParams.get("token") !== "test-registration" || !route) {
+      socket.destroy();
+      return;
+    }
+    const [, sessionId, view] = route;
+    peers.handleUpgrade(request, socket, head, (peer) => {
+      peer.send(JSON.stringify(
+        view
+          ? {
+            type: "view.snapshot",
+            page: { sessionId, epoch: "registration", revision: "0", total: 0, entries: [] },
+          }
+          : { type: "hello" },
+      ));
+    });
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -271,6 +297,57 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       );
       await vscode.window.tabGroups.close(liveTabs());
 
+      const observeReconnect = (retry: boolean) =>
+        probe.inspect(
+          `new Promise(resolve => {
+            const check = () => {
+              const documents = [document, ...[...document.querySelectorAll("iframe")]
+                .map(frame => frame.contentDocument)];
+              for (const doc of documents) {
+                const reconnect = doc?.querySelector("#reload");
+                if (reconnect && doc.querySelector("#status")?.textContent === "Connection interrupted" &&
+                    doc.querySelector("[role=alert]")?.textContent?.includes("Kernel temporarily unavailable") &&
+                    !doc.querySelector("#composer textarea")) {
+                  if (${retry}) reconnect.click();
+                  resolve(true);
+                  return;
+                }
+              }
+              requestAnimationFrame(check);
+            };
+            check();
+          })`,
+          (value): value is true => value === true,
+        );
+      const observeConnected = () =>
+        probe.inspect(
+          `new Promise(resolve => {
+            const check = () => {
+              const documents = [document, ...[...document.querySelectorAll("iframe")]
+                .map(frame => frame.contentDocument)];
+              if (documents.some(doc => doc?.querySelector("#status")?.textContent === "Connected" &&
+                  doc.querySelector("#composer textarea"))) resolve(true);
+              else requestAnimationFrame(check);
+            };
+            check();
+          })`,
+          (value): value is true => value === true,
+        );
+      for (
+        const open of [
+          () => vscode.commands.executeCommand("vscode.open", uri),
+          () => vscode.commands.executeCommand("maieutics.openSessionConversation", mountedSession),
+        ]
+      ) {
+        capabilitiesUnavailable = true;
+        await waitForStartup(Promise.resolve(open()), signal);
+        await observeReconnect(false);
+        capabilitiesUnavailable = false;
+        await expectOpen(mountedSession, () => observeReconnect(true));
+        await observeConnected();
+        await vscode.window.tabGroups.close(liveTabs());
+      }
+
       conversationSupported = false;
       await waitForStartup(
         Promise.resolve(vscode.commands.executeCommand("maieutics.restartServer")),
@@ -310,6 +387,8 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         () => {},
       );
     } finally {
+      for (const peer of peers.clients) peer.terminate();
+      peers.close();
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) =>
         server.close((error) => error ? reject(error) : resolve())

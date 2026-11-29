@@ -8,9 +8,9 @@ import {
   formatProcessApprovalContext,
   isApprovalRequest,
   planApproval,
+  processApprovalDetailRows,
 } from "./approval.ts";
 import { coerceField, type ElicitField, planElicitation } from "./elicitation.ts";
-import { waitForStartup } from "./startupWait.ts";
 
 // Reconnects can replay a request. One native dialog owns it.
 const pending = new Map<string, Promise<void>>();
@@ -52,10 +52,6 @@ async function present(
   signal?: AbortSignal,
 ): Promise<void> {
   const owner = new vscode.CancellationTokenSource();
-  const nativeDialog = <T>(dialog: Thenable<T>): Promise<T> => {
-    const result = Promise.resolve(dialog);
-    return signal ? waitForStartup(result, signal) : result;
-  };
   const abort = () => owner.cancel();
   signal?.addEventListener("abort", abort, { once: true });
   const answer = async (
@@ -85,13 +81,17 @@ async function present(
           );
           return;
         }
-        const accept = vscode.l10n.t("Run outside sandbox once");
-        const selected = await nativeDialog(vscode.window.showWarningMessage(
-          vscode.l10n.t("Allow this command to run outside the process sandbox?"),
-          { modal: true, detail: [plan.reason, command].filter(Boolean).join("\n\n") },
-          accept,
-        ));
-        await answer("", selected === accept ? "accept" : "cancel", true);
+        const choices: (vscode.QuickPickItem & { action?: "accept" | "cancel" })[] = [
+          { label: vscode.l10n.t("Cancel"), action: "cancel" },
+          ...processApprovalDetailRows([plan.reason, command].filter(Boolean).join("\n"))
+            .map((label) => ({ label, alwaysShow: true })),
+          { label: vscode.l10n.t("Run outside sandbox once"), action: "accept" },
+        ];
+        const picked = await vscode.window.showQuickPick(choices, {
+          title: vscode.l10n.t("Allow this command to run outside the process sandbox?"),
+          ignoreFocusOut: true,
+        }, owner.token);
+        await answer("", approvalAnswer(picked?.action).action, true);
         return;
       }
       const pick = plan.usable
@@ -152,10 +152,11 @@ async function present(
       }
       const value = coerceField(field, raw);
       if (!value.ok) {
-        await nativeDialog(vscode.window.showWarningMessage(
-          `Maieutics: ${value.error} The request was cancelled.`,
-        ));
         await answer("", "cancel");
+        vscode.window.setStatusBarMessage(
+          `Maieutics: ${value.error} The request was cancelled.`,
+          5000,
+        );
         return;
       }
       if (value.value !== undefined) values[field.name] = value.value;

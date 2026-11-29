@@ -198,6 +198,60 @@ public sealed class FrontendRunStreamTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task ReplayMarksSettledStartsHistoricalAndOmitsTheirInputRequests()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var run = ScriptedRun.HeldDeltas(0);
+        await using var stream = FrontendRunStream.Create(
+            AgentSessionId.Create(),
+            run,
+            presentationRouter: null,
+            NullLogger<FrontendRunStream>.Instance);
+        var (_, liveChannel) = stream.Subscribe(sinceSequence: 0);
+        stream.Start(null);
+
+        try
+        {
+            var liveStart = await liveChannel.Reader.ReadAsync(deadline.Token);
+            Assert.Equal("run.started", liveStart.Type);
+            Assert.True(liveStart.RunActive);
+            stream.PublishPresentation(
+                "input.request",
+                displayId: null,
+                JsonSerializer.SerializeToElement(
+                    new FrontendInputRequest("approve-replay-1", "Allow?", Password: false),
+                    FrontendJsonContext.Default.FrontendInputRequest),
+                deadline.Token);
+            var (active, channel) = stream.Subscribe(sinceSequence: 0);
+            try
+            {
+                var started = Assert.Single(active, frame => frame.Type == "run.started");
+                Assert.True(started.RunActive);
+                Assert.Contains(active, frame => frame.RequestId == "approve-replay-1");
+            }
+            finally
+            {
+                stream.Unsubscribe(channel);
+            }
+        }
+        finally
+        {
+            stream.Unsubscribe(liveChannel);
+            run.Release();
+        }
+
+        var (settled, _) = await WaitForCompletedReplayAsync(stream, sinceSequence: 0, deadline.Token);
+        var historical = Assert.Single(settled, frame => frame.Type == "run.started");
+        Assert.False(historical.RunActive);
+        Assert.DoesNotContain(settled, frame => frame.Type == "input.request");
+        Assert.Contains(settled, frame => frame.Type == "run.completed");
+        Assert.Contains("\"runActive\":false", JsonSerializer.Serialize(
+            historical,
+            FrontendJsonContext.Default.FrontendEventFrame));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task CompletedRunReplaysTheEntireBufferThroughTheSnapshot()
     {
         // A completed run holding more frames than the subscriber queue capacity must

@@ -1364,6 +1364,11 @@ internal sealed class FrontendHost : IAsyncDisposable
             foreach (var frame in initial)
             {
                 if (clientClosed.IsCompleted) return;
+                // A tool may have answered or expired while its run is still active.
+                if (frame.Type == "input.request" && frame.RequestId is { } requestId &&
+                    FrontendToolApprovalPresenter.OwnsRequestId(requestId) &&
+                    _toolApprovalPresenter?.IsPending(requestId) != true)
+                    continue;
                 await send(() => SendFrameAsync(socket, frame, cancellationToken), cancellationToken).ConfigureAwait(false);
             }
 

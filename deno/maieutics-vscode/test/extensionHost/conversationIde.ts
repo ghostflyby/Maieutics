@@ -31,6 +31,7 @@ export async function testHiddenConversationIdeAsync(): Promise<void> {
       else signal.addEventListener("abort", () => resolve(), { once: true });
     });
   const fake = {
+    capabilities: () => Promise.resolve({ conversationView: { version: 1 } }),
     sessionInfo: () => Promise.resolve({ id: sessionId, turns: 0 }),
     async *conversationEvents(_id: string, signal: AbortSignal) {
       projectionStarted.resolve();

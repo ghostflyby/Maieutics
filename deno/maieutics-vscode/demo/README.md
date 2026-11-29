@@ -50,10 +50,8 @@ represents ready undefined; `pending` never substitutes for it and never selects
 Arbitrary scripts, function calls, directives and SFC execution are not enabled by template MIME.
 Numeric `.toFixed()` is the initial explicit pure formatting operation.
 
-The live VS Code suite also verifies this MIME through the production notebook serializer, applies a
-binding-only update through the actual kernel, and checks that later independent prose remains. The
-protocol remains a full-snapshot API; automatic subscriptions, cancellation settlement and local DOM
-patching require the later document runtime.
+Kernel renderer integration tests verify template bindings and passive history. The template
+protocol remains a full-snapshot API.
 
 ## Live Vue counter
 
@@ -98,11 +96,10 @@ preserves client state; while SSR is pending, the existing app stays visible and
 `format:"sfc"` with a complete `<template>` block for ordinary Vue SFC input. Async setup/Suspense
 and external resources are not verified.
 
-This MIME intentionally cannot be a frozen executable demo: notebook saving and reading remove its
-source and retain the plain-text fallback. Reopening runs no component; redisplay from a live
-producer. The live-kernel VS Code suite checks the real notebook MIME route, SSR, click/reactive
-updates, scoped CSS and replacement/disposal cleanup. Revisioned source patches and automatic late
-producer binding remain later work.
+Opening a saved `.maieuticsnb` snapshot shows the plain-text fallback. Redisplay from a live
+producer to run the component. Kernel renderer tests cover isolated SSR and scoped client code. VS
+Code extension-host tests exercise the conversation webview bridge with SSR results and live form
+actions.
 
 ## Direct live assistant counter
 
@@ -116,7 +113,5 @@ explicit tools.
 After rebuilding/updating both kernel and extension, reload the window and restart the kernel. A
 fresh completed reply should show real buttons, initial zero, computed disabled decrement/reset and
 reactive conditional hints. Source frontmatter is omitted; common VitePress color variables follow
-the host theme. Opening `vue-counter.md` as an ordinary Markdown file or restoring a saved notebook
-does not execute it. Notebook saving preserves answer source, then reopening uses passive rendering;
-a new explicit live run/replay can recreate component state. This is not automatic execution of
-saved code or progressive evaluation of partial scripts.
+the host theme. Opening `vue-counter.md` as an ordinary Markdown file or restoring saved history
+renders the answer source passively. A new explicit live run can recreate component state.

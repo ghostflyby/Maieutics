@@ -919,8 +919,8 @@ There are no external runtime imports, VS Code APIs, transport credentials or au
 is the shared presentation implementation, not a second Markdown compiler or a move of SSR to the
 browser. Compilation, highlighting, math and initial SSR remain in the executable-owned Deno service.
 
-createOutputRenderer accepts host message dispatch, optional native Markdown and explicit action
-handling. render takes an id, output kind, value, element and optional cancellation signal; receive
+createOutputRenderer accepts host message dispatch and optional native Markdown. render takes an
+id, output kind, value, element and optional cancellation signal; receive
 applies correlated backend replies and returns the asynchronous Vue-update work. render completion
 means fallback preparation/request dispatch, while the existing applied envelope means a committed
 presentation. disposeOutput releases selected outputs; terminal dispose aborts owned preparation,

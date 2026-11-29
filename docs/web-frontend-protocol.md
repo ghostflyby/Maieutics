@@ -972,7 +972,7 @@ JSON text:
 
 ```json
 {"type": "hello", "session": {"id": "…", "turns": 2}, "replayed": false}
-{"type": "run.started", "runId": "…"}
+{"type": "run.started", "runId": "…", "runActive": true}
 {"type": "reasoning.delta", "runId": "…", "sequence": 3, "messageId": "…", "text": "Displayable summary fragment"}
 {"type": "text.delta", "runId": "…", "sequence": 4, "messageId": "…", "text": "…"}
 {"type": "message.completed", "runId": "…", "sequence": 5, "messageId": "…",
@@ -1035,6 +1035,13 @@ Rules:
   retained buffer. Frames older than the buffer produce `{"type":
   "run.missing", "runId": "…"}` so the client can refetch from the transcript
   endpoint instead of rendering a gap.
+- On a top-level `run.started`, `runActive: true` identifies a live start or a
+  replay subscription taken while that run was active. A retained start from
+  a settled run carries `runActive: false` and is history only. Older servers
+  omit the field. Subagent starts omit it as well.
+- A settled run replays its terminal and retained display history without
+  replaying input requests. During an active run, retained tool approval
+  requests are sent only while their request IDs are still pending.
 - Frames whose `runId` differs from the serving run's id belong to **subagent
   child runs** the run spawned (ADR 0030): they use the same frame vocabulary
   and the child's own run-local sequence, plus child lifecycle frames

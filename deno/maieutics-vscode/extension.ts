@@ -135,7 +135,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const client = await clientOf();
       const session = await client.newSession();
       treeProvider.refresh();
-      await conversations?.open(session.id);
+      conversations?.open(session.id);
     }),
     vscode.commands.registerCommand("maieutics.showStatus", async () => {
       const client = await clientOf();
@@ -162,7 +162,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (picked) {
         await client.resumeSession(picked.id);
         treeProvider.refresh();
-        await conversations?.open(picked.id);
+        conversations?.open(picked.id);
       }
     }),
     vscode.commands.registerCommand("maieutics.listTasks", async () => {
@@ -336,7 +336,7 @@ export function activate(context: vscode.ExtensionContext): void {
       "maieutics.openSessionConversation",
       async (argument?: CommandArgument) => {
         const sessionId = unwrapSessionRef(argument) ?? conversations?.activeSessionId;
-        await conversations?.open(sessionId ?? (await (await clientOf()).session()).id);
+        conversations?.open(sessionId ?? (await (await clientOf()).session()).id);
       },
     ),
     vscode.commands.registerCommand(
@@ -345,7 +345,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const client = await clientOf();
         await client.resumeSession(sessionId);
         treeProvider.refresh();
-        await conversations?.open(sessionId);
+        conversations?.open(sessionId);
       },
     ),
     vscode.commands.registerCommand(
@@ -422,7 +422,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
         await client.resumeSession(picked.id);
         treeProvider.refresh();
-        await conversations?.open(picked.id);
+        conversations?.open(picked.id);
       },
     ),
     vscode.commands.registerCommand("maieutics.mountSessionsFolder", async () => {

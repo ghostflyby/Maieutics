@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Execution;
 using Maieutics.Processes;
 using Microsoft.Extensions.Logging;
 
@@ -27,8 +28,7 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     private readonly TimeSpan _waitTimeout;
     private readonly Lock _gate = new();
 
-    private readonly Dictionary<string, PendingApproval> _pending =
-        new(StringComparer.Ordinal);
+    private readonly AgentRequestRegistry _requests;
 
     /// <summary>Child session → owning session, so a request raised inside a subagent run is
     /// presented on the parent's stream. A child session is created by the subagent host and
@@ -43,11 +43,12 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     internal FrontendToolApprovalPresenter(
         IFrontendSessionFramePublisher publisher,
         ILogger<FrontendToolApprovalPresenter> logger,
-        TimeSpan? waitTimeout = null)
+        TimeSpan? waitTimeout = null, AgentRequestRegistry? requests = null)
     {
         _publisher = publisher;
         _logger = logger;
         _waitTimeout = waitTimeout ?? DefaultWaitTimeout;
+        _requests = requests ?? new AgentRequestRegistry();
     }
 
     /// <summary>Registers a spawned child run's session under its owning session, so an
@@ -79,7 +80,10 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     {
         lock (_gate)
         {
-            return _parents.GetValueOrDefault(sessionId, sessionId);
+            var resolved = sessionId;
+            for (var hops = 0; hops < MaximumParentScopes && _parents.TryGetValue(resolved, out var parent); hops++)
+                resolved = parent;
+            return resolved;
         }
     }
 
@@ -92,18 +96,23 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return RequestAsync(request.SessionId, request.ToolName, request.Reason, BuildPrompt(request),
-            request.Arguments, allowAlways: true, cancellationToken);
+        return request.HumanApprovalAllowed
+            ? RequestAsync(request.SessionId, request.RunId, request.ToolName, request.Reason, BuildPrompt(request),
+                request.Arguments, allowAlways: true, cancellationToken)
+            : ValueTask.FromResult(AgentToolApprovalDecision.Deny("This run has no human approval route."));
     }
 
     public ValueTask<AgentToolApprovalDecision> RequestAsync(
         ProcessExecutionApprovalRequest request, CancellationToken cancellationToken) =>
-        RequestAsync(request.SessionId, request.Tool, request.Reason,
-            "Allow this command to run once outside the process sandbox?",
-            request.Command, allowAlways: false, cancellationToken);
+        request.HumanApprovalAllowed
+            ? RequestAsync(request.SessionId, request.RunId, request.Tool, request.Reason,
+                "Allow this command to run once outside the process sandbox?",
+                request.Command, allowAlways: false, cancellationToken)
+            : ValueTask.FromResult(AgentToolApprovalDecision.Deny("This run has no human approval route."));
 
     private async ValueTask<AgentToolApprovalDecision> RequestAsync(
         AgentSessionId sessionId,
+        AgentRunId? requester,
         string tool,
         string reason,
         string prompt,
@@ -111,140 +120,45 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         bool allowAlways,
         CancellationToken cancellationToken)
     {
-        var requestId = RequestIdPrefix + Guid.NewGuid().ToString("N");
-        var completion = new TaskCompletionSource<AgentToolApprovalDecision>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_gate)
-        {
-            _pending[requestId] = new PendingApproval(completion, allowAlways);
-        }
-
-        bool published;
+        var recipient = PresentationSession(sessionId);
+        var input = new AgentSchemaRequest(RequestIdPrefix + Guid.NewGuid().ToString("N"), prompt,
+            BuildApprovalSchema(arguments), null, Kind: allowAlways ? "toolApproval" : "processApproval",
+            Tool: tool, Reason: reason, AllowAlways: allowAlways ? null : false);
         try
         {
-            published = _publisher.TryPublishPresentation(
-                PresentationSession(sessionId),
-                "input.request",
-                JsonSerializer.SerializeToElement(
-                    new FrontendInputRequest(
-                        requestId,
-                        prompt,
-                        Password: false,
-                        Schema: BuildApprovalSchema(arguments),
-                        ServerId: null,
-                        Kind: FrontendInputKind.Approval,
-                        Tool: tool,
-                        Reason: reason,
-                        AllowAlways: allowAlways ? null : false),
-                    FrontendJsonContext.Default.FrontendInputRequest));
-        }
-        catch (Exception exception)
-        {
-            // A throwing publisher must not leave a pending entry behind: a late answer would
-            // otherwise draw a 200 for a decision nobody consumed.
-            lock (_gate)
-            {
-                _pending.Remove(requestId);
-            }
-
-            _logger.LogWarning(
-                exception,
-                "Publishing the approval request for tool '{Tool}' failed.",
-                tool);
-            return AgentToolApprovalDecision.Deny(
-                "The approval request could not be presented to the frontend.");
-        }
-
-        if (!published)
-        {
-            lock (_gate)
-            {
-                _pending.Remove(requestId);
-            }
-
-            // No live stream to present on (the run already settled, or the frontend is
-            // detached): deny rather than execute an unapproved action.
-            return AgentToolApprovalDecision.Deny(
-                "No frontend is connected to approve this tool call.");
-        }
-
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budget.CancelAfter(_waitTimeout);
-        try
-        {
-            return await completion.Task.WaitAsync(budget.Token).ConfigureAwait(false);
+            var presented = false;
+            var answer = await _requests.RequestHumanAsync(recipient, requester, input, _waitTimeout, cancellationToken,
+                _ =>
+                {
+                    presented = _publisher.TryPublishPresentation(recipient, "input.request", JsonSerializer.SerializeToElement(
+                        FrontendInputProjection.Request(input with { Scoped = false }),
+                        FrontendJsonContext.Default.FrontendInputRequest));
+                    return ValueTask.FromResult(new HumanPresentation(presented));
+                }).ConfigureAwait(false);
+            if (answer.Outcome == "cancel" && answer.RawValue is null)
+                return AgentToolApprovalDecision.Deny(presented
+                    ? "The approval request timed out or was cancelled."
+                    : "No frontend answered the approval request.");
+            return MapDecision(answer.Outcome, answer.RawValue ?? "", allowAlways);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The run ended while waiting. Denial keeps the tool from executing after the
-            // user's turn was cancelled. Claiming the entry first means an answer that raced
-            // this cancellation keeps its own outcome instead of being overwritten.
-            if (!TryClaim(requestId)) return await completion.Task.ConfigureAwait(false);
             return AgentToolApprovalDecision.Deny("The run ended before the call was approved.");
         }
-        catch (OperationCanceledException)
+        catch (Exception exception)
         {
-            // The wait budget expired. The claim is what decides the race: an answer that
-            // removed the entry first already decided this request, and its decision stands;
-            // only the loser of that race reports a timeout. Without this, the user would see
-            // their answer accepted (HTTP 200) while the model saw a timeout.
-            if (!TryClaim(requestId)) return await completion.Task.ConfigureAwait(false);
-
-            _logger.LogWarning(
-                "The approval request for tool '{Tool}' timed out after {Seconds:0.#} seconds; denied.",
-                tool,
-                _waitTimeout.TotalSeconds);
-            return AgentToolApprovalDecision.Deny(
-                $"The approval request timed out after {_waitTimeout.TotalSeconds:0.#} seconds.");
-        }
-        finally
-        {
-            TryClaim(requestId);
+            _logger.LogWarning("Approval presentation failed ({FailureType}).", exception.GetType().Name);
+            return AgentToolApprovalDecision.Deny("The approval request could not be presented to the frontend.");
         }
     }
 
-    /// <summary>Removes the request from the pending map, returning true when this caller
-    /// removed it. The removal is the arbiter between a racing answer and the wait's own
-    /// termination: exactly one of them wins, so neither can report a decision the other
-    /// discarded.</summary>
-    private bool TryClaim(string requestId)
-    {
-        lock (_gate)
-        {
-            return _pending.Remove(requestId);
-        }
-    }
+    internal bool TryCompleteInput(string requestId, string? action, string value) =>
+        OwnsRequestId(requestId) && _requests.AnswerLegacy(requestId, action, value);
 
-    /// <summary>Completes a pending approval from the shared input endpoint. The action is
-    /// the elicitation vocabulary reused: <c>accept</c> approves once. <c>always</c>
-    /// remembers the tool for the session only when the request permits it.
-    /// Returns false when the request already settled — answered, timed out, or cancelled —
-    /// so the caller answers 404 instead of claiming a decision was recorded.</summary>
-    internal bool TryCompleteInput(string requestId, string? action, string value)
-    {
-        PendingApproval? pending;
-        lock (_gate)
-        {
-            // The map removal is the claim: whoever removes the entry owns the outcome, so an
-            // answer that races the wait's own timeout either wins outright or draws the 404.
-            if (!_pending.Remove(requestId, out pending)) return false;
-        }
-
-        return pending.Completion.TrySetResult(MapDecision(action, value, pending.AllowAlways));
-    }
-
-    /// <summary>Whether the id belongs to this presenter. The input endpoint uses it to pick
-    /// the consumer before any lookup, so a mismatched prefix is a 404 rather than a cross-wire.</summary>
     internal static bool OwnsRequestId(string requestId) =>
         requestId.StartsWith(RequestIdPrefix, StringComparison.Ordinal);
 
-    internal bool IsPending(string requestId)
-    {
-        lock (_gate)
-        {
-            return _pending.ContainsKey(requestId);
-        }
-    }
+    internal bool IsPending(string requestId) => _requests.IsPendingLegacy(requestId);
 
     private static AgentToolApprovalDecision MapDecision(string? action, string value, bool allowAlways)
     {
@@ -302,6 +216,4 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         return document.RootElement.Clone();
     }
 
-    private sealed record PendingApproval(
-        TaskCompletionSource<AgentToolApprovalDecision> Completion, bool AllowAlways);
 }

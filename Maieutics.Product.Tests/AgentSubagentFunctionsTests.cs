@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Maieutics.Agent;
@@ -7,6 +8,7 @@ using Maieutics.Frontend;
 using Maieutics.Permissions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Maieutics.Product.Tests;
 
@@ -35,12 +37,15 @@ public sealed class AgentSubagentFunctionsTests
         Assert.False(string.IsNullOrWhiteSpace(spawnValue.GetProperty("runId").GetString()));
         Assert.Equal("ok", finishes[1].Result.GetProperty("status").GetString());
         var waitValue = finishes[1].Result.GetProperty("value");
-        Assert.Equal(taskUri, waitValue.GetProperty("task").GetString());
-        Assert.Equal("complete", waitValue.GetProperty("status").GetString());
-        Assert.Equal("agent", waitValue.GetProperty("kind").GetString());
-        Assert.Equal("child report", waitValue.GetProperty("report").GetString());
+        Assert.Equal(taskUri, waitValue.GetProperty("taskUri").GetString());
+        Assert.Equal("settled", waitValue.GetProperty("outcome").GetString());
+        Assert.False(waitValue.GetProperty("requestsPending").GetBoolean());
+        var terminal = waitValue.GetProperty("terminal");
+        Assert.Equal("complete", terminal.GetProperty("status").GetString());
+        Assert.Equal("agent", terminal.GetProperty("kind").GetString());
+        Assert.Equal("child report", terminal.GetProperty("report").GetString());
         // The scripted provider reports no usage, so the snapshot carries "usage": null.
-        Assert.True(waitValue.TryGetProperty("usage", out var usage));
+        Assert.True(terminal.TryGetProperty("usage", out var usage));
         Assert.Equal(JsonValueKind.Null, usage.ValueKind);
 
         // The spawned child streamed its activity into the display-plane buffer, which
@@ -131,6 +136,214 @@ public sealed class AgentSubagentFunctionsTests
         // The probe tool reports whether the spawn context was attached to its arguments.
         Assert.Equal("attached", events.OfType<AgentToolFinished>().Single().Result.GetProperty("value")
             .GetProperty("status").GetString());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task BlockingSpawnReturnsToTheParentForAnAnswerAndResumesTheSameChild()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        var buffer = new SubagentEventBuffer();
+        var registry = new AgentRequestRegistry();
+        var source = new AgentTaskResourceSource(_ => null, () => []);
+        var functions = new AgentSubagentFunctions(new TaskResourceProvider([source]), requests: registry);
+        using var schema = JsonDocument.Parse("""
+            {"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}
+            """);
+        using var answer = JsonDocument.Parse("""{"answer":"Ada"}""");
+        var client = new ScriptedChatClient(Route, Route, Route, Route, Route, Route, Route, Route);
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = buffer },
+            InteractionTools = new AgentRequestFunctions(registry, humanRequests: false).Tools
+        }, [.. functions.Functions, CreateProbeTool()]);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("parent"), budget.Token);
+        var events = await ReadEventsAsync(run, budget.Token);
+        var result = await run.Completion.WaitAsync(budget.Token);
+        Assert.Equal("parent done", Assert.Single(result.AssistantMessage.Contents.OfType<TextContent>()).Text);
+        var toolResults = events.OfType<AgentToolFinished>().Select(item => item.Result).ToArray();
+        Assert.Equal("woken", toolResults[0].GetProperty("value").GetProperty("outcome").GetString());
+        Assert.Equal("tool_deferred_for_request", toolResults[1].GetProperty("code").GetString());
+        var terminal = toolResults[^1].GetProperty("value").GetProperty("terminal");
+        Assert.Equal("child got Ada", terminal.GetProperty("report").GetString());
+        Assert.Single(buffer.KnownChildren);
+
+        IAsyncEnumerable<ChatResponseUpdate> Route(IReadOnlyList<ChatMessage> messages, CancellationToken _)
+        {
+            var user = messages.Last(message => message.Role == ChatRole.User).Text;
+            var results = messages.SelectMany(message => message.Contents).OfType<FunctionResultContent>()
+                .ToDictionary(result => result.CallId, result => Assert.IsType<JsonElement>(result.Result));
+            JsonElement Value(string id) => results[id].GetProperty("value");
+
+            if (user == "child")
+            {
+                if (results.Count == 0)
+                    return StreamAsync(ToolCallUpdate("ask", "request_input",
+                        ("prompt", "What name?"), ("schema", schema.RootElement)));
+                Assert.Equal("Ada", Value("ask").GetProperty("value").GetProperty("answer").GetString());
+                return StreamAsync("child got Ada");
+            }
+
+            if (results.Count == 0)
+                return StreamAsync(new ChatResponseUpdate(ChatRole.Assistant,
+                [
+                    new FunctionCallContent("spawn", "agent_spawn", new Dictionary<string, object?> { ["input"] = "child" }),
+                    new FunctionCallContent("defer", "subagent_probe")
+                ]));
+            if (!results.ContainsKey("list"))
+                return StreamAsync(ToolCallUpdate("list", "list_requests"));
+            if (!results.ContainsKey("answer"))
+                return StreamAsync(ToolCallUpdate("answer", "answer_request",
+                    ("requestId", Assert.Single(Value("list").GetProperty("requests").EnumerateArray())
+                        .GetProperty("requestId").GetString()), ("action", "accept"), ("value", answer.RootElement)));
+            if (!results.ContainsKey("wait"))
+                return StreamAsync(ToolCallUpdate("wait", "task_wait",
+                    ("uri", Value("spawn").GetProperty("taskUri").GetString()),
+                    ("continuation", Value("spawn").GetProperty("continuation").GetString())));
+            return StreamAsync("parent done");
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task WaitPrefersSettlementAndAnOpaqueContinuationKeepsItsOriginalBudget()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        var clock = new FakeTimeProvider();
+        var registry = new AgentRequestRegistry(clock);
+        var waits = new AgentTaskWaitCoordinator(registry);
+        var parent = CreateContext();
+        var other = CreateContext();
+        var child = CreateContext(new AgentParentRun(parent.SessionId, parent.RunId, parent.MaxToolResultBytes));
+        using var schema = JsonDocument.Parse("""{"type":"object","properties":{}}""");
+        var request = registry.RequestAsync(child, "Continue?", schema.RootElement, TimeSpan.FromSeconds(20), budget.Token);
+        var item = Assert.Single(registry.List(parent.RunId, 0));
+        Assert.Empty(registry.List(other.RunId, 0));
+        Assert.Equal("not_recipient", registry.AnswerRun(other.RunId, item.Request.RequestId, "decline", null));
+
+        var uri = AgentTaskResourceSource.ComposeUri(parent.SessionId, AgentRunId.Create());
+        var deadline = waits.Deadline(parent, uri, 1_000, null);
+        var terminal = new TaskValue(uri, "agent", "complete", "report", false, null, null);
+        var settled = await waits.WaitAsync(parent, uri, deadline, _ => Task.FromResult(terminal), budget.Token);
+        Assert.Equal("settled", settled.Outcome);
+        Assert.True(settled.RequestsPending);
+
+        var woken = await waits.WaitAsync(parent, uri, deadline,
+            token => new TaskCompletionSource<TaskValue>(TaskCreationOptions.RunContinuationsAsynchronously)
+                .Task.WaitAsync(token), budget.Token);
+        var continuation = Assert.IsType<string>(woken.Continuation);
+        Assert.Equal("woken", woken.Outcome);
+        Assert.Equal(uri, woken.TaskUri);
+        Assert.NotEqual(uri, item.Request.SourceTaskUri);
+        Assert.Equal("task_invalid_arguments", Assert.Throws<AgentToolException>(() =>
+            waits.Deadline(other, uri, null, continuation)).Code);
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        var originalDeadline = waits.Deadline(parent, uri, null, continuation);
+        Assert.Equal(deadline, originalDeadline);
+        var expired = await waits.WaitAsync(parent, uri, originalDeadline,
+            _ => throw new InvalidOperationException("An expired continuation must leave the task untouched."), budget.Token);
+        Assert.Equal("timed-out", expired.Outcome);
+        Assert.Null(registry.AnswerRun(parent.RunId, item.Request.RequestId, "decline", null));
+        Assert.Equal("decline", (await request.WaitAsync(budget.Token)).Outcome);
+        Assert.Empty(registry.List(parent.RunId, 0));
+
+        var nextDeadline = waits.Deadline(parent, uri, 1_000, null);
+        var late = await waits.WaitAsync(parent, uri, nextDeadline, _ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(2));
+            return Task.FromResult(terminal);
+        }, budget.Token);
+        Assert.Equal("timed-out", late.Outcome);
+        Assert.Null(late.Terminal);
+
+        static AgentToolContext CreateContext(AgentParentRun? parentRun = null) =>
+            new(AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(), static (_, _) => ValueTask.CompletedTask)
+            {
+                ParentRun = parentRun,
+                MaxToolResultBytes = 8192
+            };
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task EndingTheRequesterWithdrawsItsPendingForm()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        using var requestOwner = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var registry = new AgentRequestRegistry();
+        var caller = new AgentToolContext(
+            AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(), static (_, _) => ValueTask.CompletedTask)
+        {
+            MaxToolResultBytes = 8192
+        };
+        using var before = registry.Subscribe(caller.SessionId);
+        Assert.Empty(before.Snapshot);
+        using var schema = JsonDocument.Parse("""{"type":"object","properties":{}}""");
+        var outcome = registry.RequestAsync(caller, "Continue?", schema.RootElement,
+            TimeSpan.FromSeconds(10), requestOwner.Token);
+        var announced = await before.Changes.Reader.ReadAsync(deadline.Token);
+        using var after = registry.Subscribe(caller.SessionId);
+        Assert.Equal(announced.RequestId, Assert.Single(after.Snapshot).RequestId);
+
+        await requestOwner.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => outcome);
+        var removed = await after.Changes.Reader.ReadAsync(deadline.Token);
+        Assert.Equal(announced.RequestId, removed.RequestId);
+        Assert.Null(removed.Request);
+        Assert.Equal("request_not_pending",
+            registry.AnswerSession(caller.SessionId, announced.RequestId, "accept", "{}"));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task SessionRequestPreferenceIsCapturedDuringAdmission()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        var composing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = new RequestToolRecorder(new ScriptedChatClient((_, _) => StreamAsync("done"), (_, _) => StreamAsync("done")));
+        var profile = new AgentRunProfile(client, new AgentSessionOptions
+        {
+            ComposeInstructions = async (_, token) =>
+            {
+                composing.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return ImmutableArray<string>.Empty;
+            }
+        });
+        await using var manager = new MaieuticsAgentSessionManager(new FixedProfileProvider(profile), null, null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance,
+            interactionTools: new AgentRequestFunctions(new AgentRequestRegistry(), humanRequests: true).Tools);
+
+        var start = manager.StartTurnAsync(AgentTurn.FromText("first"), budget.Token);
+        await composing.Task.WaitAsync(budget.Token);
+        Assert.False(manager.ChangeHumanRequests(manager.Id, false));
+        release.SetResult();
+        await using (var first = await start)
+        {
+            await ReadEventsAsync(first, budget.Token);
+            await first.Completion.WaitAsync(budget.Token);
+        }
+
+        await using var next = await manager.StartTurnAsync(AgentTurn.FromText("next"), budget.Token);
+        await ReadEventsAsync(next, budget.Token);
+        await next.Completion.WaitAsync(budget.Token);
+        Assert.Equal([true, false], client.OffersRequests);
+        Assert.True(manager.ChangeHumanRequests(manager.Id, null));
+    }
+
+    private sealed class RequestToolRecorder(IChatClient inner) : DelegatingChatClient(inner)
+    {
+        internal List<bool> OffersRequests { get; } = [];
+
+        public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            OffersRequests.Add(options?.Tools?.Any(tool => tool.Name == "request_input") == true);
+            return base.GetStreamingResponseAsync(messages, options, cancellationToken);
+        }
     }
 
     private static Harness CreateHarness()

@@ -173,7 +173,10 @@ public enum AgentModelCapabilities
     StreamingText = 1,
 
     /// <summary>The model supports function-based tool calls.</summary>
-    FunctionCalling = 2
+    FunctionCalling = 2,
+
+    /// <summary>The selected model and adapter support native image inputs.</summary>
+    ImageInput = 4
 }
 
 /// <summary>Represents the input submitted for one Agent run.</summary>
@@ -295,6 +298,8 @@ public sealed record AgentRunResult
         Truncated = truncated;
         Usage = usage;
     }
+
+    internal IReadOnlyList<AgentObjectDescriptor> Images { get; init; } = [];
 
     /// <summary>Gets the run identifier.</summary>
     public AgentRunId RunId { get; }

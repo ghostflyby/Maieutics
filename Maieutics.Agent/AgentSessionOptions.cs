@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Microsoft.Extensions.AI;
 
 namespace Maieutics.Agent;
 
@@ -11,6 +12,12 @@ public sealed record AgentSessionOptions
     /// <summary>Gets additional immutable system instruction messages. Each item is sent as
     /// its own native system message, after the base instructions, and never enters history.</summary>
     public ImmutableArray<string> SystemInstructions { get; init; } = [];
+
+    /// <summary>Gets the aggregate UTF-16 character limit for system instructions.</summary>
+    public int MaxInstructionCharacters { get; init; } = 65_536;
+
+    internal Func<IReadOnlyList<AIFunction>, CancellationToken, Task<ImmutableArray<string>>>? ComposeInstructions { get; init; }
+    internal AIFunction? SessionTitleTool { get; init; }
 
     /// <summary>Gets the maximum number of complete turns retained in committed history.</summary>
     public int MaxRetainedTurns { get; init; } = 50;
@@ -62,11 +69,15 @@ public sealed record AgentSessionOptions
     /// asking. A null value is the default and preserves the pre-gate behavior exactly.</summary>
     public AgentToolApprovalOptions? ToolApproval { get; init; }
 
+    internal AgentInteractionTools? InteractionTools { get; init; }
+    internal bool HumanImageOutput { get; init; }
+
     internal void Validate()
     {
         if (SystemInstructions.IsDefault)
             throw new ArgumentException("System instruction messages must be an initialized immutable array.", nameof(SystemInstructions));
         foreach (var instruction in SystemInstructions) ArgumentException.ThrowIfNullOrWhiteSpace(instruction);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxInstructionCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxRetainedTurns, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxHistoryBytes, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxInputCharacters, 1);
@@ -112,3 +123,15 @@ internal static class AgentChatOptionKeys
     /// (<see cref="AgentSessionOptions.MaxBuiltinToolCalls" />).</summary>
     internal const string MaxBuiltinToolCalls = "maieutics.maxBuiltinToolCalls";
 }
+
+internal sealed record AgentInteractionTools(
+    AIFunction RequestInput, AIFunction ListRequests, AIFunction AnswerRequest, bool HumanRequests)
+{
+    internal bool Contains(AIFunction function) =>
+        ReferenceEquals(function, RequestInput) || ReferenceEquals(function, ListRequests) ||
+        ReferenceEquals(function, AnswerRequest);
+}
+
+internal sealed record AgentParentRun(
+    AgentSessionId SessionId, AgentRunId RunId, int MaxToolResultBytes, Func<bool>? IsClosing = null,
+    bool HumanApprovalAllowed = true);

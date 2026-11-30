@@ -65,6 +65,8 @@ export interface EventsOptions {
   sinceSequence?: number;
   /** A live run known to the frontend before its first events frame is received. */
   observedRunId?: () => string | undefined;
+  inputRequests?: boolean;
+  media?: readonly ("text" | "image")[];
   signal?: AbortSignal;
 }
 
@@ -101,6 +103,19 @@ export class FrontendClient {
 
   async capabilities(signal?: AbortSignal): Promise<Capabilities> {
     return await this.get("/v1/agent/capabilities", signal);
+  }
+
+  /** Opens the authenticated binary stream for an image attachment. */
+  async openImage(sha256: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array>> {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) {
+      throw new FrontendError("protocol_error", 0, "The image attachment digest is invalid.");
+    }
+    const response = await this.fetchJson("GET", `/v1/objects/${sha256}`, undefined, signal);
+    if (!response.ok) throw await this.errorOf(response);
+    if (!response.body) {
+      throw new FrontendError("protocol_error", response.status, "The image response has no body.");
+    }
+    return response.body;
   }
 
   /** Reads a real server index page, never a complete transcript. */
@@ -442,20 +457,30 @@ export class FrontendClient {
     options: {
       action?: "accept" | "always" | "decline" | "cancel";
       alwaysSendAction?: boolean;
+      sessionId?: string;
       signal?: AbortSignal;
     } = {},
   ): Promise<void> {
-    const body: Record<string, unknown> = { value };
+    const body: Record<string, unknown> = {
+      value: options.sessionId !== undefined && typeof value !== "string"
+        ? JSON.stringify(value)
+        : value,
+    };
     if (
       options.action !== undefined &&
-      (options.action !== "accept" || options.alwaysSendAction === true)
+      (options.action !== "accept" || options.alwaysSendAction === true ||
+        options.sessionId !== undefined)
     ) {
       body.action = options.action;
     }
 
     const response = await this.fetchJson(
       "POST",
-      `/v1/agent/inputs/${requestId}`,
+      options.sessionId === undefined
+        ? `/v1/agent/inputs/${encodeURIComponent(requestId)}`
+        : `/v1/agent/sessions/${encodeURIComponent(options.sessionId)}/inputs/${
+          encodeURIComponent(requestId)
+        }`,
       body,
       options.signal,
     );
@@ -533,6 +558,8 @@ export class FrontendClient {
         options.signal,
         options.runId,
         resumeRunId,
+        options.inputRequests === true && options.runId === undefined,
+        options.media,
       );
 
       // Open failures are consumed here: reconnect is driven by the message
@@ -683,6 +710,8 @@ export class FrontendClient {
     signal?: AbortSignal,
     runId?: string,
     resumeRunId?: string,
+    inputRequests = false,
+    media?: readonly ("text" | "image")[],
   ): {
     socket: WebSocket;
     opened: Promise<void>;
@@ -695,6 +724,8 @@ export class FrontendClient {
     const url = `${this.baseUrl}/v1/agent/sessions/${sessionId}/events` +
       `?sinceSequence=${sinceSequence}&token=${encodeURIComponent(this.token)}` +
       `&ide=${IdeCapabilityVersion}` +
+      (inputRequests ? "&inputRequests=1" : "") +
+      (media?.length ? `&media=${encodeURIComponent(media.join(","))}` : "") +
       (runId === undefined ? "" : `&runId=${encodeURIComponent(runId)}`) +
       (resumeRunId === undefined ? "" : `&resumeRunId=${encodeURIComponent(resumeRunId)}`);
     const socket = new WebSocket(url.replace("http://", "ws://"));

@@ -1,0 +1,158 @@
+using System.Text.Json;
+using Microsoft.Extensions.AI;
+
+namespace Maieutics.Agent;
+
+[Flags]
+internal enum AgentOutputMedia
+{
+    Text = 1,
+    Structured = 2,
+    Image = 4
+}
+
+internal static class AgentMedia
+{
+    internal const int MaximumImages = 4;
+    internal const int MaximumImageBytes = 4 * 1024 * 1024;
+    private const int MaximumRequestBytes = 12 * 1024 * 1024;
+
+    internal static string? DetectImage(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })) return "image/png";
+        if (bytes.StartsWith(new byte[] { 255, 216, 255 })) return "image/jpeg";
+        if (bytes.StartsWith("GIF87a"u8) || bytes.StartsWith("GIF89a"u8)) return "image/gif";
+        if (bytes.Length >= 12 && bytes.StartsWith("RIFF"u8) && bytes[8..].StartsWith("WEBP"u8)) return "image/webp";
+        return null;
+    }
+
+    internal static JsonElement AddReferences(JsonElement result, IReadOnlyList<AgentObjectDescriptor> references)
+    {
+        if (references.Count == 0) return result;
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            foreach (var property in result.EnumerateObject())
+                if (!property.NameEquals("images")) property.WriteTo(writer);
+            writer.WriteStartArray("images");
+            foreach (var reference in references)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("sha256", reference.Sha256);
+                writer.WriteNumber("size", reference.Size);
+                writer.WriteString("mediaType", reference.MediaType);
+                writer.WriteString("uri", reference.Name ?? $"objects://{reference.Sha256}");
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+        stream.Position = 0;
+        using var json = JsonDocument.Parse(stream);
+        return json.RootElement.Clone();
+    }
+
+    internal static IEnumerable<AgentObjectDescriptor> References(ChatMessage message)
+    {
+        foreach (var content in message.Contents)
+        {
+            if (content is not FunctionResultContent { Result: JsonElement { ValueKind: JsonValueKind.Object } envelope } ||
+                !envelope.TryGetProperty("images", out var images) || images.ValueKind != JsonValueKind.Array)
+                continue;
+
+            foreach (var item in images.EnumerateArray().Take(MaximumImages))
+            {
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !item.TryGetProperty("sha256", out var hash) || hash.ValueKind != JsonValueKind.String ||
+                    hash.GetString() is not { Length: 64 } sha || sha.Any(character => !char.IsAsciiHexDigitLower(character)) ||
+                    !item.TryGetProperty("size", out var size) || !size.TryGetInt64(out var length) ||
+                    length is <= 0 or > MaximumImageBytes ||
+                    !item.TryGetProperty("mediaType", out var mime) || mime.ValueKind != JsonValueKind.String ||
+                    mime.GetString() is not ("image/png" or "image/jpeg" or "image/gif" or "image/webp"))
+                    continue;
+
+                var uri = item.TryGetProperty("uri", out var location) && location.ValueKind == JsonValueKind.String
+                    ? location.GetString() : null;
+                yield return new AgentObjectDescriptor(sha, length, mime.GetString(), uri);
+            }
+        }
+    }
+
+    internal static async ValueTask<IReadOnlyList<ChatMessage>> ProjectAsync(
+        IReadOnlyList<ChatMessage> messages, IAgentObjectStore? store, bool supportsImages,
+        CancellationToken cancellationToken)
+    {
+        var projected = new ChatMessage[messages.Count];
+        var imagesByMessage = new Dictionary<int, List<AIContent>>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var remaining = MaximumRequestBytes;
+        // Prioritize the current turn over history when the shared image budget is scarce.
+        for (var position = messages.Count - 1; position >= 0; position--)
+        {
+            var message = messages[position];
+            var copy = message.Clone();
+            copy.Contents = [.. message.Contents];
+            for (var index = 0; index < copy.Contents.Count; index++)
+            {
+                if (!AgentBlobContent.TryParse(copy.Contents[index], out var blob)) continue;
+                var native = message.Role == ChatRole.User ? await OpenAsync(blob).ConfigureAwait(false) : null;
+                copy.Contents[index] = native ?? (AIContent)new TextContent($"Attachment: objects://{blob.Sha256}");
+            }
+            projected[position] = copy;
+            if (message.Role != ChatRole.Tool) continue;
+
+            foreach (var reference in References(message))
+            {
+                if (await OpenAsync(reference).ConfigureAwait(false) is not { } native) continue;
+                if (!imagesByMessage.TryGetValue(position, out var attachments))
+                    imagesByMessage.Add(position, attachments = []);
+                attachments.Add(new TextContent($"Tool image {reference.Name ?? $"objects://{reference.Sha256}"}:"));
+                attachments.Add(native);
+            }
+        }
+
+        if (imagesByMessage.Count == 0) return projected;
+        var withAttachments = new List<ChatMessage>(projected.Length + imagesByMessage.Count);
+        var batch = new List<AIContent>();
+        for (var position = 0; position < projected.Length; position++)
+        {
+            withAttachments.Add(projected[position]);
+            if (imagesByMessage.TryGetValue(position, out var attachments))
+                batch.AddRange(attachments);
+            // Emit only after an entire tool batch so provider tool-call correlations stay adjacent.
+            if (batch.Count == 0 || (position + 1 < projected.Length && projected[position + 1].Role == ChatRole.Tool))
+                continue;
+            withAttachments.Add(new ChatMessage(ChatRole.User, batch.ToArray()));
+            batch.Clear();
+        }
+        return withAttachments;
+
+        async ValueTask<DataContent?> OpenAsync(AgentObjectDescriptor reference)
+        {
+            if (!supportsImages || store is null || reference.MediaType is not ("image/png" or "image/jpeg" or "image/gif" or "image/webp") ||
+                reference.Size is <= 0 or > MaximumImageBytes || reference.Size > remaining ||
+                seen.Count >= MaximumImages || seen.Contains(reference.Sha256))
+                return null;
+
+            try
+            {
+                await using var stream = store.Open(reference.Sha256);
+                remaining -= checked((int)reference.Size);
+                var bytes = new byte[checked((int)reference.Size)];
+                await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+                var extra = new byte[1];
+                if (await stream.ReadAsync(extra, cancellationToken).ConfigureAwait(false) != 0 ||
+                    DetectImage(bytes) != reference.MediaType)
+                    return null;
+                seen.Add(reference.Sha256);
+                return new DataContent(bytes, reference.MediaType);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // The structured reference remains usable for callers with separate access.
+                return null;
+            }
+        }
+    }
+}

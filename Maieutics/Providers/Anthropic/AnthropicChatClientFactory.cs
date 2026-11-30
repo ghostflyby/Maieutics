@@ -51,7 +51,7 @@ internal sealed class AnthropicChatClientFactory : IConfiguredChatClientFactory
 
         /// <summary>The Messages API can express Anthropic's server-executed web search tool;
         /// it has no native equivalent for the other hosted capability names.</summary>
-        public IReadOnlyList<string> FormatCapabilities => ["WebSearch"];
+        public IReadOnlyList<string> FormatCapabilities => ["WebSearch", "ImageInput"];
 
         public IChatClient Create(string model)
         {

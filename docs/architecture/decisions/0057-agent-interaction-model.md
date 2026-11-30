@@ -1,288 +1,294 @@
 # ADR 0057: Agent Interaction Model, Schema Requests, and Media-Aware Prompts
 
-Status: Draft (design; implementation pending)
+Status: Implemented
 
 Date: 2026-11-30
 
-Amends: ADR 0028 (the generic wait may return a bounded source-defined data object),
-ADR 0029 (elicitation becomes one producer of the request plane), ADR 0030
-(decisions 2, 4, 5, 6, 7, 8, and 9 are amended; requests are not task state; child prompt
-inheritance supersedes prompt replacement), ADR 0031 (detached children receive an explicit
-profile), ADR 0038 (historical form framework; superseded by ADR 0050), ADR 0039 (child
-skill-catalog inheritance), ADR 0044 (the approval gate is a request-plane producer), ADR 0045
-(process-execution approval joins the request plane), ADR 0049 (child prompt replacement
-is superseded; contribution applicability and budgets are added), ADR 0050 (the live form
-contract becomes the human adapter)
+Amends: ADR 0028 (task wait coordination), ADR 0029 (MCP elicitation), ADR 0030
+(subagent interaction, wait results, prompts, and media), ADR 0031 (detached child
+profiles), ADR 0039 (skill-catalog inheritance), ADR 0044 and ADR 0045 (human
+approval delivery), ADR 0049 (system prompt composition), and ADR 0050 (form adapter).
 
-Related: ADR 0032 (content provenance), ADR 0037 (declaration approval), ADR 0041 (MCP prompt
-references), ADR 0054 (notebook form transport), ADR 0056 (Actor reactive refs)
+Related: ADR 0032 (content provenance), ADR 0037 (declaration approval), ADR 0041
+(MCP prompt references), and ADR 0054 (form Actor transport).
 
 ## Context
 
-Presentation, decision authority, and prompt composition are conflated today:
+An in-turn child can return a report, but it has no way to ask its parent for missing
+input. The existing human approval path can present a child tool call to the parent's
+human session. MCP elicitation declines child requests today. The frontend also has a
+form renderer whose data contract can be reused for schema-based input. A shared request
+lifecycle can serve these producers while each keeps its own decision policy.
 
-- Tool approval already routes a child's approval request to the parent session's human
-  stream, but an agent decision maker has no surface for it, and MCP elicitation in a child
-  run is still declined (ADR 0030). What is missing is a decision channel, not every child
-  decision surface.
-- A form is implemented as a display family, so its data contract cannot be answered by a
-  model. The same request should be a form to a human and schema data to an agent.
-- Presentation format (Markdown, Vue) and consumable media (images, structured data) are
-  different capabilities, but no interaction profile states who consumes a run's output:
-  frontend capabilities carry rendering versions, not per-run media. A vision-capable agent
-  can use an image that a text-only consumer cannot, and some tasks genuinely require it.
-- Child runs lose the configured base prompt because `spec.Instructions` replaces
-  `SystemPrompt`, and lose the additional instructions because `SystemInstructions` is
-  cleared, even when the child has the tools those instructions describe.
-- Unattended operation is implicit in the absence of a frontend rather than an explicit
-  profile. An unattended run is still the decision maker for its own children.
+Children also lose the configured base prompt and all additional instructions, including
+instructions for tools they can still use. Presentation instructions and output media
+have different inputs: presentation is a product authoring contract, while media depends
+on the consumer's capabilities.
 
 ## Decision
 
-1. **One interaction profile per run, with separate self and child roles.**
-   `InteractionProfile` describes who consumes this run's output and who answers this run's
-   requests. It is captured with the run's profile lease and applies to the whole model/tool
-   loop. A session-level switch applies to the next run only; an active run keeps its captured
-   profile.
+### 1. Capture interaction settings at run acquisition
 
-   | Field | Values | Meaning |
-   |---|---|---|
-   | `DecisionMaker` | `None`, `Human`, `Agent` | Who answers this run's requests. `Agent` is the owning parent run; it is valid only for a child. A top-level run is `Human` or `None`. |
-   | `Requests` | `None`, `Schema` | Whether this run's decision maker can answer bounded `{id, schema}` requests. |
-   | `OutputMedia` | set containing `Text`, plus `Image`, `Structured` | Media the consumer of this run's output can consume. |
+Each run captures its settings with the immutable profile lease. Explicit session
+settings and configuration apply to subsequent runs. Connection presence affects
+delivery only.
 
-   `Text` is always present; `Requests = Schema` requires a decision maker. `OutputMedia`
-   containing `Structured` is valid for machine consumers, and `Image` requires a declared
-   image-input capability on that consumer.
+| Run | Schema recipient | Default output media |
+|---|---|---|
+| Interactive top-level | Human session | Text, with Image enabled by explicit session configuration |
+| Unattended top-level | None | Text, Structured |
+| In-turn child | Owning parent run | Text, Structured, plus Image when the parent model declares image input |
+| Detached child | None | Text, Structured |
 
-   The decision-maker role for children is separate from the run's own profile: any run whose
-   `Subagents` options allow children registers `answer_request` and `list_requests`
-   regardless of its own `DecisionMaker`. The requester tool registers only when the run's own
-   `Requests = Schema`.
+`InteractionProfile.DecisionMaker` describes the schema recipient. `Requests = Schema`
+enables `request_input` and schema-based MCP elicitation. A session can explicitly disable
+schema requests with `Requests = None`. Acquisition rejects incompatible settings, including
+`None/Schema`, a non-parent Agent recipient, or Image for a model without declared image input.
+Approval routing follows decision 3. Any run that can spawn children registers
+`list_requests` and `answer_request` independently of its own requester settings.
 
-   Valid profiles: a top-level run is `Human` or `None`; a child is `Agent` by default, or
-   `Human` with an explicit human-session recipient; a detached child is `None`. A child may
-   not be `None` while it has an owning parent run.
+`OutputMedia` belongs to the run. A frontend's media capabilities belong to its
+subscription, default to Text, and govern only that subscriber's presentation.
+Subscription attachment leaves session and run media settings intact.
+The parent model consumes a child's report. A separate human display can present the
+child's artifacts through their existing resource references.
 
-   The profile is session state selected by configuration or an explicit session setting, not
-   by connection presence. A human frontend is "rich" only when its events-upgrade `media`
-   announcement includes `Image`; without an announcement the session is plain text. Multiple
-   connections share the session-selected media, and a late connection changes only the next
-   run. Defaults: a rich human session is `Human/Schema/{Text, Image}`; a plain text session
-   is `Human/Schema/{Text}`; unattended automation is `None/None/{Text, Structured}`; a child
-   is `Agent/Schema/` + the parent model's declared input media; a detached child is
-   `None/None/{Text, Structured}`. The parent run is the consumer of the child's report; a
-   rich human display sink does not grant the child more media.
+### 2. Keep pending decisions in a dedicated registry
 
-2. **The request plane is a dedicated channel, not task state.** A request record is
-   `{id, prompt, schema, requesterRunId, requesterSessionId, recipient, sourceTaskUri?}`,
-   where `recipient` is `{kind: "session" | "run", id}`, owned by a request registry with its
-   own delivery, retention, and answer path. Request content never enters a task snapshot and
-   is never returned by `task_wait`; `sourceTaskUri` identifies the originating task, so the
-   task URI is provenance, not transport. The id carries an owner prefix: `request-` for the
-   generic plane, `approve-` for human tool approval, `elicit-` for human elicitation; an
-   agent-decided approval or elicitation is a single generic `request-` record, not a second
-   frame.
+The executable owns a bounded request coordinator independent of frontend connections
+and task sources. A record contains `{id, kind, prompt, schema, requesterRunId?,
+requesterSessionId, recipient, sourceTaskUri?, deadline}`. Its trusted `kind` is
+`request`, `elicitation`, `toolApproval`, or `processApproval`, selected by the
+kernel producer. REPL stdin continues to use its own `input` presentation.
+The recipient is a tagged session or run identity. The optional task URI is provenance.
+The coordinator gets caller and recipient identities from kernel-owned context and
+the registered parent relation. Establish that relation before the child can invoke a
+request producer and stop new admissions when either run begins closing. Requests and
+answers stay out of task snapshots and task wait results. Wait results carry a pending
+indicator.
 
-   The schema is untrusted — primitive kinds, bounded depth/size, no component code, and no
-   request content in logs. While pending, the record lives only in the request registry,
-   bounded by per-requester, per-recipient, and process-wide caps, a retention window, and
-   `RequestTimeout` (default 120 s). The outcome is terminal (`accept`, `decline`, `cancel`);
-   values ride only with `accept` and are validated against the schema. Approval and
-   elicitation keep their existing bounded waits; `RequestTimeout` is the generic-request
-   default.
+`request_input {prompt, schema, timeoutMs?}` creates a request for the configured
+recipient. The initial generic schema is a flat object of named string, number,
+integer, or boolean fields. It supports required fields, string enums, and text
+labels/descriptions. The shared validator rejects unsupported keywords, unknown
+answer fields, duplicate keys, and values of the wrong type. It bounds the prompt,
+schema, field count, and answer size. Both adapters use the same normalized schema.
+A generic request is for ordinary task input. Secret fields are excluded from this
+schema; MCP retains its existing human-specific secret handling.
 
-   **Only the recipient may answer.** The recipient is the human session selected by the
-   presentation flow for a top-level run, or the owning parent run for a child; an explicit
-   Human child uses an identified human session. A `None`/detached run has no recipient, so
-   its requests are cancelled before delivery. `list_requests` returns only requests
-   addressed to the calling run; `answer_request` and the human answer endpoint reject any
-   other caller with a typed `not_recipient` error and leave the request pending.
+The registry enforces per-requester, per-recipient, and process-wide caps. The generic
+request defaults to 120 s, bounded by its producer and owning run. Existing producers
+keep their own wait budgets. Answer, timeout, and cancellation compete for one terminal
+transition. Requester/tool cancellation, source-task settlement, and closure of the
+recipient run or session cancel outstanding requests. Session-owned callers outside
+an Agent run, such as the REPL launch path, are bounded by their owning operation and
+session. A creation rejected for capacity or missing routing completes as `cancel`.
+Client disconnect alone leaves the request recoverable until its deadline or owner
+cancellation.
 
-   `Requests = None` gates every producer for that run's own requests, independent of
-   `DecisionMaker`: `request_input` is not registered, approval and process approval deny, and
-   MCP elicitation cancels with no recipient. It does not remove the run's ability to answer
-   requests addressed to it as a child's decision maker.
+| Answer | Registry effect |
+|---|---|
+| Matching recipient, valid accept | Settle as `accept` with validated values |
+| Matching recipient, explicit decline or cancel | Settle with that outcome |
+| Wrong recipient | `not_recipient`; keep pending |
+| Malformed generic answer | `invalid_request_answer`; keep pending for correction |
+| Already settled or expired | `request_not_pending`; preserve the winning outcome |
 
-   | Cause | Outcome |
-   |---|---|
-   | unauthorized answer | typed `not_recipient`; request stays pending |
-   | routing failure, timeout, cancellation, budget | `cancel` |
-   | decision maker refuses or returns an invalid value | `decline` (typed) |
-   | tool-approval gate receives no affirmative answer | deny (gate decision, not a plane outcome) |
+The winning generic submission succeeds once. A retry gets `request_not_pending` even
+when the first reply was lost. Legacy producers retain their answer-to-domain mappings,
+including denial on a malformed approval. The pending registry can release prompt,
+schema, and answer bodies once the owning operation and active delivery have observed
+settlement. Request bodies stay out of diagnostics. Capacity and race handling use
+bounded state and observed completion owned by the coordinator.
 
-   A late answer to a settled request is idempotent or returns `request_not_pending`; a wake
-   whose request ids are no longer pending is a stale signal and is ignored.
+The agent adapter lists only requests addressed to the calling run, in creation order,
+with cursors over the bounded pending set. Bound pages to the caller's tool-result
+budget, including framing. Reject a request at admission if it cannot fit on a page
+by itself. `answer_request {requestId, action, value?}`
+checks the trusted calling run before applying an answer. Generic requests and
+elicitation addressed to a parent use one opaque `request-` id; the trusted producer
+kind remains distinct. This permits upward questions with a single bound recipient.
 
-3. **All task blocking waits share one contract.** A blocking spawn, `task_wait`, and any
-   future task wait complete on the awaited settlement, a request addressed to the waiting
-   run (from any source task), a host callback, or timeout/cancellation. The result is
-   `{outcome: settled | woken | timed-out | cancelled, taskUri?, data?}`; `data` is a bounded,
-   versioned, source-defined, wait-only object, never a snapshot field and never visible
-   through `task://`. The request plane sets a non-identifying request-pending marker in
-   `data`; request bodies and ids come from `list_requests`, never from the wait result.
-   Settlement wins when it and a request wake coincide; pending requests remain in the
-   registry. The wake is recipient-scoped: any request addressed to the waiting run,
-   regardless of which child produced it. The waiter answers and re-enters `task_wait`. One
-   timeout/cancellation budget applies. Decision waits (approval, elicitation, and
-   `request_input`) are single-request waits: they share the timeout, cancellation,
-   authorization, and terminal-outcome rules, but they do not accept nested request
-   interrupts; other requests remain in the registry.
+Model-visible request fields and accepted values enter the normal tool transcript when
+they appear in a tool call or result, including any retention, export, or provider
+replay that already applies to that transcript. Return only the normalized model-visible
+fields and the status needed by the caller. Human presentation frames and registry
+records are transient. Approval context and raw answers stay out of the schema tools,
+and secret MCP requests use the existing human path or cancel if addressed to a model.
 
-4. **Human and agent adapters answer the same request.**
+### 3. The producer determines approval authority
 
-   - **Requester:** a run with `Requests = Schema` registers `request_input {prompt,
-     schema, timeout?}`. It creates a generic `request-` record addressed to the run's
-     decision maker and returns the terminal outcome; creation is bounded by the request
-     plane's caps.
-   - **Human adapter:** the frontend renders the schema as a form through the existing input
-     loop. `input.request` gains an additive generic `request` kind; every frame carries its
-     explicit kind. Id prefixes and dispatch: `input-` for REPL stdin, `elicit-` for
-     elicitation, `approve-` for human tool approval, `request-` for the generic plane. The
-     answer endpoint is session-scoped
-     (`POST /v1/agent/sessions/{sessionId}/inputs/{requestId}`) and accepts only the recipient
-     session; answers carry a JSON object in the existing string `value`, validated against
-     the schema. The adapter may also publish a `maieutics/form` model, but the input frame
-     remains canonical.
-   - **Agent adapter:** `list_requests` returns only requests addressed to the calling run,
-     in creation order, cursor-paginated over the bounded pending set; `answer_request
-     {requestId, action, value}` answers only those and rejects any other caller with
-     `not_recipient`. Request records appear in no task snapshot and in no `task_wait` result.
-   - Answering is pull-only; the request-plane wake in decision 3 returns control. Rich
-     components are never required — an agent decision maker sees only schema and values.
+The approval gates decide whether they require consent, who can grant it, and what
+one affirmative answer authorizes. They then delegate transport and lifecycle to the
+request coordinator. The coordinator returns a decision to the owning gate. The gate
+still enforces the operation's eligibility and scope before use.
 
-5. **Presentation format is a sink contract; media is a consumer capability.** Markdown/Vue
-   output instructions stay unconditional in every prompt, including child and unattended
-   runs; the model is not told whether or how a particular run is rendered. `OutputMedia`
-   describes what the consumer of the run's output can read: `Text` is mandatory,
-   `Structured` is for machine consumers (including agent tool results), and `Image` requires
-   a declared image-input capability. A child defaults to `{Text, Structured}`, plus `Image`
-   when the parent model declares image input; for an agent decision maker, input media comes
-   from the model profile's declared input capabilities (for example an `ImageInput` model
-   capability). Undeclared input media defaults to text only. Human media comes from a
-   client-to-server announcement on the events upgrade (for example `media=text,image`) with
-   a session-level override; absence defaults to text.
+- **MCP elicitation** uses the attributable invocation's trusted session and run.
+  An interactive top-level run uses the human form, a child uses its owning parent
+  run, and an unattended, detached, or schema-disabled run cancels. Ambiguous
+  attribution cancels. Human refusals and agent refusals map to `decline`; routing
+  failure, expiration, and cancellation map to `cancel`.
+- **Tool approval** retains ADR 0044's human prompt, including the existing child-to-human
+  session route and session-scoped `always`. The gate uses the top-level run's captured
+  human approval route for an in-turn child and checks the existing approval memory
+  independently of the child's schema recipient. The existing
+  `tool.approval_requested/resolved` events continue to represent tool state.
+- **Process approval** retains ADR 0045's human-only single-use consent and existing
+  launch predicates. The consent is tied to the captured candidate launch. A generic
+  tool approval cannot authorize this operation. Session-owned REPL calls continue to
+  use their verified session context.
 
-   Media that a consumer cannot read is referenced as a `workspace://` or `task://` URL.
-   When the consumer can read it, binary media crosses the Agent boundary as native content
-   (image content) in a bounded attachment list, never as base64, text, or JSON (invariants 14
-   and 26); structured data remains JSON. Native attachments are materialized only for the
-   current provider request; canonical history stores the object reference and media metadata,
-   never the bytes, so history and `MaxToolResultBytes` limits are unchanged. This amends
-   ADR 0030 decision 9(c): the URL remains the fallback, not the only representation for a
-   media-capable consumer.
+Unattended and detached runs have no interactive human path for new run-scoped
+approval requests. The gates keep their existing denial and already-authorized paths.
+`Requests = None` gates schema input and elicitation. Model approval would require a
+separate authorization decision defining allowed operations, authority, and binding to a
+trusted run and concrete call. `list_requests` and `answer_request` expose generic
+questions and eligible form-mode elicitation. URL-mode and secret elicitation stay on the human path.
 
-6. **Child prompts are inherited by the child's actual surface.** The configured base prompt
-   is inherited. `spec.Instructions` is appended as a separate system message and never
-   replaces the base; the spawn tool contract and `AgentSubagentSpec` docs change accordingly
-   (the child can ask questions and does not receive a wholesale prompt replacement). The
-   skill catalog is inherited only when the child's final tool set contains `read_text`, the
-   tool that resolves `skill://`. Output rendering instructions are always inherited.
-   Capability-specific prompts follow the tool families actually attached.
+### 4. Coordinate blocking task waits at the tool boundary
 
-   The composer resolves the child's final tool set and hosted capabilities first, then
-   applies prompt sections; `OptionsOverrideProfileProvider` (or its successor) composes
-   applicability after tools resolve instead of replacing a pre-decorated profile. One
-   `MaxInstructionCharacters` budget (default 65,536) covers the base, the appended task
-   message, and all inherited sections; overflow fails acquisition rather than truncating.
-   A detached child inherits the session base, output instructions, `read_text`-gated skills,
-   capability prompts matching its own surface, and static `appliesTo` sections matching its
-   own surface. It has no parent task message and no parent-specific sections.
+One executable wait coordinator combines task settlement, pending requests addressed
+to the caller, and the caller's remaining wait budget. Blocking `agent_spawn` and
+`task_wait` use it. Task sources provide their ordinary terminal snapshots and
+cancellation behavior. A task URI retains its existing read and cancel scope.
 
-   Plugin `SystemPrompt` contributions without declared applicability are unconditional.
-   Static contributions may declare `appliesTo` as
-   `{"tools": [...], "mcp": [...], "extensions": [...]}`; every declared category must match
-   the child surface and at least one value within a category must match. Values are exact,
-   case-sensitive tool names, MCP server ids, or extension-point catalog names; unknown
-   categories or empty lists reject the declaration. Applicability joins the declaration
-   fingerprint (invariant 28). Worker-provided results carry only
-   `{name, content}` and remain unconditional until a declaration-level applicability surface
-   is defined. MCP prompts remain user references (ADR 0041), not inherited system
-   instructions.
+The model-facing result is `{outcome, taskUri, terminal?, requestsPending, continuation?}`.
+`taskUri` always identifies the awaited task. `settled` carries its terminal snapshot
+(success, failure, or task cancellation). `woken` means a request addressed to the
+calling run was pending. `timed-out` ends the wait while the task remains owned by its
+existing scope. Cancelling the caller run propagates ordinary run cancellation.
+The asynchronous spawn path still returns the task identity immediately.
+After a wake, the persisted report comes from the later settled `task_wait` result
+for the same task URI. Report recovery uses whichever settled result was committed.
 
-7. **Unattended runs are a profile, not a prompt branch.** `None/None/...` gates approval and
-   elicitation tooling and suppresses interactive surfaces; it does not change the prompt
-   format contract. It still registers answer/discovery tools when it can have children: a
-   child of an unattended run has `DecisionMaker = Agent`, and the parent answers through the
-   agent adapter with no rich components. A detached child has no parent and therefore
-   `None/None/{Text, Structured}`; it cannot request decisions.
+A new wait accepts `timeoutMs`. The coordinator clamps it to the configured maximum
+and the calling run's remaining budget. A wake returns a bounded opaque continuation
+tied to the caller run, task URI, and original expiry. `task_wait` accepts that
+continuation on re-entry in place of `timeoutMs`. Valid continuations preserve the
+original expiry, can be reused after a wake, and produce `timed-out` after expiry.
+Foreign, malformed, and mismatched continuations get a typed argument error. The
+budget uses an internal monotonic clock. Starting a new wait is explicit and remains
+bounded by the run.
 
-## Compatibility and amendments
+Pending is a state, so a request created before subscription still wakes the waiter.
+Subscribe and test with a race-safe registry operation. Recheck pending state after
+wake to handle concurrent answers. Caller cancellation wins before result commitment.
+Among events eligible by the expiry, settlement takes precedence over a pending
+request; preserve `requestsPending` when another request remains. A request from a
+second child can wake the wait; multiple requests coalesce into the one indicator.
+Discard the wait subscription on return. The wait owns no task or request lifetime.
 
-- Frontend wire changes are proposed, not implemented: one generic `request` kind, the
-  `request-`/`elicit-`/`approve-`/`input-` id prefixes and their dispatch arms, the
-  JSON-object answer encoding, recipient-only answer checks on a session-scoped endpoint
-  (`POST /v1/agent/sessions/{sessionId}/inputs/{requestId}`), and the events-upgrade `media`
-  announcement. Existing elicitation and approval requests and answers keep their meaning.
-  The requester/answer/discovery tools are model-facing and do not cross the wire.
-- ADR 0028: request records are not task state. The generic wait may return a bounded,
-  source-defined, wait-only `data` object; it is not a snapshot field and is not visible
-  through `task://`. The task status vocabulary is unchanged. The task URI remains the
-  request's source identity.
-- ADR 0029: elicitation becomes one producer of the request plane. Attribution identifies the
-  requesting run and its decision maker; a Human decision maker gets the `elicit-` form, an
-  Agent decision maker gets a generic `request-` record addressed to the parent run (not a
-  duplicate frame), and a `None`/detached run or `Requests = None` cancels. Routing failure,
-  timeout, and cancellation map to `cancel`; a capable refusal maps to `decline`.
-- ADR 0030: decisions 2, 4, 5, 6, 7, 8, and 9 are amended. Decision 2 gains the constrained
-  schema request/response channel, carried by the dedicated request plane rather than the
-  task plane, with constrained identity and recipient routing but no general addressing or
-  cross-run event ordering; decisions 4 and 5 keep requests out of task state; decisions 6
-  and 7 use the same unified wait contract for blocking spawn and `task_wait`; decision 8
-  adds the requester/answer/discovery tools and request registry to the model-visible
-  boundaries; decision 9's exclusion is narrowed to rich human interaction and admits native
-  media for a media-capable consumer. The prohibition on a general or lateral agent-to-agent
-  channel is unchanged.
-- ADR 0031: detached children have no owning parent run and use the `None/None` profile.
-- ADR 0039: the child skill-catalog rule replaces the wholesale prompt replacement.
-- ADR 0044: the tool-approval gate becomes a request-plane producer. A Human decision maker
-  keeps the `approve-` frame and session-scoped `always`; an Agent decision maker gets a
-  single generic `request-` record answered single-use through `answer_request` (no
-  `always`); `None` or `Requests = None` auto-denies approval-required tools rather than
-  omitting them. Only the recipient may answer; a non-recipient gets `not_recipient` and the
-  request stays pending. The existing `tool.approval_requested/resolved` events remain; an
-  agent-decided request has exactly one surface. A non-affirmative approval decision or
-  approval timeout is a gate `deny`, not a plane outcome.
-- ADR 0045: process-execution approval becomes a request-plane producer with the same
-  decision routing, recipient check, and `Requests = None` denial; it does not stay
-  human-only.
-- ADR 0049: child prompt replacement is superseded by decision 6; the `MaxInstructionCharacters`
-  budget and static `appliesTo` matching are added to its contract.
-- ADR 0038 is historical; the live form contract is ADR 0050, with ADR 0054 carrying the
-  Actor transport. The form data contract is the human adapter of the request plane; the
-  renderer, transport, and snapshot behavior are unchanged. These amendments are proposed,
-  not implemented.
+If a wait returns with `requestsPending = true`, the tool loop returns to the model
+at that batch boundary. Any remaining local calls in the same provider tool-call
+batch receive a recoverable `tool_deferred_for_request` result without invocation.
+Each call still gets a correlated result; the model can reissue deferred calls after
+answering. Approval, elicitation and `request_input` wait for their own one decision.
+Other requests stay pending for the next model opportunity or their deadline.
 
-## Consequences
+### 5. Deliver human requests as current session state
 
-- `Maieutics.Agent` gains a provider-neutral child prompt/request seam and a bounded native
-  media attachment path for tool results. The executable supplies applicability rules, the
-  human form adapter, the agent requester/answer/discovery tools, the dedicated request
-  registry, and the request routing/dispatch arm.
-- Tool registration follows the profile: `Requests = None` registers no requester tool and
-  auto-denies approval and process approval while cancelling elicitation; `DecisionMaker =
-  Agent` routes approval, elicitation, and process-execution requests to the parent; a rich
-  human frontend keeps the existing input loop. Any run that can have children registers
-  `answer_request` and `list_requests`.
-- Only a tagged recipient can answer. `answer_request` and the session-scoped human endpoint
-  enforce the recipient check; a wrong session or run gets a typed `not_recipient` error
-  without settling the request. Request records are bounded by per-requester,
-  per-recipient, and process-wide caps and never enter task snapshots or `task_wait` results.
-- All task blocking waits share one envelope and one wake rule: settlement, request signal,
-  host callback, or timeout/cancellation; `data` is wait-only and never a snapshot field.
-  `task_wait` is not child-specific — a request from any child addressed to the waiting run
-  wakes it.
-- Model profiles declare input media to distinguish vision-capable from text-only decision
-  makers; undeclared models remain text only. Frontend clients announce consumable media on
-  the events upgrade, and the session-selected media is fixed for the run.
-- Tests cover base + task parallelism and `MaxInstructionCharacters`, `read_text`-gated
-  skills, unconditional output instructions, applicability-scoped static plugin contributions
-  (including exact-name matching), the `request_input` requester, human/agent request
-  adapters, recipient authorization and `not_recipient`, the session-scoped answer endpoint,
-  the `request-` wire dispatch and answer encoding, the events-upgrade media announcement,
-  blocking spawn and `task_wait` sharing the wait envelope, a request from a second child
-  waking a `task_wait` on the first, wait-only data (no request bodies or ids in the wait,
-  no `task://` visibility), `list_requests` discovery, `Requests = None` gating every
-  producer, Human/None parents answering children, an explicit Human child, detached
-  children, process-execution approval, single-use agent approvals, and media
-  fallback/inlining.
+The frontend presents the schema through the existing input surface and can reuse the
+ADR 0050 form renderer. The registry owns the live request and both the native form
+and any comm projection use the same answer path.
+
+An opt-in session event subscriber gets an initial snapshot of current human requests
+followed by live additions and removals. The snapshot and live subscription have a
+single ordering boundary independent of run replay. The frontend deduplicates by
+request ID and closes a form on resolution, owner expiry, or replacement by a
+fresh snapshot. Reconnecting after a run replay gap still recovers pending requests.
+A settled run or session contributes no pending requests.
+
+The canonical answer route is
+`POST /v1/agent/sessions/{sessionId}/inputs/{requestId}`. It verifies the recorded
+recipient against the addressed session under the existing process-wide bearer.
+The session path asserts routing and ownership within that bearer scope. Generic
+schema requests are scoped-only. REPL stdin keeps its legacy answer path. Human
+elicitation and approval requests retain the legacy answer route when using their
+compatibility delivery. The registry records the delivery mode at creation. Sessions with a
+capable subscriber use scoped delivery, and eligible producers otherwise use legacy delivery.
+The legacy route checks that mode and the prefix. A scoped record keeps its mode through
+reconnect. The [frontend protocol](../../web-frontend-protocol.md#generic-schema-requests-adr-0057)
+defines the subscription and answer payloads.
+
+### 6. Compose instructions after resolving the run surface
+
+The Agent runtime owns the captured profile and provides a provider-neutral derivation
+seam. The executable supplies a single effective-profile composition step. It resolves
+final local and hosted tools and capabilities first, then composes instructions.
+Acquire once per run and release the acquired lease on failure or cancellation.
+
+An in-turn child derives the configured base and model generation from its parent's
+captured profile. It holds its own reference to that same generation. Re-evaluate
+approved plugin declarations and active capabilities at child acquisition against
+the child's final surface. Collect worker prompt contributions once per acquisition
+under ADR 0049's existing budget. A detached child acquires the session's currently
+selected model generation and base. Both append their own `spec.Instructions` as a
+separate system message when supplied. Parent task text, parent-only sections, and
+the parent's assembled prompt array stay with the parent.
+
+Include the output authoring instructions in each run. Include the skill catalog
+when the final local registry contains the built-in `read_text` tool that resolves
+`skill://`. Gate other capability sections against the final surface. Preserve
+independent system-message boundaries. The aggregate `MaxInstructionCharacters`
+budget (default 65,536 UTF-16 units) includes the base, child instructions, source
+framing, and composed sections. Overflow fails acquisition before the first provider call.
+
+Static `SystemPrompt` declarations may set
+`appliesTo: {tools?, mcp?, extensions?}`. Every supplied category must match at least
+one exact, case-sensitive name on the run's surface. `tools` matches final local tool
+names, `mcp` matches server IDs backing exposed tools, and `extensions` matches active
+extension-point catalog names. Unresolvable categories match nothing. Unknown entry
+fields, unknown categories, and empty lists reject the static set. Validate and
+fingerprint the applicability declaration under ADR 0037. Entries without
+applicability and worker results `{name, content}` remain unconditional. Use MCP
+prompts as user references under ADR 0041.
+
+### 7. Project media from canonical object references
+
+The prompt includes the same output authoring contract in human, child, and unattended
+runs. The output handling code selects the delivery representation. Structured results
+use JSON. Binary outputs use the object store and canonical metadata with a resource
+reference; this also supplies the fallback for consumers with no compatible native input.
+
+For every provider request, including continuations and history replay, materialize
+eligible image references as native content at the provider-request boundary. Keep the
+canonical tool result JSON and its object references intact. Require both declared
+model input and provider support for the chosen projection. Check object access at
+materialization and enforce independent attachment count, per-item bytes, and aggregate
+bytes per provider request. Keep referenced objects available under the canonical
+history's retention policy. Missing, inaccessible, unsupported, or over-budget objects
+leave the reference fallback intact. Internal binary transfer follows invariants 14 and
+26. Provider encoding is applied only where the target wire format requires it.
+
+## Implementation status
+
+Generic requests, MCP elicitation, tool approvals, and process approvals share the process-wide
+pending registry. The VS Code extension opts in from its native interaction stream.
+`Maieutics:Agent:Interaction:HumanRequests` defaults to true. Setting it false suppresses
+top-level human requests and new run-scoped human approvals, while preserving child-to-parent
+schema clarification and existing gate decisions. A live session can override the default
+through the addressed interaction route. Run admission captures the setting.
+
+The effective-profile composer runs after the final tool registry is assembled. Child runs
+keep a reference to the captured provider generation and collect their own approved
+contributions and skill section. Detached children acquire the session's selected profile.
+The aggregate instruction limit is configurable as `Maieutics:Agent:MaxInstructionCharacters`.
+
+`read_image` stages permitted workspace images in the object store. The model must declare
+`ImageInput`, and the provider adapter must support it. Each provider request can materialize
+up to four distinct images, at most 4 MiB each and 12 MiB total. Provider projection uses
+request-local content and prioritizes recent references when the budget is exhausted. The frontend
+negotiates image links per event subscription and retrieves their bytes over the authenticated object route.
+
+## Acceptance coverage
+
+| Area | Scope | Acceptance |
+|---|---|---|
+| Generic requests and prompts | Run settings, request adapters, scoped answers, task wait, and effective profile composition. | A child can ask and continue the same task. Cover requests before and during wait, another child's request, a mismatched recipient, simultaneous settlement, continuation expiry, deferred calls, parent/run cancellation, reconnect with a replay gap, and a request resolved by another subscriber. For prompts, cover surface filtering, revocation, nested/detached task instructions, model reload, and lease cleanup on overflow. |
+| Existing request producers | MCP elicitation and human approval delivery through the shared coordinator. | Cover ambiguous MCP attribution, schema-disabled and secret elicitation, child-to-human approvals, unattended denial, single-use process approval, and scoped versus legacy answers. |
+| Native media | Attachment projection and frontend subscriber media capabilities. | Verify initial delivery and history replay against the actual provider adapters, including reference fallback, object retention, separate byte budgets, and multiple subscribers. |
+
+The generic frontend request messages are opt-in extensions. The task-wait envelope
+and continuation are model-facing changes. Adapt tool descriptions together with the
+Agent/tool integration. The canonical task status vocabulary, frontend frame ownership,
+and portable snapshot format stay as specified by their owning contracts.

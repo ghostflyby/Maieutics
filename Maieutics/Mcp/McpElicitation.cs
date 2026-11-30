@@ -28,7 +28,7 @@ internal sealed record McpElicitationRequest(
     string SessionId,
     string Message,
     JsonElement? Schema,
-    bool Password);
+    bool Password, AgentToolContext? Caller = null, TimeSpan? Timeout = null);
 
 /// <summary>The user's terminal answer. <paramref name="Action"/> is one of
 /// <c>accept</c>, <c>decline</c>, <c>cancel</c>; content is only meaningful for accept.</summary>
@@ -49,7 +49,7 @@ internal sealed class McpElicitationCoordinator(
     private const int MaximumSchemaBytes = 16 * 1024;
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<AgentToolCallId, AgentSessionId> _inFlightCalls = [];
+    private readonly Dictionary<AgentToolCallId, (AgentSessionId Session, AgentToolContext? Context)> _inFlightCalls = [];
     private readonly TimeSpan _waitTimeout = waitTimeout ?? TimeSpan.FromSeconds(120);
     private int _inFlightElicitations;
     private bool _refused;
@@ -57,11 +57,11 @@ internal sealed class McpElicitationCoordinator(
     internal bool IsEnabled => presenter is not null;
 
     /// <summary>Records one in-flight tool call so a concurrent elicitation can be attributed.</summary>
-    public void RegisterCall(AgentToolCallId callId, AgentSessionId sessionId)
+    public void RegisterCall(AgentToolCallId callId, AgentSessionId sessionId, AgentToolContext? context = null)
     {
         lock (_gate)
         {
-            _inFlightCalls[callId] = sessionId;
+            _inFlightCalls[callId] = (sessionId, context);
         }
     }
 
@@ -109,11 +109,10 @@ internal sealed class McpElicitationCoordinator(
                 return CancelResult();
             }
 
-            // Form-mode schemas carry no secret marker in the protocol (StringSchema.Format only
-            // allows email/uri/date/date-time), so the presenter never gets a password hint here;
-            // sensitive input belongs to URL-mode elicitation, which surfaces as a plain prompt.
+            // URL-mode input belongs to a human; only form-mode schemas can reach the model.
+            var urlMode = string.Equals(request.Mode, "url", StringComparison.Ordinal);
             JsonElement? schema = null;
-            if (request.RequestedSchema is { } requested)
+            if (!urlMode && request.RequestedSchema is { } requested)
             {
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(
                     requested,
@@ -138,8 +137,7 @@ internal sealed class McpElicitationCoordinator(
                 schema = schemaDocument.RootElement.Clone();
             }
 
-            var sessionId = AttributeSession(serverId);
-            if (sessionId is null)
+            if (AttributeCaller(serverId) is not { } caller)
                 return CancelResult();
 
             // The wait is bounded (ADR 0029 decision 3): an absent user answers cancel inside
@@ -152,7 +150,8 @@ internal sealed class McpElicitationCoordinator(
                 // The bounded wait is the coordinator's responsibility, not the presenter's:
                 // an implementation that ignores the token still cannot hang this request.
                 answer = await presenter.PresentAsync(
-                    new McpElicitationRequest(serverId, sessionId.Value.ToString(), message, schema, Password: false),
+                    new McpElicitationRequest(serverId, caller.Session.ToString(), message, schema, Password: false,
+                        Caller: caller.Context, Timeout: _waitTimeout),
                     waitCts.Token).AsTask().WaitAsync(waitCts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (waitCts.IsCancellationRequested)
@@ -193,32 +192,19 @@ internal sealed class McpElicitationCoordinator(
         Volatile.Write(ref _refused, true);
     }
 
-    /// <summary>Returns the single Agent session with an in-flight call on this generation,
-    /// or null when nothing is in flight or attribution is ambiguous.</summary>
-    private AgentSessionId? AttributeSession(string serverId)
+    private (AgentSessionId Session, AgentToolContext? Context)? AttributeCaller(string serverId)
     {
-        AgentSessionId? attributed = null;
+        (AgentSessionId Session, AgentToolContext? Context)? attributed;
+        int matches;
         lock (_gate)
         {
-            foreach (var sessionId in _inFlightCalls.Values.Distinct())
-            {
-                if (attributed is not null)
-                {
-                    logger.LogWarning(
-                        "MCP server {ServerId} raised an elicitation with calls in flight from several sessions; answered cancel.",
-                        serverId);
-                    return null;
-                }
-
-                attributed = sessionId;
-            }
+            matches = _inFlightCalls.Count;
+            attributed = matches == 1 ? _inFlightCalls.Values.First() : null;
         }
 
         if (attributed is null)
-            logger.LogWarning(
-                "MCP server {ServerId} raised an elicitation outside any in-flight tool call; answered cancel.",
-                serverId);
-
+            logger.LogWarning("MCP server {ServerId} elicitation has {MatchCount} attributable tool calls; answered cancel.",
+                serverId, matches);
         return attributed;
     }
 

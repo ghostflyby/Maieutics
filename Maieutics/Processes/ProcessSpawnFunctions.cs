@@ -151,7 +151,8 @@ internal sealed class ProcessSpawnFunctions
         var policy = _acquirer.Acquire(WorkspacePermissionSurface.ModelToolBaseline(root), session);
         var launch = await _execution.PrepareAsync(
             policy, executable, requestedArguments, root, "process_spawn", "process_spawn_denied",
-            session, outsideSandbox, reviewable: stdinBytes.Length == 0, cancellationToken).ConfigureAwait(false);
+            session, outsideSandbox, reviewable: stdinBytes.Length == 0, cancellationToken,
+            run: ProcessExecution.RunContext(toolArguments)).ConfigureAwait(false);
         if (environmentNames is { Length: > 0 })
         {
             // The caller selects names only; the values stay the policy allowlist's, so no

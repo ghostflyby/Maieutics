@@ -1043,7 +1043,7 @@ internal sealed class McpServerGeneration
 
                     exposed.Add(new TimeoutAIFunction(
                         new ProgressReportingAIFunction(tool, definition.Id, _logger, elicitationCoordinator),
-                        definition.RequestTimeout));
+                        definition.RequestTimeout, definition.Id));
                     info.Add(new MaieuticsMcpToolInfo(name, name, true));
                 }
             }
@@ -1228,9 +1228,9 @@ internal sealed class McpServerGeneration
 
                 AIFunction surface = new TimeoutAIFunction(
                     new ProgressReportingAIFunction(source, definition.Id, _logger, elicitationCoordinator),
-                    definition.RequestTimeout);
+                    definition.RequestTimeout, definition.Id);
                 if (exposedName != remoteName || description is not null || schema is not null)
-                    surface = new RenamingAIFunction(surface, exposedName, description, schema);
+                    surface = new RenamingAIFunction(surface, exposedName, description, schema, definition.Id);
                 exposed.Add(surface);
                 info.Add(new MaieuticsMcpToolInfo(remoteName, exposedName, true));
             }
@@ -1268,9 +1268,11 @@ internal sealed class McpServerGeneration
         /// <summary>Renames / re-describes / re-schemas a tool surface without
         /// changing invocation: the call still routes to the inner remote tool.</summary>
         // ReSharper disable once InconsistentNaming
-        private sealed class RenamingAIFunction(AIFunction innerFunction, string name, string? description, JsonElement? schema)
-            : DelegatingAIFunction(innerFunction)
+        private sealed class RenamingAIFunction(AIFunction innerFunction, string name, string? description,
+            JsonElement? schema, string serverId) : DelegatingAIFunction(innerFunction), IMcpServerTool
         {
+            public string ServerId { get; } = serverId;
+
             public override string Name { get; } = name;
 
             public override string Description
@@ -1339,9 +1341,11 @@ internal sealed class McpServerGeneration
     }
 
     // ReSharper disable once InconsistentNaming
-    private sealed class TimeoutAIFunction(AIFunction innerFunction, TimeSpan timeout)
-        : DelegatingAIFunction(innerFunction)
+    private sealed class TimeoutAIFunction(AIFunction innerFunction, TimeSpan timeout, string serverId)
+        : DelegatingAIFunction(innerFunction), IMcpServerTool
     {
+        public string ServerId { get; } = serverId;
+
         protected override async ValueTask<object?> InvokeCoreAsync(
             AIFunctionArguments arguments,
             CancellationToken cancellationToken)
@@ -1370,4 +1374,10 @@ internal sealed class McpServerGeneration
                 : ValueTask.CompletedTask;
         }
     }
+}
+
+/// <summary>Identifies the MCP server behind an exposed local function.</summary>
+internal interface IMcpServerTool
+{
+    string ServerId { get; }
 }

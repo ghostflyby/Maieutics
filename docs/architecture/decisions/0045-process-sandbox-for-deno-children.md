@@ -5,9 +5,9 @@
 - Deciders: kernel architecture
 - Relates to: ADR 0018 (permission store, invariant 22's sandbox seam), ADR 0020 (REPL host boundary), ADR 0042 (IDE capability bridge, the polyfill precedent)
 
-Amended by [ADR 0057](0057-agent-interaction-model.md) (proposed; not implemented):
-process-execution approval is a request-plane producer with the same decision routing and
-recipient check as tool approval, not a human-only surface.
+Amended by [ADR 0057](0057-agent-interaction-model.md): the request coordinator
+owns human approval delivery and settlement. The process gate retains human authority,
+candidate binding, and single-use consent.
 
 ## Context
 
@@ -66,10 +66,10 @@ launch path can apply that boundary to a child process.
    live approval frontend cannot authorize an exception. Existing tool-level
    approvals and executable grants do not authorize these launches.
 
-   Amended by [ADR 0057](0057-agent-interaction-model.md), proposed: the approver is the
-   run's decision maker — a live human frontend or an agent decision maker through the
-   dedicated request plane. A `None` or `Requests = None` decision maker denies; only the
-   request recipient may answer, and the same launch has exactly one decision surface.
+   Amended by [ADR 0057](0057-agent-interaction-model.md): the gate sends its
+   selected human recipient a typed `processApproval` request. For scoped delivery
+   the coordinator checks the recorded session. The gate consumes the answer for the
+   captured launch candidate, including for verified session-owned REPL calls.
 
 5. **Seatbelt speaks realpath; the broker stays verbatim.** Every granted path is resolved
    with `realpath(3)` before it enters the seatbelt profile, with metadata grants on each

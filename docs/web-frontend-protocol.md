@@ -494,6 +494,74 @@ during a tracked run. A detached run stays observed until its terminal frame.
 Approval remains bounded by `Maieutics:Agent:ToolApproval:WaitTimeout`.
 Dismissing the input box should post an empty value.
 
+### Generic schema requests (ADR 0057)
+
+`GET /v1/agent/sessions/{sessionId}/interaction` returns the session's effective
+`{"humanRequests":true,"imageOutput":false}` settings. `POST` to the same route with
+`{"humanRequests":true}` or `{"humanRequests":false}` to override it, or
+`{"humanRequests":null}` to restore the configured default. The response carries the
+new effective settings. The optional `imageOutput` boolean enables image delivery for future
+top-level runs in the session. Omitting it preserves its current value. Changes apply at the
+next run's admission and expire when the session leaves the live registry. In-turn child
+requests have their own parent recipient.
+
+The generic schema request uses the `request-` prefix and `kind: "request"`.
+The server advertises `"inputRequests": {"version": 1}` in
+`GET /v1/agent/capabilities`. A client opts in on the session events upgrade
+with `inputRequests=1`. This opt-in applies to the session stream without a
+`runId` filter. Existing clients continue to use the input protocol above.
+
+After `hello`, the server sends the current bounded set of scoped human
+requests for the addressed session, followed by live additions and removals:
+
+```json
+{"type":"input.pending","requests":[{"requestId":"request-…","kind":"request","scoped":true,"prompt":"Pick a name","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}]}
+{"type":"input.request","requestId":"request-…","kind":"request","scoped":true,"prompt":"Pick a name","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}
+{"type":"input.resolved","requestId":"request-…"}
+```
+
+Scoped `input.request` frames carry `scoped: true`. Items in `input.pending.requests`
+have the fields of `input.request` without its frame type. The snapshot and live changes share one ordering boundary. They
+are session presentation frames, outside the run replay cursor. The client
+reconciles its open forms with the snapshot, deduplicates additions by request
+ID, and closes the matching form on `input.resolved`. The server recovers
+pending requests from the registry even after `run.missing`. The resolved
+frame carries no answer. Scoped requests use this delivery independently of
+legacy input replay.
+
+The frontend answers a scoped request through the addressed session:
+
+```
+POST /v1/agent/sessions/{sessionId}/inputs/{requestId}
+```
+
+For a generic schema request, send `{"action":"accept","value":"{\"name\":\"Ada\"}"}`
+or use `decline` or `cancel` with an empty `value`. The server validates the
+decoded JSON object against the request's schema. Successful settlement returns
+`200 {}`. A malformed answer returns `400 invalid_request_answer` and leaves
+the request pending. A different addressed session returns `403 not_recipient`
+for a known pending request. A settled, expired, or unknown request returns
+`404 request_not_pending`, including a retry after a successful submission.
+The existing bearer still authenticates the frontend at process scope.
+
+Generic requests are always scoped. REPL stdin keeps the process-wide answer
+path. Human elicitation and approvals select delivery at creation. A session
+with a capable subscriber uses scoped delivery. Eligible producers otherwise
+use legacy delivery through `POST /v1/agent/inputs/{requestId}`. Scoped elicitation
+and approvals retain their domain-specific answer rules. An opt-in client can receive
+legacy requests that were already pending at connection time.
+
+### Native image attachments (ADR 0057)
+
+The capability response advertises `outputMedia: {"version":1,"media":["text","image"]}`
+when the object store is available. A session event subscription can announce a comma-separated
+list through `media`, for example `media=text,image`. Omitting it selects text presentation.
+Each subscriber's choice applies to live frames and replay and leaves the run's captured
+output settings intact. When both the run and subscriber enable image delivery, `tool.finished`
+can carry `images`, an array of `{sha256, size, mediaType, href, uri?}`. Each `href` is
+`/v1/objects/{sha256}` and returns the image bytes over authenticated HTTP. The normal structured
+tool result retains its object references for consumers using text presentation.
+
 ## IDE requests (Problems and language services, ADR 0042)
 
 A frontend that can answer IDE requests — the extension host is the only
@@ -1056,7 +1124,9 @@ Rules:
   Child frames replay best-effort from the stream's retention — live delivery
   is never dropped — but a client that missed child history refetches the
   report from the spawning `tool.finished` result instead of the frames (the
-  child transcript is not on the transcript endpoint).
+  child transcript is not on the transcript endpoint). Under the ADR 0057
+  wait contract, use the persisted settled spawn or `task_wait`
+  result for the child's task URI when available.
 - The replay buffer is bounded per run; events are never silently dropped
   (invariant 16). If a consumer's send queue overflows, the server closes the
   socket (`1011`, reason `backpressure`) and the client reconnects with

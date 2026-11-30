@@ -705,17 +705,18 @@ Kernel/real-Deno integration also invokes the first hook before any registry fra
 production host class and bus with eager startup/registry publication disabled by its owned test
 entry. Native-provider conformance checks delimiters and tool loops against all three APIs.
 
-### Interaction-model amendment (ADR 0057, design only)
+### Interaction-model amendment (ADR 0057)
 
-A proposed prompt-side rule (not implemented): the output rendering section is a sink
-contract, present in every run, and inherited by child runs. The model is never told whether
-a particular run is rendered or who consumes it. Separately, `OutputMedia` (ADR 0057) decides
-which media a decision maker can consume — text, images, structured data — so a
-vision-capable consumer can receive images while a text-only consumer receives object-store
-references. Rich human input (forms) becomes the human adapter of a schema request plane; an
-agent decision maker answers the same request through a tool. Shipped behavior is unchanged:
-child runs still clear their additional instructions, and the behavior described above
-remains authoritative until the amendment is implemented.
+The effective-profile composer includes the same output authoring section in each run,
+including in-turn and detached children. A child adds its own task instructions to the
+configured base, then collects instructions for its effective tool surface. The generic
+human request path uses the session event stream and input coordinator.
+
+The run captures `OutputMedia` at acquisition. Eligible images are projected at the provider
+boundary under a separate attachment budget. An image-capable run can provide attachment links
+to event subscribers that announce image support. Subscribers fetch bytes directly from the
+authenticated binary object route. Canonical results retain resource references for replay and
+text presentation.
 
 ## Progressive Vue setup and template prefixes (implemented 2026-11-10)
 

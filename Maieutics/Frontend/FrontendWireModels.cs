@@ -25,10 +25,15 @@ internal sealed record FrontendCapabilities(
     [property: JsonPropertyName("multiSession")]
     bool? MultiSession = null,
     [property: JsonPropertyName("rendering")] FrontendRenderingCapability? Rendering = null,
-    FrontendConversationCapability? ConversationView = null);
+    FrontendConversationCapability? ConversationView = null,
+    FrontendInputRequestsCapability? InputRequests = null,
+    FrontendOutputMediaCapability? OutputMedia = null);
 
 /// <summary>The independently versioned passive conversation projection capability.</summary>
 internal sealed record FrontendConversationCapability(int Version);
+
+internal sealed record FrontendInputRequestsCapability(int Version);
+internal sealed record FrontendOutputMediaCapability(int Version, string[] Media);
 
 /// <summary>A bounded, independently addressable conversation output block.</summary>
 internal sealed record FrontendViewEntry(string Id, int Ordinal, string InteractionId, string Kind,
@@ -137,6 +142,9 @@ internal sealed record FrontendStoredSession(
 internal sealed record FrontendTitlePolicyRequest(
     [property: JsonPropertyName("mode")] string? Mode = null,
     [property: JsonPropertyName("regenerate")] bool Regenerate = false);
+
+internal sealed record FrontendInteractionRequest([property: JsonRequired] bool? HumanRequests, bool? ImageOutput = null);
+internal sealed record FrontendInteractionSettings(bool HumanRequests, bool ImageOutput);
 
 /// <summary>A session rename body; an empty title clears.</summary>
 internal sealed record FrontendRenameRequest([property: JsonPropertyName("title")] string Title);
@@ -292,7 +300,10 @@ internal enum FrontendInputKind
 
     /// <summary>A tool-approval request raised by the Agent approval gate.</summary>
     [JsonStringEnumMemberName("approval")]
-    Approval
+    Approval,
+
+    [JsonStringEnumMemberName("request")]
+    Request
 }
 
 /// <summary>An input request announcement (server to frontend). The optional schema and
@@ -311,7 +322,8 @@ internal sealed record FrontendInputRequest(
     [property: JsonPropertyName("kind")] FrontendInputKind? Kind = null,
     [property: JsonPropertyName("tool")] string? Tool = null,
     [property: JsonPropertyName("reason")] string? Reason = null,
-    [property: JsonPropertyName("allowAlways")] bool? AllowAlways = null);
+    [property: JsonPropertyName("allowAlways")] bool? AllowAlways = null,
+    bool? Scoped = null);
 
 /// <summary>An input answer body (frontend to server). The optional action carries the
 /// terminal choice: elicitation uses accept/decline/cancel, tool approval additionally accepts
@@ -437,7 +449,15 @@ internal sealed record FrontendEventFrame(
     bool? AlwaysAllow = null,
     [property: JsonPropertyName("kind")] FrontendInputKind? Kind = null,
     [property: JsonPropertyName("allowAlways")] bool? AllowAlways = null,
-    [property: JsonPropertyName("runActive")] bool? RunActive = null);
+    [property: JsonPropertyName("runActive")] bool? RunActive = null,
+    FrontendInputRequest[]? Requests = null,
+    bool? Scoped = null,
+    FrontendImageAttachment[]? Images = null)
+{
+    internal bool SupportsImageDelivery { get; init; }
+}
+
+internal sealed record FrontendImageAttachment(string Sha256, long Size, string MediaType, string Href, string? Uri);
 
 /// <summary>One active skill of the catalog, as served by <c>GET /v1/skills</c> for
 /// frontend completion and pickers (ADR 0039): name doubles as the <c>skill://</c> host
@@ -509,6 +529,8 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendQueueEnqueueResponse))]
 [JsonSerializable(typeof(FrontendRenameRequest))]
 [JsonSerializable(typeof(FrontendTitlePolicyRequest))]
+[JsonSerializable(typeof(FrontendInteractionRequest))]
+[JsonSerializable(typeof(FrontendInteractionSettings))]
 [JsonSerializable(typeof(FrontendRenameResponse))]
 [JsonSerializable(typeof(FrontendForkRequest))]
 [JsonSerializable(typeof(FrontendForkResponse))]

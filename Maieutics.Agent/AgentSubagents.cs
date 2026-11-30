@@ -89,18 +89,17 @@ public interface IAgentSubagentLifecycleSink
 }
 
 /// <summary>Describes one child run to spawn. The child inherits the parent run's model client
-/// and limits and receives only the explicitly provided instructions and tool allowlist.</summary>
+/// and limits, adds its own task instructions, and narrows the available tools.</summary>
 public sealed record AgentSubagentSpec
 {
-    /// <summary>Gets the system instructions of the child run, or null when the child runs
-    /// without instructions. The parent's system prompt is deliberately not inherited.</summary>
+    /// <summary>Gets a separate task instruction message to add after the configured base prompt.</summary>
     public string? Instructions { get; init; }
 
     /// <summary>Gets the composed task input of the child run.</summary>
     public required string Input { get; init; }
 
     /// <summary>Gets the parent-registered tool names the child may use, or null for the
-    /// parent's complete tool registry. An empty list means the child runs without tools.</summary>
+    /// parent's inheritable tool registry. An empty list excludes inherited tools.</summary>
     public IReadOnlyList<string>? Tools { get; init; }
 
     /// <summary>Gets the wall-clock budget of the child run, overriding
@@ -287,6 +286,8 @@ public sealed record AgentSubagentResult
 
     /// <summary>Gets the raw terminal exception of a failed or cancelled child run.</summary>
     public Exception? Failure { get; }
+
+    internal IReadOnlyList<AgentObjectDescriptor> Images { get; init; } = [];
 }
 
 /// <summary>Owns the child runs of one Agent session. Children are tracked per parent run and
@@ -303,6 +304,7 @@ internal sealed class AgentSubagentHost(
 
     private readonly Lock _gate = new();
     private readonly Dictionary<AgentRunId, List<ChildRecord>> _childrenByParent = [];
+    private readonly Dictionary<AgentRunId, HashSet<ChildStartup>> _startingByParent = [];
     private readonly List<ChildRecord> _detached = [];
     private int _detachedReserved;
 
@@ -314,9 +316,8 @@ internal sealed class AgentSubagentHost(
     /// sequence, and tool registry — addressable through the same registry and task plane.</summary>
     /// <param name="spec">The composed child run description.</param>
     /// <param name="baseOptions">
-    ///     The session-level options the child derives from: the subagent configuration
-    ///     (depth, budgets, sink) must be present, and the child's effective options are this
-    ///     record narrowed by the spec.
+    ///     Supplies the subagent depth, budgets, and event sink. The child acquires the
+    ///     session's selected model profile independently.
     /// </param>
     /// <param name="availableTools">
     ///     The tool registry the child's allowlist resolves against — for an orchestration
@@ -345,6 +346,9 @@ internal sealed class AgentSubagentHost(
         var subagents = baseOptions.Subagents ??
                         throw new InvalidOperationException("Subagents are not configured for this session's runs.");
 
+        var eventSink = subagents.EventSink ?? throw new InvalidOperationException(
+            "Subagents with a positive depth require an event sink.");
+
         // Detached spawns arrive on concurrent control-channel requests, so the cap must be
         // reserved atomically before the await and rolled back if the spawn fails.
         var reservation = Interlocked.Increment(ref _detachedReserved);
@@ -355,33 +359,27 @@ internal sealed class AgentSubagentHost(
                 nameof(AgentSubagentOptions.MaxDetachedChildren), subagents.MaxDetachedChildren);
         }
 
-        var eventSink = subagents.EventSink ??
-                        throw new InvalidOperationException(
-                            "Subagents with a positive depth require an event sink.");
         var linkedCts = new CancellationTokenSource();
         AgentSession childSession;
         IAgentRun childRun;
         try
         {
-            var childOptions = baseOptions with
-            {
-                SystemPrompt = spec.Instructions,
-                SystemInstructions = [],
-                MaxTurnDuration = spec.MaxTurnDuration ?? subagents.MaxChildTurnDuration,
-                Subagents = subagents with { MaxDepth = subagents.MaxDepth - 1 }
-            };
             childSession = new AgentSession(
-                new OptionsOverrideProfileProvider(
-                    _profileProvider, childOptions, ResolveTools(spec.Tools, availableTools)),
-                objectStore: _objectStore);
+                new ChildProfileProvider(
+                    _profileProvider.AcquireAsync, subagents, spec, ResolveTools(spec.Tools, availableTools)),
+                objectStore: _objectStore)
+            {
+                IsDetachedChild = true
+            };
             onChildSessionCreated?.Invoke(childSession.Id);
             childRun = await childSession
-                .StartTurnAsync(AgentTurn.FromText(spec.Input), linkedCts.Token)
+                .StartTurnAsync(AgentTurn.FromText(spec.Input), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch
         {
             linkedCts.Dispose();
+            Interlocked.Decrement(ref _detachedReserved);
             throw;
         }
 
@@ -509,9 +507,13 @@ internal sealed class AgentSubagentHost(
     public Spawner CreateSpawner(
         AgentRunId parentRunId,
         ImmutableDictionary<string, AIFunction> parentTools,
-        AgentSessionOptions parentOptions)
+        AgentSessionOptions parentOptions,
+        Func<IAgentRunProfileLease> retainProfile,
+        Func<bool> parentClosing,
+        bool humanApprovalAllowed = true)
     {
-        return new Spawner(this, sessionId, parentRunId, parentTools, parentOptions);
+        return new Spawner(this, sessionId, parentRunId, parentTools, parentOptions, retainProfile,
+            parentClosing, humanApprovalAllowed);
     }
 
     /// <summary>Looks up a child of one parent run by its run identifier, or null when the
@@ -562,6 +564,12 @@ internal sealed class AgentSubagentHost(
     /// observes their termination; the primary terminal cause of the parent run is never masked.</summary>
     public async ValueTask TerminateChildrenAsync(AgentRunId parentRunId)
     {
+        Task[] startups;
+        lock (_gate)
+            startups = _startingByParent.TryGetValue(parentRunId, out var starting)
+                ? starting.Select(static item => item.Completion.Task).ToArray() : [];
+        await Task.WhenAll(startups).ConfigureAwait(false);
+
         ChildRecord[] records;
         lock (_gate)
         {
@@ -602,19 +610,23 @@ internal sealed class AgentSubagentHost(
         }
     }
 
-    /// <summary>The per-run spawn context handed to tool calls. Spawning tool calls of one run
-    /// are serial (the runtime invokes tools serially), so the budget check and registration
-    /// cannot interleave for one parent run.</summary>
+    /// <summary>The spawn context shared by tool calls and control requests for one parent run.
+    /// The host reserves each startup before awaiting so the parent joins concurrent admissions.</summary>
     internal sealed class Spawner(
         AgentSubagentHost host,
         AgentSessionId sessionId,
         AgentRunId parentRunId,
         ImmutableDictionary<string, AIFunction> parentTools,
-        AgentSessionOptions parentOptions) : IAgentSubagentSpawner
+        AgentSessionOptions parentOptions,
+        Func<IAgentRunProfileLease> retainProfile,
+        Func<bool> parentClosing,
+        bool humanApprovalAllowed) : IAgentSubagentSpawner
     {
         public AgentSessionId SessionId => sessionId;
 
         public AgentRunId ParentRunId => parentRunId;
+
+        internal bool OwnsChild(AgentRunId childRunId) => host.FindChild(parentRunId, childRunId) is not null;
 
         public async ValueTask<IAgentSubagentHandle> StartChildAsync(
             AgentSubagentSpec spec,
@@ -631,55 +643,68 @@ internal sealed class AgentSubagentHost(
                             throw new InvalidOperationException(
                                 "Subagents are not configured for this session's runs.");
 
+            var eventSink = subagents.EventSink ?? throw new InvalidOperationException(
+                "Subagents with a positive depth require an event sink.");
+            var tools = ResolveTools(spec.Tools);
+            var startup = new ChildStartup();
             List<ChildRecord> children;
+            HashSet<ChildStartup> starting;
             lock (host._gate)
             {
+                if (parentClosing()) throw new InvalidOperationException("The parent run is closing.");
                 children = host._childrenByParent.TryGetValue(parentRunId, out var existing)
                     ? existing
                     : host._childrenByParent[parentRunId] = [];
-                if (children.Count >= subagents.MaxChildrenPerTurn)
+                host._startingByParent.TryGetValue(parentRunId, out var reserved);
+                // Registered children stay in the startup set until their event pumps are installed.
+                if (children.Count + (reserved?.Count(static item => !item.Registered) ?? 0) >= subagents.MaxChildrenPerTurn)
                     throw new AgentSubagentBudgetExceededException(
                         nameof(AgentSubagentOptions.MaxChildrenPerTurn), subagents.MaxChildrenPerTurn);
+                starting = reserved ?? (host._startingByParent[parentRunId] = []);
+                starting.Add(startup);
             }
 
-            var eventSink = subagents.EventSink ??
-                            throw new InvalidOperationException(
-                                "Subagents with a positive depth require an event sink.");
-            var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            AgentSession childSession;
-            IAgentRun childRun;
             try
             {
-                var childOptions = parentOptions with
+                var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                try
                 {
-                    SystemPrompt = spec.Instructions,
-                    SystemInstructions = [],
-                    MaxTurnDuration = spec.MaxTurnDuration ?? subagents.MaxChildTurnDuration,
-                    Subagents = subagents with { MaxDepth = subagents.MaxDepth - 1 }
-                };
-                childSession = new AgentSession(
-                    new OptionsOverrideProfileProvider(
-                        host._profileProvider, childOptions, ResolveTools(spec.Tools)),
-                    objectStore: host._objectStore);
-                onChildSessionCreated?.Invoke(childSession.Id);
-                childRun = await childSession
-                    .StartTurnAsync(AgentTurn.FromText(spec.Input), linkedCts.Token)
-                    .ConfigureAwait(false);
+                    var childSession = new AgentSession(
+                        new ChildProfileProvider(_ => Task.FromResult(retainProfile()), subagents, spec, tools),
+                        objectStore: host._objectStore)
+                    {
+                        ParentRun = new AgentParentRun(sessionId, parentRunId, parentOptions.MaxToolResultBytes, parentClosing, humanApprovalAllowed)
+                    };
+                    onChildSessionCreated?.Invoke(childSession.Id);
+                    var childRun = await childSession.StartTurnAsync(AgentTurn.FromText(spec.Input), linkedCts.Token)
+                        .ConfigureAwait(false);
+                    var record = new ChildRecord(childSession.Id, childRun, linkedCts);
+                    lock (host._gate)
+                    {
+                        children.Add(record);
+                        startup.Registered = true;
+                    }
+                    record.Start(eventSink);
+                    return record;
+                }
+                catch
+                {
+                    linkedCts.Dispose();
+                    throw;
+                }
             }
-            catch
+            finally
             {
-                linkedCts.Dispose();
-                throw;
+                lock (host._gate)
+                    ReleaseStartup();
             }
 
-            var record = new ChildRecord(childSession.Id, childRun, linkedCts);
-            lock (host._gate)
+            void ReleaseStartup()
             {
-                children.Add(record);
+                starting.Remove(startup);
+                if (starting.Count == 0) host._startingByParent.Remove(parentRunId);
+                startup.Completion.SetResult();
             }
-
-            record.Start(eventSink);
-            return record;
         }
 
         public async ValueTask<AgentSubagentResult> WaitChildAsync(
@@ -714,10 +739,14 @@ internal sealed class AgentSubagentHost(
             return await record.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        private bool IsChildTool(AIFunction tool) =>
+            !ReferenceEquals(tool, parentOptions.SessionTitleTool) &&
+            parentOptions.InteractionTools?.Contains(tool) != true;
+
         private IReadOnlyList<AIFunction> ResolveTools(IReadOnlyList<string>? allowlist)
         {
             if (allowlist is null)
-                return [.. parentTools.Values];
+                return [.. parentTools.Values.Where(tool => IsChildTool(tool))];
 
             var resolved = new List<AIFunction>(allowlist.Count);
             foreach (var name in allowlist)
@@ -727,11 +756,18 @@ internal sealed class AgentSubagentHost(
                     throw new ArgumentException(
                         $"The subagent tool allowlist names '{name}', which is not registered on the parent run.",
                         nameof(AgentSubagentSpec.Tools));
-                resolved.Add(function);
+                if (IsChildTool(function))
+                    resolved.Add(function);
             }
 
             return resolved;
         }
+    }
+
+    private sealed class ChildStartup
+    {
+        internal bool Registered { get; set; }
+        internal TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     internal sealed class ChildRecord(
@@ -775,7 +811,7 @@ internal sealed class AgentSubagentHost(
                     ExtractReport(runResult.AssistantMessage),
                     runResult.Truncated,
                     runResult.Usage,
-                    null);
+                    null) { Images = runResult.Images };
             }
             catch (OperationCanceledException exception)
             {
@@ -847,36 +883,40 @@ internal sealed class AgentSubagentHost(
         }
     }
 
-    /// <summary>Wraps the parent's profile provider so a child run acquires its own lease —
-    /// its own client and generation lifetime — while running under the derived child options
-    /// and the resolved child tool subset instead of whatever the provider's profile carries.
-    /// The child session is constructed without fixed tools: the overridden profile is the
-    /// single source of its registry, so no name can collide.</summary>
-    private sealed class OptionsOverrideProfileProvider(
-        IAgentRunProfileProvider inner,
-        AgentSessionOptions options,
+    private sealed class ChildProfileProvider(
+        Func<CancellationToken, Task<IAgentRunProfileLease>> acquire,
+        AgentSubagentOptions subagents,
+        AgentSubagentSpec spec,
         IReadOnlyList<AIFunction> tools) : IAgentRunProfileProvider
     {
         public async Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)
         {
-            var lease = await inner.AcquireAsync(cancellationToken).ConfigureAwait(false) ??
-                        throw new InvalidOperationException("The Agent run profile provider returned a null lease.");
-            var profile = lease.Profile;
-            var adjusted = new AgentRunProfile(
-                profile.ChatClient,
-                options,
-                profile.ModelIdentity,
-                profile.Capabilities,
-                profile.HostedCapabilities,
-                tools,
-                profile.HostedTools);
-            return new OverrideLease(lease, adjusted);
+            var lease = await acquire(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var profile = lease.Profile;
+                var options = profile.Options with
+                {
+                    SystemInstructions = string.IsNullOrWhiteSpace(spec.Instructions) ? [] : [spec.Instructions],
+                    SessionTitleTool = null,
+                    MaxTurnDuration = spec.MaxTurnDuration ?? subagents.MaxChildTurnDuration,
+                    Subagents = subagents with { MaxDepth = Math.Max(0, subagents.MaxDepth - 1) }
+                };
+                var adjusted = new AgentRunProfile(profile.ChatClient, options, profile.ModelIdentity,
+                    profile.Capabilities, profile.HostedCapabilities, tools, profile.HostedTools);
+                return new ChildLease(lease, adjusted);
+            }
+            catch
+            {
+                await lease.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
 
-        private sealed class OverrideLease(IAgentRunProfileLease inner, AgentRunProfile profile)
-            : IAgentRunProfileLease
+        private sealed class ChildLease(IAgentRunProfileLease inner, AgentRunProfile profile) : IAgentRunProfileLease
         {
-            public AgentRunProfile Profile { get; } = profile;
+            public AgentRunProfile Profile => profile;
 
             public ValueTask DisposeAsync() => inner.DisposeAsync();
         }

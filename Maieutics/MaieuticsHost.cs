@@ -360,7 +360,8 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<FrontendElicitationPresenter>(static services =>
             new FrontendElicitationPresenter(
                 services.GetRequiredService<IFrontendSessionFramePublisher>(),
-                services.GetRequiredService<FrontendFormModelHost>()));
+                services.GetRequiredService<FrontendFormModelHost>(),
+                services.GetRequiredService<AgentRequestRegistry>()));
         // Tool approval (the gate the Agent runtime consults before a tool call executes).
         // Registered unconditionally: without a frontend the gate's publish finds no live
         // stream and denies, so a headless host never silently executes an unapproved call.
@@ -368,7 +369,8 @@ public static class MaieuticsHost
             new FrontendToolApprovalPresenter(
                 services.GetRequiredService<IFrontendSessionFramePublisher>(),
                 services.GetRequiredService<ILogger<FrontendToolApprovalPresenter>>(),
-                ReadApprovalWaitTimeout(services.GetRequiredService<IConfiguration>())));
+                ReadApprovalWaitTimeout(services.GetRequiredService<IConfiguration>()),
+                services.GetRequiredService<AgentRequestRegistry>()));
         // The session-scoped "always allow" memory outlives individual runs.
         builder.Services.AddSingleton<AgentToolApprovalMemory>();
         // The same presenter is the child-scope registry the spawn paths register into, so an
@@ -595,7 +597,8 @@ public static class MaieuticsHost
                 // The model read surface enforces the session's read policy (workspace-root
                 // baseline minus configuration denials); without the acquirer the tools keep
                 // the legacy containment-only posture.
-                acquirer: services.GetRequiredService<PermissionPolicyAcquirer>()));
+                acquirer: services.GetRequiredService<PermissionPolicyAcquirer>(),
+                imageStore: services.GetService<IAgentObjectStore>()));
         builder.Services.AddSingleton(static services =>
             new WorkspaceEditFunctions(
                 services.GetRequiredService<Workspace>(),
@@ -605,6 +608,7 @@ public static class MaieuticsHost
                 acquirer: services.GetRequiredService<PermissionPolicyAcquirer>(),
                 bridge: services.GetRequiredService<IWorkspaceIoBridge>()));
         builder.Services.AddSingleton<SubagentEventBuffer>();
+        builder.Services.AddSingleton<AgentRequestRegistry>();
         // The task-plane tools share the built-in task:// provider instance that the resource
         // registry composes; the concrete type is not otherwise registered.
         builder.Services.AddSingleton<TaskResourceProvider>(static services =>
@@ -617,7 +621,8 @@ public static class MaieuticsHost
                 // Deferred: the registry is the frontend presenter, which reaches back into
                 // this tool list through the run-profile provider. Resolving per spawn breaks
                 // the construction cycle without changing the registration.
-                services.GetService<IAgentChildScopeRegistry>));
+                services.GetService<IAgentChildScopeRegistry>,
+                services.GetRequiredService<AgentRequestRegistry>()));
         builder.Services.AddSingleton<IReadOnlyList<AIFunction>>(static services =>
         [
             .. services.GetRequiredService<WorkspaceFunctions>().Functions,
@@ -804,6 +809,8 @@ public static class MaieuticsHost
         var paths = services.GetService<ApplicationPaths>();
         var subagents = CreateSubagentOptions(services);
         var configuration = services.GetRequiredService<IConfiguration>();
+        var interactionTools = new AgentRequestFunctions(services.GetRequiredService<AgentRequestRegistry>(),
+            configuration.GetValue<bool?>("Maieutics:Agent:Interaction:HumanRequests") ?? true).Tools;
         var titleMode = SessionTitleService.ValidateMode(configuration["Maieutics:Agent:Title:Mode"] ??
             (configuration.GetValue<bool?>("Maieutics:Agent:AutoTitle") == false ? "manual" : "auto"));
         if (paths is null)
@@ -814,7 +821,7 @@ public static class MaieuticsHost
                 storeFactory: null,
                 logger,
                 subagents: subagents, titleMode: titleMode,
-                systemPrompts: services.GetRequiredService<ISystemPromptSource>());
+                systemPrompts: services.GetRequiredService<ISystemPromptSource>(), interactionTools: interactionTools);
         }
 
         // Session rows stamp the workspace root current at row creation; a %workspace switch
@@ -834,7 +841,8 @@ public static class MaieuticsHost
             services.GetService<IMaieuticsRuntimeConfiguration>(),
             subagents,
             services.GetService<Skills.SkillCatalog>(), titleMode,
-            services.GetRequiredService<ISystemPromptSource>());
+            services.GetRequiredService<ISystemPromptSource>(), interactionTools,
+            services.GetRequiredService<WorkspaceFunctions>().Functions.Single(static tool => tool.Name == "read_text"));
     }
 
     /// <summary>Reads the composition-root subagent configuration (ADR 0030). Disabled by

@@ -320,6 +320,7 @@ internal static class AgentTranscriptCodec
         var references = new HashSet<string>(StringComparer.Ordinal);
         foreach (var message in messages)
         {
+            foreach (var image in AgentMedia.References(message)) references.Add(image.Sha256);
             foreach (var content in message.Contents)
             {
                 if (AgentBlobContent.TryParse(content, out var descriptor))

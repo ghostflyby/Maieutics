@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Execution;
 using Maieutics.Mcp;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -23,119 +24,86 @@ internal interface IFrontendSessionFramePublisher
 /// directly; the input.request frame remains the fallback for comm-less frontends.</summary>
 internal sealed class FrontendElicitationPresenter(
     IFrontendSessionFramePublisher publisher,
-    FrontendFormModelHost formHost)
+    FrontendFormModelHost formHost, AgentRequestRegistry? requests = null)
     : IMcpElicitationPresenter
 {
     /// <summary>The maximum number of form fields derived from one elicitation schema.</summary>
     private const int MaxFormFields = 16;
 
-    private readonly Lock _gate = new();
-    private readonly Dictionary<string, TaskCompletionSource<McpElicitationAnswer>> _pending = [];
-    private readonly Dictionary<string, FrontendFormModel> _forms = [];
+    private readonly AgentRequestRegistry _requests = requests ?? new AgentRequestRegistry();
+    internal const string RequestIdPrefix = "elicit-";
 
-    public ValueTask<McpElicitationAnswer> PresentAsync(
+    public async ValueTask<McpElicitationAnswer> PresentAsync(
         McpElicitationRequest request,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var sessionId = new AgentSessionId(Guid.ParseExact(request.SessionId, "N"));
-        var requestId = $"elicit-{Guid.NewGuid().ToString("N")}";
-        var completion = new TaskCompletionSource<McpElicitationAnswer>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_gate)
+        var timeout = request.Timeout ?? TimeSpan.FromSeconds(120);
+        if (request.Caller is { } caller)
         {
-            _pending[requestId] = completion;
-        }
-
-        var published = publisher.TryPublishPresentation(
-            sessionId,
-            "input.request",
-            JsonSerializer.SerializeToElement(
-                new FrontendInputRequest(
-                    requestId,
-                    request.Message,
-                    request.Password,
-                    request.Schema,
-                    request.ServerId),
-                FrontendJsonContext.Default.FrontendInputRequest));
-        if (!published)
-        {
-            lock (_gate)
+            if (!caller.SchemaRequestsEnabled || (caller.RemainingRunTime is { } remaining && remaining <= TimeSpan.Zero))
+                return new McpElicitationAnswer("cancel", null);
+            if (caller.RemainingRunTime is { } budget && budget < timeout) timeout = budget;
+            if (caller.ParentRun is not null)
             {
-                _pending.Remove(requestId);
-            }
-
-            // No live stream to present on (the run already settled): cancel, never hang.
-            return ValueTask.FromResult(new McpElicitationAnswer("cancel", null));
-        }
-
-        return PresentWithFormAsync(sessionId, requestId, request, completion, cancellationToken);
-    }
-
-    private async ValueTask<McpElicitationAnswer> PresentWithFormAsync(
-        AgentSessionId sessionId,
-        string requestId,
-        McpElicitationRequest request,
-        TaskCompletionSource<McpElicitationAnswer> completion,
-        CancellationToken cancellationToken)
-    {
-        var fields = DeriveFormFields(request);
-        if (fields.Count > 0)
-        {
-            var model = await formHost.TryCreateFormAsync(
-                sessionId,
-                new FrontendUiFormState(
-                    Title: request.Message,
-                    Fields: fields,
-                    SubmitLabel: "Submit",
-                    CancelLabel: "Decline"),
-                new FrontendFormHandlers(
-                    OnSubmit: (values, _) =>
-                    {
-                        var content = JsonSerializer.Serialize(
-                            values,
-                            FrontendJsonContext.Default.DictionaryStringObject);
-                        Complete(requestId, "accept", content);
-                        return ValueTask.CompletedTask;
-                    },
-                    OnCancel: _ =>
-                    {
-                        Complete(requestId, "decline", null);
-                        return ValueTask.CompletedTask;
-                    }),
-                cancellationToken).ConfigureAwait(false);
-            if (model is not null)
-            {
-                lock (_gate)
-                {
-                    _forms[requestId] = model;
-                }
+                if (request.Password || request.Schema is not { } schema || !AgentRequestSchema.IsSupported(schema))
+                    return new McpElicitationAnswer("cancel", null);
+                var result = await _requests.RequestAsync(caller, request.Message, schema, timeout,
+                    cancellationToken, kind: "elicitation", serverId: request.ServerId).ConfigureAwait(false);
+                return new McpElicitationAnswer(result.Outcome, result.Value?.GetRawText());
             }
         }
 
-        return await WaitAsync(requestId, completion, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async ValueTask<McpElicitationAnswer> WaitAsync(
-        string requestId,
-        TaskCompletionSource<McpElicitationAnswer> completion,
-        CancellationToken cancellationToken)
-    {
+        var session = new AgentSessionId(Guid.ParseExact(request.SessionId, "N"));
+        var id = RequestIdPrefix + Guid.NewGuid().ToString("N");
+        var input = new AgentSchemaRequest(id, request.Message, request.Schema, null,
+            Kind: "elicitation", ServerId: request.ServerId, Password: request.Password);
         try
         {
-            return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var answer = await _requests.RequestHumanAsync(session, request.Caller?.RunId, input, timeout,
+                cancellationToken, OpenLegacyAsync).ConfigureAwait(false);
+            if (answer.Outcome is "decline" or "cancel")
+                return new McpElicitationAnswer(answer.Outcome, null);
+            if (answer.RawValue is not { } raw) return new McpElicitationAnswer("cancel", null);
+
+            using var document = JsonDocument.Parse(raw);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                ? new McpElicitationAnswer("accept", document.RootElement.GetRawText())
+                : new McpElicitationAnswer("cancel", null);
+        }
+        catch (JsonException)
+        {
+            return new McpElicitationAnswer("cancel", null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return new McpElicitationAnswer("cancel", null);
         }
-        finally
+
+        async ValueTask<HumanPresentation> OpenLegacyAsync(CancellationToken token)
         {
-            await CloseFormAsync(requestId).ConfigureAwait(false);
-            lock (_gate)
-            {
-                _pending.Remove(requestId);
-            }
+            if (!publisher.TryPublishPresentation(session, "input.request", JsonSerializer.SerializeToElement(
+                    FrontendInputProjection.Request(input with { Scoped = false }),
+                    FrontendJsonContext.Default.FrontendInputRequest)))
+                return new HumanPresentation(false);
+
+            var fields = DeriveFormFields(request);
+            if (fields.Count == 0) return new HumanPresentation(true);
+            var form = await formHost.TryCreateFormAsync(session,
+                new FrontendUiFormState(Title: request.Message, Fields: fields, SubmitLabel: "Submit", CancelLabel: "Decline"),
+                new FrontendFormHandlers(
+                    OnSubmit: (values, _) =>
+                    {
+                        _requests.AnswerLegacy(id, "accept", JsonSerializer.Serialize(
+                            values, FrontendJsonContext.Default.DictionaryStringObject));
+                        return ValueTask.CompletedTask;
+                    },
+                    OnCancel: _ =>
+                    {
+                        _requests.AnswerLegacy(id, "decline", "");
+                        return ValueTask.CompletedTask;
+                    }), token).ConfigureAwait(false);
+            return new HumanPresentation(true, form);
         }
     }
 
@@ -231,71 +199,9 @@ internal sealed class FrontendElicitationPresenter(
         return fields;
     }
 
-    /// <summary>Completes a pending elicitation from the form path. The form itself is
-    /// closed by <see cref="WaitAsync" />'s cleanup once the completion resumes.</summary>
-    private void Complete(string requestId, string action, string? contentJson)
-    {
-        TaskCompletionSource<McpElicitationAnswer>? completion;
-        lock (_gate)
-        {
-            if (!_pending.Remove(requestId, out completion)) return;
-        }
-
-        completion.TrySetResult(new McpElicitationAnswer(action, contentJson));
-    }
-
-    private ValueTask CloseFormAsync(string requestId)
-    {
-        FrontendFormModel? model;
-        lock (_gate)
-        {
-            if (!_forms.Remove(requestId, out model)) return ValueTask.CompletedTask;
-        }
-
-        return model.DisposeAsync();
-    }
-
-    /// <summary>Completes a pending elicitation from the shared input endpoint. The action
-    /// defaults to accept (a plain value answer); accept values must be a JSON object of
-    /// field values.</summary>
-    public bool TryCompleteInput(string requestId, string? action, string value)
-    {
-        TaskCompletionSource<McpElicitationAnswer>? completion;
-        lock (_gate)
-        {
-            if (!_pending.Remove(requestId, out completion)) return false;
-        }
-
-        var normalizedAction =
-            string.Equals(action, "decline", StringComparison.Ordinal) ? "decline" :
-            string.Equals(action, "cancel", StringComparison.Ordinal) ? "cancel" :
-            "accept";
-        string? contentJson = null;
-        if (normalizedAction == "accept")
-        {
-            // A schema'd form must be answered with a JSON object of field values; malformed
-            // or non-object answers are client errors, downgraded to cancel, never an exception.
-            try
-            {
-                using var document = JsonDocument.Parse(value);
-                if (document.RootElement.ValueKind != JsonValueKind.Object)
-                {
-                    completion.TrySetResult(new McpElicitationAnswer("cancel", null));
-                    return true;
-                }
-
-                contentJson = document.RootElement.GetRawText();
-            }
-            catch (JsonException)
-            {
-                completion.TrySetResult(new McpElicitationAnswer("cancel", null));
-                return true;
-            }
-        }
-
-        completion.TrySetResult(new McpElicitationAnswer(normalizedAction, contentJson));
-        return true;
-    }
+    public bool TryCompleteInput(string requestId, string? action, string value) =>
+        requestId.StartsWith(RequestIdPrefix, StringComparison.Ordinal) &&
+        _requests.AnswerLegacy(requestId, action ?? "accept", value);
 }
 
 /// <summary>Deferred composition wrapper: MaieuticsRuntimeConfiguration needs an

@@ -2,14 +2,11 @@
 
 Status: Draft
 
-Amended by [ADR 0057](0057-agent-interaction-model.md): decision 2 gains a constrained
-schema request/response channel carried by a dedicated request plane, not task state;
-decisions 4 and 5 keep requests out of snapshots and waits and make the source-defined
-`data` object wait-only; decisions 6 and 7 use one blocking-wait contract for spawn and
-`task_wait`; decision 8 adds the requester/answer/discovery tools and request registry to the
-model-visible boundaries; decision 9's interactive exclusion is narrowed to rich human
-interaction and admits native media for a media-capable consumer; child prompt inheritance
-supersedes the prompt-replacement semantics of ADR 0049.
+Amended by [ADR 0057](0057-agent-interaction-model.md): children can ask their parent
+schema questions through a dedicated request registry. Blocking spawn and `task_wait`
+share a wait coordinator with a caller-scoped pending indicator, terminal snapshots,
+and an opaque budget continuation. The amendment also defines the model-facing request
+tools, inherited child prompts, and staged native media projection.
 
 Date: 2026-09-22
 
@@ -96,10 +93,9 @@ is what makes the plane worth addressing generically.
    registry's claim specificity to the owning source; the owning subsystems keep their richer
    typed tools (`terminal_interrupt`, `terminal_close`) alongside. Cancel addresses only tasks of
    the calling session; wait keeps read-plane visibility. (Amended by
-   [ADR 0057](0057-agent-interaction-model.md): all task waits share one envelope — settlement,
-   a request addressed to the waiting run, a host callback, or timeout/cancellation. The
-   source-defined `data` object is wait-only, never a snapshot field or `task://` content, and
-   never carries request records.) Terminal one-shots satisfy the contract
+   [ADR 0057](0057-agent-interaction-model.md): a model-tool coordinator combines the
+   source's terminal snapshot with caller-scoped request readiness and the budget.
+   Sources continue to provide task state and cancellation.) Terminal one-shots satisfy the contract
    with existing machinery: wait resolves on process exit or session close, cancel drives the
    close path.
 
@@ -118,9 +114,11 @@ is what makes the plane worth addressing generically.
 
 7. **Two in-turn modes; no cross-turn survival.** Blocking (default): the parent's tool loop
    awaits the child. (Amended by [ADR 0057](0057-agent-interaction-model.md): the blocking wait
-   uses the same contract as `task_wait` — settlement, a request addressed to the waiting run,
-   a host callback, or timeout/cancellation — and returns the shared envelope with a
-   request-pending marker in `data`; request bodies come from `list_requests`.) Async: spawn returns early with the task URI in its `tool.finished` result;
+   uses the same coordinator as `task_wait`. A wake returns `requestsPending` and
+   a budget continuation for that task. The model reads its requests through `list_requests`
+   and can resume with `task_wait`. A pending-request result ends the tool batch, with
+   recoverable deferred results for the remaining local calls.) Async: spawn returns early
+   with the task URI in its `tool.finished` result;
    the parent continues other tools and pulls or waits later. In both modes the parent run's
    `Completion` joins every spawned child — a turn cannot commit while a child is unsettled;
    pending children are cancelled or reaped by budget and deadline first. Rationale: atomic turn
@@ -134,8 +132,10 @@ is what makes the plane worth addressing generically.
 8. **Data plane and display plane are separate.** Child activity is visible to the frontend only:
    child events flow through the existing event pipeline under the child runId namespace
    (run-local sequence, bounded replay buffer, `sinceSequence` resume). On `run.missing` the
-   frontend degrades to the spawn tool's persisted result — the child transcript is not
-   refetchable. Model-visible data exists only at boundaries: the spawn/wait tool results and the
+   frontend recovers the report from a persisted terminal result when available. Under
+   ADR 0057 that can be the spawn result or a later settled `task_wait` result for the
+   same task URI. The child transcript remains ephemeral. Model-visible data exists
+   at explicit boundaries: the spawn/wait tool results and the
    canonical history of subsequent turns. Artifacts travel through the object store as resource
    URLs, not through event payloads. (Amended by [ADR 0057](0057-agent-interaction-model.md):
    the requester, answer, and discovery tools plus the request registry are additional
@@ -157,9 +157,9 @@ is what makes the plane worth addressing generically.
    routing (`repl.display`, the displayId → output mapping) is denied to children, while rich
    content is data — written to the object store and returned as `workspace://` / `task://`
    URLs in the structured result, rendered at the parent's tool result. (Amended by ADR 0057
-   decision 5: the URL remains the fallback; a media-capable consumer may receive native
-   content in a bounded attachment list.) Invariants 14 and 26 hold unchanged; no new display
-   channel exists.
+   decision 7: the provider-request boundary may project eligible objects as bounded
+   native media. The canonical result retains its resource URL.) Invariants 14 and 26
+   continue to govern binary transfer.
 
 10. **Transcript, snapshots, and budgets.** The parent canonical transcript records the spawn
     tool call and its structured result; child conversation history never enters it. The v1
@@ -169,9 +169,9 @@ is what makes the plane worth addressing generically.
     identity remains a future option for audit and debugging. Notebook snapshots are
     unaffected: they carry reports, never live child state. Child runs inherit
     per-run limits and add recursion dimensions — a depth cap and a per-parent-turn total child
-    budget. Budget exhaustion and `task_wait` timeouts are typed recoverable errors to the parent
-    model, not turn rollback; hung children remain inspectable as cancelled/fail snapshots,
-    following the timed-out terminal one-shot precedent. Child failure does not kill the parent
+    budget. Budget exhaustion is a typed recoverable error. Under ADR 0057, the shared
+    wait result reports wait expiry as `timed-out` while the task remains owned by its
+    existing scope. Hung children remain inspectable through their terminal snapshots. Child failure does not kill the parent
     turn unless the runtime itself is unusable (invariant 18); parent cancellation kills all
     children.
 
@@ -188,8 +188,8 @@ is what makes the plane worth addressing generically.
   [ADR 0057](0057-agent-interaction-model.md): `request_input`, `answer_request`, and
   `list_requests` are additional adapters over the request registry; `agent_spawn` and
   `task_wait` use one wait contract.)
-- The plane routing gains a caller context: wait and cancel pass the calling session identity
-  from the tool context so sources can enforce same-session cancellation.
+- The wait coordinator uses the trusted calling run identity for request readiness.
+  The cancel tool uses the calling session identity for same-session cancellation.
 - Seam work: `Maieutics.Agent` gains a provider-neutral subagent registry (snapshot, wait,
   cancel, XML-documented); the executable gains `AgentTaskResourceSource`, the spawn/wait/cancel
   tool adapters, and the terminal source's wait/cancel implementation. No assembly is added;

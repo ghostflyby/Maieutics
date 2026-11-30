@@ -194,6 +194,7 @@ public sealed class MaieuticsAgentOptions
 
     public int MaxToolArgumentsBytes { get; set; } = 65_536;
 
+    public int MaxInstructionCharacters { get; set; } = 65_536;
     public int MaxToolResultBytes { get; set; } = 262_144;
 
     public int MaxToolProgressEventsPerCall { get; set; } = 256;
@@ -219,6 +220,7 @@ public sealed class MaieuticsAgentOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxTurnDuration, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolCallsPerTurn, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolArgumentsBytes, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxInstructionCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolResultBytes, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolProgressEventsPerCall, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(EventBufferCapacity, 1);

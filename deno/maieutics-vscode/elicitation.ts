@@ -31,6 +31,7 @@ export function planElicitation(
   prompt: string,
   schema: unknown,
   serverId?: string,
+  allowEmpty = false,
 ): ElicitPlan | null {
   if (typeof schema !== "object" || schema === null) return null;
   const record = schema as Record<string, unknown>;
@@ -72,7 +73,7 @@ export function planElicitation(
     });
   }
 
-  if (fields.length === 0) return null;
+  if (fields.length === 0 && !allowEmpty) return null;
   return { prompt, serverId, fields };
 }
 

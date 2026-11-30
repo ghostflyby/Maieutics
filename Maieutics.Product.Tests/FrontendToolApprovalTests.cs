@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Execution;
+using Maieutics.Processes;
 using Maieutics.Frontend;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -14,6 +16,29 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendToolApprovalTests
 {
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+
+    [Fact(Timeout = 30_000)]
+    public async Task ScopedProcessApprovalIsSingleUseAndCannotUseTheLegacyRoute()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var publisher = new RecordingFramePublisher();
+        var registry = new AgentRequestRegistry();
+        var presenter = new FrontendToolApprovalPresenter(publisher, NullLogger<FrontendToolApprovalPresenter>.Instance,
+            requests: registry);
+        var session = AgentSessionId.Create();
+        using var subscriber = registry.Subscribe(session);
+        using var command = JsonDocument.Parse("""{"argv":["example"],"workingDirectory":"/work"}""");
+        var pending = presenter.RequestAsync(new ProcessExecutionApprovalRequest(session, "process_spawn",
+            "Requires review", command.RootElement), token);
+        var request = Assert.IsType<AgentSchemaRequest>((await subscriber.Changes.Reader.ReadAsync(token)).Request);
+        Assert.Equal("processApproval", request.Kind);
+        Assert.False(presenter.TryCompleteInput(request.RequestId, "accept", ""));
+        Assert.Equal("not_recipient", registry.AnswerSession(AgentSessionId.Create(), request.RequestId, "accept", ""));
+        Assert.Null(registry.AnswerSession(session, request.RequestId, "always", ""));
+        Assert.False((await pending).Approved);
+        Assert.Equal(request.RequestId, (await subscriber.Changes.Reader.ReadAsync(token)).RequestId);
+        Assert.Empty(publisher.Published);
+    }
 
     [Fact(Timeout = 30_000)]
     public async Task AnApprovalRequestPublishesAnInputRequestFrame()

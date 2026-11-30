@@ -30,7 +30,7 @@ internal sealed class ProgressReportingAIFunction(
             value is not AgentToolContext toolContext)
             return await tool.InvokeAsync(arguments, cancellationToken).ConfigureAwait(false);
 
-        attribution?.RegisterCall(toolContext.CallId, toolContext.SessionId);
+        attribution?.RegisterCall(toolContext.CallId, toolContext.SessionId, toolContext);
         try
         {
             // WithProgress copies the tool with one progress sink attached; a per-invocation copy

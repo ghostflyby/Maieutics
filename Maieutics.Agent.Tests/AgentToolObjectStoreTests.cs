@@ -79,6 +79,80 @@ public sealed class AgentToolObjectStoreTests
         Assert.False(finished.Result.TryGetProperty("truncated", out _));
     }
 
+    [Theory(Timeout = 30_000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ImageToolResultsReplayReferencesAndProjectOnlyForVision(bool vision)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var store = new InMemoryObjectStore();
+        byte[] bytes = [137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3];
+        using var stream = new MemoryStream(bytes);
+        var image = store.Ingest(stream) with { MediaType = "image/png", Name = "workspace://local/probe.png" };
+        var tool = AIFunctionFactory.Create((AIFunctionArguments arguments) =>
+        {
+            AgentToolContext.GetRequired(arguments).AttachImage(image);
+            return JsonSerializer.SerializeToElement("image");
+        }, new AIFunctionFactoryOptions { Name = "read_image" });
+        using var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("image-1", "read_image")),
+            (_, _) => StreamAsync(Text("Seen.")),
+            (_, _) => StreamAsync(Text("Replayed.")));
+        var capabilities = AgentModelCapabilities.StreamingText | AgentModelCapabilities.FunctionCalling;
+        if (vision) capabilities |= AgentModelCapabilities.ImageInput;
+        var session = new AgentSession(new FixedProfileProvider(
+            new AgentRunProfile(client, new AgentSessionOptions(), capabilities: capabilities, tools: [tool])),
+            objectStore: store);
+        for (var index = 0; index < 2; index++)
+        {
+            await using var run = await session.StartTurnAsync(AgentTurn.FromText("Read image"), token);
+            await ReadEventsAsync(run, token);
+            await run.Completion.WaitAsync(token);
+        }
+
+        Assert.Equal(image.Sha256, Assert.Single(
+            AgentTranscriptCodec.CollectObjectReferences(session.GetTranscriptSnapshot().Turns[0].Messages)));
+        Assert.All(client.Requests.Skip(1), request =>
+        {
+            var content = request.SelectMany(message => message.Contents).OfType<DataContent>().ToArray();
+            if (vision) Assert.Equal(bytes, Assert.Single(content).Data.ToArray());
+            else Assert.Empty(content);
+        });
+        Assert.DoesNotContain(session.GetTranscriptSnapshot().Turns.SelectMany(turn => turn.Messages)
+            .SelectMany(message => message.Contents), item => item is DataContent);
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(9, 4)]
+    [InlineData(4 * 1024 * 1024, 3)]
+    public async Task ImageBudgetPrioritizesRecentReferencesAndRetainsToolOrder(int size, int count)
+    {
+        var store = new InMemoryObjectStore();
+        using var envelope = JsonDocument.Parse("""{"status":"ok"}""");
+        var messages = new List<ChatMessage>();
+        var digests = new List<string>();
+        for (var index = 0; index < 5; index++)
+        {
+            var bytes = new byte[size];
+            new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }.CopyTo(bytes, 0);
+            bytes[^1] = (byte)index;
+            using var stream = new MemoryStream(bytes);
+            var image = store.Ingest(stream) with { MediaType = "image/png" };
+            digests.Add(image.Sha256);
+            messages.Add(new ChatMessage(ChatRole.Tool,
+                [new FunctionResultContent($"call-{index}", AgentMedia.AddReferences(envelope.RootElement, [image]))]));
+        }
+
+        var projected = await AgentMedia.ProjectAsync(messages, store, supportsImages: true, TestContext.Current.CancellationToken);
+
+        Assert.Equal(digests, projected.Take(5).SelectMany(AgentMedia.References).Select(image => image.Sha256));
+        var attachmentMessage = Assert.Single(projected.Skip(5));
+        Assert.Equal(ChatRole.User, attachmentMessage.Role);
+        Assert.Equal(Enumerable.Range(5 - count, count).Select(index => (byte)index),
+            attachmentMessage.Contents.OfType<DataContent>().Select(content => content.Data.Span[^1]));
+        Assert.All(messages, message => Assert.Single(message.Contents));
+    }
+
     private static async Task<List<AgentEvent>> ReadEventsAsync(
         IAgentRun run,
         CancellationToken cancellationToken)

@@ -896,6 +896,60 @@ Deno.test("an elicitation answer still omits accept to preserve its default", as
   }
 });
 
+Deno.test("a scoped schema answer includes the session and encoded values", async () => {
+  const client = FrontendClient.fromDiscovery({
+    version: ProtocolVersion,
+    url: "http://127.0.0.1:1",
+    token: "test-token",
+  });
+  const fetch = globalThis.fetch;
+  const requests: { url: string; body: unknown }[] = [];
+  globalThis.fetch = (input, init) => {
+    requests.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+    return Promise.resolve(new Response("{}"));
+  };
+  try {
+    await client.submitInput("request-1", { name: "Ada" }, { action: "accept", sessionId: "sid" });
+    await client.submitInput("request-2", "", { action: "cancel", sessionId: "sid" });
+    assertEquals(requests, [
+      {
+        url: "http://127.0.0.1:1/v1/agent/sessions/sid/inputs/request-1",
+        body: { action: "accept", value: '{"name":"Ada"}' },
+      },
+      {
+        url: "http://127.0.0.1:1/v1/agent/sessions/sid/inputs/request-2",
+        body: { action: "cancel", value: "" },
+      },
+    ]);
+  } finally {
+    globalThis.fetch = fetch;
+  }
+});
+
+Deno.test("openImage streams authenticated object bytes from the kernel", async () => {
+  const fetch = globalThis.fetch;
+  const digest = "a".repeat(64);
+  const bytes = new Uint8Array([137, 80, 78, 71]);
+  globalThis.fetch = (input, init) => {
+    assertEquals(input, `http://127.0.0.1:1234/v1/objects/${digest}`);
+    assertEquals(new Headers(init?.headers).get("Authorization"), "Bearer fixture");
+    return Promise.resolve(new Response(bytes, { headers: { "Content-Type": "image/png" } }));
+  };
+  try {
+    const client = FrontendClient.fromDiscovery({
+      version: ProtocolVersion,
+      url: "http://127.0.0.1:1234",
+      token: "fixture",
+    });
+    assertEquals(
+      new Uint8Array(await new Response(await client.openImage(digest)).arrayBuffer()),
+      bytes,
+    );
+  } finally {
+    globalThis.fetch = fetch;
+  }
+});
+
 Deno.test("run-scoped replay includes the accepted run id in the events URL", async () => {
   let requested: string | null = null;
   const server = Deno.serve({ hostname: "127.0.0.1", port: 0 }, (request) => {

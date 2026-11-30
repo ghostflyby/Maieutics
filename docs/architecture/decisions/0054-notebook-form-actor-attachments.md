@@ -2,9 +2,9 @@
 
 Status: Accepted
 
-Related: [ADR 0057](0057-agent-interaction-model.md) (proposed; not implemented) generalizes
-the form's data contract into the schema request plane; this ADR's Actor transport and
-snapshot behavior are unchanged.
+Related: [ADR 0057](0057-agent-interaction-model.md) gives the human form and the scoped
+input route a single request registry. In compatibility delivery the form submits to that
+registry through its existing handler.
 
 ## Context
 

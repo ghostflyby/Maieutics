@@ -64,7 +64,10 @@ public sealed record AgentToolApprovalRequest(
     string ToolName,
     JsonElement Arguments,
     AgentToolClassification? Classification,
-    string Reason);
+    string Reason)
+{
+    internal bool HumanApprovalAllowed { get; init; } = true;
+}
 
 /// <summary>The terminal decision for one approval request.</summary>
 /// <param name="Approved">Whether the call may proceed.</param>

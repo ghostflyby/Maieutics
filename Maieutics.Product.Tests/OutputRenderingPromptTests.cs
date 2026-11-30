@@ -1,5 +1,6 @@
 using Maieutics.Agent;
 using Maieutics.Commands;
+using Maieutics.Execution;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
@@ -27,13 +28,17 @@ public sealed class OutputRenderingPromptTests
         }
         await using var catalog = SkillCatalog.Create(
             [(SkillSource.Workspace, area.Path)], TimeProvider.System, NullLogger<SkillCatalog>.Instance);
+        var readText = new WorkspaceFunctions(Workspace.Create(area.Path, area.Path)).Functions
+            .Single(tool => tool.Name == "read_text");
         using var client = new ScriptedChatClient((_, _) => Answer(), (_, _) => Answer());
-        var profile = new AgentRunProfile(client, new AgentSessionOptions { SystemPrompt = basePrompt });
+        var profile = new AgentRunProfile(client, new AgentSessionOptions { SystemPrompt = basePrompt },
+            tools: withSkills ? [readText] : []);
         await using var manager = new MaieuticsAgentSessionManager(new FixedProfileProvider(profile),
             familiesRoot: null, storeFactory: null, NullLogger<MaieuticsAgentSessionManager>.Instance,
             skillCatalog: withSkills ? catalog : null,
             systemPrompts: new SystemPromptCatalog(SystemPromptCatalog.ReadEmbeddedDeclaration(
-                "Deno/maieutics-output-renderer/system-prompt.json", "builtin:output-rendering")));
+                "Deno/maieutics-output-renderer/system-prompt.json", "builtin:output-rendering")),
+            readTextTool: readText);
 
         for (var index = 0; index < 2; index++)
         {

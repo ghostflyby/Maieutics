@@ -78,17 +78,13 @@ Two design forces shaped this ADR:
    canonicalization trap), so ancestor links cannot be checked per-file cheaply; a skill
    set living behind a link is declared by configuring that location as its own root.
 
-4. **Propagation is next-turn, by construction.** The catalog is appended to
-   `SystemPrompt` when a run's profile lease is acquired — the same per-run composition
-   point the subagents decorator uses. An in-flight run keeps its captured instructions;
-   a watcher-driven catalog rebuild reaches the next run. The appended section never
-   enters configuration-reload identity because it composes after lease acquisition.
-   Subagent child runs replace the system prompt wholesale (existing semantics) and
-   therefore carry no catalog. (Amended by [ADR 0057](0057-agent-interaction-model.md):
-   child runs inherit the catalog when their final tool set contains `read_text`; the
-   prompt is composed after the child tool set resolves rather than replaced.) The prompt
-   carries only name, description, source group,
-   and `skill://` pointer — bodies are read on demand. Catalog content is untrusted file
+4. **Propagation is next-turn, by construction.** After the profile lease is acquired,
+   the composer adds a separate skill catalog instruction if the final tool set
+   contains the built-in `read_text` function. This also applies to in-turn and detached
+   children under [ADR 0057](0057-agent-interaction-model.md). An in-flight run keeps
+   its captured instructions; a watcher-driven catalog rebuild reaches the next acquisition.
+   Composition runs after release of the configuration selection lock. The prompt
+   carries name, description, source group, and a `skill://` pointer — bodies are read on demand. Catalog content is untrusted file
    content: scalar values containing control characters are rejected (the one-line-per-
    entry framing is the structural boundary of the section), and the composed section
    carries its own total budget (entry count and characters, truncating with a visible
@@ -176,10 +172,8 @@ Two design forces shaped this ADR:
 
 ## Consequences
 
-- The Agent runtime stays untouched: no Maieutics.Agent change carries the catalog; the
-  executable composes above the profile provider boundary, as it already does for
-  subagents. (ADR 0057 adds a provider-neutral child prompt seam and tool-set context; the
-  catalog itself remains executable-composed.)
+- The executable owns the catalog and composes its prompt section. The Agent runtime
+  invokes the provider-neutral composition seam with the final local tool registry.
 - `read_text` on `skill://` is the only body path for the model; the Deno control
   channel's `/v1/resource` bridge reaches the same registry unchanged.
 - Catalog cost per run is names and descriptions only; body cost is paid on demand and

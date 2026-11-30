@@ -486,6 +486,16 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                     writer.WriteString("text", text.Text);
                     writer.WriteEndObject();
                     break;
+                case DataContent { MediaType: "image/png" or "image/jpeg" or "image/gif" or "image/webp" } image:
+                    writer.WriteStartObject();
+                    writer.WriteString("type", "image");
+                    writer.WriteStartObject("source");
+                    writer.WriteString("type", "base64");
+                    writer.WriteString("media_type", image.MediaType);
+                    writer.WriteBase64String("data", image.Data.Span);
+                    writer.WriteEndObject();
+                    writer.WriteEndObject();
+                    break;
                 case FunctionCallContent call:
                     writer.WriteStartObject();
                     writer.WriteString("type", "tool_use");

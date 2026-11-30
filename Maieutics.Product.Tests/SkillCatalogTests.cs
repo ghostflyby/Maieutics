@@ -1,4 +1,3 @@
-using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Execution;
 using Maieutics.Skills;
@@ -615,109 +614,35 @@ public sealed class SkillsProfileProviderTests : IAsyncDisposable
         await TempArea.DeleteAsync(_root, CancellationToken.None);
     }
 
-    private static async Task<AgentRunProfile> AcquireAsync(SkillsProfileProvider provider)
-    {
-        var lease = await provider.AcquireAsync();
-        return lease.Profile;
-    }
-
     [Fact(Timeout = 30_000)]
-    public async Task EmptyCatalogPassesTheLeaseThroughUntouched()
-    {
-        _ = TestContext.Current.CancellationToken;
-        Directory.CreateDirectory(_root);
-        await using var catalog = SkillCatalog.Create(
-            [(SkillSource.Workspace, _root)],
-            new FakeTimeProvider(),
-            NullLogger<SkillCatalog>.Instance);
-        var provider = new SkillsProfileProvider(new FixedProfileProvider(), catalog);
-
-        var profile = await AcquireAsync(provider);
-
-        Assert.Null(profile.Options.SystemPrompt);
-    }
-
-    [Fact(Timeout = 30_000)]
-    public async Task TheNextAcquisitionCarriesTheRebuiltCatalog()
+    public async Task RebuiltCatalogAppearsOnlyWhenTheBuiltInReaderIsAvailable()
     {
         Directory.CreateDirectory(_root);
         var clock = new FakeTimeProvider();
         await using var catalog = SkillCatalog.Create(
-            [(SkillSource.Workspace, _root)],
-            clock,
-            NullLogger<SkillCatalog>.Instance);
-        var provider = new SkillsProfileProvider(new FixedProfileProvider(), catalog);
-        Assert.Null((await AcquireAsync(provider)).Options.SystemPrompt);
+            [(SkillSource.Workspace, _root)], clock, NullLogger<SkillCatalog>.Instance);
+        var readText = CreateReader();
+        var composer = new SystemPromptComposer(null, catalog, readText);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        Assert.Empty(await composer.ComposeAsync([readText], deadline.Token));
 
         Directory.CreateDirectory(Path.Combine(_root, "alpha"));
-        await File.WriteAllTextAsync(Path.Combine(_root, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: arrived later\n---\nBody.\n", TestContext.Current.CancellationToken);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
-            TestContext.Current.CancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(8));
-        await SkillCatalogTestWaits.AwaitAsync(
-            catalog, clock, snapshot => !snapshot.Skills.IsEmpty, deadline.Token);
+        await File.WriteAllTextAsync(Path.Combine(_root, "alpha", "SKILL.md"),
+            "---\nname: alpha\ndescription: arrived later\n---\nBody.\n", deadline.Token);
+        await SkillCatalogTestWaits.AwaitAsync(catalog, clock, snapshot => !snapshot.Skills.IsEmpty, deadline.Token);
 
-        var composed = Assert.Single((await AcquireAsync(provider)).Options.SystemInstructions);
-
+        var composed = Assert.Single(await composer.ComposeAsync([readText], deadline.Token));
         Assert.Contains("## Skills", composed);
         Assert.Contains("skill://alpha", composed);
+        Assert.Empty(await composer.ComposeAsync([], deadline.Token));
+        Assert.Empty(await composer.ComposeAsync([CreateReader()], deadline.Token));
+
+        static AIFunction CreateReader() => AIFunctionFactory.Create(
+            (string uri) => uri, new AIFunctionFactoryOptions { Name = "read_text" });
     }
 
-    [Fact(Timeout = 30_000)]
-    public async Task TheComposedPromptRidesTheConfiguredBasePrompt()
-    {
-        Directory.CreateDirectory(Path.Combine(_root, "alpha"));
-        await File.WriteAllTextAsync(Path.Combine(_root, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: present from start\n---\nBody.\n", TestContext.Current.CancellationToken);
-        await using var catalog = SkillCatalog.Create(
-            [(SkillSource.Workspace, _root)],
-            new FakeTimeProvider(),
-            NullLogger<SkillCatalog>.Instance);
-        var provider = new SkillsProfileProvider(new FixedProfileProvider("base instructions"), catalog);
 
-        var acquired = await AcquireAsync(provider);
-        var composed = Assert.Single(acquired.Options.SystemInstructions);
-
-        Assert.Equal("base instructions", acquired.Options.SystemPrompt);
-        Assert.Contains("skill://alpha", composed);
-    }
-
-    private sealed class FixedProfileProvider(string? systemPrompt = null) : IAgentRunProfileProvider
-    {
-        public Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult<IAgentRunProfileLease>(new Lease(new AgentRunProfile(
-                new StubChatClient(),
-                new AgentSessionOptions { SystemPrompt = systemPrompt })));
-        }
-
-        private sealed class Lease(AgentRunProfile profile) : IAgentRunProfileLease
-        {
-            public AgentRunProfile Profile { get; } = profile;
-
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        }
-    }
-
-    private sealed class StubChatClient : IChatClient
-    {
-        public Task<ChatResponse> GetResponseAsync(
-            IEnumerable<ChatMessage> messages,
-            ChatOptions? options = null,
-            CancellationToken cancellationToken = default)
-            => Task.FromException<ChatResponse>(new NotSupportedException());
-
-        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-            IEnumerable<ChatMessage> messages,
-            ChatOptions? options = null,
-            CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public void Dispose()
-        {
-        }
-
-        public object? GetService(Type serviceType, object? serviceKey = null) => null;
-    }
 }
 
 public sealed class SkillsOptionsTests

@@ -3,8 +3,8 @@
 Status: Draft
 
 Amended by [ADR 0057](0057-agent-interaction-model.md): a detached child has no owning
-parent run; its interaction profile is `None/None/{Text, Structured}` and it cannot request
-decisions.
+parent run and acquires the session's currently selected model and configured base prompt.
+It can answer its own children when its depth permits. Its own schema recipient is absent.
 
 Date: 2026-09-22
 

@@ -193,6 +193,26 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     internal Task WaitForTitleChangeAsync(string sessionId, long revision, CancellationToken token) =>
         _sessionManager.Titles.WaitForChangeAsync(ParseSessionId(sessionId), revision, token);
 
+    internal FrontendInteractionSettings InteractionSettings(string sessionId)
+    {
+        var settings = _sessionManager.InteractionFor(ResolveSession(sessionId).Id);
+        return new FrontendInteractionSettings(settings.HumanRequests, settings.ImageOutput);
+    }
+
+    internal FrontendInteractionSettings ChangeInteractionSettings(string sessionId, FrontendInteractionRequest request)
+    {
+        var id = ResolveSession(sessionId).Id;
+        try
+        {
+            var settings = _sessionManager.ChangeInteraction(id, request.HumanRequests, request.ImageOutput);
+            return new FrontendInteractionSettings(settings.HumanRequests, settings.ImageOutput);
+        }
+        catch (AgentSessionNotFoundException)
+        {
+            throw new FrontendFailureException(FrontendErrors.NotFound, $"No live session matches '{sessionId}'.");
+        }
+    }
+
     internal async Task<FrontendSessionInfo> ChangeTitlePolicyAsync(string sessionId, FrontendTitlePolicyRequest request, CancellationToken token)
     {
         var session = ResolveSession(sessionId);

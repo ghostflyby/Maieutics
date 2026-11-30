@@ -4,9 +4,9 @@ Status: Draft. The `mcp.json` references below now denote the plugin-scoped MCP
 data file (ADR 0033); capability semantics are unchanged. Amended by
 [ADR 0057](0057-agent-interaction-model.md): elicitation is one producer of the
 dedicated request plane and attribution identifies the requesting run and its decision
-maker. A Human decision maker gets the `elicit-` form, an Agent decision maker gets one
-generic `request-` record addressed to the parent run (no duplicate frame), and a
-`None`/`Requests = None`/detached run cancels. Only the recipient may answer. Attribution,
+maker. A human gets the `elicit-` form. An Agent decision maker gets one `request-`
+record with trusted producer kind `elicitation`, addressed to the parent run.
+`None`, `Requests = None`, and detached runs cancel. Only the recipient may answer. Attribution,
 bounds, and terminal-outcome rules below remain in force. Routing failure, timeout, and
 cancellation map to `cancel`; a capable refusal maps to `decline`.
 
@@ -72,12 +72,11 @@ prompts (elicitation).
    tool call's existing request-timeout budget (timeout → `cancel`); pausing that
    budget for user input is deliberately out of scope.
 
-   Amended by [ADR 0057](0057-agent-interaction-model.md): a schema request is no
-   longer human-only. Attribution identifies the requesting run and its decision maker: a
-   Human decision maker gets the `elicit-` form; an Agent decision maker gets one generic
-   `request-` record addressed to the parent run and answers through `answer_request`; a
-   `None`/`Requests = None`/detached run cancels. The same elicitation produces exactly one
-   record/frame, and only its recipient may answer.
+   Amended by [ADR 0057](0057-agent-interaction-model.md): capture the trusted run
+   identity as well as the session during invocation. Each elicitation produces a single
+   typed request record. The human adapter delivers the `elicit-` form; the bound parent
+   uses `list_requests` and `answer_request` for eligible fields. A secret request uses
+   the existing human path or cancels when the recipient would be a model.
 
 4. **Resource subscriptions are catalog-level only, with best-effort listen.**
    `notifications/resources/list_changed` joins the refresh-signal path (same

@@ -60,6 +60,23 @@ public sealed class AgentToolContext
     /// <summary>Gets the tool call identifier.</summary>
     public AgentToolCallId CallId { get; }
 
+    private readonly List<AgentObjectDescriptor> _images = [];
+
+    internal IReadOnlyList<AgentObjectDescriptor> Images => _images;
+
+    internal void AttachImage(AgentObjectDescriptor image)
+    {
+        if (_images.Count < AgentMedia.MaximumImages && _images.All(existing => existing.Sha256 != image.Sha256))
+            _images.Add(image);
+    }
+
+    internal AgentParentRun? ParentRun { get; init; }
+    internal bool SchemaRequestsEnabled { get; init; } = true;
+    internal bool HumanApprovalAllowed { get; init; } = true;
+    internal TimeSpan? RemainingRunTime { get; init; }
+    internal int MaxToolResultBytes { get; init; }
+    internal Action? ReturnControl { get; init; }
+
     /// <summary>Gets the Maieutics invocation context attached to function arguments.</summary>
     public static AgentToolContext GetRequired(AIFunctionArguments arguments)
     {
@@ -248,6 +265,8 @@ public sealed record AgentToolFinished : AgentEvent
 
     /// <summary>Gets the detached model-visible result envelope.</summary>
     public JsonElement Result { get; }
+
+    internal bool SupportsImageDelivery { get; init; }
 }
 
 file static class AgentToolContent

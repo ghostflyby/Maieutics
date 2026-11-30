@@ -25,6 +25,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         "Shell",
         "ComputerUse",
         "ImageGeneration",
+        "ImageInput",
         "ApplyPatch",
         "Mcp"
     ];

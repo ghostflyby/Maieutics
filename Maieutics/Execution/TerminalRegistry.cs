@@ -66,7 +66,8 @@ internal sealed class TerminalRegistry(
         TimeSpan? timeout,
         TerminalSnapshotRequest snapshotRequest,
         CancellationToken cancellationToken,
-        bool outsideSandbox = false)
+        bool outsideSandbox = false,
+        AgentToolContext? run = null)
     {
         // Without a timeout this starts a persistent session and returns immediately (the terminal_run
         // creation mode); with a timeout it runs a one-shot command through the deadline path. One-shot
@@ -78,7 +79,7 @@ internal sealed class TerminalRegistry(
         // Authorization may suspend for user input. Resolve it before reserving a live PTY.
         var launch = await execution.PrepareAsync(policy, executable, arguments, workingDirectory,
             "terminal_run", "terminal_start_failed", ownerSessionId, outsideSandbox,
-            reviewable: kind == TerminalSessionKind.OneShot, cancellationToken, hasTerminal: true).ConfigureAwait(false);
+            reviewable: kind == TerminalSessionKind.OneShot, cancellationToken, hasTerminal: true, run: run).ConfigureAwait(false);
         TerminalSession session;
         try
         {
@@ -191,10 +192,7 @@ internal sealed class TerminalRegistry(
         // The bounded wait layers a timeout over the session's exit signal; the underlying
         // wait outlives a timeout on CancellationToken.None and settles at the process's real
         // exit (or the close path), so no cancellation side state is left behind.
-        var exited = session.WaitExitedAsync(CancellationToken.None);
-        if (timeout != Timeout.InfiniteTimeSpan)
-            exited = exited.WaitAsync(timeout, cancellationToken);
-        await exited.ConfigureAwait(false);
+        await session.WaitExitedAsync(CancellationToken.None).WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
 
         return TryGetOneShotTask(ownerSessionId, sessionId) ??
                throw new ArgumentException(

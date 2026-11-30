@@ -42,6 +42,7 @@ internal sealed class WorkspaceFunctions
     private readonly ResourceRegistry? _resources;
     private readonly IWorkspaceIoBridge? _bridge;
     private readonly PermissionPolicyAcquirer? _acquirer;
+    private readonly IAgentObjectStore? _images;
 
     internal WorkspaceFunctions(
         Workspace workspace,
@@ -51,12 +52,14 @@ internal sealed class WorkspaceFunctions
         long maximumSearchBytes = DefaultMaximumSearchBytes,
         ResourceRegistry? resources = null,
         IWorkspaceIoBridge? bridge = null,
-        PermissionPolicyAcquirer? acquirer = null)
+        PermissionPolicyAcquirer? acquirer = null,
+        IAgentObjectStore? imageStore = null)
     {
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _resources = resources;
         _bridge = bridge;
         _acquirer = acquirer;
+        _images = imageStore;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumFiles);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumDirectoryEntries);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumFileBytes);
@@ -87,7 +90,12 @@ internal sealed class WorkspaceFunctions
                 "When an IDE frontend is attached and covers the searched tree, the frontend's provider-mediated " +
                 "scan serves the search; otherwise the local disk scan does. Search reads saved file state either " +
                 "way — even when an IDE frontend serves read_text from unsaved editor buffers — so the two may " +
-                "disagree on files with unsaved changes.")
+                "disagree on files with unsaved changes."),
+            .. (imageStore is null ? [] : new[]
+            {
+                CreateFunction((Func<AIFunctionArguments, string, CancellationToken, ValueTask<JsonElement>>)ReadImageAsync,
+                    "read_image", "Reads a saved PNG, JPEG, GIF, or WebP from a workspace URI. Returns a resource reference and supplies native image input to a compatible model.")
+            })
         ];
     }
 
@@ -361,6 +369,46 @@ internal sealed class WorkspaceFunctions
             throw new AgentToolException(
                 "workspace_invalid_utf8",
                 "The requested resource is not valid UTF-8 text.");
+        }
+        catch (Exception exception) when (IsRecoverable(exception))
+        {
+            throw ToAgentToolException(exception);
+        }
+    }
+
+    private async ValueTask<JsonElement> ReadImageAsync(
+        AIFunctionArguments arguments, string uri, CancellationToken cancellationToken)
+    {
+        var context = AgentToolContext.GetRequired(arguments);
+        if (_images is not { } store)
+            throw new AgentToolException("image_unavailable", "The object store is unavailable.");
+
+        try
+        {
+            var snapshot = _workspace.Capture();
+            var logical = snapshot.ResolveLogical(uri, allowRoot: false);
+            EnforceRead(snapshot, logical.Segments, logical.DisplayPath, arguments);
+            var file = snapshot.Resolve(uri, false);
+            var content = await snapshot.ReadAsync(file.FullPath, file.Segments, AgentMedia.MaximumImageBytes,
+                cancellationToken).ConfigureAwait(false);
+            if (content.ExceededLimit)
+                throw new AgentToolException("image_too_large", "The image exceeds the 4 MiB limit.");
+            if (AgentMedia.DetectImage(content.Bytes) is not { } mediaType)
+                throw new AgentToolException("image_invalid_type", "The workspace file does not contain a supported image.");
+
+            using var stream = new MemoryStream(content.Bytes, writable: false);
+            var image = store.Ingest(stream) with { MediaType = mediaType, Name = file.Uri };
+            context.AttachImage(image);
+            using var result = new MemoryStream();
+            await using (var writer = new Utf8JsonWriter(result))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("uri", file.Uri);
+                writer.WriteString("mediaType", mediaType);
+                writer.WriteEndObject();
+            }
+            using var document = JsonDocument.Parse(result.ToArray());
+            return document.RootElement.Clone();
         }
         catch (Exception exception) when (IsRecoverable(exception))
         {
@@ -1181,6 +1229,7 @@ internal sealed class WorkspaceFunctions
 [JsonSerializable(typeof(DirectoryCursor))]
 [JsonSerializable(typeof(ReadTextResult))]
 [JsonSerializable(typeof(SearchTextResult))]
+[JsonSerializable(typeof(JsonElement))]
 internal sealed partial class WorkspaceJsonSerializerContext : JsonSerializerContext;
 
 internal sealed record ListDirectoryResult(

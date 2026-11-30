@@ -16,13 +16,12 @@ namespace Maieutics.Execution;
 /// decision 3).</summary>
 internal sealed class AgentSubagentFunctions
 {
-    private const int DefaultWaitMilliseconds = 60_000;
-
     private static readonly JsonSerializerOptions SerializerOptions =
         SubagentFunctionJsonContext.Default.Options;
 
     private readonly TaskResourceProvider _taskResources;
     private readonly PermissionOverrideRegistry? _permissionOverrides;
+    private readonly AgentTaskWaitCoordinator _waitCoordinator;
 
     /// <summary>The approval gate's parent link, resolved lazily. The registry is the frontend
     /// presenter, which depends (through the session service) on the run-profile provider that
@@ -33,30 +32,28 @@ internal sealed class AgentSubagentFunctions
     public AgentSubagentFunctions(
         TaskResourceProvider taskResources,
         PermissionOverrideRegistry? permissionOverrides = null,
-        Func<IAgentChildScopeRegistry?>? childScopes = null)
+        Func<IAgentChildScopeRegistry?>? childScopes = null,
+        AgentRequestRegistry? requests = null)
     {
         _taskResources = taskResources ?? throw new ArgumentNullException(nameof(taskResources));
         _permissionOverrides = permissionOverrides;
         _childScopes = childScopes;
+        _waitCoordinator = new AgentTaskWaitCoordinator(requests ?? new AgentRequestRegistry());
         Functions =
         [
             CreateFunction(
-                (Func<string, AIFunctionArguments, string?, string[]?, bool?, CancellationToken, ValueTask<JsonElement>>)SpawnAsync,
+                (Func<string, AIFunctionArguments, string?, string[]?, bool?, int?, CancellationToken, ValueTask<JsonElement>>)SpawnAsync,
                 "agent_spawn",
                 "Spawns a subagent: a separate Agent run with its own context window that works on one " +
                 "composed task and returns one report. The child inherits this session's model and may use " +
                 "only the parent-registered tools named in 'tools' (omit for all parent tools). By default " +
-                "the call waits and returns the child's report; pass wait=false to return a task://agent/... " +
-                "handle immediately, keep working, and later await it with task_wait or cancel it with " +
-                "task_cancel. The child cannot ask the user questions — put everything it needs into 'input'. " +
-                "A failed child is reported as a typed error the parent can retry from."),
+                "the call waits for a report or a pending request. When requestsPending is true, call list_requests and answer_request. " +
+                "Pass its continuation to task_wait. Set wait=false to return only the task handle."),
             CreateFunction(
-                (Func<string, AIFunctionArguments, int?, CancellationToken, ValueTask<JsonElement>>)WaitAsync,
+                (Func<string, AIFunctionArguments, int?, string?, CancellationToken, ValueTask<JsonElement>>)WaitAsync,
                 "task_wait",
-                "Waits for a task:// resource of this process to reach a terminal status (complete, fail, or " +
-                "cancel) and returns its snapshot: a subagent run's report, or a timed-out terminal one-shot's " +
-                "exit state. Pass timeoutMs to bound the wait (default 60000); on timeout the task keeps " +
-                "running and the call fails with a recoverable task_wait_timeout error."),
+                "Wait for a task report or a request addressed to this run. If woken, answer pending requests and resume with the returned continuation. " +
+                "A timeout ends the wait while the task keeps running."),
             CreateFunction(
                 (Func<string, AIFunctionArguments, CancellationToken, ValueTask<JsonElement>>)CancelAsync,
                 "task_cancel",
@@ -70,19 +67,21 @@ internal sealed class AgentSubagentFunctions
 
     [Description("Spawns a subagent child run for one composed task.")]
     private async ValueTask<JsonElement> SpawnAsync(
-        [Description("The composed task for the subagent. Include every fact and file reference it needs; it cannot ask questions.")]
+        [Description("The composed task for the subagent. Include the available facts and file references. The child can request missing input.")]
         string input,
         AIFunctionArguments arguments,
-        [Description("System instructions for the subagent. The parent's instructions are not inherited.")]
+        [Description("Task-specific system instructions added after the configured base prompt.")]
         string? instructions = null,
         [Description("Parent-registered tool names the subagent may use. Omit to allow all parent tools; an empty list means no tools.")]
         string[]? tools = null,
         [Description("Wait for the subagent to finish and return its report (default true). With false, return the task:// handle immediately.")]
         bool? wait = null,
+        int? timeoutMs = null,
         CancellationToken cancellationToken = default)
     {
         var context = AgentToolContext.GetRequired(arguments);
         var spawner = AgentSubagentContext.GetRequired(arguments);
+        var deadline = _waitCoordinator.Deadline(context, "", timeoutMs, null);
         IAgentSubagentHandle handle;
         try
         {
@@ -120,49 +119,63 @@ internal sealed class AgentSubagentFunctions
                 AgentTaskResourceSource.ComposeUri(context.SessionId, handle.RunId)));
         }
 
-        var result = await handle.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (result.Status == AgentSubagentStatus.Failed)
-            throw new AgentToolException(
-                "task_failed",
-                "The subagent run failed before producing a report. Retry with a narrower or better-scoped task.");
-
-        return Serialize(new TaskValue(
-            AgentTaskResourceSource.ComposeUri(context.SessionId, handle.RunId),
-            AgentTaskResourceSource.AgentAuthority,
-            MapStatus(result.Status),
-            result.Report,
-            result.Truncated,
-            ToUsage(result.Usage),
-            Terminal: null));
+        var uri = AgentTaskResourceSource.ComposeUri(context.SessionId, handle.RunId);
+        var waited = await _waitCoordinator.WaitAsync(context, uri, deadline,
+            async token => ToValue(AgentTaskResourceSource.ToSnapshot(
+                context.SessionId, handle.RunId, await handle.Completion.WaitAsync(token).ConfigureAwait(false))),
+            cancellationToken).ConfigureAwait(false);
+        AttachImages(context, waited.Terminal);
+        return Serialize(waited);
     }
 
-    [Description("Waits for a task:// resource to reach a terminal status and returns its snapshot.")]
+    [Description("Waits for a terminal task status or a pending schema request.")]
     private async ValueTask<JsonElement> WaitAsync(
-        [Description("A task://agent/... or task://terminal/... URI, as returned by agent_spawn or terminal_run.")]
-        string uri,
+        [Description("A task:// URI returned by agent_spawn or terminal_run.")] string uri,
         AIFunctionArguments arguments,
-        [Description("How long to wait, in milliseconds. Default 60000; the task keeps running past a timeout.")]
-        int? timeoutMs = null,
+        [Description("Maximum wait in milliseconds for a new wait.")] int? timeoutMs = null,
+        [Description("The continuation returned when the previous wait woke.")] string? continuation = null,
         CancellationToken cancellationToken = default)
     {
-        _ = AgentToolContext.GetRequired(arguments);
-        var timeout = timeoutMs is { } milliseconds && milliseconds != 0
-            ? TimeSpan.FromMilliseconds(milliseconds)
-            : TimeSpan.FromMilliseconds(DefaultWaitMilliseconds);
-        if (timeout <= TimeSpan.Zero)
-            throw new AgentToolException(
-                "task_invalid_arguments",
-                "timeoutMs must be a positive number of milliseconds.");
-
+        var context = AgentToolContext.GetRequired(arguments);
+        var deadline = _waitCoordinator.Deadline(context, uri, timeoutMs, continuation);
         try
         {
-            var snapshot = await _taskResources.WaitTaskAsync(uri, timeout, cancellationToken).ConfigureAwait(false);
-            return Serialize(ToValue(snapshot));
+            var waited = await _waitCoordinator.WaitAsync(context, uri, deadline, WaitSourceAsync, cancellationToken)
+                .ConfigureAwait(false);
+            if (TryGetOwnedChild(uri, context, arguments) is not null) AttachImages(context, waited.Terminal);
+            return Serialize(waited);
         }
         catch (ResourceException exception)
         {
             throw new AgentToolException(exception.Code, exception.Message);
         }
+        catch (AgentSubagentNotFoundException)
+        {
+            throw new AgentToolException("resource_not_found", "The child task is no longer live.");
+        }
+
+        async Task<TaskValue> WaitSourceAsync(CancellationToken token)
+        {
+            if (TryGetOwnedChild(uri, context, arguments) is { } child)
+            {
+                var result = await child.Spawner.WaitChildAsync(child.RunId, Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+                return ToValue(AgentTaskResourceSource.ToSnapshot(context.SessionId, child.RunId, result));
+            }
+
+            return ToValue(await _taskResources.WaitTaskAsync(uri, Timeout.InfiniteTimeSpan, token).ConfigureAwait(false));
+        }
+    }
+
+    private static (IAgentSubagentSpawner Spawner, AgentRunId RunId)? TryGetOwnedChild(
+        string uri, AgentToolContext context, AIFunctionArguments arguments)
+    {
+        if (arguments.Context?.TryGetValue(typeof(IAgentSubagentSpawner), out var value) == true &&
+            value is AgentSubagentHost.Spawner spawner && ResourceRegistry.TryParseUri(uri, out var address) &&
+            address.Scheme == TaskResourceProvider.Scheme && address.Authority == AgentTaskResourceSource.AgentAuthority &&
+            AgentTaskResourceSource.ParseTaskUri(address) is { } child && child.sessionId == context.SessionId &&
+            spawner.OwnsChild(child.runId))
+            return (spawner, child.runId);
+        return null;
     }
 
     [Description("Cancels a task:// resource of the current session and returns its final snapshot.")]
@@ -175,6 +188,12 @@ internal sealed class AgentSubagentFunctions
         var context = AgentToolContext.GetRequired(arguments);
         try
         {
+            if (TryGetOwnedChild(uri, context, arguments) is { } child)
+            {
+                var childResult = await child.Spawner.CancelChildAsync(child.RunId, cancellationToken).ConfigureAwait(false);
+                return Serialize(ToValue(AgentTaskResourceSource.ToSnapshot(context.SessionId, child.RunId, childResult)));
+            }
+
             var snapshot = await _taskResources
                 .CancelTaskAsync(uri, context.SessionId, cancellationToken)
                 .ConfigureAwait(false);
@@ -183,6 +202,10 @@ internal sealed class AgentSubagentFunctions
         catch (ResourceException exception)
         {
             throw new AgentToolException(exception.Code, exception.Message);
+        }
+        catch (AgentSubagentNotFoundException)
+        {
+            throw new AgentToolException("resource_not_found", "The child task is no longer live.");
         }
     }
 
@@ -199,28 +222,18 @@ internal sealed class AgentSubagentFunctions
                 : null,
             snapshot.Terminal is { } terminal
                 ? new TerminalTaskValue(terminal.SessionId, terminal.State, terminal.ExitCode)
-                : null);
+                : null,
+            snapshot.Agent?.Images);
     }
 
-    private static string MapStatus(AgentSubagentStatus status)
+    private static void AttachImages(AgentToolContext caller, TaskValue? terminal)
     {
-        return status switch
-        {
-            AgentSubagentStatus.Completed => "complete",
-            AgentSubagentStatus.Failed => "fail",
-            _ => "cancel"
-        };
+        if (terminal?.Images is not { } images) return;
+        foreach (var image in images) caller.AttachImage(image);
     }
 
-    private static SubagentUsageValue? ToUsage(UsageDetails? usage)
-    {
-        return usage is null
-            ? null
-            : new SubagentUsageValue(
-                (int?)usage.InputTokenCount,
-                (int?)usage.OutputTokenCount,
-                (int?)usage.TotalTokenCount);
-    }
+    private static JsonElement Serialize(TaskWaitValue result) =>
+        JsonSerializer.SerializeToElement(result, SubagentFunctionJsonContext.Default.TaskWaitValue);
 
     private static JsonElement Serialize(SpawnedValue value)
     {
@@ -249,8 +262,7 @@ internal sealed class AgentSubagentFunctions
 /// task-plane address.</summary>
 internal sealed record SpawnedValue(string RunId, string TaskUri);
 
-/// <summary>The terminal snapshot of one task, as returned by task_wait, task_cancel, and a
-/// waiting agent_spawn.</summary>
+/// <summary>The terminal snapshot returned by task_cancel or enclosed in a settled wait.</summary>
 internal sealed record TaskValue(
     string Task,
     string Kind,
@@ -258,7 +270,8 @@ internal sealed record TaskValue(
     string? Report,
     bool? ReportTruncated,
     SubagentUsageValue? Usage,
-    TerminalTaskValue? Terminal);
+    TerminalTaskValue? Terminal,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<AgentObjectDescriptor>? Images = null);
 
 /// <summary>Provider-reported token usage of one settled subagent run.</summary>
 internal sealed record SubagentUsageValue(int? Input, int? Output, int? Total);
@@ -269,6 +282,7 @@ internal sealed record TerminalTaskValue(string SessionId, string State, int? Ex
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(SpawnedValue))]
 [JsonSerializable(typeof(TaskValue))]
+[JsonSerializable(typeof(TaskWaitValue))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(JsonElement?))]
 internal sealed partial class SubagentFunctionJsonContext : JsonSerializerContext;

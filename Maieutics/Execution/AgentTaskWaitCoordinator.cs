@@ -45,7 +45,7 @@ internal sealed class AgentTaskWaitCoordinator(AgentRequestRegistry requests)
             return new TaskWaitValue("timed-out", uri, null, false, null);
 
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var settlement = ObserveSettlementAsync();
+        var settlement = ObserveSettlementAsync(lifetime.Token);
         try
         {
             while (true)
@@ -98,9 +98,9 @@ internal sealed class AgentTaskWaitCoordinator(AgentRequestRegistry requests)
             }
         }
 
-        async Task<(TaskValue Value, long At)> ObserveSettlementAsync()
+        async Task<(TaskValue Value, long At)> ObserveSettlementAsync(CancellationToken token)
         {
-            var result = await wait(lifetime.Token).ConfigureAwait(false);
+            var result = await wait(token).ConfigureAwait(false);
             return (result, _clock.GetTimestamp());
         }
     }

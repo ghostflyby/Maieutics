@@ -15,13 +15,14 @@ public sealed class AgentSubagentTests
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(20));
+        var cancellationToken = budget.Token;
         IAgentSubagentSpawner? spawner = null;
         Task<IAgentSubagentHandle>? sibling = null;
         var starts = 0;
         var sink = new StartupCallbackSink(() =>
         {
             if (Interlocked.Increment(ref starts) == 1 && spawner is { } parent)
-                sibling = parent.StartChildAsync(new AgentSubagentSpec { Input = "sibling", Tools = [] }, budget.Token).AsTask();
+                sibling = parent.StartChildAsync(new AgentSubagentSpec { Input = "sibling", Tools = [] }, cancellationToken).AsTask();
         });
         var spawn = CreateSpawnTool("agent_spawn", async (arguments, token) =>
         {

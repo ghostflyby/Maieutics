@@ -151,6 +151,8 @@ public sealed class AgentSubagentFunctionsTests
             {"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}
             """);
         using var answer = JsonDocument.Parse("""{"answer":"Ada"}""");
+        var requestSchema = schema.RootElement.Clone();
+        var responseValue = answer.RootElement.Clone();
         var client = new ScriptedChatClient(Route, Route, Route, Route, Route, Route, Route, Route);
         var session = new AgentSession(client, new AgentSessionOptions
         {
@@ -173,14 +175,14 @@ public sealed class AgentSubagentFunctionsTests
         {
             var user = messages.Last(message => message.Role == ChatRole.User).Text;
             var results = messages.SelectMany(message => message.Contents).OfType<FunctionResultContent>()
-                .ToDictionary(result => result.CallId, result => Assert.IsType<JsonElement>(result.Result));
+                .ToDictionary(item => item.CallId, item => Assert.IsType<JsonElement>(item.Result));
             JsonElement Value(string id) => results[id].GetProperty("value");
 
             if (user == "child")
             {
                 if (results.Count == 0)
                     return StreamAsync(ToolCallUpdate("ask", "request_input",
-                        ("prompt", "What name?"), ("schema", schema.RootElement)));
+                        ("prompt", "What name?"), ("schema", requestSchema)));
                 Assert.Equal("Ada", Value("ask").GetProperty("value").GetProperty("answer").GetString());
                 return StreamAsync("child got Ada");
             }
@@ -196,7 +198,7 @@ public sealed class AgentSubagentFunctionsTests
             if (!results.ContainsKey("answer"))
                 return StreamAsync(ToolCallUpdate("answer", "answer_request",
                     ("requestId", Assert.Single(Value("list").GetProperty("requests").EnumerateArray())
-                        .GetProperty("requestId").GetString()), ("action", "accept"), ("value", answer.RootElement)));
+                        .GetProperty("requestId").GetString()), ("action", "accept"), ("value", responseValue)));
             if (!results.ContainsKey("wait"))
                 return StreamAsync(ToolCallUpdate("wait", "task_wait",
                     ("uri", Value("spawn").GetProperty("taskUri").GetString()),

@@ -179,6 +179,21 @@ public sealed class AgentSession : IAgentSession
     /// are tracked per parent run and terminated when the parent run terminates.</summary>
     internal AgentSubagentHost SubagentHost => _subagentHost;
 
+    internal AgentParentRun? ParentRun { get; init; }
+    internal bool IsDetachedChild { get; init; }
+
+    private IEnumerable<AIFunction> InteractionTools(AgentSessionOptions options)
+    {
+        if (options.InteractionTools is not { } tools) yield break;
+        if (ParentRun is not null || (!IsDetachedChild && tools.HumanRequests))
+            yield return tools.RequestInput;
+        if (options.Subagents is { MaxDepth: > 0 })
+        {
+            yield return tools.ListRequests;
+            yield return tools.AnswerRequest;
+        }
+    }
+
     /// <inheritdoc />
     public async Task<IAgentRun> StartTurnAsync(
         AgentTurn turn,
@@ -198,8 +213,31 @@ public sealed class AgentSession : IAgentSession
             var profile = profileLease.Profile ??
                           throw new InvalidOperationException("The Agent run profile lease returned a null profile.");
             profile.Options.Validate();
-            var tools = CreateToolRegistry(profile.Tools.Concat(_fixedTools));
+            var tools = CreateToolRegistry(profile.Tools.Concat(_fixedTools).Concat(InteractionTools(profile.Options)));
             ValidateInput(turn, profile.Options);
+
+            var options = profile.Options;
+            if (options.OutputTarget is { } configuredTarget)
+            {
+                // In-turn children retain the parent's exact model generation, so these are
+                // the consuming parent model's input capabilities, not its human target's.
+                var target = ParentRun is not null ? AgentOutputTarget.ParentModel(profile.Capabilities)
+                    : IsDetachedChild ? AgentOutputTarget.Unattended : configuredTarget;
+                options = options with { OutputTarget = target };
+            }
+            if (options.ComposeInstructions is { } compose)
+            {
+                var sections = await compose(tools.Values.ToArray(), cancellationToken).ConfigureAwait(false);
+                options = options with { SystemInstructions = options.SystemInstructions.AddRange(sections) };
+            }
+            if (options.OutputTarget is { } outputTarget)
+                options = options with { SystemInstructions = options.SystemInstructions.Add(outputTarget.Instructions) };
+            cancellationToken.ThrowIfCancellationRequested();
+            if ((options.SystemPrompt?.Length ?? 0L) +
+                options.SystemInstructions.Sum(static section => (long)section.Length) > options.MaxInstructionCharacters)
+                throw new InvalidOperationException("System instructions exceed the run's character budget.");
+            profile = new AgentRunProfile(profile.ChatClient, options, profile.ModelIdentity,
+                profile.Capabilities, profile.HostedCapabilities, tools.Values, profile.HostedTools);
 
             var userMessage = AgentTranscriptCodec.DetachPrivateMessage(
                 new ChatMessage(ChatRole.User, turn.Contents.ToList()));
@@ -241,7 +279,8 @@ public sealed class AgentSession : IAgentSession
         var profile = run.Profile;
         var options = profile.Options;
         ValidateModelCapabilities(profile, run.Tools.Count);
-        var recordingClient = new RecordingChatClient(profile.ChatClient);
+        var recordingClient = new RecordingChatClient(profile.ChatClient, _objectStore,
+            profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
         var toolState = new RunToolState(this, run, recordingClient, options, _objectStore);
         recordingClient.SetUpdateObserver(toolState.ObserveProviderUpdateAsync);
         using var functionClient = new FunctionInvokingChatClient(recordingClient)
@@ -391,7 +430,11 @@ public sealed class AgentSession : IAgentSession
             transcript,
             modelIdentity,
             prepared.Truncated,
-            prepared.Usage);
+            prepared.Usage)
+        {
+            Images = prepared.TurnMessages.SelectMany(AgentMedia.References)
+                .DistinctBy(static item => item.Sha256).Take(AgentMedia.MaximumImages).ToArray()
+        };
     }
 
     private IReadOnlyList<ChatMessage> GetCommittedChatMessages(AgentSessionOptions options)
@@ -555,7 +598,7 @@ public sealed class AgentSession : IAgentSession
     internal IAgentSubagentSpawner? TryCreateActiveRunSpawner()
     {
         if (Volatile.Read(ref _activeRun) is not { } run) return null;
-        return _subagentHost.CreateSpawner(run.Id, run.Tools, run.Profile.Options);
+        return run.IsClosing ? null : run.CreateSpawner();
     }
 
     private sealed class FixedAgentRunProfileProvider(AgentRunProfile profile) : IAgentRunProfileProvider
@@ -590,6 +633,8 @@ public sealed class AgentSession : IAgentSession
         private readonly HashSet<int> _publishedIterations = [];
         private int _responseCharacters;
         private int _toolCallCount;
+        private int _deferredIteration = -1;
+        private readonly long _startedAt = TimeProvider.System.GetTimestamp();
         private long _usageInputTokens;
         private long _usageOutputTokens;
         private long _usageTotalTokens;
@@ -653,6 +698,13 @@ public sealed class AgentSession : IAgentSession
                     record.Arguments),
                 cancellationToken).ConfigureAwait(false);
 
+            if (_deferredIteration == recordedIteration)
+            {
+                var deferred = ToolJson.CreateFailureEnvelope(
+                    "tool_deferred_for_request", "A request is pending. Check list_requests before retrying this tool.");
+                return await PublishResultAsync(record, deferred, cancellationToken).ConfigureAwait(false);
+            }
+
             // Approval gate (IAgentToolApprovalGate): the model has asked for the tool and
             // nothing has happened yet, so this is the only safe suspension point. A denial is
             // a recoverable tool failure — the model sees tool_denied and the turn continues.
@@ -685,14 +737,25 @@ public sealed class AgentSession : IAgentSession
                             record.CallId,
                             AgentTranscriptCodec.CreatePublicContent(content)),
                         token).ConfigureAwait(false);
-                });
+                })
+            {
+                ParentRun = owner.ParentRun,
+                SchemaRequestsEnabled = owner.ParentRun is not null ||
+                    (!owner.IsDetachedChild && options.InteractionTools?.HumanRequests != false),
+                HumanApprovalAllowed = run.HumanApprovalAllowed,
+                MaxToolResultBytes = options.MaxToolResultBytes,
+                RemainingRunTime = options.MaxTurnDuration > TimeSpan.Zero
+                    ? options.MaxTurnDuration - TimeProvider.System.GetElapsedTime(_startedAt)
+                    : null,
+                ReturnControl = () => _deferredIteration = recordedIteration
+            };
 
             invocation.Arguments.Context ??= new Dictionary<object, object?>();
             invocation.Arguments.Context[typeof(AgentToolContext)] = context;
             if (options.Subagents is { MaxDepth: > 0 })
             {
                 invocation.Arguments.Context[typeof(IAgentSubagentSpawner)] =
-                    owner.SubagentHost.CreateSpawner(run.Id, run.Tools, options);
+                    run.CreateSpawner();
             }
 
             JsonElement envelope;
@@ -728,6 +791,9 @@ public sealed class AgentSession : IAgentSession
                 throw new AgentToolInvocationException(function.Name, exception);
             }
 
+            var images = successResult ? context.Images : [];
+            if (images.Count > 0) envelope = AgentMedia.AddReferences(envelope, images);
+
             if (Encoding.UTF8.GetByteCount(envelope.GetRawText()) > options.MaxToolResultBytes)
             {
                 // An oversized success result is preserved whole in the object store and replaced
@@ -743,19 +809,24 @@ public sealed class AgentSession : IAgentSession
 
                 var descriptor = objectStore.Ingest(
                     new MemoryStream(Encoding.UTF8.GetBytes(envelope.GetRawText()), writable: false));
-                envelope = ToolJson.CreateTruncatedSuccessEnvelope(
-                    descriptor.Sha256,
-                    descriptor.Size,
-                    "application/json");
+                envelope = AgentMedia.AddReferences(ToolJson.CreateTruncatedSuccessEnvelope(
+                    descriptor.Sha256, descriptor.Size, "application/json"), images);
             }
 
+            return await PublishResultAsync(record, envelope, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async ValueTask<JsonElement> PublishResultAsync(
+            ToolInvocationRecord record, JsonElement envelope, CancellationToken cancellationToken)
+        {
             _intermediateMessages.Add(new ChatMessage(
                 ChatRole.Tool,
-                [
-                    new FunctionResultContent(record.ProviderCallId, envelope)
-                ]));
+                [new FunctionResultContent(record.ProviderCallId, envelope)]));
             await run.WriteEventAsync(
-                sequence => new AgentToolFinished(run.Id, sequence, record.CallId, envelope),
+                sequence => new AgentToolFinished(run.Id, sequence, record.CallId, envelope)
+                {
+                    SupportsImageDelivery = run.OutputMedia.HasFlag(AgentOutputMedia.Image)
+                },
                 cancellationToken).ConfigureAwait(false);
 
             return envelope;
@@ -805,7 +876,7 @@ public sealed class AgentSession : IAgentSession
                         function.Name,
                         record.Arguments.Clone(),
                         classification,
-                        requiredReason),
+                        requiredReason) { HumanApprovalAllowed = run.HumanApprovalAllowed },
                     cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1102,7 +1173,7 @@ public sealed class AgentSession : IAgentSession
         }
     }
 
-    private sealed class RecordingChatClient(IChatClient innerClient) : IChatClient
+    private sealed class RecordingChatClient(IChatClient innerClient, IAgentObjectStore? objectStore, bool supportsImages) : IChatClient
     {
         private readonly Lock _gate = new();
         private readonly List<RecordedIteration> _iterations = [];
@@ -1117,7 +1188,8 @@ public sealed class AgentSession : IAgentSession
             var iteration = Interlocked.Increment(ref _iterationCount);
             var request = messages.Select(static message => message.Clone()).ToArray();
             var response = await innerClient
-                .GetResponseAsync(request, options, cancellationToken)
+                .GetResponseAsync(await AgentMedia.ProjectAsync(request, objectStore, supportsImages, cancellationToken)
+                    .ConfigureAwait(false), options, cancellationToken)
                 .ConfigureAwait(false);
             ValidateConversationId(response.ConversationId);
             AddIteration(iteration, request, response.Messages);
@@ -1183,8 +1255,10 @@ public sealed class AgentSession : IAgentSession
             var recorded = false;
             try
             {
+                var projected = await AgentMedia.ProjectAsync(request, objectStore, supportsImages, cancellationToken)
+                    .ConfigureAwait(false);
                 await foreach (var update in innerClient
-                                   .GetStreamingResponseAsync(request, options, cancellationToken)
+                                   .GetStreamingResponseAsync(projected, options, cancellationToken)
                                    .ConfigureAwait(false))
                 {
                     ValidateConversationId(update.ConversationId);
@@ -1281,6 +1355,18 @@ public sealed class AgentSession : IAgentSession
         private int _enumerationStarted;
         private long _sequence;
         private int _started;
+        private int _closing;
+        private readonly AgentCapturedProfile _profileOwnership = new(profileLease);
+
+        internal bool IsClosing => Volatile.Read(ref _closing) != 0 || _cancellation.IsCancellationRequested;
+        internal AgentOutputMedia OutputMedia => Profile.Options.OutputTarget?.Media ??
+            (AgentOutputMedia.Text | AgentOutputMedia.Structured);
+
+        internal bool HumanApprovalAllowed => owner.ParentRun?.HumanApprovalAllowed ??
+            (!owner.IsDetachedChild && Profile.Options.InteractionTools?.HumanRequests != false);
+
+        internal AgentSubagentHost.Spawner CreateSpawner() => owner.SubagentHost.CreateSpawner(
+            Id, Tools, Profile.Options, () => _profileOwnership.Retain(Profile), () => IsClosing, HumanApprovalAllowed);
 
         // Serializes every event write: sequence allocation and enqueue happen as one atomic
         // step, so concurrent producers (a tool reporting progress from several threads) cannot
@@ -1393,6 +1479,7 @@ public sealed class AgentSession : IAgentSession
             }
             finally
             {
+                Volatile.Write(ref _closing, 1);
                 try
                 {
                     await owner.SubagentHost.TerminateChildrenAsync(Id).ConfigureAwait(false);
@@ -1409,7 +1496,7 @@ public sealed class AgentSession : IAgentSession
                 _events.Writer.TryComplete();
                 try
                 {
-                    await profileLease.DisposeAsync().ConfigureAwait(false);
+                    await _profileOwnership.ReleaseAsync().ConfigureAwait(false);
                 }
                 catch (Exception) when (failure is not null || canceled)
                 {

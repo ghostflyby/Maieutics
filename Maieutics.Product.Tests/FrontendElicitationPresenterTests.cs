@@ -1,5 +1,8 @@
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Execution;
+using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol.Protocol;
 using Maieutics.Frontend;
 using Maieutics.Mcp;
 
@@ -24,6 +27,44 @@ public sealed class FrontendElicitationPresenterTests
             "Provide the token",
             document.RootElement.Clone(),
             Password: false);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task McpChildElicitationUsesOnlyItsBoundParent()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var publisher = new RecordingFramePublisher();
+        var registry = new AgentRequestRegistry();
+        var presenter = new FrontendElicitationPresenter(publisher,
+            new FrontendFormModelHost(new FrontendCommRouter((_, _, _) => ValueTask.CompletedTask), publisher), registry);
+        var parent = new AgentParentRun(AgentSessionId.Create(), AgentRunId.Create(), 262_144);
+        var child = new AgentToolContext(AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(),
+            static (_, _) => ValueTask.CompletedTask) { ParentRun = parent, MaxToolResultBytes = 262_144 };
+        var coordinator = new McpElicitationCoordinator(presenter, NullLogger.Instance);
+        coordinator.RegisterCall(child.CallId, child.SessionId, child);
+        var request = new ElicitRequestParams
+        {
+            Message = "Choose a branch",
+            RequestedSchema = new ElicitRequestParams.RequestSchema
+            {
+                Properties = { ["name"] = new ElicitRequestParams.StringSchema() }
+            }
+        };
+        var pending = coordinator.HandleElicitationAsync("catalog", request, token);
+        var entry = Assert.Single(registry.List(parent.RunId, 0)).Request;
+        Assert.Equal("elicitation", entry.Kind);
+        Assert.Equal("catalog", entry.ServerId);
+        Assert.Empty(publisher.Published);
+        using var parsed = JsonDocument.Parse("""{"name":"main"}""");
+        Assert.Equal("not_recipient", registry.AnswerRun(child.RunId, entry.RequestId, "accept", parsed.RootElement));
+        Assert.Null(registry.AnswerRun(parent.RunId, entry.RequestId, "accept", parsed.RootElement));
+        Assert.Equal("accept", (await pending).Action);
+
+        var refused = await presenter.PresentAsync(BuildRequest() with { Caller = child, Password = true }, token);
+        Assert.Equal("cancel", refused.Action);
+        request.Mode = "url";
+        Assert.Equal("cancel", (await coordinator.HandleElicitationAsync("catalog", request, token)).Action);
+        Assert.Empty(registry.List(parent.RunId, 0));
     }
 
     [Fact(Timeout = 30_000)]

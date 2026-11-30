@@ -705,6 +705,27 @@ Kernel/real-Deno integration also invokes the first hook before any registry fra
 production host class and bus with eager startup/registry publication disabled by its owned test
 entry. Native-provider conformance checks delimiters and tool loops against all three APIs.
 
+### Interaction-model amendment (ADR 0057)
+
+The effective-profile composer includes the same output authoring section in each run,
+including in-turn and detached children. A child adds its own task instructions to the
+configured base, then collects instructions for its effective tool surface. The generic
+human request path uses the session event stream and input coordinator.
+
+The run captures its output target and readable media at acquisition. A separate system message
+tells the generating agent whether that target can read images. The output authoring section
+stays the same; the target capability message varies with the consuming human or parent model.
+A child's target comes from its captured parent model's input capabilities. Human image support
+is an independent session setting, even when human requests are disabled. Detached runs use
+an unattended target. Target instructions count toward the aggregate instruction budget and
+stay outside canonical history.
+
+Eligible images are projected at the provider boundary under a separate attachment budget.
+Human targets use authenticated binary object links. The events `media` parameter is a delivery
+filter, separate from target capability selection. Canonical results retain resource references
+for replay and targets that cannot read images. Multi-view event broadcasting is not a feature
+of output-target capability awareness.
+
 ## Progressive Vue setup and template prefixes (implemented 2026-11-10)
 
 This first increment supports a complete single synchronous `<script setup>` followed by growing

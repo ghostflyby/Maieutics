@@ -21,6 +21,7 @@ export function presentFrontendInput(
   frame: EventFrame,
   client: FrontendClient,
   signal?: AbortSignal,
+  sessionId?: string,
 ): Promise<void> {
   const id = frame.requestId;
   if (!id || answered.has(id) || signal?.aborted) return Promise.resolve();
@@ -28,13 +29,13 @@ export function presentFrontendInput(
   if (existing) {
     return existing.catch((error) => {
       if (error instanceof DOMException && error.name === "AbortError" && !signal?.aborted) {
-        return presentFrontendInput(frame, client, signal);
+        return presentFrontendInput(frame, client, signal, sessionId);
       }
       throw error;
     });
   }
   if (pending.size >= 64) return Promise.reject(new Error("Too many pending input dialogs"));
-  const task = present(frame, id, client, signal).catch((error) => {
+  const task = present(frame, id, client, signal, sessionId).catch((error) => {
     if (!(error instanceof FrontendError && error.status === 404)) throw error;
   }).then(() => {
     if (signal?.aborted) return;
@@ -50,6 +51,7 @@ async function present(
   id: string,
   client: FrontendClient,
   signal?: AbortSignal,
+  sessionId?: string,
 ): Promise<void> {
   const owner = new vscode.CancellationTokenSource();
   const abort = () => owner.cancel();
@@ -60,7 +62,7 @@ async function present(
     explicit = false,
   ) => {
     signal?.throwIfAborted();
-    await client.submitInput(id, value, { action, alwaysSendAction: explicit, signal });
+    await client.submitInput(id, value, { action, alwaysSendAction: explicit, signal, sessionId });
   };
   try {
     if (isApprovalRequest(frame.kind)) {
@@ -104,8 +106,18 @@ async function present(
       await answer("", plan.usable ? approvalAnswer(pick?.action).action : "decline", true);
       return;
     }
-    const plan = planElicitation(frame.prompt ?? "Input requested", frame.schema, frame.serverId);
+    const generic = frame.kind === "request";
+    const plan = planElicitation(
+      frame.prompt ?? "Input requested",
+      frame.schema,
+      frame.serverId,
+      generic,
+    );
     if (!plan) {
+      if (generic) {
+        await answer("", "decline");
+        return;
+      }
       const value = await vscode.window.showInputBox({
         prompt: frame.prompt ?? "REPL input",
         password: frame.password === true,
@@ -130,7 +142,9 @@ async function present(
       ],
       {
         title: `${plan.prompt}${plan.serverId === undefined ? "" : ` (server ${plan.serverId})`}`,
-        placeHolder: "This MCP server asked for structured input",
+        placeHolder: generic
+          ? "This run asked for structured input"
+          : "This MCP server asked for structured input",
         ignoreFocusOut: true,
       },
       owner.token,
@@ -139,7 +153,7 @@ async function present(
       await answer("", pick?.action ?? "cancel");
       return;
     }
-    const values: Record<string, unknown> = {};
+    const values: Record<string, unknown> = Object.create(null);
     for (const field of plan.fields) {
       const raw = await promptField(
         field,

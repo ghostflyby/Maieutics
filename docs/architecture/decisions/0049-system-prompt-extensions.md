@@ -2,6 +2,11 @@
 
 Status: Accepted
 
+Amended by [ADR 0057](0057-agent-interaction-model.md): the effective-profile composer
+assembles instructions for every run. The base and applicable contributions are
+inherited and task instructions are appended as a separate message. That ADR also adds
+contribution applicability and a combined instruction budget.
+
 Date: 2026-11-06
 
 Related: ADR 0016 (plugin extension points), ADR 0020 (host invocation), ADR 0037
@@ -59,18 +64,24 @@ surface, with explicit approval for plugins that can influence system instructio
    for declarations without this kind remain byte-stable.
 
 3. **Capture once per conversation run.** After acquiring the session-selected model profile,
-   `SystemPromptProfileProvider` awaits the immutable source snapshot. It composes with the existing
-   subagent-options, skill and title decorators while preserving all other options, tools and
-   metadata. New/resumed/forked sessions share this path. Consecutive runs recollect; source text
-   never accumulates in configuration or canonical history. An active model/tool loop retains its
-   captured instructions. Metadata-only title requests bypass these decorators; child agents retain
-   the existing task-specific prompt replacement semantics.
+   the effective-profile composer awaits the immutable source snapshot. It uses the final
+   local tool registry and current contribution catalog. New, resumed, and forked sessions
+   share this path. Each run recollects the source text, which stays outside canonical
+   history. An active model/tool loop retains its captured instructions. Metadata-only
+   title requests use their own instructions. Under [ADR 0057](0057-agent-interaction-model.md), an in-turn
+   child uses the captured base and model generation, checks current approved declarations
+   against its own final tool surface, and adds its own `spec.Instructions` as a separate
+   message.
 
    `AgentSessionOptions.SystemInstructions` is an immutable array of provider-neutral instruction
    strings. Each item becomes one `ChatMessage(ChatRole.System, ...)` outside canonical history.
    The legacy `SystemPrompt` stays in `ChatOptions.Instructions` as the independent base. Skill
-   catalogs and live title context each use their own message too. Child-agent prompt replacement
-   clears the additional array. Native messages preserve boundaries through every model/tool
+   catalogs and live title context each use their own message too. A separate kernel-authored
+   message describes the captured output target and its readable media (ADR 0057), so an agent
+   knows whether the human or consuming parent model can read images. It is regenerated for
+   each child and stays outside canonical history. The effective-profile
+   composer assembles a child's array after its local and hosted tools, MCP servers, and
+   capabilities are resolved. Native messages preserve boundaries through every model/tool
    iteration; no Markdown heading, code fence or XML delimiter defines that boundary. OpenAI
    Chat Completions/Responses retain independent instruction message items; Anthropic writes the
    base and each text part separately in its top-level `system` array. Conformance tests inspect
@@ -99,15 +110,28 @@ surface, with explicit approval for plugins that can influence system instructio
    nonblank and at most 16,384 UTF-16 units. Each plugin declares at most 32 entries/selectors and
    contributes at most 32 named entries totalling 32,768 content units across static/worker forms.
    Duplicate names reject that plugin's assembled set. A malformed static set is omitted; a malformed
-   worker result is omitted as a set. Unknown entry fields are tolerated. Text is literal: `${...}`
-   is not interpolated and cannot read environment values. Source framing plus all contribution text
-   has a 65,536-unit per-run cap, excluding the configured base prompt. Aggregate overflow fails
-   profile acquisition before calling the model and disposes the acquired lease; it is never silently
-   truncated. Cancellation and other acquisition failures release the same lease.
+   worker result is omitted as a set. Unknown fields reject the entry and, for a static set,
+   the contribution; a misspelled applicability key fails closed. Static entries may
+   additionally declare `appliesTo` as `{"tools": [...], "mcp": [...], "extensions": [...]}`;
+   every declared category must match the consuming run's surface and at least one value
+   within a category must match. Values are exact, case-sensitive tool names, MCP server ids,
+   or extension-point catalog names; unknown categories or empty lists reject the declaration.
+   `tools` matches final tool names, `mcp` matches ids of MCP servers backing exposed tools,
+   and `extensions` matches active extension-point catalog names; a category the run cannot
+   resolve matches nothing. The declaration is fingerprinted.
+   Worker results carry only `{name, content}` and remain unconditional. Text is literal:
+   `${...}` is not interpolated and cannot read environment values. A single
+   `MaxInstructionCharacters` per-run budget (ADR 0057, default 65,536) covers the configured
+   base prompt, the appended child task message, source framing, all contribution text,
+   and the output-target capability instruction.
+   Aggregate overflow fails profile acquisition before calling the model and disposes the
+   acquired lease; it is never silently truncated. Cancellation and other acquisition failures
+   release the same lease.
 
 6. **Additive IPC contract.** `ReplExtensionPointName.SystemPrompt` is `"SystemPrompt"`;
    the SDK marker is `Symbol.for("maieutics/extensionPoint/v1/system.prompt")`. The request is
-   `{workspaceRoot: string | null}` and successful output is `{name, content}[]`. No transcript,
+   `{workspaceRoot: string | null}` and successful output is `{name, content}[]`. Applicability
+   is declaration-only; worker output stays `{name, content}[]`. No transcript,
    base prompt, credentials or provider SDK data crosses this boundary. The existing versioned
    envelope tolerates unknown fields; older kernels diagnose and ignore the unknown kind/marker.
    NativeAOT serializes the context through `ReplControlJsonContext`. Frontend wire, notebook
@@ -127,7 +151,9 @@ Plugin authors now have an explicit system-instruction surface in addition to sk
 user-selected MCP prompts. Users approve its declaration and can revoke it for subsequent runs.
 Dynamic instructions cost one bounded hook collection per run, not per model iteration, and do not
 gain access to the current conversation. New contextual fields, replacement/priority rules,
-runtime prompt publication and child-agent instruction inheritance require separate contracts.
+and runtime prompt publication require separate contracts.
+[ADR 0057](0057-agent-interaction-model.md) implements child-agent inheritance and static
+applicability. Worker applicability and model-facing MCP prompts remain open.
 
 Real kernel/Deno integration also uses a cold-start host entry built from the production
 `PluginHost`, SDK and authenticated control bus, deliberately without eager `startAll()` or registry

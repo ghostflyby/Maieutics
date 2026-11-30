@@ -54,10 +54,11 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                 "CodeInterpreter",
                 "ComputerUse",
                 "ImageGeneration",
+                "ImageInput",
                 "ApplyPatch",
                 "Mcp"
             ],
-            OpenAiApiFlavor.ChatCompletions => [],
+            OpenAiApiFlavor.ChatCompletions => ["ImageInput"],
             _ => throw new UnreachableException()
         };
 

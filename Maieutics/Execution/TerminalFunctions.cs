@@ -193,7 +193,7 @@ internal sealed class TerminalFunctions
                 : null,
             new TerminalSnapshotRequest(full, maxCharacters),
             cancellationToken,
-            outsideSandbox).ConfigureAwait(false);
+            outsideSandbox, ProcessExecution.RunContext(arguments)).ConfigureAwait(false);
     }
 
     [Description("Returns the current terminal screen.")]

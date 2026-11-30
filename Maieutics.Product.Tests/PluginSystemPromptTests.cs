@@ -16,9 +16,11 @@ public sealed class PluginSystemPromptTests
         await using var root = TempArea.Create("system-prompt-static");
         await using var approvals = TempArea.Create("system-prompt-approvals");
         await WritePluginAsync(root.Path, """{"extensions":{"SystemPrompt":[{"name":"style","content":"first"}]}}""", budget.Token);
+        var clock = new FakeTimeProvider();
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, budget.Token,
-            Path.Combine(approvals.Path, "approvals.json"));
+            Path.Combine(approvals.Path, "approvals.json"), clock);
         var host = harness.Manager;
+        host.StopPluginWatcher();
         var id = Path.GetFileName(root.Path);
         Assert.Empty(await host.GetSystemPromptsAsync(budget.Token));
         await host.ApproveAsync(id, budget.Token);
@@ -27,12 +29,15 @@ public sealed class PluginSystemPromptTests
 
         var reloaded = host.ReloadApplied;
         await File.WriteAllTextAsync(Path.Combine(root.Path, "maieutics.json"),
-            """{"extensions":{"SystemPrompt":[{"name":"style","content":"second"}]}}""", budget.Token);
-        await reloaded.WaitAsync(budget.Token);
+            """{"extensions":{"SystemPrompt":[{"name":"style","content":"first","appliesTo":{"tools":["read_text"]}}]}}""", budget.Token);
+        host.OnPluginFileChanged(host, new FileSystemEventArgs(WatcherChangeTypes.Changed, root.Path, "maieutics.json"));
+        await PluginWatcherTestWaits.AwaitReloadAppliedByAdvancingAsync(host, clock, reloaded, budget.Token);
         Assert.Empty(await host.GetSystemPromptsAsync(budget.Token));
         Assert.Equal("first", Assert.Single(captured).Content);
         await host.ApproveAsync(id, budget.Token);
-        Assert.Equal("second", Assert.Single(await host.GetSystemPromptsAsync(budget.Token)).Content);
+        var reapplied = Assert.Single(await host.GetSystemPromptsAsync(budget.Token));
+        Assert.Equal("first", reapplied.Content);
+        Assert.Equal(["read_text"], reapplied.AppliesTo?.Tools);
         await host.RevokeAsync(id, budget.Token);
         Assert.Empty(await host.GetSystemPromptsAsync(budget.Token));
         await host.StopAsync(budget.Token);
@@ -171,9 +176,30 @@ public sealed class PluginSystemPromptTests
         var context = JsonSerializer.Deserialize("""{"workspaceRoot":"/work","future":true}""",
             ReplControlJsonContext.Default.SystemPromptInvokePayload);
         Assert.Equal("/work", context?.WorkspaceRoot);
-        using var document = JsonDocument.Parse("""[{"name":"style","content":"${env.SECRET}","future":true}]""");
+        using var document = JsonDocument.Parse("""[{"name":"style","content":"${env.SECRET}"}]""");
         Assert.True(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out var error), error);
         Assert.Equal("${env.SECRET}", Assert.Single(entries).Content);
+    }
+
+    [Theory]
+    [InlineData("""{"appliesTo":{"tools":[]}}""")]
+    [InlineData("""{"appliesTo":{"extensions":"Tool"}}""")]
+    [InlineData("""{"appliesTo":{"unknown":["tool"]}}""")]
+    [InlineData("""{"appliesTO":{"tools":["read_text"]}}""")]
+    public void MalformedApplicabilityRejectsTheWholeStaticSet(string fields)
+    {
+        using var document = JsonDocument.Parse("[{\"name\":\"style\",\"content\":\"text\"," + fields[1..^1] + "}]");
+        Assert.False(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _, allowApplicability: true));
+        Assert.Empty(entries);
+    }
+
+    [Fact]
+    public void StaticApplicabilityIsNotAcceptedInWorkerResults()
+    {
+        using var document = JsonDocument.Parse("""[{"name":"style","content":"text","appliesTo":{"tools":["read_text"]}}]""");
+        Assert.True(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _, allowApplicability: true));
+        Assert.Equal(["read_text"], Assert.Single(entries).AppliesTo?.Tools);
+        Assert.False(SystemPromptContributionKind.TryRead(document.RootElement, "p", out _, out _));
     }
 
     [Fact]
@@ -190,6 +216,9 @@ public sealed class PluginSystemPromptTests
         File.WriteAllText(manifest, """{"extensions":{"SystemPrompt":[{"name":"style","content":"second"}]}}""");
         Assert.True(PluginManifest.TryLoad(root.Path, out var second, out failure), failure);
         Assert.NotEqual(PluginDeclarationFingerprint.Compute(first), PluginDeclarationFingerprint.Compute(second));
+        File.WriteAllText(manifest, """{"extensions":{"SystemPrompt":[{"name":"style","content":"second","appliesTo":{"tools":["read_text"]}}]}}""");
+        Assert.True(PluginManifest.TryLoad(root.Path, out var scoped, out failure), failure);
+        Assert.NotEqual(PluginDeclarationFingerprint.Compute(second), PluginDeclarationFingerprint.Compute(scoped));
         Assert.False(PluginDeclarationFingerprint.IsApprovalExempt(first));
     }
 

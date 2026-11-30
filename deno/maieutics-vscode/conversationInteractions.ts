@@ -19,6 +19,7 @@ export class ConversationInteractions {
   private runId: string | undefined;
   private readonly completed = new Set<string>();
   private readonly pending = new Set<Promise<void>>();
+  private readonly scopedInputs = new Map<string, AbortController>();
   private inputLifetime = new AbortController();
   private inputs = 0;
   private admission: Promise<SubmitAnswer> | undefined;
@@ -107,7 +108,11 @@ export class ConversationInteractions {
     const { signal } = owner;
     try {
       for await (
-        const frame of client.events(this.sessionId, { signal, observedRunId: () => this.runId })
+        const frame of client.events(this.sessionId, {
+          signal,
+          inputRequests: true,
+          observedRunId: () => this.runId,
+        })
       ) {
         if (signal.aborted) break;
         if (frame.type === "hello") ready();
@@ -121,6 +126,25 @@ export class ConversationInteractions {
         }
         if (this.pending.size >= 64) await Promise.race(this.pending);
         if (signal.aborted) break;
+        if (frame.type === "input.pending") {
+          const requests = frame.requests ?? [];
+          const ids = new Set(requests.map((request) => request.requestId));
+          for (const [id, controller] of this.scopedInputs) {
+            if (!ids.has(id)) controller.abort();
+          }
+          for (const request of requests) {
+            this.presentScoped({ ...request, type: "input.request" }, client, signal);
+          }
+          continue;
+        }
+        if (frame.type === "input.resolved") {
+          if (frame.requestId) this.scopedInputs.get(frame.requestId)?.abort();
+          continue;
+        }
+        if (frame.type === "input.request" && (frame.scoped === true || frame.kind === "request")) {
+          this.presentScoped(frame, client, signal);
+          continue;
+        }
         const input = frame.type === "input.request";
         const ide = extractIdeRequest(frame);
         const requestSignal = input ? AbortSignal.any([signal, this.inputLifetime.signal]) : signal;
@@ -155,6 +179,24 @@ export class ConversationInteractions {
       owner.abort();
       await Promise.all(this.pending);
     }
+  }
+
+  private presentScoped(frame: EventFrame, client: FrontendClient, stream: AbortSignal): void {
+    const id = frame.requestId;
+    if (!id || this.scopedInputs.has(id)) return;
+    const controller = new AbortController();
+    this.scopedInputs.set(id, controller);
+    this.inputs++;
+    const signal = AbortSignal.any([stream, controller.signal]);
+    const task = presentFrontendInput(frame, client, signal, this.sessionId).catch((error) => {
+      if (!signal.aborted) this.log(`Conversation input failed: ${String(error)}`);
+    }).finally(() => {
+      this.scopedInputs.delete(id);
+      this.pending.delete(task);
+      this.inputs--;
+      this.releaseWhenIdle();
+    });
+    this.pending.add(task);
   }
 
   private retireInput(): void {

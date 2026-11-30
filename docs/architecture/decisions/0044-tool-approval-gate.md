@@ -2,6 +2,11 @@
 
 Status: Draft
 
+Amended by [ADR 0057](0057-agent-interaction-model.md): the request coordinator
+owns pending delivery and settlement for human approvals. This gate retains human approval
+authority, the in-turn child route to the owning human session, session-scoped `always`,
+and the `tool.approval_requested/resolved` events.
+
 Date: 2026-10-20
 
 Related: ADR 0043 (model-callable plugin tools — the annotations this gate consumes),
@@ -20,8 +25,8 @@ between "the model asked" and "the tool ran" for a destructive action.
 Two things changed that make a gate cheap now. ADR 0043 gave plugin tools a
 declared `destructive`/`readOnly` classification, which is exactly the evidence
 a gate needs to decide. And the frontend protocol already carries a complete
-suspend/resume channel — `input.request` plus `POST /v1/agent/inputs/{requestId}`
-— with two working consumers (REPL stdin and MCP elicitation), including
+suspend/resume channel — `input.request` plus `POST /v1/agent/inputs/{requestId}` —
+with two working consumers (REPL stdin and MCP elicitation), including
 `TaskCompletionSource`-based pending registries, cancellation-to-decline mapping,
 and 404 idempotence for late answers. A third consumer is a composition, not a
 new protocol.
@@ -46,7 +51,10 @@ model has asked and no side effect has happened.
    frontend, transport, or MCP type. `AgentSessionOptions.ToolApproval` carries
    the gate, policy, and memory with the run profile, so a spawned child inherits
    its parent's gate the same way it inherits limits. A null value is the default
-   and preserves the pre-gate behavior exactly.
+   and preserves the pre-gate behavior exactly. (Amended by
+   [ADR 0057](0057-agent-interaction-model.md): the gate uses the top-level
+   run's captured human approval route for an in-turn child. The child's schema
+   recipient is selected independently.)
 
 2. **One suspension point, after `AgentToolStarted` and before invocation.** The
    model has committed to the call, the frontend can render the pending tool, and
@@ -97,7 +105,10 @@ model has asked and no side effect has happened.
    vocabulary: `accept` approves, `always` approves and remembers the tool for the
    session, `decline`/`cancel`/absent deny. The request-id prefix (`approve-`)
    selects the owning registry before any lookup, so an id can never cross-wire
-   between the three consumers.
+   between the three consumers. (Amended by
+   [ADR 0057](0057-agent-interaction-model.md): there are four dispatch arms —
+   `input-`, `elicit-`, `approve-`, and `request-` — and `request` joins the explicit
+   kinds.)
 
 7. **Arguments are context, not editable fields.** The tool's arguments ride the
    request's schema `description` as read-only text. The user approves the call
@@ -122,6 +133,13 @@ model has asked and no side effect has happened.
    safe tool skip the gate. The name list (`Maieutics:Agent:ToolApproval:Require`,
    glob, case-insensitive) is empty by default, so enabling the gate changes
    nothing for tools that declare nothing.
+
+   Amended by [ADR 0057](0057-agent-interaction-model.md): the gate submits a
+   typed `toolApproval` request for its selected human recipient. Scoped delivery checks
+   the recorded session and rejects another session with `not_recipient`. The gate maps a
+   non-affirmative outcome or timeout to denial. The request coordinator supplies pending
+   state to reconnecting scoped subscribers; the existing event pair still represents the
+   tool's approval state.
 
 ## Consequences
 

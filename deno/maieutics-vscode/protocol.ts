@@ -19,6 +19,8 @@ export interface Capabilities {
   multiSession?: boolean;
   /** Executable-owned paged conversation projection with an atomic socket snapshot. */
   conversationView?: { version: number };
+  inputRequests?: { version: number };
+  outputMedia?: { version: number; media: string[] };
   /** Optional stateless, kernel-side passive Markdown SSR. */
   rendering?: {
     version: number;
@@ -254,7 +256,9 @@ export type EventFrameType =
   | "repl.updateDisplay"
   | "repl.clear"
   | "repl.error"
-  | "input.request";
+  | "input.request"
+  | "input.pending"
+  | "input.resolved";
 
 /** One WebSocket event frame. Unknown fields are preserved for forward compatibility. */
 export interface EventFrame {
@@ -279,13 +283,16 @@ export interface EventFrame {
   message?: string;
   state?: "busy" | "idle" | (string & Record<never, never>);
   requestId?: string;
+  scoped?: boolean;
+  images?: { sha256: string; size: number; mediaType: string; href: string; uri?: string }[];
   prompt?: string;
   password?: boolean;
   /** What an `input.request` frame asks for (ADR 0044): `input` for plain REPL
    * stdin, `elicitation` for an MCP form, `approval` for a tool-approval request.
    * Absent on servers predating the discriminator, where the presence of a
    * `schema` still identifies an elicitation. */
-  kind?: "input" | "elicitation" | "approval" | (string & Record<never, never>);
+  kind?: "input" | "elicitation" | "approval" | "request" | (string & Record<never, never>);
+  requests?: Omit<EventFrame, "type" | "requests">[];
   /** Why a tool needs approval (policy text, never model output). Approval frames only;
    * the tool's own name rides the shared `tool` field above. */
   reason?: string;

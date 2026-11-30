@@ -494,6 +494,7 @@ to these files stay behind the instruction-surface gate above.
 |------------------------------------------------|-----------:|
 | `Maieutics:Agent:MaxRetainedTurns`             |       `50` |
 | `Maieutics:Agent:MaxHistoryBytes`              |   `400000` |
+| `Maieutics:Agent:MaxInstructionCharacters`    |    `65536` |
 | `Maieutics:Agent:MaxInputCharacters`           |    `32000` |
 | `Maieutics:Agent:MaxResponseCharacters`        |    `64000` |
 | `Maieutics:Agent:MaxModelIterationsPerTurn`    |       `24` |
@@ -503,6 +504,29 @@ to these files stay behind the instruction-surface gate above.
 | `Maieutics:Agent:MaxToolResultBytes`           |   `262144` |
 | `Maieutics:Agent:MaxToolProgressEventsPerCall` |      `256` |
 | `Maieutics:Agent:EventBufferCapacity`          |      `128` |
+
+### Interaction requests and images
+
+`Maieutics:Agent:Interaction:HumanRequests` defaults to `true`. Set it to `false`
+at startup to omit `request_input` from top-level runs and disable new run-scoped human
+elicitation and approval prompts. A live session can override
+or reset this default through its [interaction endpoint](web-frontend-protocol.md#generic-schema-requests-adr-0057).
+An override affects the next run and is held for the lifetime of that live session.
+In-turn children can still ask their parent run for input. Runs that can spawn
+children expose `list_requests` and `answer_request`. See [ADR 0057](architecture/decisions/0057-agent-interaction-model.md).
+
+Add `ImageInput` to the relevant model's `Capabilities` to enable native image input on
+supported OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages adapters.
+The provider and model name alone leave image input disabled. For an in-turn child, this
+declared capability determines whether its consuming parent model can read image output.
+The child receives that target capability in a separate system instruction. `read_image`
+stages permitted workspace images and returns object references.
+
+The interaction endpoint's `imageOutput` flag describes the human output target's ability to
+read images. It defaults to false, independently of `humanRequests` and the generating
+model's own vision support. Run admission captures it, tells the generating agent whether
+the human can read images, and enables compatible image delivery. Changes affect subsequent
+runs. Frontend connection presence and its events `media` filter do not change this target.
 
 ### Tool approval
 

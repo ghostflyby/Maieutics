@@ -83,7 +83,8 @@ internal sealed record AgentSubagentDetail(
     string RunId,
     string? Report,
     bool ReportTruncated,
-    SubagentTaskUsage? Usage);
+    SubagentTaskUsage? Usage,
+    IReadOnlyList<AgentObjectDescriptor>? Images = null);
 
 /// <summary>Provider-reported token usage of one settled subagent run.</summary>
 internal sealed record SubagentTaskUsage(int? InputTokens, int? OutputTokens, int? TotalTokens);
@@ -418,10 +419,7 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
     {
         var target = RequireTaskUri(uri);
         var record = RequireRecord(target);
-        var wait = record.Completion;
-        if (timeout != Timeout.InfiniteTimeSpan)
-            wait = wait.WaitAsync(timeout, cancellationToken);
-        await wait.ConfigureAwait(false);
+        await record.Completion.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
         return ToSnapshot(target.sessionId, record);
     }
 
@@ -454,7 +452,7 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
                    $"No live subagent run matches '{target.runId.Value.ToString("N")}' on session '{target.sessionId}'.");
     }
 
-    private static (AgentSessionId sessionId, AgentRunId runId)? ParseTaskUri(Uri uri)
+    internal static (AgentSessionId sessionId, AgentRunId runId)? ParseTaskUri(Uri uri)
     {
         // task://agent/{agentSessionId}/{subagentRunId}
         var path = uri.GetComponents(UriComponents.Path, UriFormat.UriEscaped);
@@ -478,9 +476,14 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
 
     private static TaskResourceSnapshot ToSnapshot(AgentSessionId sessionId, AgentSubagentHost.ChildRecord record)
     {
-        // The mapping task never faults, so a completed record's Result is always available;
-        // reading it here is non-blocking by construction.
-        var result = record.Completion.IsCompleted ? record.Completion.Result : null;
+        // The mapping task never faults, so a completed record has a terminal value.
+        return ToSnapshot(sessionId, record.RunId,
+            record.Completion.IsCompleted ? record.Completion.Result : null);
+    }
+
+    internal static TaskResourceSnapshot ToSnapshot(
+        AgentSessionId sessionId, AgentRunId runId, AgentSubagentResult? result)
+    {
         var status = result is null
             ? "working"
             : result.Status switch
@@ -504,16 +507,17 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
         }
 
         return new TaskResourceSnapshot(
-            ComposeUri(sessionId, record.RunId),
+            ComposeUri(sessionId, runId),
             AgentAuthority,
             status,
             Terminal: null,
             new AgentSubagentDetail(
                 sessionId.ToString(),
-                record.RunId.Value.ToString("N"),
+                runId.Value.ToString("N"),
                 report,
                 truncated,
-                usage));
+                usage,
+                result?.Images is { Count: > 0 } images ? images : null));
     }
 }
 

@@ -2616,15 +2616,7 @@ internal sealed partial class PluginHostManager(
     {
         if (_toolCoordinator is not null) return;
         _toolCoordinator = new PluginToolCoordinator(
-            (pluginId, exportName, extensionPoint, request, cancellationToken, timeout, callId) =>
-                InvokeExtensionPointAsync(
-                    pluginId,
-                    exportName,
-                    extensionPoint,
-                    request,
-                    cancellationToken,
-                    timeout,
-                    callId),
+            InvokeExtensionPointAsync,
             () =>
             {
                 lock (_gate) return _reservedToolNames;

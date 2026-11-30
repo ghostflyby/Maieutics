@@ -2,6 +2,12 @@
 
 Status: Draft
 
+Amended by [ADR 0057](0057-agent-interaction-model.md): one tool-side coordinator
+combines task settlement, caller-scoped request readiness, and the wait budget. The
+task source retains its terminal snapshot and cancel contracts. The wait result can
+carry `requestsPending` and a budget continuation. The request registry owns request
+data and task snapshots retain this ADR's status vocabulary.
+
 Date: 2026-09-17
 
 ## Context
@@ -55,6 +61,9 @@ read-only view of spawned work.
    (Amended by ADR 0030: the plane carries a uniform control contract — sources implement wait
    and cancel, exposed as `task_wait`/`task_cancel`, and a source lacking either may not register
    an authority. The typed subsystem tools remain alongside.)
+   (Amended by [ADR 0057](0057-agent-interaction-model.md): the model tools use a shared
+   wait coordinator. It uses the caller's run identity to observe request readiness and
+   returns a typed pending indicator alongside the task wait outcome.)
 
 5. **Scope and visibility.** The catalog lists the live one-shots of every Agent session —
    the plane is process-global like the workspace plane, since one user owns every session;

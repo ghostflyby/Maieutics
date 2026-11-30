@@ -3,6 +3,7 @@ using Maieutics.Configuration;
 using Maieutics.Persistence;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Skills;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Commands;
@@ -42,8 +43,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly string? _objectsRoot;
     private readonly ILogger<MaieuticsAgentSessionManager> _logger;
     private readonly AgentSubagentOptions? _subagents;
-    private readonly SkillCatalog? _skillCatalog;
-    private readonly ISystemPromptSource? _systemPrompts;
+    private readonly AgentInteractionTools? _interactionTools;
+    private readonly SystemPromptComposer? _promptComposer;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SqliteTranscriptStore> _stores = new(StringComparer.Ordinal);
@@ -63,7 +64,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AgentSubagentOptions? subagents = null,
         SkillCatalog? skillCatalog = null,
         string titleMode = "manual",
-        ISystemPromptSource? systemPrompts = null)
+        ISystemPromptSource? systemPrompts = null,
+        AgentInteractionTools? interactionTools = null,
+        AIFunction? readTextTool = null)
     {
         _profileProvider = profileProvider ?? throw new ArgumentNullException(nameof(profileProvider));
         _runtimeConfiguration = runtimeConfiguration;
@@ -75,8 +78,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _objectsRoot = objectsRoot;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _subagents = subagents;
-        _skillCatalog = skillCatalog;
-        _systemPrompts = systemPrompts;
+        _interactionTools = interactionTools;
+        _promptComposer = skillCatalog is null && systemPrompts is null
+            ? null : new SystemPromptComposer(systemPrompts, skillCatalog, readTextTool);
         Titles = new SessionTitleService(this, titleMode, logger);
         _foreground = CreateLive(AgentSessionId.Create());
     }
@@ -623,32 +627,69 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         return _runtimeConfiguration is null ? null : new MaieuticsSessionProfileProvider(_runtimeConfiguration);
     }
 
+    internal bool ChangeHumanRequests(AgentSessionId sessionId, bool? enabled) =>
+        ChangeInteraction(sessionId, enabled, null).HumanRequests;
+
+    internal (bool HumanRequests, bool ImageOutput) ChangeInteraction(
+        AgentSessionId sessionId, bool? humanRequests, bool? imageOutput)
+    {
+        lock (_gate)
+        {
+            if (!_live.TryGetValue(sessionId.ToString(), out var entry))
+                throw new AgentSessionNotFoundException(sessionId);
+            entry.HumanRequests = humanRequests;
+            if (imageOutput is { } enabled) entry.ImageOutput = enabled;
+            return (humanRequests ?? _interactionTools?.HumanRequests ?? false, entry.ImageOutput);
+        }
+    }
+
+    internal (bool HumanRequests, bool ImageOutput) InteractionFor(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            _live.TryGetValue(sessionId.ToString(), out var entry);
+            return (entry?.HumanRequests ?? _interactionTools?.HumanRequests ?? false, entry?.ImageOutput ?? false);
+        }
+    }
+
     private IAgentRunProfileProvider ProviderFor(MaieuticsSessionProfileProvider? wrapper, AgentSessionId sessionId)
     {
         var inner = wrapper ?? _profileProvider;
-        var output = _systemPrompts is null ? inner : new SystemPromptProfileProvider(inner, _systemPrompts);
-        var composed = _subagents is null ? output : new SubagentsProfileProvider(output, _subagents);
-        // Compose after session selection; each run keeps its captured output instructions
-        // and skill catalog without mutating configured profiles or metadata-only requests.
-        var skilled = _skillCatalog is null ? composed : new SkillsProfileProvider(composed, _skillCatalog);
-        return new TitleProfileProvider(skilled, Titles, sessionId);
+        var composed = _subagents is null && _interactionTools is null && _promptComposer is null
+            ? inner
+            : new InteractionProfileProvider(inner, _subagents, _interactionTools, _promptComposer,
+                () => InteractionFor(sessionId));
+        return new TitleProfileProvider(composed, Titles, sessionId);
     }
 
-    /// <summary>Decorates every lease with the composition-root subagent configuration while
-    /// keeping the profile's own client, tools, and per-profile limits. When the configuration
-    /// is disabled (null) the profile passes through untouched.</summary>
-    private sealed class SubagentsProfileProvider(
+    /// <summary>Captures the product's subagent and interaction tool settings alongside the
+    /// selected model, tools, and limits.</summary>
+    private sealed class InteractionProfileProvider(
         IAgentRunProfileProvider inner,
-        AgentSubagentOptions subagents) : IAgentRunProfileProvider
+        AgentSubagentOptions? subagents,
+        AgentInteractionTools? interactionTools,
+        SystemPromptComposer? promptComposer,
+        Func<(bool HumanRequests, bool ImageOutput)> interaction) : IAgentRunProfileProvider
     {
         public async Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)
         {
+            var settings = interaction();
+            var availableInteractionTools = interactionTools is null
+                ? null : interactionTools with { HumanRequests = settings.HumanRequests };
             var lease = await inner.AcquireAsync(cancellationToken).ConfigureAwait(false) ??
                         throw new InvalidOperationException("The Agent run profile provider returned a null lease.");
             var profile = lease.Profile;
             var adjusted = new AgentRunProfile(
                 profile.ChatClient,
-                profile.Options with { Subagents = subagents },
+                profile.Options with
+                {
+                    Subagents = subagents ?? profile.Options.Subagents,
+                    InteractionTools = availableInteractionTools ?? profile.Options.InteractionTools,
+                    OutputTarget = AgentOutputTarget.Human(settings.ImageOutput),
+                    ComposeInstructions = promptComposer is null
+                        ? profile.Options.ComposeInstructions
+                        : promptComposer.ComposeAsync
+                },
                 profile.ModelIdentity,
                 profile.Capabilities,
                 profile.HostedCapabilities,
@@ -897,6 +938,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         public IAgentSession Session { get; } = session;
 
         public MaieuticsSessionProfileProvider? Profile { get; } = profile;
+        public bool? HumanRequests { get; set; }
+        public bool ImageOutput { get; set; }
 
         public long Touched { get; private set; } = Environment.TickCount64;
 

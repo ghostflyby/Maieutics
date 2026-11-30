@@ -25,6 +25,13 @@ internal sealed partial class PluginHostManager
         }
     }
 
+    public IReadOnlyCollection<string> ActiveExtensionPoints()
+    {
+        lock (_gate)
+            return _registrations.Where(registration => !IsApprovalBlockedLock(registration.PluginId))
+                .Select(static registration => registration.ExtensionPoint).Distinct(StringComparer.Ordinal).ToArray();
+    }
+
     private async Task<IReadOnlyList<SystemPromptContribution>> CollectSystemPromptsAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -50,7 +57,6 @@ internal sealed partial class PluginHostManager
         using var deadline = new CancellationTokenSource(SystemPromptContributionKind.CollectionWaitBudget, _timeProvider);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation, deadline.Token);
         var result = new List<(PluginDescriptor Descriptor, IReadOnlyList<SystemPromptContribution> Entries)>();
-        var contributionCharacters = 0;
         var request = JsonSerializer.SerializeToElement(new SystemPromptInvokePayload(workspaceRootAccessor?.Invoke()),
             ReplControlJsonContext.Default.SystemPromptInvokePayload);
         foreach (var (descriptor, exports) in sources)
@@ -71,13 +77,13 @@ internal sealed partial class PluginHostManager
                 {
                     if (provider.ValueKind == JsonValueKind.String && provider.GetString() is { Length: > 0 and <= 256 } export &&
                         descriptor.Workers.Any(worker => worker.ExportName == export) &&
-                        !declaration.Data.TryGetProperty("name", out _) && !declaration.Data.TryGetProperty("content", out _)) continue;
+                        declaration.Data.EnumerateObject().Count() == 1) continue;
                     _logger.LogWarning("Plugin '{PluginId}' declares an invalid SystemPrompt provider export.", descriptor.Id);
                     valid = false;
                     break;
                 }
                 using var declared = JsonDocument.Parse($"[{declaration.Data.GetRawText()}]");
-                if (!SystemPromptContributionKind.TryRead(declared.RootElement, descriptor.Id, out var parsed, out var error))
+                if (!SystemPromptContributionKind.TryRead(declared.RootElement, descriptor.Id, out var parsed, out var error, allowApplicability: true))
                 {
                     _logger.LogWarning("Plugin '{PluginId}' SystemPrompt declaration rejected: {Reason}", descriptor.Id, error);
                     valid = false;
@@ -103,9 +109,6 @@ internal sealed partial class PluginHostManager
                 _logger.LogWarning("Plugin '{PluginId}' SystemPrompt entries exceed the source budget or repeat a name.", descriptor.Id);
                 continue;
             }
-            contributionCharacters += entries.Sum(entry => entry.Content.Length);
-            if (contributionCharacters > SystemPromptContributionKind.MaximumTotalCharacters)
-                throw new InvalidOperationException("SystemPrompt contributions exceed the per-run character budget.");
             result.Add((descriptor, entries.ToArray()));
         }
         cancellationToken.ThrowIfCancellationRequested();

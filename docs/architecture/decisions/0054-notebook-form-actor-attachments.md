@@ -2,6 +2,10 @@
 
 Status: Accepted
 
+Related: [ADR 0057](0057-agent-interaction-model.md) gives the human form and the scoped
+input route a single request registry. In compatibility delivery the form submits to that
+registry through its existing handler.
+
 ## Context
 
 ADR 0053 supplies browser-capable connections but leaves product admission and reference routing

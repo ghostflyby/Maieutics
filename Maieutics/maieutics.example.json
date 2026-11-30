@@ -47,6 +47,7 @@
       "MaxTurnDuration": "00:00:00",
       "MaxToolCallsPerTurn": 48,
       "MaxToolArgumentsBytes": 65536,
+      "MaxInstructionCharacters": 65536,
       "MaxToolResultBytes": 262144,
       "MaxToolProgressEventsPerCall": 256,
       "EventBufferCapacity": 128

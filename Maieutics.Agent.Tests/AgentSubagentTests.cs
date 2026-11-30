@@ -11,6 +11,60 @@ namespace Maieutics.Agent.Tests;
 public sealed class AgentSubagentTests
 {
     [Fact(Timeout = 30_000)]
+    public async Task RegisteredChildIsNotCountedAgainAsAnInFlightStartup()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        var cancellationToken = budget.Token;
+        IAgentSubagentSpawner? spawner = null;
+        Task<IAgentSubagentHandle>? sibling = null;
+        var starts = 0;
+        var sink = new StartupCallbackSink(() =>
+        {
+            if (Interlocked.Increment(ref starts) == 1 && spawner is { } parent)
+                sibling = parent.StartChildAsync(new AgentSubagentSpec { Input = "sibling", Tools = [] }, cancellationToken).AsTask();
+        });
+        var spawn = CreateSpawnTool("agent_spawn", async (arguments, token) =>
+        {
+            spawner = AgentSubagentContext.GetRequired(arguments);
+            var first = await spawner.StartChildAsync(new AgentSubagentSpec { Input = "first", Tools = [] }, token);
+            var second = await Assert.IsType<Task<IAgentSubagentHandle>>(sibling).WaitAsync(token);
+            var results = await Task.WhenAll(first.Completion, second.Completion).WaitAsync(token);
+            Assert.All(results, result => Assert.Equal(AgentSubagentStatus.Completed, result.Status));
+            return SpawnValue("completed", null, null);
+        });
+        using var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("spawn", "agent_spawn")),
+            (_, _) => StreamAsync("child report"),
+            (_, _) => StreamAsync("child report"),
+            (_, _) => StreamAsync("done"));
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            Subagents = new AgentSubagentOptions { MaxDepth = 1, MaxChildrenPerTurn = 2, EventSink = sink }
+        }, [spawn]);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Spawn"), budget.Token);
+        await ReadEventsAsync(run, budget.Token);
+        Assert.Equal("done", (await run.Completion.WaitAsync(budget.Token)).AssistantMessage.Text);
+        Assert.Equal(2, starts);
+    }
+
+    private sealed class StartupCallbackSink(Action onStarted) : IAgentSubagentEventSink, IAgentSubagentLifecycleSink
+    {
+        public ValueTask OnSubagentStartedAsync(AgentSessionId sessionId, AgentRunId runId, CancellationToken cancellationToken)
+        {
+            onStarted();
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OnSubagentEventAsync(AgentSessionId sessionId, AgentEvent agentEvent, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnSubagentSettledAsync(AgentSessionId sessionId, AgentRunId runId, AgentSubagentStatus status,
+            CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task BlockingSpawnReturnsChildReportAndParentTranscriptStaysTurnShaped()
     {
         var collector = new EventCollector();
@@ -320,7 +374,8 @@ public sealed class AgentSubagentTests
             new AgentSessionOptions
             {
                 Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = new EventCollector() }
-            });
+            }, static () => throw new InvalidOperationException("Invalid tools must fail before acquisition."),
+            static () => false);
 
         await Assert.ThrowsAnyAsync<ArgumentException>(async () =>
         {
@@ -660,14 +715,10 @@ public sealed class AgentSubagentTests
             {
                 Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = collector }
             });
-        var tools = ImmutableDictionary.Create<string, AIFunction>(StringComparer.Ordinal);
         var spawnerOptions = new AgentSessionOptions
         {
             Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = collector }
         };
-        var spawner = session.SubagentHost.CreateSpawner(AgentRunId.Create(), tools, spawnerOptions);
-        _ = spawner;
-
         var handle = await session.SubagentHost.StartDetachedChildAsync(
             new AgentSubagentSpec { Input = "detached task" },
             spawnerOptions,
@@ -801,6 +852,96 @@ public sealed class AgentSubagentTests
             await session.SubagentHost.WaitChildByIdAsync(
                 AgentRunId.Create(), TimeSpan.FromSeconds(1), CancellationToken.None);
         });
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task NestedChildrenPinTheCapturedModelAndDetachedChildrenAcquireTheNewModel()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        var collector = new EventCollector();
+        var spawnTool = CreateSpawnTool("agent_spawn", async (arguments, token) =>
+        {
+            var nested = AgentToolContext.GetRequired(arguments).ParentRun is not null;
+            var child = await AgentSubagentContext.GetRequired(arguments).StartChildAsync(
+                new AgentSubagentSpec
+                {
+                    Input = nested ? "grandchild" : "child",
+                    Instructions = nested ? "Grandchild task instruction" : "Child task instruction",
+                    Tools = nested ? [] : ["agent_spawn"]
+                }, token);
+            var result = await child.Completion.WaitAsync(token);
+            Assert.Equal(AgentSubagentStatus.Completed, result.Status);
+            return SpawnValue("completed", result.Report, null);
+        });
+        using var captured = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("parent-spawn", "agent_spawn")),
+            (_, _) => StreamAsync(ToolCallUpdate("child-spawn", "agent_spawn")),
+            (_, _) => StreamAsync("grandchild report"),
+            (_, _) => StreamAsync("child report"),
+            (_, _) => StreamAsync("parent report"));
+        using var latest = new ScriptedChatClient((_, _) => StreamAsync("detached report"));
+        var childOptions = new AgentSubagentOptions { MaxDepth = 2, EventSink = collector };
+        var options = new AgentSessionOptions
+        {
+            SystemPrompt = "Captured base",
+            SystemInstructions = ["Top-level instruction"],
+            OutputTarget = AgentOutputTarget.Human(true),
+            Subagents = childOptions,
+            ComposeInstructions = static (tools, _) => Task.FromResult<ImmutableArray<string>>(
+                tools.Any(tool => tool.Name == "agent_spawn")
+                    ? ["Output instructions", "Spawn instructions"] : ["Output instructions"])
+        };
+        var capturedCapabilities = AgentModelCapabilities.StreamingText | AgentModelCapabilities.FunctionCalling | AgentModelCapabilities.ImageInput;
+        var provider = new SwitchingProvider(new AgentRunProfile(captured, options, capabilities: capturedCapabilities, tools: [spawnTool]),
+            new AgentRunProfile(latest, options with { SystemPrompt = "Latest base" }));
+        var session = new AgentSession(provider);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("parent"), budget.Token);
+        await ReadEventsAsync(run, budget.Token);
+        await run.Completion.WaitAsync(budget.Token);
+
+        Assert.Equal(1, provider.Acquisitions);
+        Assert.Equal(1, provider.Releases);
+        Assert.All(captured.Instructions, instructions => Assert.Equal("Captured base", instructions));
+        Assert.Equal(["Top-level instruction", "Output instructions", "Spawn instructions", AgentOutputTarget.Human(true).Instructions], Sections(captured, 0));
+        Assert.Equal(["Child task instruction", "Output instructions", "Spawn instructions", AgentOutputTarget.ParentModel(capturedCapabilities).Instructions], Sections(captured, 1));
+        Assert.Equal(["Grandchild task instruction", "Output instructions", AgentOutputTarget.ParentModel(capturedCapabilities).Instructions], Sections(captured, 2));
+
+        var detached = await session.SubagentHost.StartDetachedChildAsync(
+            new AgentSubagentSpec { Input = "detached", Instructions = "Detached task instruction" },
+            options, [], budget.Token);
+        Assert.Equal("detached report", (await detached.Completion.WaitAsync(budget.Token)).Report);
+        Assert.Equal(2, provider.Acquisitions);
+        Assert.Equal(2, provider.Releases);
+        Assert.Equal("Latest base", Assert.Single(latest.Instructions));
+        Assert.Equal(["Detached task instruction", "Output instructions", AgentOutputTarget.Unattended.Instructions], Sections(latest, 0));
+
+        static string[] Sections(ScriptedChatClient client, int index) =>
+            client.Requests[index].Where(message => message.Role == ChatRole.System).Select(message => message.Text).ToArray();
+    }
+
+    private sealed class SwitchingProvider(AgentRunProfile first, AgentRunProfile later) : IAgentRunProfileProvider
+    {
+        internal int Acquisitions { get; private set; }
+        internal int Releases { get; private set; }
+
+        public Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<IAgentRunProfileLease>(new Lease(this, ++Acquisitions == 1 ? first : later));
+        }
+
+        private sealed class Lease(SwitchingProvider owner, AgentRunProfile profile) : IAgentRunProfileLease
+        {
+            public AgentRunProfile Profile { get; } = profile;
+
+            public ValueTask DisposeAsync()
+            {
+                owner.Releases++;
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     private static AIFunction CreateSpawnTool(

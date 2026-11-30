@@ -448,6 +448,71 @@ public sealed class FrontendProcessSmokeTests
         finally { socket.Abort(); }
     }
 
+    [Fact(Timeout = 120_000)]
+    public async Task PublishedExecutableResumesAfterAScopedSchemaAnswer()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(90));
+        await using var workspace = TempArea.Create("schema-request-smoke");
+        await using var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+            toolFlow: true, toolName: "request_input",
+            toolArgumentsJson: """{"prompt":"What name?","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}""",
+            expectedToolResultText: "Ada");
+        await using var process = StartHostProcess(provider.Endpoint, workspace.Path);
+        var discovery = await process.WaitForDiscoveryAsync(budget.Token);
+        var url = discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL");
+        var token = discovery.GetProperty("token").GetString();
+        using var client = new HttpClient();
+        client.BaseAddress = new Uri(url);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var session = await client.GetFromJsonAsync<JsonElement>("/v1/agent/session", budget.Token);
+        var id = session.GetProperty("id").GetString();
+        using var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Authorization", $"Bearer {token}");
+        await socket.ConnectAsync(
+            new Uri($"ws://{new Uri(url).Authority}/v1/agent/sessions/{id}/events?inputRequests=1"), budget.Token);
+        try
+        {
+            await ReceiveEventFrameAsync(socket, budget.Token);
+            using var submitted = await client.PostAsJsonAsync($"/v1/agent/sessions/{id}/turns",
+                new { text = "Ask for a name." }, budget.Token);
+            Assert.Equal(HttpStatusCode.Accepted, submitted.StatusCode);
+            var answered = false;
+            while (true)
+            {
+                var frame = await ReceiveEventFrameAsync(socket, budget.Token);
+                switch (frame.GetProperty("type").GetString())
+                {
+                    case "input.request":
+                        var requestId = frame.GetProperty("requestId").GetString();
+                        Assert.Equal("request", frame.GetProperty("kind").GetString());
+                        using (var response = await client.PostAsJsonAsync(
+                                   $"/v1/agent/sessions/{id}/inputs/{requestId}",
+                                   new { action = "accept", value = """{"name":"Ada"}""" }, budget.Token))
+                            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                        answered = true;
+                        break;
+                    case "run.failed":
+                        Assert.Fail($"The schema-request turn failed: {frame}");
+                        break;
+                    case "run.completed":
+                        Assert.True(answered, "The tool continuation must follow the scoped answer.");
+                        await provider.Completion.WaitAsync(budget.Token);
+                        Assert.Equal(2, provider.RequestBodies.Count);
+                        Assert.All(provider.RequestBodies, request =>
+                        {
+                            var body = request.GetRawText();
+                            Assert.Contains("Output target capabilities for this run:", body, StringComparison.Ordinal);
+                            Assert.Contains("Target: human.", body, StringComparison.Ordinal);
+                            Assert.Contains("Images: not supported.", body, StringComparison.Ordinal);
+                        });
+                        return;
+                }
+            }
+        }
+        finally { socket.Abort(); }
+    }
+
     [Theory(Timeout = 120_000)]
     [InlineData(false)]
     [InlineData(true)]

@@ -9,6 +9,7 @@ using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.Control;
+using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Persistence;
 using Maieutics.Processes;
@@ -24,6 +25,73 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendApiIntegrationTests
 {
     private const string Answer = "streamed answer";
+
+    [Fact(Timeout = 45_000)]
+    public async Task ScopedInputRecoversAcrossReconnectAndOnlyTheAddressedSessionCanAnswer()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        await using var harness = await StartHostAsync(deadline.Token);
+        var sessionId = await harness.GetSessionIdAsync(deadline.Token);
+        using var schema = JsonDocument.Parse("""{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}""");
+        var caller = new AgentToolContext(new AgentSessionId(Guid.ParseExact(sessionId, "N")),
+            AgentRunId.Create(), AgentToolCallId.Create(), static (_, _) => ValueTask.CompletedTask)
+        {
+            MaxToolResultBytes = 8192
+        };
+        string requestId;
+        Task<AgentRequestOutcome> pending;
+        await using (var first = await harness.OpenEventsAsync(sessionId, deadline.Token, announceInputs: true))
+        {
+            var initial = await first.CollectUntilAsync(IsPending, deadline.Token);
+            Assert.Empty(initial[^1].GetProperty("requests").EnumerateArray());
+            pending = harness.InputRequests.RequestAsync(caller, "What name?", schema.RootElement,
+                TimeSpan.FromSeconds(20), deadline.Token);
+            var frames = await first.CollectUntilAsync(frame => frame.GetProperty("type").GetString() == "input.request",
+                deadline.Token);
+            requestId = frames[^1].GetProperty("requestId").GetString() ?? throw new InvalidOperationException("Missing request id.");
+            Assert.Equal("request", frames[^1].GetProperty("kind").GetString());
+        }
+
+        await using var resumed = await harness.OpenEventsAsync(sessionId, deadline.Token, announceInputs: true,
+            resumeRunId: Guid.NewGuid().ToString("N"));
+        var sawMissing = false;
+        var sawSnapshot = false;
+        var replay = await resumed.CollectUntilAsync(frame =>
+        {
+            sawMissing |= frame.GetProperty("type").GetString() == "run.missing";
+            sawSnapshot |= IsPending(frame);
+            return sawMissing && sawSnapshot;
+        }, deadline.Token);
+        var snapshot = Assert.Single(replay, IsPending);
+        var restored = Assert.Single(snapshot.GetProperty("requests").EnumerateArray());
+        Assert.Equal(requestId, restored.GetProperty("requestId").GetString());
+
+        var endpoint = $"/v1/agent/sessions/{sessionId}/inputs/{requestId}";
+        var answer = new { action = "accept", value = """{"name":"Ada"}""" };
+        using var wrongSession = await harness.Client.PostAsJsonAsync(
+            $"/v1/agent/sessions/{Guid.NewGuid():N}/inputs/{requestId}", answer, deadline.Token);
+        Assert.Equal(HttpStatusCode.Forbidden, wrongSession.StatusCode);
+        using var legacy = await harness.Client.PostAsJsonAsync($"/v1/agent/inputs/{requestId}", answer, deadline.Token);
+        Assert.Equal(HttpStatusCode.NotFound, legacy.StatusCode);
+        using var invalid = await harness.Client.PostAsJsonAsync(endpoint,
+            new { action = "accept", value = """{"name":1}""" }, deadline.Token);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        using var otherClient = harness.CreateClient();
+        using var accepted = await otherClient.PostAsJsonAsync(endpoint, answer, deadline.Token);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        var resolved = await resumed.CollectUntilAsync(frame => frame.GetProperty("type").GetString() == "input.resolved",
+            deadline.Token);
+        Assert.Equal(requestId, resolved[^1].GetProperty("requestId").GetString());
+        var result = await pending.WaitAsync(deadline.Token);
+        Assert.Equal("accept", result.Outcome);
+        Assert.Equal("Ada", result.Value?.GetProperty("name").GetString());
+        using var retry = await harness.Client.PostAsJsonAsync(endpoint, answer, deadline.Token);
+        Assert.Equal(HttpStatusCode.NotFound, retry.StatusCode);
+
+        static bool IsPending(JsonElement frame) => frame.GetProperty("type").GetString() == "input.pending";
+    }
 
     [Fact(Timeout = 45_000)]
     public async Task ConversationSocketSnapshotPagesAndChangesShareOneWatermark()
@@ -2103,6 +2171,8 @@ public sealed class FrontendApiIntegrationTests
         public FrontendSessionService SessionService =>
             _host.Services.GetRequiredService<FrontendSessionService>();
 
+        internal AgentRequestRegistry InputRequests => _host.Services.GetRequiredService<AgentRequestRegistry>();
+
         internal IProcessExecutionApproval ProcessApproval =>
             _host.Services.GetRequiredService<FrontendToolApprovalPresenter>();
 
@@ -2198,15 +2268,17 @@ public sealed class FrontendApiIntegrationTests
             CancellationToken cancellationToken,
             long sinceSequence = 0,
             bool announceIde = false,
-            string? resumeRunId = null)
+            string? resumeRunId = null,
+            bool announceInputs = false)
         {
             var socket = new ClientWebSocket();
             socket.Options.SetRequestHeader("Authorization", $"Bearer {Token}");
             var ide = announceIde ? "&ide=1" : string.Empty;
+            var inputs = announceInputs ? "&inputRequests=1" : string.Empty;
             var resume = resumeRunId is null ? string.Empty : $"&resumeRunId={resumeRunId}";
             await socket.ConnectAsync(
                 new Uri(
-                    $"{Url.Replace("http://", "ws://")}/v1/agent/sessions/{sessionId}/events?sinceSequence={sinceSequence}{ide}{resume}"),
+                    $"{Url.Replace("http://", "ws://")}/v1/agent/sessions/{sessionId}/events?sinceSequence={sinceSequence}{ide}{resume}{inputs}"),
                 cancellationToken);
             return new FrontendEventsConnection(socket);
         }

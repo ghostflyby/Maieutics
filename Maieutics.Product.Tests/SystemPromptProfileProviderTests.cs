@@ -1,6 +1,7 @@
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Plugins.Contributions;
+using Maieutics.Mcp;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -25,8 +26,9 @@ public sealed class SystemPromptProfileProviderTests
             await run.Completion.WaitAsync(budget.Token);
             source.Entries = [];
         }
-        Assert.Contains("First-run-only instruction", Assert.Single(client.Requests[0], message => message.Role == ChatRole.System).Text);
-        Assert.DoesNotContain(client.Requests[1], message => message.Role == ChatRole.System);
+        Assert.Contains(client.Requests[0], message => message.Role == ChatRole.System && message.Text.Contains("First-run-only instruction", StringComparison.Ordinal));
+        Assert.DoesNotContain(client.Requests[1], message => message.Text.Contains("First-run-only instruction", StringComparison.Ordinal));
+        Assert.StartsWith("Output target capabilities", Assert.Single(client.Requests[1], message => message.Role == ChatRole.System).Text);
         Assert.Equal("Configured instructions", client.Instructions[0]);
         Assert.Equal("Configured instructions", client.Instructions[1]);
         Assert.Equal("Configured instructions", profile.Options.SystemPrompt);
@@ -47,11 +49,13 @@ public sealed class SystemPromptProfileProviderTests
             Entries = [.. Enumerable.Range(0, 5).Select(index => new SystemPromptContribution(
                 $"plugin-{index}", "text", new string('x', SystemPromptContributionKind.MaximumEntryCharacters)))],
         };
-        var provider = new SystemPromptProfileProvider(inner, source);
+        await using var manager = new MaieuticsAgentSessionManager(inner, null, null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance, systemPrompts: source);
+        var turn = AgentTurn.FromText("Continue");
         if (cancel)
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.AcquireAsync(budget.Token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => manager.StartTurnAsync(turn, budget.Token));
         else
-            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => provider.AcquireAsync(budget.Token));
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => manager.StartTurnAsync(turn, budget.Token));
         Assert.Equal(1, inner.Disposals);
     }
 
@@ -76,20 +80,50 @@ public sealed class SystemPromptProfileProviderTests
         Assert.All(client.Requests, request =>
         {
             var messages = request.Where(message => message.Role == ChatRole.System).ToArray();
-            Assert.Equal(2, messages.Length);
+            Assert.Equal(3, messages.Length);
             Assert.EndsWith(first, messages[0].Text);
             Assert.EndsWith(second, messages[1].Text);
             Assert.DoesNotContain(first, messages[1].Text);
+            Assert.StartsWith("Output target capabilities", messages[2].Text);
         });
         Assert.All(client.Instructions, instructions => Assert.Equal("Base", instructions));
         Assert.All(manager.GetTranscriptSnapshot().Turns,
             turn => Assert.DoesNotContain(turn.Messages, message => message.Role == ChatRole.System));
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task ApplicabilityUsesExactNamesInEachDeclaredCategory()
+    {
+        var source = new MutableSource
+        {
+            Extensions = ["Tool"],
+            Entries =
+            [
+                new("plugin", "exact", "Applicable", new(["search", "lookup"], ["catalog"], ["Tool"])),
+                new("plugin", "wrongTool", "Unknown tool", new(["Search"], null, null)),
+                new("plugin", "wrongServer", "Unknown server", new(null, ["Catalog"], null)),
+                new("plugin", "wrongExtension", "Unknown extension", new(null, null, ["tool"]))
+            ]
+        };
+        var function = AIFunctionFactory.Create((string value) => value, new AIFunctionFactoryOptions { Name = "search" });
+        var composer = new SystemPromptComposer(source, null, null);
+        var result = await composer.ComposeAsync([new McpTool(function)], TestContext.Current.CancellationToken);
+        Assert.EndsWith("Applicable", Assert.Single(result));
+        Assert.Empty(await composer.ComposeAsync([function], TestContext.Current.CancellationToken));
+    }
+
+    private sealed class McpTool(AIFunction inner) : DelegatingAIFunction(inner), IMcpServerTool
+    {
+        public string ServerId => "catalog";
+    }
+
     private sealed class MutableSource : ISystemPromptSource
     {
         internal IReadOnlyList<SystemPromptContribution> Entries { get; set; } = [];
         internal bool CancelOnRead { get; init; }
+        internal IReadOnlyCollection<string> Extensions { get; init; } = [];
+        public IReadOnlyCollection<string> ActiveExtensionPoints() => Extensions;
+
         public Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(CancellationToken cancellationToken)
         {
             if (CancelOnRead) return Task.FromCanceled<IReadOnlyList<SystemPromptContribution>>(new CancellationToken(true));

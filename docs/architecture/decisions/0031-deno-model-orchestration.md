@@ -2,6 +2,13 @@
 
 Status: Draft
 
+Amended by [ADR 0057](0057-agent-interaction-model.md): a detached child has no owning
+parent run and acquires the session's currently selected model and configured base prompt.
+It can answer its own children when its depth permits. Its own schema recipient is absent.
+Its output-target capability instruction describes an unattended consumer (text and structured
+data), independently of the spawning session's human image-output preference. Its children
+instead report to this run's captured model and use that model's declared image-input capability.
+
 Date: 2026-09-22
 
 ## Context

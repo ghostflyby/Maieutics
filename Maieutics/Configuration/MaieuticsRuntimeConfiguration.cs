@@ -148,6 +148,9 @@ internal sealed class MaieuticsRuntimeConfiguration :
     internal HashSet<string> ReservedToolNames =>
     [
         "set_task_title",
+        AgentRequestFunctions.RequestToolName,
+        AgentRequestFunctions.ListToolName,
+        AgentRequestFunctions.AnswerToolName,
         .. _builtInTools.Select(static function => function.Name),
         .. _terminalFunctions.Functions.Select(static function => function.Name),
         .. _ideTools?.Tools.Select(static function => function.Name) ?? []
@@ -1518,6 +1521,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             options.Agent.MaxTurnDuration,
             options.Agent.MaxToolCallsPerTurn,
             options.Agent.MaxToolArgumentsBytes,
+            options.Agent.MaxInstructionCharacters,
             options.Agent.MaxToolResultBytes,
             options.Agent.MaxToolProgressEventsPerCall,
             options.Agent.EventBufferCapacity,
@@ -1795,6 +1799,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             MaxTurnDuration = options.Agent.MaxTurnDuration,
             MaxToolCallsPerTurn = options.Agent.MaxToolCallsPerTurn,
             MaxToolArgumentsBytes = options.Agent.MaxToolArgumentsBytes,
+            MaxInstructionCharacters = options.Agent.MaxInstructionCharacters,
             MaxToolResultBytes = options.Agent.MaxToolResultBytes,
             MaxToolProgressEventsPerCall = options.Agent.MaxToolProgressEventsPerCall,
             MaxBuiltinToolCalls = maxBuiltinToolCalls,
@@ -1825,7 +1830,12 @@ internal sealed class MaieuticsRuntimeConfiguration :
             CapabilityRegistry capabilityRegistry)
     {
         var resolution = capabilityRegistry.Resolve(source, model);
-        return (source.Capabilities, resolution.Effective, resolution.MaxBuiltinToolCalls);
+        var capabilities = source.Capabilities;
+        if (source.FormatCapabilities.Contains("ImageInput", StringComparer.Ordinal) &&
+            resolution.Effective.Contains("ImageInput", StringComparer.Ordinal))
+            capabilities |= AgentModelCapabilities.ImageInput;
+        return (capabilities, resolution.Effective.Where(static name => name != "ImageInput").ToArray(),
+            resolution.MaxBuiltinToolCalls);
     }
 
     private static bool HostedCapabilitiesEqual(
@@ -1982,6 +1992,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         TimeSpan MaxTurnDuration,
         int MaxToolCallsPerTurn,
         int MaxToolArgumentsBytes,
+        int MaxInstructionCharacters,
         int MaxToolResultBytes,
         int MaxToolProgressEventsPerCall,
         int EventBufferCapacity,

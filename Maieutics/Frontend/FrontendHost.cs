@@ -7,6 +7,7 @@ using System.Threading.Channels;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.DenoRepl;
+using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Persistence;
 using Maieutics.Skills;
@@ -51,6 +52,7 @@ internal sealed class FrontendHost : IAsyncDisposable
     private readonly IdeRequestRegistry? _ideRequests;
     private readonly FrontendIdeSockets? _ideSockets;
     private readonly FrontendOutputRenderer? _outputRenderer;
+    private readonly AgentRequestRegistry? _inputRequests;
     private readonly ILogger<FrontendHost> _logger;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly byte[] _expectedToken;
@@ -70,7 +72,8 @@ internal sealed class FrontendHost : IAsyncDisposable
         IdeRequestRegistry? ideRequests = null,
         FrontendIdeSockets? ideSockets = null,
         FrontendToolApprovalPresenter? toolApprovalPresenter = null,
-        FrontendOutputRenderer? outputRenderer = null)
+        FrontendOutputRenderer? outputRenderer = null,
+        AgentRequestRegistry? inputRequests = null)
     {
         _service = service;
         _turnQueue = turnQueue;
@@ -78,6 +81,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         _ideRequests = ideRequests;
         _ideSockets = ideSockets;
         _outputRenderer = outputRenderer;
+        _inputRequests = inputRequests;
         _elicitationPresenter = elicitationPresenter
                                      ?? new FrontendElicitationPresenter(
                                          NoFramesPublisher.Instance,
@@ -175,6 +179,17 @@ internal sealed class FrontendHost : IAsyncDisposable
                 await _service.ChangeTitlePolicyAsync(sessionId, request, context.RequestAborted),
                 FrontendJsonContext.Default.FrontendSessionInfo));
         });
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/interaction", (HttpContext context, string sessionId) =>
+            GuardAsync(context, () => Task.FromResult(Results.Json(
+                _service.InteractionSettings(sessionId), FrontendJsonContext.Default.FrontendInteractionSettings))));
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/interaction", async (HttpContext context, string sessionId) =>
+        {
+            var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendInteractionRequest);
+            if (request is null) return;
+            await GuardAsync(context, () => Task.FromResult(Results.Json(
+                _service.ChangeInteractionSettings(sessionId, request),
+                FrontendJsonContext.Default.FrontendInteractionSettings)));
+        });
         frontend.MapPost("/v1/agent/sessions/{sessionId}/fork", HandleForkSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/gc", HandleGcSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/repair", HandleRepairSession);
@@ -205,6 +220,7 @@ internal sealed class FrontendHost : IAsyncDisposable
             .WithMetadata(FrontendQueryTokenMetadata.Instance);
         frontend.MapPost("/v1/agent/runs/{runId}/cancel", HandleCancel);
         frontend.MapPost("/v1/agent/inputs/{requestId}", HandleInput);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/inputs/{requestId}", HandleScopedInput);
         frontend.MapPost("/v1/agent/ide/{requestId}", HandleIdeAnswer);
         frontend.MapGet("/v1/model/profiles", HandleModelProfiles);
         frontend.MapPost("/v1/agent/commands", HandleCommand);
@@ -428,7 +444,9 @@ internal sealed class FrontendHost : IAsyncDisposable
                     FrontendUiWire.FormVersion),
             MultiSession: true,
             Rendering: _outputRenderer is null ? null : new FrontendRenderingCapability(1, TemplateVersion: 1, VueVersion: 1, AssistantVersion: 1, ProgressiveVersion: 1),
-            ConversationView: new FrontendConversationCapability(1)),
+            ConversationView: new FrontendConversationCapability(1),
+            InputRequests: _inputRequests is null ? null : new FrontendInputRequestsCapability(1),
+            OutputMedia: new FrontendOutputMediaCapability(1, _objectStore is null ? ["text"] : ["text", "image"])),
             FrontendJsonContext.Default.FrontendCapabilities);
     }
 
@@ -816,6 +834,30 @@ internal sealed class FrontendHost : IAsyncDisposable
     /// <summary>Delivers a REPL stdin answer announced by an <c>input.request</c> frame.
     /// A request that is no longer pending (already answered, run ended, or unknown id)
     /// is a typed 404, matching docs/web-frontend-protocol.md.</summary>
+    private async Task HandleScopedInput(HttpContext context, string sessionId, string requestId)
+    {
+        if (!AgentSessionId.TryParse(sessionId, out var recipient))
+        {
+            await WriteErrorAsync(context, FrontendErrors.InvalidRequest, "The session id is not valid.").ConfigureAwait(false);
+            return;
+        }
+
+        var answer = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendInputAnswer).ConfigureAwait(false);
+        if (answer is null) return;
+        var failure = _inputRequests is { } requests
+            ? requests.AnswerSession(recipient, requestId, answer.Action, answer.Value)
+            : "request_not_pending";
+        if (failure is not null)
+        {
+            await WriteErrorAsync(context, failure, "The request could not be answered.").ConfigureAwait(false);
+            return;
+        }
+
+        await context.Response.WriteAsJsonAsync(
+            new Dictionary<string, object?>(),
+            FrontendJsonContext.Default.DictionaryStringObject).ConfigureAwait(false);
+    }
+
     private async Task HandleInput(HttpContext context, string requestId)
     {
         var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendInputAnswer)
@@ -836,7 +878,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         // documented 404.
         var completed = FrontendToolApprovalPresenter.OwnsRequestId(requestId)
             ? _toolApprovalPresenter?.TryCompleteInput(requestId, request.Action, request.Value) == true
-            : request.Action is not null
+            : requestId.StartsWith(FrontendElicitationPresenter.RequestIdPrefix, StringComparison.Ordinal)
                 ? _elicitationPresenter.TryCompleteInput(requestId, request.Action, request.Value)
                 : _service.TryCompleteInput(requestId, request.Value);
         if (!completed)
@@ -1027,6 +1069,8 @@ internal sealed class FrontendHost : IAsyncDisposable
             int.TryParse(rawIde, out var ideVersion) &&
             ideVersion == FrontendIdeSockets.Version;
 
+        var images = _objectStore is not null && context.Request.Query["media"].ToString()
+            .Split(',', StringSplitOptions.TrimEntries).Contains("image", StringComparer.Ordinal);
         var singleRunId = context.Request.Query.TryGetValue("runId", out var rawRun)
             ? rawRun.ToString()
             : null;
@@ -1111,6 +1155,9 @@ internal sealed class FrontendHost : IAsyncDisposable
                 new FrontendEventFrame("hello", Session: helloSession, Replayed: replayed),
                 peer.Token),
             peer.Token).ConfigureAwait(false);
+        using var inputs = singleRunId is null && context.Request.Query["inputRequests"] == "1"
+            ? _inputRequests?.Subscribe(new AgentSessionId(addressedSession))
+            : null;
         var drain = DrainReceiveAsync(socket, peer.Token);
         // Producer waits stop independently of the receive transport, so acknowledging
         // a client close never requires aborting its WebSocket first.
@@ -1137,7 +1184,30 @@ internal sealed class FrontendHost : IAsyncDisposable
                 await peer.CancelAsync().ConfigureAwait(false);
             }
         }
+        async Task PumpInputsAsync(AgentRequestRegistry.Subscription subscription)
+        {
+            try
+            {
+                await SendAsync(() => SendFrameAsync(socket,
+                    new FrontendEventFrame("input.pending", Requests: subscription.Snapshot.Select(FrontendInputProjection.Request).ToArray()), serving.Token), serving.Token).ConfigureAwait(false);
+                await foreach (var change in subscription.Changes.Reader.ReadAllAsync(serving.Token).ConfigureAwait(false))
+                {
+                    var frame = change.Request is { } request
+                        ? FrontendInputProjection.Event(request)
+                        : new FrontendEventFrame("input.resolved", RequestId: change.RequestId);
+                    await SendAsync(() => SendFrameAsync(socket, frame, serving.Token), serving.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (serving.IsCancellationRequested) { }
+            catch (Exception exception)
+            {
+                _logger.LogDebug("Input request socket ended for {SessionId} ({FailureType}).", sessionId, exception.GetType().Name);
+                await peer.CancelAsync().ConfigureAwait(false);
+            }
+        }
+
         var metadataPump = singleRunId is null ? PumpTitleMetadataAsync() : Task.CompletedTask;
+        var inputPump = inputs is null ? Task.CompletedTask : PumpInputsAsync(inputs);
         try
         {
             if (singleRunId is not null)
@@ -1162,7 +1232,7 @@ internal sealed class FrontendHost : IAsyncDisposable
                         since,
                         static token => Task.Delay(Timeout.InfiniteTimeSpan, token),
                         drain,
-                        serving.Token).ConfigureAwait(false);
+                        serving.Token, images).ConfigureAwait(false);
                 }
             }
             else
@@ -1257,7 +1327,7 @@ internal sealed class FrontendHost : IAsyncDisposable
                                 await FlushQueueAsync(peer.Token).ConfigureAwait(false);
                             },
                             drain,
-                            serving.Token).ConfigureAwait(false);
+                            serving.Token, images).ConfigureAwait(false);
                         previous = stream;
                         // Replay offsets are per run; later runs stream live from their start.
                         since = 0;
@@ -1282,7 +1352,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         {
             await serving.CancelAsync().ConfigureAwait(false);
             await metadataLifetime.CancelAsync().ConfigureAwait(false);
-            await metadataPump.ConfigureAwait(false);
+            await Task.WhenAll(metadataPump, inputPump).ConfigureAwait(false);
             if (ideRegistration is { } registration) _ideSockets?.Withdraw(sessionId, registration);
             try
             {
@@ -1383,7 +1453,8 @@ internal sealed class FrontendHost : IAsyncDisposable
         long since,
         Func<CancellationToken, Task> flushQueueAsync,
         Task clientClosed,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool images = false)
     {
         if (clientClosed.IsCompleted) return;
         var (initial, channel) = stream.Subscribe(since);
@@ -1402,7 +1473,7 @@ internal sealed class FrontendHost : IAsyncDisposable
                     FrontendToolApprovalPresenter.OwnsRequestId(requestId) &&
                     _toolApprovalPresenter?.IsPending(requestId) != true)
                     continue;
-                await send(() => SendFrameAsync(socket, frame, cancellationToken), cancellationToken).ConfigureAwait(false);
+                await send(() => SendFrameAsync(socket, FrontendMediaProjection.Project(frame, images), cancellationToken), cancellationToken).ConfigureAwait(false);
             }
 
             // Queue frames must interleave with run frames, not defer behind the whole
@@ -1435,7 +1506,7 @@ internal sealed class FrontendHost : IAsyncDisposable
                     // Copied per iteration: `frame` is one variable across the loop, and the
                     // awaited send must pin the frame it was handed.
                     var currentFrame = frame;
-                    await send(() => SendFrameAsync(socket, currentFrame, cancellationToken), cancellationToken).ConfigureAwait(false);
+                    await send(() => SendFrameAsync(socket, FrontendMediaProjection.Project(currentFrame, images), cancellationToken), cancellationToken).ConfigureAwait(false);
                     if (queueWake.IsCompleted)
                     {
                         await queueWake.ConfigureAwait(false);
@@ -1828,7 +1899,8 @@ internal sealed class FrontendHost : IAsyncDisposable
             FrontendErrors.Busy or FrontendErrors.SessionNotActive or FrontendErrors.ConfigurationError
                 or FrontendErrors.QueueFull or FrontendErrors.ItemRunning
                 => StatusCodes.Status409Conflict,
-            FrontendErrors.NotFound => StatusCodes.Status404NotFound,
+            FrontendErrors.NotFound or "request_not_pending" => StatusCodes.Status404NotFound,
+            "not_recipient" => StatusCodes.Status403Forbidden,
             FrontendErrors.SkillUnknown => StatusCodes.Status404NotFound,
             FrontendErrors.McpPromptUnknown => StatusCodes.Status404NotFound,
             FrontendErrors.McpPromptUnavailable => StatusCodes.Status409Conflict,

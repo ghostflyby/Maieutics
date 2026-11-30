@@ -498,6 +498,14 @@ public sealed class FrontendProcessSmokeTests
                     case "run.completed":
                         Assert.True(answered, "The tool continuation must follow the scoped answer.");
                         await provider.Completion.WaitAsync(budget.Token);
+                        Assert.Equal(2, provider.RequestBodies.Count);
+                        Assert.All(provider.RequestBodies, request =>
+                        {
+                            var body = request.GetRawText();
+                            Assert.Contains("Output target capabilities for this run:", body, StringComparison.Ordinal);
+                            Assert.Contains("Target: human.", body, StringComparison.Ordinal);
+                            Assert.Contains("Images: not supported.", body, StringComparison.Ordinal);
+                        });
                         return;
                 }
             }

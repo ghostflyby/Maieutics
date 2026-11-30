@@ -26,8 +26,9 @@ public sealed class SystemPromptProfileProviderTests
             await run.Completion.WaitAsync(budget.Token);
             source.Entries = [];
         }
-        Assert.Contains("First-run-only instruction", Assert.Single(client.Requests[0], message => message.Role == ChatRole.System).Text);
-        Assert.DoesNotContain(client.Requests[1], message => message.Role == ChatRole.System);
+        Assert.Contains(client.Requests[0], message => message.Role == ChatRole.System && message.Text.Contains("First-run-only instruction", StringComparison.Ordinal));
+        Assert.DoesNotContain(client.Requests[1], message => message.Text.Contains("First-run-only instruction", StringComparison.Ordinal));
+        Assert.StartsWith("Output target capabilities", Assert.Single(client.Requests[1], message => message.Role == ChatRole.System).Text);
         Assert.Equal("Configured instructions", client.Instructions[0]);
         Assert.Equal("Configured instructions", client.Instructions[1]);
         Assert.Equal("Configured instructions", profile.Options.SystemPrompt);
@@ -79,10 +80,11 @@ public sealed class SystemPromptProfileProviderTests
         Assert.All(client.Requests, request =>
         {
             var messages = request.Where(message => message.Role == ChatRole.System).ToArray();
-            Assert.Equal(2, messages.Length);
+            Assert.Equal(3, messages.Length);
             Assert.EndsWith(first, messages[0].Text);
             Assert.EndsWith(second, messages[1].Text);
             Assert.DoesNotContain(first, messages[1].Text);
+            Assert.StartsWith("Output target capabilities", messages[2].Text);
         });
         Assert.All(client.Instructions, instructions => Assert.Equal("Base", instructions));
         Assert.All(manager.GetTranscriptSnapshot().Turns,

@@ -6,7 +6,8 @@ data file (ADR 0033); capability semantics are unchanged. Amended by
 dedicated request plane and attribution identifies the requesting run and its decision
 maker. A human gets the `elicit-` form. An Agent decision maker gets one `request-`
 record with trusted producer kind `elicitation`, addressed to the parent run.
-`None`, `Requests = None`, and detached runs cancel. Only the recipient may answer. Attribution,
+Top-level runs with human requests disabled and detached runs cancel. Output-target media
+capabilities select neither the schema recipient nor approval authority. Only the recipient may answer. Attribution,
 bounds, and terminal-outcome rules below remain in force. Routing failure, timeout, and
 cancellation map to `cancel`; a capable refusal maps to `decline`.
 
@@ -63,7 +64,8 @@ prompts (elicitation).
    there; zero or ambiguous → answer `cancel` and log — a form is never shown to a
    guessed session. The adapter is chosen by the attributable run's decision maker
    (ADR 0057): a Human decision maker gets the form, an Agent decision maker gets a generic
-   request addressed to the parent run, and `None`/`Requests = None` cancels. Schema is
+   request addressed to the parent run, and a detached run or top-level run with human
+   requests disabled cancels. Schema is
    untrusted input: primitive-kind whitelist, message and
    size caps, `format: password` maps to the frame's existing secret flag, and
    content never reaches logs (action, field count, byte count only). Limits: at

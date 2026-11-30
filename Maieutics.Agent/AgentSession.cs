@@ -217,11 +217,21 @@ public sealed class AgentSession : IAgentSession
             ValidateInput(turn, profile.Options);
 
             var options = profile.Options;
+            if (options.OutputTarget is { } configuredTarget)
+            {
+                // In-turn children retain the parent's exact model generation, so these are
+                // the consuming parent model's input capabilities, not its human target's.
+                var target = ParentRun is not null ? AgentOutputTarget.ParentModel(profile.Capabilities)
+                    : IsDetachedChild ? AgentOutputTarget.Unattended : configuredTarget;
+                options = options with { OutputTarget = target };
+            }
             if (options.ComposeInstructions is { } compose)
             {
                 var sections = await compose(tools.Values.ToArray(), cancellationToken).ConfigureAwait(false);
                 options = options with { SystemInstructions = options.SystemInstructions.AddRange(sections) };
             }
+            if (options.OutputTarget is { } outputTarget)
+                options = options with { SystemInstructions = options.SystemInstructions.Add(outputTarget.Instructions) };
             cancellationToken.ThrowIfCancellationRequested();
             if ((options.SystemPrompt?.Length ?? 0L) +
                 options.SystemInstructions.Sum(static section => (long)section.Length) > options.MaxInstructionCharacters)
@@ -1349,12 +1359,8 @@ public sealed class AgentSession : IAgentSession
         private readonly AgentCapturedProfile _profileOwnership = new(profileLease);
 
         internal bool IsClosing => Volatile.Read(ref _closing) != 0 || _cancellation.IsCancellationRequested;
-        internal AgentOutputMedia OutputMedia { get; } = owner.ParentRun is not null
-            ? AgentOutputMedia.Text | AgentOutputMedia.Structured |
-                (profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput) ? AgentOutputMedia.Image : 0)
-            : owner.IsDetachedChild || profile.Options.InteractionTools?.HumanRequests == false
-                ? AgentOutputMedia.Text | AgentOutputMedia.Structured
-                : AgentOutputMedia.Text | (profile.Options.HumanImageOutput ? AgentOutputMedia.Image : 0);
+        internal AgentOutputMedia OutputMedia => Profile.Options.OutputTarget?.Media ??
+            (AgentOutputMedia.Text | AgentOutputMedia.Structured);
 
         internal bool HumanApprovalAllowed => owner.ParentRun?.HumanApprovalAllowed ??
             (!owner.IsDetachedChild && Profile.Options.InteractionTools?.HumanRequests != false);

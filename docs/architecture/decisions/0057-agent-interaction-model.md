@@ -1,4 +1,4 @@
-# ADR 0057: Agent Interaction Model, Schema Requests, and Media-Aware Prompts
+# ADR 0057: Agent Interaction, Schema Requests, and Output-Target Media Capabilities
 
 Status: Implemented
 
@@ -21,9 +21,11 @@ form renderer whose data contract can be reused for schema-based input. A shared
 lifecycle can serve these producers while each keeps its own decision policy.
 
 Children also lose the configured base prompt and all additional instructions, including
-instructions for tools they can still use. Presentation instructions and output media
-have different inputs: presentation is a product authoring contract, while media depends
-on the consumer's capabilities.
+instructions for tools they can still use. An agent also needs to know whether its output
+target can read images: a human may be able to inspect an artifact that a text-only parent
+model cannot. This is output-target capability awareness. Presentation syntax remains a
+product authoring contract; the target's readable media is captured separately and reported
+to the generating agent.
 
 ## Decision
 
@@ -33,25 +35,34 @@ Each run captures its settings with the immutable profile lease. Explicit sessio
 settings and configuration apply to subsequent runs. Connection presence affects
 delivery only.
 
-| Run | Schema recipient | Default output media |
-|---|---|---|
-| Interactive top-level | Human session | Text, with Image enabled by explicit session configuration |
-| Unattended top-level | None | Text, Structured |
-| In-turn child | Owning parent run | Text, Structured, plus Image when the parent model declares image input |
-| Detached child | None | Text, Structured |
+| Run | Schema recipient | Output target | Readable media |
+|---|---|---|---|
+| Top-level, human requests enabled | Human session | Human | Text, with Image enabled by explicit session configuration |
+| Top-level, human requests disabled | None | Human | The same independently configured human media |
+| In-turn child | Owning parent run | Parent agent model | Text, Structured, plus Image when that captured model declares image input |
+| Detached child | None | Unattended consumer | Text, Structured |
 
-`InteractionProfile.DecisionMaker` describes the schema recipient. `Requests = Schema`
-enables `request_input` and schema-based MCP elicitation. A session can explicitly disable
-schema requests with `Requests = None`. Acquisition rejects incompatible settings, including
-`None/Schema`, a non-parent Agent recipient, or Image for a model without declared image input.
-Approval routing follows decision 3. Any run that can spawn children registers
+The schema recipient and the output target are independent. `HumanRequests` enables
+top-level `request_input` and schema-based MCP elicitation; disabling it suppresses those
+questions and new human approvals, without changing the human output target's media.
+An in-turn child's recipient is always its bound parent. Approval routing follows decision 3.
+Any run that can spawn children registers
 `list_requests` and `answer_request` independently of its own requester settings.
 
-`OutputMedia` belongs to the run. A frontend's media capabilities belong to its
-subscription, default to Text, and govern only that subscriber's presentation.
-Subscription attachment leaves session and run media settings intact.
-The parent model consumes a child's report. A separate human display can present the
-child's artifacts through their existing resource references.
+`OutputTarget` contains the target kind and its readable `OutputMedia`. A separate native
+system message tells the generating agent the captured target, whether images are readable,
+and how to provide text and resource references when they are not. The same captured value
+governs delivery. The generating model's own image-input capability does not determine a
+human target's ability to read images.
+
+For an in-turn child the parent model consumes the report. A human frontend watching the
+parent does not grant the child a richer output target. A detached child does not inherit
+the spawning session's human target. Configuration and model changes affect the next
+acquisition; active model/tool iterations retain the same target instruction and media.
+
+The events endpoint's existing `media` parameter is an optional delivery filter. Attaching
+or reconnecting a frontend does not select or mutate the run's output target. General
+multi-view session event broadcasting is outside this decision's scope.
 
 ### 2. Keep pending decisions in a dedicated registry
 
@@ -140,7 +151,7 @@ still enforces the operation's eligibility and scope before use.
 
 Unattended and detached runs have no interactive human path for new run-scoped
 approval requests. The gates keep their existing denial and already-authorized paths.
-`Requests = None` gates schema input and elicitation. Model approval would require a
+Disabling human requests gates top-level schema input and elicitation. Model approval would require a
 separate authorization decision defining allowed operations, authority, and binding to a
 trusted run and concrete call. `list_requests` and `answer_request` expose generic
 questions and eligible form-mode elicitation. URL-mode and secret elicitation stay on the human path.
@@ -226,12 +237,15 @@ selected model generation and base. Both append their own `spec.Instructions` as
 separate system message when supplied. Parent task text, parent-only sections, and
 the parent's assembled prompt array stay with the parent.
 
-Include the output authoring instructions in each run. Include the skill catalog
+Include the output authoring instructions in each run. Append the captured output-target
+capability instruction as its own system message; keep it outside canonical history.
+Children derive a fresh target instruction instead of inheriting the parent's assembled one.
+Include the skill catalog
 when the final local registry contains the built-in `read_text` tool that resolves
 `skill://`. Gate other capability sections against the final surface. Preserve
 independent system-message boundaries. The aggregate `MaxInstructionCharacters`
 budget (default 65,536 UTF-16 units) includes the base, child instructions, source
-framing, and composed sections. Overflow fails acquisition before the first provider call.
+framing, composed sections, and output-target capability instruction. Overflow fails acquisition before the first provider call.
 
 Static `SystemPrompt` declarations may set
 `appliesTo: {tools?, mcp?, extensions?}`. Every supplied category must match at least
@@ -243,10 +257,12 @@ fingerprint the applicability declaration under ADR 0037. Entries without
 applicability and worker results `{name, content}` remain unconditional. Use MCP
 prompts as user references under ADR 0041.
 
-### 7. Project media from canonical object references
+### 7. Deliver media according to the captured output target
 
 The prompt includes the same output authoring contract in human, child, and unattended
-runs. The output handling code selects the delivery representation. Structured results
+runs, plus the run-specific target capability message. An image-capable target permits
+image artifacts; a target without image input needs the relevant visual findings in text.
+The output handling code uses that same target to select delivery. Structured results
 use JSON. Binary outputs use the object store and canonical metadata with a resource
 reference; this also supplies the fallback for consumers with no compatible native input.
 
@@ -273,12 +289,16 @@ The effective-profile composer runs after the final tool registry is assembled. 
 keep a reference to the captured provider generation and collect their own approved
 contributions and skill section. Detached children acquire the session's selected profile.
 The aggregate instruction limit is configurable as `Maieutics:Agent:MaxInstructionCharacters`.
+The Agent runtime captures an `AgentOutputTarget` for product runs, reports it in a separate
+system instruction, and derives each in-turn child's target from the captured parent model.
+The human `imageOutput` setting is independent of the `humanRequests` setting.
 
 `read_image` stages permitted workspace images in the object store. The model must declare
 `ImageInput`, and the provider adapter must support it. Each provider request can materialize
 up to four distinct images, at most 4 MiB each and 12 MiB total. Provider projection uses
-request-local content and prioritizes recent references when the budget is exhausted. The frontend
-negotiates image links per event subscription and retrieves their bytes over the authenticated object route.
+request-local content and prioritizes recent references when the budget is exhausted. Human
+image delivery uses authenticated object links. A frontend may request those links with the
+existing events `media` filter; that filter is a delivery detail, not the agent's capability source.
 
 ## Acceptance coverage
 
@@ -286,7 +306,8 @@ negotiates image links per event subscription and retrieves their bytes over the
 |---|---|---|
 | Generic requests and prompts | Run settings, request adapters, scoped answers, task wait, and effective profile composition. | A child can ask and continue the same task. Cover requests before and during wait, another child's request, a mismatched recipient, simultaneous settlement, continuation expiry, deferred calls, parent/run cancellation, reconnect with a replay gap, and a request resolved by another subscriber. For prompts, cover surface filtering, revocation, nested/detached task instructions, model reload, and lease cleanup on overflow. |
 | Existing request producers | MCP elicitation and human approval delivery through the shared coordinator. | Cover ambiguous MCP attribution, schema-disabled and secret elicitation, child-to-human approvals, unattended denial, single-use process approval, and scoped versus legacy answers. |
-| Native media | Attachment projection and frontend subscriber media capabilities. | Verify initial delivery and history replay against the actual provider adapters, including reference fallback, object retention, separate byte budgets, and multiple subscribers. |
+| Output-target capability awareness | The target kind and readable media captured for the generating agent. | Verify human image support independently of the generating model's vision support; a child's target follows the captured parent model, not the human display; detached runs have their own target. Verify setting changes affect only subsequent acquisitions, the instruction persists across tool continuations, remains outside history, and counts toward the aggregate instruction budget. |
+| Native media delivery | Projection for a compatible target and resource-reference fallback. | Verify initial delivery and history replay against the actual provider adapters, including reference fallback, object retention and separate byte budgets. Human delivery uses authenticated binary object reads. |
 
 The generic frontend request messages are opt-in extensions. The task-wait envelope
 and continuation are model-facing changes. Adapt tool descriptions together with the

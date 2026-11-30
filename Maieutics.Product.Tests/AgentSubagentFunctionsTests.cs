@@ -319,7 +319,7 @@ public sealed class AgentSubagentFunctionsTests
 
         var start = manager.StartTurnAsync(AgentTurn.FromText("first"), budget.Token);
         await composing.Task.WaitAsync(budget.Token);
-        Assert.False(manager.ChangeHumanRequests(manager.Id, false));
+        Assert.Equal((false, true), manager.ChangeInteraction(manager.Id, false, true));
         release.SetResult();
         await using (var first = await start)
         {
@@ -331,18 +331,25 @@ public sealed class AgentSubagentFunctionsTests
         await ReadEventsAsync(next, budget.Token);
         await next.Completion.WaitAsync(budget.Token);
         Assert.Equal([true, false], client.OffersRequests);
+        Assert.Contains("Images: not supported.", client.OutputTargets[0]);
+        Assert.Contains("Images: supported.", client.OutputTargets[1]);
+        Assert.All(client.OutputTargets, instruction => Assert.Contains("Target: human.", instruction));
         Assert.True(manager.ChangeHumanRequests(manager.Id, null));
     }
 
     private sealed class RequestToolRecorder(IChatClient inner) : DelegatingChatClient(inner)
     {
         internal List<bool> OffersRequests { get; } = [];
+        internal List<string> OutputTargets { get; } = [];
 
         public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
             IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
         {
             OffersRequests.Add(options?.Tools?.Any(tool => tool.Name == "request_input") == true);
-            return base.GetStreamingResponseAsync(messages, options, cancellationToken);
+            var captured = messages.ToArray();
+            OutputTargets.Add(Assert.Single(captured, message => message.Role == ChatRole.System &&
+                message.Text.StartsWith("Output target capabilities for this run:", StringComparison.Ordinal)).Text);
+            return base.GetStreamingResponseAsync(captured, options, cancellationToken);
         }
     }
 

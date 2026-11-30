@@ -76,7 +76,10 @@ surface, with explicit approval for plugins that can influence system instructio
    `AgentSessionOptions.SystemInstructions` is an immutable array of provider-neutral instruction
    strings. Each item becomes one `ChatMessage(ChatRole.System, ...)` outside canonical history.
    The legacy `SystemPrompt` stays in `ChatOptions.Instructions` as the independent base. Skill
-   catalogs and live title context each use their own message too. The effective-profile
+   catalogs and live title context each use their own message too. A separate kernel-authored
+   message describes the captured output target and its readable media (ADR 0057), so an agent
+   knows whether the human or consuming parent model can read images. It is regenerated for
+   each child and stays outside canonical history. The effective-profile
    composer assembles a child's array after its local and hosted tools, MCP servers, and
    capabilities are resolved. Native messages preserve boundaries through every model/tool
    iteration; no Markdown heading, code fence or XML delimiter defines that boundary. OpenAI
@@ -119,7 +122,8 @@ surface, with explicit approval for plugins that can influence system instructio
    Worker results carry only `{name, content}` and remain unconditional. Text is literal:
    `${...}` is not interpolated and cannot read environment values. A single
    `MaxInstructionCharacters` per-run budget (ADR 0057, default 65,536) covers the configured
-   base prompt, the appended child task message, source framing, and all contribution text.
+   base prompt, the appended child task message, source framing, all contribution text,
+   and the output-target capability instruction.
    Aggregate overflow fails profile acquisition before calling the model and disposes the
    acquired lease; it is never silently truncated. Cancellation and other acquisition failures
    release the same lease.

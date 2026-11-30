@@ -685,7 +685,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 {
                     Subagents = subagents ?? profile.Options.Subagents,
                     InteractionTools = availableInteractionTools ?? profile.Options.InteractionTools,
-                    HumanImageOutput = settings.ImageOutput,
+                    OutputTarget = AgentOutputTarget.Human(settings.ImageOutput),
                     ComposeInstructions = promptComposer is null
                         ? profile.Options.ComposeInstructions
                         : promptComposer.ComposeAsync

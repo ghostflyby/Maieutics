@@ -885,12 +885,14 @@ public sealed class AgentSubagentTests
         {
             SystemPrompt = "Captured base",
             SystemInstructions = ["Top-level instruction"],
+            OutputTarget = AgentOutputTarget.Human(true),
             Subagents = childOptions,
             ComposeInstructions = static (tools, _) => Task.FromResult<ImmutableArray<string>>(
                 tools.Any(tool => tool.Name == "agent_spawn")
                     ? ["Output instructions", "Spawn instructions"] : ["Output instructions"])
         };
-        var provider = new SwitchingProvider(new AgentRunProfile(captured, options, tools: [spawnTool]),
+        var capturedCapabilities = AgentModelCapabilities.StreamingText | AgentModelCapabilities.FunctionCalling | AgentModelCapabilities.ImageInput;
+        var provider = new SwitchingProvider(new AgentRunProfile(captured, options, capabilities: capturedCapabilities, tools: [spawnTool]),
             new AgentRunProfile(latest, options with { SystemPrompt = "Latest base" }));
         var session = new AgentSession(provider);
 
@@ -901,9 +903,9 @@ public sealed class AgentSubagentTests
         Assert.Equal(1, provider.Acquisitions);
         Assert.Equal(1, provider.Releases);
         Assert.All(captured.Instructions, instructions => Assert.Equal("Captured base", instructions));
-        Assert.Equal(["Top-level instruction", "Output instructions", "Spawn instructions"], Sections(captured, 0));
-        Assert.Equal(["Child task instruction", "Output instructions", "Spawn instructions"], Sections(captured, 1));
-        Assert.Equal(["Grandchild task instruction", "Output instructions"], Sections(captured, 2));
+        Assert.Equal(["Top-level instruction", "Output instructions", "Spawn instructions", AgentOutputTarget.Human(true).Instructions], Sections(captured, 0));
+        Assert.Equal(["Child task instruction", "Output instructions", "Spawn instructions", AgentOutputTarget.ParentModel(capturedCapabilities).Instructions], Sections(captured, 1));
+        Assert.Equal(["Grandchild task instruction", "Output instructions", AgentOutputTarget.ParentModel(capturedCapabilities).Instructions], Sections(captured, 2));
 
         var detached = await session.SubagentHost.StartDetachedChildAsync(
             new AgentSubagentSpec { Input = "detached", Instructions = "Detached task instruction" },
@@ -912,7 +914,7 @@ public sealed class AgentSubagentTests
         Assert.Equal(2, provider.Acquisitions);
         Assert.Equal(2, provider.Releases);
         Assert.Equal("Latest base", Assert.Single(latest.Instructions));
-        Assert.Equal(["Detached task instruction", "Output instructions"], Sections(latest, 0));
+        Assert.Equal(["Detached task instruction", "Output instructions", AgentOutputTarget.Unattended.Instructions], Sections(latest, 0));
 
         static string[] Sections(ScriptedChatClient client, int index) =>
             client.Requests[index].Where(message => message.Role == ChatRole.System).Select(message => message.Text).ToArray();

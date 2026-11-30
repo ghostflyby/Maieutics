@@ -6,7 +6,8 @@ Amended by [ADR 0057](0057-agent-interaction-model.md): children can ask their p
 schema questions through a dedicated request registry. Blocking spawn and `task_wait`
 share a wait coordinator with a caller-scoped pending indicator, terminal snapshots,
 and an opaque budget continuation. The amendment also defines the model-facing request
-tools, inherited child prompts, and staged native media projection.
+tools, inherited child prompts, and output-target media capability awareness: a child is
+told whether its consuming parent model can read image artifacts.
 
 Date: 2026-09-22
 
@@ -157,8 +158,10 @@ is what makes the plane worth addressing generically.
    routing (`repl.display`, the displayId → output mapping) is denied to children, while rich
    content is data — written to the object store and returned as `workspace://` / `task://`
    URLs in the structured result, rendered at the parent's tool result. (Amended by ADR 0057
-   decision 7: the provider-request boundary may project eligible objects as bounded
-   native media. The canonical result retains its resource URL.) Invariants 14 and 26
+   decision 7: the child receives a separate instruction describing its consuming parent
+   model's readable media. The provider-request boundary may project eligible objects as bounded
+   native media. The human frontend's capabilities do not select that child target.
+   The canonical result retains its resource URL.) Invariants 14 and 26
    continue to govern binary transfer.
 
 10. **Transcript, snapshots, and budgets.** The parent canonical transcript records the spawn

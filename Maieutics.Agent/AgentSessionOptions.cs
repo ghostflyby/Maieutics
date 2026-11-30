@@ -70,7 +70,8 @@ public sealed record AgentSessionOptions
     public AgentToolApprovalOptions? ToolApproval { get; init; }
 
     internal AgentInteractionTools? InteractionTools { get; init; }
-    internal bool HumanImageOutput { get; init; }
+    // Hosts select their output consumer; child ownership derives its own target at admission.
+    internal AgentOutputTarget? OutputTarget { get; init; }
 
     internal void Validate()
     {

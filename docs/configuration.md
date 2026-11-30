@@ -517,10 +517,16 @@ children expose `list_requests` and `answer_request`. See [ADR 0057](architectur
 
 Add `ImageInput` to the relevant model's `Capabilities` to enable native image input on
 supported OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages adapters.
-The provider and model name alone leave image input disabled. `read_image` stages permitted
-workspace images and returns object references. The interaction endpoint's `imageOutput` flag
-separately enables image attachment delivery to image-capable frontend subscribers for future
-runs in that session.
+The provider and model name alone leave image input disabled. For an in-turn child, this
+declared capability determines whether its consuming parent model can read image output.
+The child receives that target capability in a separate system instruction. `read_image`
+stages permitted workspace images and returns object references.
+
+The interaction endpoint's `imageOutput` flag describes the human output target's ability to
+read images. It defaults to false, independently of `humanRequests` and the generating
+model's own vision support. Run admission captures it, tells the generating agent whether
+the human can read images, and enables compatible image delivery. Changes affect subsequent
+runs. Frontend connection presence and its events `media` filter do not change this target.
 
 ### Tool approval
 

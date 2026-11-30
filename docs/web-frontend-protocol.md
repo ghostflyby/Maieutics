@@ -500,8 +500,10 @@ Dismissing the input box should post an empty value.
 `{"humanRequests":true,"imageOutput":false}` settings. `POST` to the same route with
 `{"humanRequests":true}` or `{"humanRequests":false}` to override it, or
 `{"humanRequests":null}` to restore the configured default. The response carries the
-new effective settings. The optional `imageOutput` boolean enables image delivery for future
-top-level runs in the session. Omitting it preserves its current value. Changes apply at the
+new effective settings. The optional `imageOutput` boolean declares whether the human output
+target can read images. The generating agent receives that capability as a system instruction,
+and the run uses it for image delivery. It is independent of `humanRequests` and the generating
+model's image input. Omitting it preserves its current value. Changes apply at the
 next run's admission and expire when the session leaves the live registry. In-turn child
 requests have their own parent recipient.
 
@@ -551,13 +553,15 @@ use legacy delivery through `POST /v1/agent/inputs/{requestId}`. Scoped elicitat
 and approvals retain their domain-specific answer rules. An opt-in client can receive
 legacy requests that were already pending at connection time.
 
-### Native image attachments (ADR 0057)
+### Output-target image delivery (ADR 0057)
 
 The capability response advertises `outputMedia: {"version":1,"media":["text","image"]}`
 when the object store is available. A session event subscription can announce a comma-separated
 list through `media`, for example `media=text,image`. Omitting it selects text presentation.
-Each subscriber's choice applies to live frames and replay and leaves the run's captured
-output settings intact. When both the run and subscriber enable image delivery, `tool.finished`
+This parameter filters attachment links for that connection; it does not describe or mutate
+the agent's output target. The session's `imageOutput` setting is captured at run admission
+and reported to the generating agent, including when no image-capable connection is attached.
+When the captured human target supports images and the connection requests image delivery, `tool.finished`
 can carry `images`, an array of `{sha256, size, mediaType, href, uri?}`. Each `href` is
 `/v1/objects/{sha256}` and returns the image bytes over authenticated HTTP. The normal structured
 tool result retains its object references for consumers using text presentation.

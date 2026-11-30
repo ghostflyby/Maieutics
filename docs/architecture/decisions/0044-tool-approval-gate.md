@@ -2,6 +2,16 @@
 
 Status: Draft
 
+Amended by [ADR 0057](0057-agent-interaction-model.md) (proposed; not implemented): the gate
+becomes a request-plane producer on the dedicated request channel. A `Human` decision maker
+keeps the `approve-` frame and session-scoped `always`; an `Agent` decision maker gets one
+generic `request-` record answered single-use through `answer_request` (no `always`); `None`
+or `Requests = None` auto-denies approval-required tools. Only the recipient may answer; a
+non-recipient gets a typed `not_recipient` error and the request stays pending. A
+non-affirmative decision or approval timeout is a gate `deny`, not a plane outcome. The
+agent-decided path suppresses the human child-scope surface and keeps the existing
+`tool.approval_requested/resolved` events.
+
 Date: 2026-10-20
 
 Related: ADR 0043 (model-callable plugin tools — the annotations this gate consumes),
@@ -46,7 +56,12 @@ model has asked and no side effect has happened.
    frontend, transport, or MCP type. `AgentSessionOptions.ToolApproval` carries
    the gate, policy, and memory with the run profile, so a spawned child inherits
    its parent's gate the same way it inherits limits. A null value is the default
-   and preserves the pre-gate behavior exactly.
+   and preserves the pre-gate behavior exactly. (Amended by
+   [ADR 0057](0057-agent-interaction-model.md), proposed: a child does not inherit the
+   parent's presentation surface. Its gate routes by the child's `InteractionProfile`: an
+   Agent child (the default) gets a request-plane record addressed to the parent run, an
+   explicit Human child gets its identified human session, and `None` or `Requests = None`
+   auto-denies.)
 
 2. **One suspension point, after `AgentToolStarted` and before invocation.** The
    model has committed to the call, the frontend can render the pending tool, and
@@ -97,7 +112,10 @@ model has asked and no side effect has happened.
    vocabulary: `accept` approves, `always` approves and remembers the tool for the
    session, `decline`/`cancel`/absent deny. The request-id prefix (`approve-`)
    selects the owning registry before any lookup, so an id can never cross-wire
-   between the three consumers.
+   between the three consumers. (Amended by
+   [ADR 0057](0057-agent-interaction-model.md), proposed: there are four dispatch arms —
+   `input-`, `elicit-`, `approve-`, and `request-` — and `request` joins the explicit
+   kinds.)
 
 7. **Arguments are context, not editable fields.** The tool's arguments ride the
    request's schema `description` as read-only text. The user approves the call
@@ -122,6 +140,16 @@ model has asked and no side effect has happened.
    safe tool skip the gate. The name list (`Maieutics:Agent:ToolApproval:Require`,
    glob, case-insensitive) is empty by default, so enabling the gate changes
    nothing for tools that declare nothing.
+
+   Amended by [ADR 0057](0057-agent-interaction-model.md), proposed: approval routing follows
+   the run's `DecisionMaker` and the dedicated request channel. An `Agent` decision maker
+   answers single-use (no `always`) and has exactly one surface — the human child-scope path
+   is suppressed for that run; agent-decided approvals use one generic `request-` record, not
+   an additional `approve-` frame. A `None` decision maker auto-denies instead of omitting the
+   tool, preserving the model-visible tool surface. Only the recipient may answer; other
+   callers get `not_recipient` and the request stays pending. A non-affirmative answer or
+   approval timeout is a gate `deny`. The existing `tool.approval_requested/resolved` event
+   pair remains for both human and agent decisions.
 
 ## Consequences
 

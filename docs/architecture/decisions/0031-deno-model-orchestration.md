@@ -2,6 +2,10 @@
 
 Status: Draft
 
+Amended by [ADR 0057](0057-agent-interaction-model.md): a detached child has no owning
+parent run; its interaction profile is `None/None/{Text, Structured}` and it cannot request
+decisions.
+
 Date: 2026-09-22
 
 ## Context

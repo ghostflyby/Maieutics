@@ -2,6 +2,11 @@
 
 Status: Draft
 
+Amended by [ADR 0057](0057-agent-interaction-model.md): all task waits share one contract and
+may return a bounded, source-defined, wait-only `data` object; it is never a snapshot field
+and never visible through `task://`. The status vocabulary is unchanged. Decision requests
+are not task state and never appear in snapshots or waits.
+
 Date: 2026-09-17
 
 ## Context
@@ -55,6 +60,9 @@ read-only view of spawned work.
    (Amended by ADR 0030: the plane carries a uniform control contract — sources implement wait
    and cancel, exposed as `task_wait`/`task_cancel`, and a source lacking either may not register
    an authority. The typed subsystem tools remain alongside.)
+   (Amended by [ADR 0057](0057-agent-interaction-model.md): all task waits share one contract
+   and may return a bounded, source-defined, wait-only `data` object; it is not a snapshot
+   field, not visible through `task://`, and never carries decision requests.)
 
 5. **Scope and visibility.** The catalog lists the live one-shots of every Agent session —
    the plane is process-global like the workspace plane, since one user owns every session;

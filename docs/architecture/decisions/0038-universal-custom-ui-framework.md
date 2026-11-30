@@ -8,6 +8,12 @@ for backend reactivity and browser components. The [migration study](../../vue-r
 defines the replacement and compatibility work. SDK 0.2 has migrated the backend reactive core;
 the browser-family and business-model migration remains pending.
 
+Amended by [ADR 0057](0057-agent-interaction-model.md): form data is generalized as the
+human adapter of the schema request plane. The same request is schema data to an agent
+decision maker; the form renderer and transport here remain the human presentation. The
+live form contract is ADR 0050, with ADR 0054 carrying the Actor transport; this ADR remains
+historical for the retired component runtime.
+
 Date: 2026-10-04
 
 Amends: ADR 0024 (comm plane gains the custom-UI model layer on top; the

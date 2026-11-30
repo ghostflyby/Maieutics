@@ -2,6 +2,10 @@
 
 Status: Accepted
 
+Related: [ADR 0057](0057-agent-interaction-model.md) (proposed; not implemented) generalizes
+the form's data contract into the schema request plane; this ADR's Actor transport and
+snapshot behavior are unchanged.
+
 ## Context
 
 ADR 0053 supplies browser-capable connections but leaves product admission and reference routing

@@ -4,7 +4,9 @@ Date: 2026-11-12
 
 Status: accepted. Supersedes ADR 0038's component runtime/authoring decisions and ADR 0024's shipped
 classic widget producer/renderer. Generic comm transport, plugin approval and HTTP page ownership
-remain unchanged.
+remain unchanged. Amended by [ADR 0057](0057-agent-interaction-model.md) (proposed; not
+implemented): the live form contract becomes the human adapter of the schema request plane;
+rendering and transport are unchanged.
 
 ## Context
 

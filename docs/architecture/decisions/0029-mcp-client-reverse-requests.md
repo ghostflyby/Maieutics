@@ -1,7 +1,14 @@
 # ADR 0029: MCP Client Reverse-Request Surface
 
 Status: Draft. The `mcp.json` references below now denote the plugin-scoped MCP
-data file (ADR 0033); capability semantics are unchanged.
+data file (ADR 0033); capability semantics are unchanged. Amended by
+[ADR 0057](0057-agent-interaction-model.md): elicitation is one producer of the
+dedicated request plane and attribution identifies the requesting run and its decision
+maker. A Human decision maker gets the `elicit-` form, an Agent decision maker gets one
+generic `request-` record addressed to the parent run (no duplicate frame), and a
+`None`/`Requests = None`/detached run cancels. Only the recipient may answer. Attribution,
+bounds, and terminal-outcome rules below remain in force. Routing failure, timeout, and
+cancellation map to `cancel`; a capable refusal maps to `decline`.
 
 
 Date: 2026-09-17
@@ -54,13 +61,23 @@ prompts (elicitation).
    in-flight tool-call registry (the tool wrapper registers the calling Agent
    session at invoke boundaries): exactly one attributable session → route the form
    there; zero or ambiguous → answer `cancel` and log — a form is never shown to a
-   guessed session. Schema is untrusted input: primitive-kind whitelist, message and
+   guessed session. The adapter is chosen by the attributable run's decision maker
+   (ADR 0057): a Human decision maker gets the form, an Agent decision maker gets a generic
+   request addressed to the parent run, and `None`/`Requests = None` cancels. Schema is
+   untrusted input: primitive-kind whitelist, message and
    size caps, `format: password` maps to the frame's existing secret flag, and
    content never reaches logs (action, field count, byte count only). Limits: at
    most one in-flight elicitation per connection, per-call and process-wide pending
    caps; exceeded requests answer `cancel`. The wait is bounded and consumes the
    tool call's existing request-timeout budget (timeout → `cancel`); pausing that
    budget for user input is deliberately out of scope.
+
+   Amended by [ADR 0057](0057-agent-interaction-model.md): a schema request is no
+   longer human-only. Attribution identifies the requesting run and its decision maker: a
+   Human decision maker gets the `elicit-` form; an Agent decision maker gets one generic
+   `request-` record addressed to the parent run and answers through `answer_request`; a
+   `None`/`Requests = None`/detached run cancels. The same elicitation produces exactly one
+   record/frame, and only its recipient may answer.
 
 4. **Resource subscriptions are catalog-level only, with best-effort listen.**
    `notifications/resources/list_changed` joins the refresh-signal path (same

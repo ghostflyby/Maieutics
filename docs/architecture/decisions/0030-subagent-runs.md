@@ -2,6 +2,15 @@
 
 Status: Draft
 
+Amended by [ADR 0057](0057-agent-interaction-model.md): decision 2 gains a constrained
+schema request/response channel carried by a dedicated request plane, not task state;
+decisions 4 and 5 keep requests out of snapshots and waits and make the source-defined
+`data` object wait-only; decisions 6 and 7 use one blocking-wait contract for spawn and
+`task_wait`; decision 8 adds the requester/answer/discovery tools and request registry to the
+model-visible boundaries; decision 9's interactive exclusion is narrowed to rich human
+interaction and admits native media for a media-capable consumer; child prompt inheritance
+supersedes the prompt-replacement semantics of ADR 0049.
+
 Date: 2026-09-22
 
 ## Context
@@ -43,7 +52,12 @@ is what makes the plane worth addressing generically.
    (addressing, cross-agent ordering, lateral messaging) is rejected: the per-run sequence model
    deliberately refuses cross-run ordering, and lateral channels defeat deny-wins permission
    trimming — a network-denied child could exfiltrate through a sibling. A second topology, if
-   ever needed, is a new ADR that solves exfiltration first.
+   ever needed, is a new ADR that solves exfiltration first. (Amended by
+   [ADR 0057](0057-agent-interaction-model.md): one constrained exception exists — a bounded,
+   correlated schema request/response to the child's decision maker. It has constrained
+   request identity, recipient routing, and registry-local creation order, but no general
+   addressing, lateral routing, or cross-run event ordering; all other agent-to-agent traffic
+   remains the tool contract.)
 
 3. **Spawn permissions are requests, not authority.** The spawn tool accepts child tool and
    permission hints as arguments; the permission layer clamps them. The child's effective policy
@@ -68,7 +82,10 @@ is what makes the plane worth addressing generically.
    URIs through an address renderer it injects into the host, so the Agent assembly stays
    host-neutral. Snapshots are bounded — lifecycle status in the ADR 0028 vocabulary
    (`working | complete | fail | cancel`), a digest, usage, artifact links — and never carry the
-   child transcript. Top-level runs remain non-addressable for 0028's original reason.
+   child transcript. Top-level runs remain non-addressable for 0028's original reason. (Amended
+   by [ADR 0057](0057-agent-interaction-model.md): a decision request is not task state. The
+   snapshot keeps this status vocabulary; the request plane holds `{id, prompt, schema,
+   recipient}`, and the request's `sourceTaskUri` identifies this task.)
 
 5. **The task plane's entry contract is read, wait, and cancel; sources lacking any of the three
    may not register an authority. This amends ADR 0028 decision 4.** `ITaskResourceSource` gains
@@ -78,13 +95,21 @@ is what makes the plane worth addressing generically.
    existing resource-read tools. Uniform model tools `task_wait` and `task_cancel` route by the
    registry's claim specificity to the owning source; the owning subsystems keep their richer
    typed tools (`terminal_interrupt`, `terminal_close`) alongside. Cancel addresses only tasks of
-   the calling session; wait keeps read-plane visibility. Terminal one-shots satisfy the contract
+   the calling session; wait keeps read-plane visibility. (Amended by
+   [ADR 0057](0057-agent-interaction-model.md): all task waits share one envelope — settlement,
+   a request addressed to the waiting run, a host callback, or timeout/cancellation. The
+   source-defined `data` object is wait-only, never a snapshot field or `task://` content, and
+   never carries request records.) Terminal one-shots satisfy the contract
    with existing machinery: wait resolves on process exit or session close, cancel drives the
    close path.
 
 6. **Completion, waiting, and cancellation keep two consumers with different mechanisms.** The
-   model side is pull-only: there is no push of child data into a running turn, ever. Blocking
-   mode waits implicitly on the child's `Completion` inside the spawn call; async mode pulls via
+   model side is pull-only: there is no push of child data into a running turn, ever. (Amended
+   by [ADR 0057](0057-agent-interaction-model.md): the blocking-wait wake is a pull — the
+   waiting tool call returns the same wait envelope as every task wait; nothing is pushed into
+   a turn that is not waiting. A request from any child addressed to the waiting run wakes it.
+   Requests are not task state and never ride this channel.) Blocking mode waits
+   implicitly on the child's `Completion` inside the spawn call; async mode pulls via
    `task://` snapshot reads or `task_wait`. The frontend side keeps the existing terminal frames:
    child run frames under the child runId plus the spawn tool's envelope. Cancellation is uniform
    — the run cancel endpoint accepts child runIds (child runs register under the session's run
@@ -92,7 +117,10 @@ is what makes the plane worth addressing generically.
    Session `run.status` stays bound to the top-level run; children never flip idle.
 
 7. **Two in-turn modes; no cross-turn survival.** Blocking (default): the parent's tool loop
-   awaits the child. Async: spawn returns early with the task URI in its `tool.finished` result;
+   awaits the child. (Amended by [ADR 0057](0057-agent-interaction-model.md): the blocking wait
+   uses the same contract as `task_wait` — settlement, a request addressed to the waiting run,
+   a host callback, or timeout/cancellation — and returns the shared envelope with a
+   request-pending marker in `data`; request bodies come from `list_requests`.) Async: spawn returns early with the task URI in its `tool.finished` result;
    the parent continues other tools and pulls or waits later. In both modes the parent run's
    `Completion` joins every spawned child — a turn cannot commit while a child is unsettled;
    pending children are cancelled or reaped by budget and deadline first. Rationale: atomic turn
@@ -109,18 +137,29 @@ is what makes the plane worth addressing generically.
    frontend degrades to the spawn tool's persisted result — the child transcript is not
    refetchable. Model-visible data exists only at boundaries: the spawn/wait tool results and the
    canonical history of subsequent turns. Artifacts travel through the object store as resource
-   URLs, not through event payloads.
+   URLs, not through event payloads. (Amended by [ADR 0057](0057-agent-interaction-model.md):
+   the requester, answer, and discovery tools plus the request registry are additional
+   model-visible boundaries; request bodies are not task data and never enter snapshots,
+   `task_wait`, or `task://` reads.)
 
 9. **Output discipline for children.** (a) Normal output is visible as child-run frames;
    children are never black boxes. (b) Interactive output is mechanically excluded: tools that
    elicit input never enter a child registry, and MCP elicitation requests arriving during child
    runs are answered with a typed decline (a client may refuse). A child that lacks information
    fails with a typed recoverable error and the parent re-spawns; there is no agent-to-agent
-   interactive channel — the interaction counterparty is the user. (c) GUI output splits in two:
-   live display routing (`repl.display`, the displayId → output mapping) is denied to children,
-   while rich content is data — written to the object store and returned as `workspace://` /
-   `task://` URLs in the structured result, rendered at the parent's tool result. Invariants 14
-   and 26 hold unchanged; no new display channel exists.
+   interactive channel — the interaction counterparty is the user. (Amended by
+   [ADR 0057](0057-agent-interaction-model.md): the exclusion covers rich human interaction,
+   not bounded schema requests. A child may issue a request to its parent decision maker on
+   the dedicated request plane; its `sourceTaskUri` identifies this child task. Blocking
+   waits may wake on a request-plane signal, and MCP elicitation during a child run routes to
+   that decision maker and is cancelled when it has no recipient. The prohibition on a
+   general or lateral channel is unchanged.) (c) GUI output splits in two: live display
+   routing (`repl.display`, the displayId → output mapping) is denied to children, while rich
+   content is data — written to the object store and returned as `workspace://` / `task://`
+   URLs in the structured result, rendered at the parent's tool result. (Amended by ADR 0057
+   decision 5: the URL remains the fallback; a media-capable consumer may receive native
+   content in a bounded attachment list.) Invariants 14 and 26 hold unchanged; no new display
+   channel exists.
 
 10. **Transcript, snapshots, and budgets.** The parent canonical transcript records the spawn
     tool call and its structured result; child conversation history never enters it. The v1
@@ -145,7 +184,10 @@ is what makes the plane worth addressing generically.
 - All model-facing tools are thin executable adapters over the `Maieutics.Agent` host seam
   (`agent_spawn`, `task_wait`, `task_cancel`); the Agent assembly gains the registry and
   lifecycle machinery but no model tools. `task_wait`/`task_cancel` address the whole plane, so
-  they arrive with the plane contract (Phase 2), not with the Agent internals.
+  they arrive with the plane contract (Phase 2), not with the Agent internals. (Amended by
+  [ADR 0057](0057-agent-interaction-model.md): `request_input`, `answer_request`, and
+  `list_requests` are additional adapters over the request registry; `agent_spawn` and
+  `task_wait` use one wait contract.)
 - The plane routing gains a caller context: wait and cancel pass the calling session identity
   from the tool context so sources can enforce same-session cancellation.
 - Seam work: `Maieutics.Agent` gains a provider-neutral subagent registry (snapshot, wait,
@@ -157,3 +199,5 @@ is what makes the plane worth addressing generically.
   structured data; rich values stay in the child activity stream); aggregation of child usage
   into the parent's `run.completed` (per-run usage stays separate until the billing story is
   decided); materialization of a cancelled child's partial report; detached cross-turn children.
+  (Amended by [ADR 0057](0057-agent-interaction-model.md): media-capable consumers may receive
+  bounded native media in the parent tool result; the URL path remains the fallback.)

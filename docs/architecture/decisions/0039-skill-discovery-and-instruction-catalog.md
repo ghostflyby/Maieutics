@@ -4,6 +4,9 @@ Encoding update (ADR 0049): the composed catalog now occupies its own native sys
 message in `AgentSessionOptions.SystemInstructions`; it is no longer concatenated into the configured
 base `SystemPrompt`. Discovery, source precedence, per-run capture and on-demand reads are unchanged.
 
+Amended by [ADR 0057](0057-agent-interaction-model.md): subagent child runs inherit the catalog
+when their final tool set contains `read_text` instead of replacing the system prompt wholesale.
+
 Status: Draft
 
 Date: 2026-10-07
@@ -81,7 +84,10 @@ Two design forces shaped this ADR:
    a watcher-driven catalog rebuild reaches the next run. The appended section never
    enters configuration-reload identity because it composes after lease acquisition.
    Subagent child runs replace the system prompt wholesale (existing semantics) and
-   therefore carry no catalog. The prompt carries only name, description, source group,
+   therefore carry no catalog. (Amended by [ADR 0057](0057-agent-interaction-model.md):
+   child runs inherit the catalog when their final tool set contains `read_text`; the
+   prompt is composed after the child tool set resolves rather than replaced.) The prompt
+   carries only name, description, source group,
    and `skill://` pointer — bodies are read on demand. Catalog content is untrusted file
    content: scalar values containing control characters are rejected (the one-line-per-
    entry framing is the structural boundary of the section), and the composed section
@@ -172,7 +178,8 @@ Two design forces shaped this ADR:
 
 - The Agent runtime stays untouched: no Maieutics.Agent change carries the catalog; the
   executable composes above the profile provider boundary, as it already does for
-  subagents.
+  subagents. (ADR 0057 adds a provider-neutral child prompt seam and tool-set context; the
+  catalog itself remains executable-composed.)
 - `read_text` on `skill://` is the only body path for the model; the Deno control
   channel's `/v1/resource` bridge reaches the same registry unchanged.
 - Catalog cost per run is names and descriptions only; body cost is paid on demand and

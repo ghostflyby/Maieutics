@@ -13,12 +13,18 @@ const page = {
 };
 const events = new Set<WebSocket>();
 const views = new Set<WebSocket>();
+const replayEvents = new Map<string, Set<WebSocket>>([
+  ["3".repeat(32), new Set()],
+  ["4".repeat(32), new Set()],
+]);
 let run: string | undefined;
 let turns = 0;
 let queued: string[] = [];
 let answers = 0;
 let stopped: string | undefined;
 let unknown = false;
+const routeStarted = Promise.withResolvers<void>();
+const routeReleased = Promise.withResolvers<void>();
 const send = (sockets: Set<WebSocket>, frame: unknown) => {
   for (const socket of sockets) {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
@@ -71,6 +77,33 @@ const result = await runInBrowser({
           return Response.json({ version: 1, url: url.origin, token, pid: 1 });
         }
         if (path.startsWith("/fixture/")) {
+          if (path.endsWith("/route-started")) await routeStarted.promise;
+          if (path.endsWith("/release-route")) routeReleased.resolve();
+          if (path.endsWith("/replay-completed") || path.endsWith("/replay-stale")) {
+            const stale = path.endsWith("/replay-stale");
+            const peers = replayEvents.get((stale ? "4" : "3").repeat(32));
+            if (!peers) throw new Error("missing replay peers");
+            send(peers, { type: "run.missing", runId: "offline-root" });
+            send(peers, {
+              type: "run.started",
+              runId: "completed-root",
+              runActive: false,
+              sequence: 1,
+            });
+            send(peers, { type: "run.started", runId: "replayed-child", sequence: 2 });
+            send(peers, {
+              type: "text.delta",
+              runId: "replayed-child",
+              text: "child report",
+              sequence: 3,
+            });
+            send(peers, { type: "run.completed", runId: "replayed-child", sequence: 4 });
+            send(peers, { type: "run.completed", runId: "completed-root", sequence: 5 });
+            send(peers, {
+              type: "session.updated",
+              session: { ...session, id: (stale ? "4" : "3").repeat(32), title: "replay-finished" },
+            });
+          }
           if (path.endsWith("/request")) {
             send(events, { type: "input.request", ...pending });
           }
@@ -93,6 +126,26 @@ const result = await runInBrowser({
           ) return new Response("unauthorized", { status: 401 });
           const { socket, response } = Deno.upgradeWebSocket(request);
           const projection = path.endsWith("/view/events");
+          const replayId = [...replayEvents.keys()].find((id) => path.includes(id));
+          if (replayId) {
+            const peers = replayEvents.get(replayId);
+            if (!peers) throw new Error("missing replay peers");
+            if (!projection) peers.add(socket);
+            socket.onclose = () => peers.delete(socket);
+            socket.onopen = () =>
+              socket.send(
+                JSON.stringify(
+                  projection
+                    ? {
+                      type: "view.snapshot",
+                      page: { ...page, sessionId: replayId, revision: "0", total: 0, entries: [] },
+                      activeRunId: replayId.startsWith("4") ? "new-active" : undefined,
+                    }
+                    : { type: "hello", session: { ...session, id: replayId } },
+                ),
+              );
+            return response;
+          }
           const addressed = path.includes(secondSession.id) ? secondSession : session;
           const peers = projection ? views : events;
           peers.add(socket);
@@ -171,6 +224,9 @@ const result = await runInBrowser({
         }
         if (path.endsWith("/turns")) {
           const body = await request.json();
+          if (body.text === `%session resume ${id}`) {
+            return Response.json({ markdown: "command session resumed", sessionId: id });
+          }
           turns++;
           run = "run-" + turns;
           const baseRevision = page.revision;
@@ -214,6 +270,11 @@ const result = await runInBrowser({
         }
         if (path.endsWith(id)) return Response.json(session);
         if (path.endsWith(secondSession.id)) return Response.json(secondSession);
+        if (path.endsWith("5".repeat(32))) {
+          routeStarted.resolve();
+          await routeReleased.promise;
+          return Response.json({ ...session, id: "5".repeat(32), title: "Slow session route" });
+        }
         return Response.json({});
       },
     };

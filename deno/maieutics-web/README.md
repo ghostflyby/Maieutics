@@ -43,7 +43,10 @@ Theme changes do not remount controls or discard drafts/IME state.
 ## Current behavior
 
 - Live addressed sessions, stored titles plus opened volatile sessions, paged history, explicit
-  server queue, stop, profile/interaction settings and uncertain-admission guards.
+  server queue, stop, profile/interaction settings and uncertain-admission guards. Session-changing
+  command replies repin to the returned session without overwriting retained drafts. Completed root
+  replay settles stale run state; it cannot become a child or replace a newer active projection.
+  Snapshot navigation supersedes older session reads.
 - Scoped human questions and legacy stdin/approvals; bounded public tool/child reports. Child
   questions addressed to the parent stay with the Agent. Process consent remains single-use.
 - Shared passive Markdown/tool presentation; no authored Vue execution or IDE capability. Image

@@ -157,6 +157,7 @@ export class BrowserApplication {
   }
   private async route() {
     this.owner.signal.throwIfAborted();
+    const generation = ++this.navGeneration;
     if (location.pathname.startsWith("/ui/snapshots/")) {
       this.page = "snapshot";
       if (location.pathname.split("/")[3] !== this.snapshot?.id) {
@@ -171,7 +172,6 @@ export class BrowserApplication {
       return;
     }
     if (!this.connection || !this.capabilities) return;
-    const generation = ++this.navGeneration;
     if (location.pathname === "/ui/settings") {
       this.page = "settings";
       this.changed();
@@ -209,9 +209,10 @@ export class BrowserApplication {
     document.title = `${session.state.info.title ?? "新对话"} · Maieutics`;
     this.changed();
   }
-  private navigate(path: string) {
+  /** Navigate and observe settlement without giving a region ownership of the router. */
+  navigate(path: string): Promise<unknown> {
     history.pushState(null, "", path);
-    this.act(() => this.route());
+    return this.act(() => this.route());
   }
   private current() {
     return this.selected ? this.sessions.get(this.selected) : undefined;
@@ -395,6 +396,7 @@ export class BrowserApplication {
       name: file.name,
       fileUrl: URL.createObjectURL(file),
     };
+    ++this.navGeneration;
     this.page = "snapshot";
     history.pushState(null, "", `/ui/snapshots/${id}`);
     this.navigation = false;
@@ -642,7 +644,17 @@ export class BrowserApplication {
                 ? "加入队列"
                 : "发送",
               onSubmit: (submission: Parameters<BrowserSession["submit"]>[0]) =>
-                this.act(() => current?.submit(submission) ?? Promise.resolve()),
+                this.act(async () => {
+                  const generation = this.navGeneration;
+                  const destination = await current?.submit(submission);
+                  if (
+                    current && destination && generation === this.navGeneration &&
+                    current === this.current() && this.page === "conversation"
+                  ) {
+                    this.message = current.state.notice ?? "";
+                    await this.navigate(`/ui/sessions/${destination}`);
+                  }
+                }),
             }),
             h(ComposerActions, {
               model: {

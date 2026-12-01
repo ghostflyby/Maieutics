@@ -1,7 +1,8 @@
-import { assert, equal, waitFor } from "../../maieutics-ui/test/browser_assertions.ts";
+import { assert, equal, guarded, waitFor } from "../../maieutics-ui/test/browser_assertions.ts";
 import { BrowserApplication } from "../application.ts";
 import { BrowserConnection } from "../transport.ts";
 import type { RequestModel } from "../contracts.ts";
+import { BrowserSession } from "../session.ts";
 
 type Components = typeof import("../mod.ts");
 const button = (root: HTMLElement, label: string) => {
@@ -281,6 +282,41 @@ export async function runBrowserConformance(): Promise<string[]> {
     passed.push(
       "new-session admission uses the actual interaction contract and keeps its primary action visible",
     );
+    const commandEditor = root.querySelector<HTMLTextAreaElement>("textarea");
+    assert(commandEditor, "missing composer for addressed command");
+    commandEditor.value = `%session resume ${"1".repeat(32)}`;
+    commandEditor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelector<HTMLButtonElement>(".mui-submit")?.disabled === false,
+      "new session did not finish its protocol handshakes before command admission",
+    );
+    commandEditor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(
+      () => root.querySelector("h1")?.textContent === "Browser conformance",
+      "command response did not repin the browser to its returned session",
+    );
+    assert(root.textContent?.includes("command session resumed"), "repinning lost command output");
+    equal(
+      root.querySelector<HTMLTextAreaElement>("textarea")?.value,
+      "uncertain input",
+      "command navigation overwrote the addressed session's retained draft",
+    );
+    passed.push(
+      "session-changing commands repin the browser while retaining addressed drafts and command output",
+    );
+    const slowRoute = app.navigate(`/ui/sessions/${"5".repeat(32)}`);
+    await fetch("/fixture/route-started");
+    await app.navigate("/ui/snapshots/missing-local-snapshot");
+    await fetch("/fixture/release-route");
+    await slowRoute;
+    await waitFor(
+      () => root.textContent?.includes("选择本地快照") === true,
+      "late session response replaced the newer snapshot route",
+    );
+    assert(!root.querySelector("textarea"), "stale navigation reintroduced a live composer");
+    passed.push(
+      "snapshot navigation supersedes an in-flight session route without stale activation",
+    );
   } finally {
     await app.dispose();
     root.remove();
@@ -339,5 +375,55 @@ export async function runBrowserConformance(): Promise<string[]> {
     await offline.dispose();
     offlineRoot.remove();
   }
+  for (const stale of [false, true]) {
+    const id = (stale ? "4" : "3").repeat(32);
+    let onChange = () => {};
+    const session = new BrowserSession(
+      new BrowserConnection(location.origin, "a".repeat(64)),
+      { id, turns: 0, persistenceEnabled: false },
+      () => onChange(),
+    );
+    const until = (predicate: () => boolean, mechanism: string) =>
+      guarded(
+        new Promise<void>((resolve, reject) => {
+          onChange = () => {
+            if (session.state.connection === "offline") reject(new Error(session.state.error));
+            else if (predicate()) resolve();
+          };
+          onChange();
+        }),
+        mechanism,
+      );
+    session.state.run = { state: "unknown", runId: "offline-root", tools: [] };
+    try {
+      await session.connect();
+      await until(() => session.state.connection === "connected", "replay test did not attach");
+      await fetch(stale ? "/fixture/replay-stale" : "/fixture/replay-completed");
+      await until(
+        () => session.state.info.title === "replay-finished",
+        "replay fence did not arrive",
+      );
+      equal(
+        session.state.run.runId,
+        stale ? "new-active" : "completed-root",
+        "replay selected the wrong root run",
+      );
+      equal(
+        session.state.run.state,
+        stale ? "running" : "completed",
+        "completed replay left a stale or phantom active root",
+      );
+      equal(
+        session.state.run.children?.length ?? 0,
+        stale ? 0 : 1,
+        "replay mixed top-level or stale-root events into child reports",
+      );
+    } finally {
+      await session.dispose();
+    }
+  }
+  passed.push(
+    "completed root replay settles stale state and never replaces or contaminates a newer active projection",
+  );
   return passed;
 }

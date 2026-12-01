@@ -44,6 +44,10 @@ private discovery file, inherit IDE authority or put an Authorization header on 
    run/request/queue events have distinct identities/cursors. Reconnect installs current snapshots
    without replaying mutations. Unknown admission retains the draft and requires explicit user
    reconciliation. Queue execution and request settlement remain server-owned.
+   A top-level `run.started` retains its identity when `runActive` is false during completed replay;
+   replay for an older root cannot contaminate a newer active projection's child reports. A command's
+   returned `sessionId` repins the page only if the caller has not navigated elsewhere. Newer routes,
+   including local snapshots, supersede outstanding session reads.
 
 ## Consequences and verification
 

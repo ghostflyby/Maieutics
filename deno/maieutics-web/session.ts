@@ -164,6 +164,7 @@ export class BrowserSession {
     }
   }
   private async observeEvents(signal: AbortSignal) {
+    let eventRunId: string | undefined;
     for await (
       const frame of this.connection.frames<EventFrame>(
         this.state.info.id,
@@ -174,13 +175,18 @@ export class BrowserSession {
     ) {
       signal.throwIfAborted();
       if (!frame || typeof frame.type !== "string") continue;
+      // Only top-level starts carry runActive, including false on completed replay.
+      // A projection may already point at a newer active root than this replay.
+      if (frame.type === "run.started" && frame.runId && frame.runActive !== undefined) {
+        eventRunId = frame.runId;
+        if (
+          frame.runActive || !["running", "waiting", "stopping"].includes(this.state.run.state)
+        ) this.active(frame.runId);
+      }
       if (frame.sequence !== undefined && frame.runId) {
         if ((this.seen.get(frame.runId) ?? 0) >= frame.sequence) continue;
         this.seen.set(frame.runId, frame.sequence);
         if (this.seen.size > 32) this.seen.delete(this.seen.keys().next().value ?? "");
-      }
-      if (frame.type === "run.started" && frame.runId && frame.runActive === true) {
-        this.active(frame.runId);
       }
       for (const image of frame.images ?? []) {
         if (!this.state.artifacts.some((item) => item.sha256 === image.sha256)) {
@@ -193,6 +199,7 @@ export class BrowserSession {
       if (
         frame.runId && this.state.run.runId && frame.runId !== this.state.run.runId && this.children
       ) {
+        if (frame.runId === eventRunId || eventRunId !== this.state.run.runId) continue;
         const changed = this.children.applySubagent(frame);
         if (changed && !this.childIds.includes(frame.runId) && this.childIds.length < 16) {
           this.childIds.push(frame.runId);
@@ -315,7 +322,11 @@ export class BrowserSession {
     this.changed();
     const queued = ["running", "waiting", "stopping"].includes(this.state.run.state);
     try {
-      const answer = await this.connection.request<{ runId?: string; markdown?: string }>(
+      const answer = await this.connection.request<{
+        runId?: string;
+        markdown?: string;
+        sessionId?: string;
+      }>(
         `/v1/agent/sessions/${this.state.info.id}/${queued ? "queue" : "turns"}`,
         this.owner.signal,
         "POST",
@@ -325,6 +336,9 @@ export class BrowserSession {
       if (answer.markdown) this.state.notice = answer.markdown;
       this.runtime?.confirmSubmission(submission.viewId, submission.revision);
       if (queued) await this.refreshQueue();
+      if (!queued && answer.sessionId && answer.sessionId !== this.state.info.id) {
+        return answer.sessionId;
+      }
     } catch (error) {
       this.state.error = safeError(error);
       if (!(error instanceof BrowserError) || error.status === 0 || error.status >= 500) {

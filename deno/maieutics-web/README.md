@@ -46,7 +46,9 @@ Theme changes do not remount controls or discard drafts/IME state.
   server queue, stop, profile/interaction settings and uncertain-admission guards. Session-changing
   command replies repin to the returned session without overwriting retained drafts. Completed root
   replay settles stale run state; it cannot become a child or replace a newer active projection.
-  Snapshot navigation supersedes older session reads.
+  Snapshot navigation supersedes older session reads. Typed cancel rejections keep the event streams
+  alive and retain the run identity for late terminal frames. An already received terminal event is
+  never replaced by the cancel reply.
 - Scoped human questions and legacy stdin/approvals; bounded public tool/child reports. Child
   questions addressed to the parent stay with the Agent. Process consent remains single-use.
 - Shared passive Markdown/tool presentation; no authored Vue execution or IDE capability. Image
@@ -84,4 +86,6 @@ the build-time dependency cache. Runtime code uses browser fetch/WebSocket to th
 explicit clipboard/file-picker gestures and bounded Blob URLs; it has no Deno permissions and reads
 no local path automatically. Unit tests need `NODE_ENV` and loopback networking. Browser conformance
 additionally owns temporary bundles/profiles, a loopback fixture and a Chromium child through the
-shared test runner.
+shared test runner. JSON responses are read through the same bounded byte reader: generic API
+replies allow 8 MiB; bootstrap credentials and upload descriptors allow 64,000 bytes. Overflow
+cancels the read and cannot authorize the tab or append an attachment marker to its draft.

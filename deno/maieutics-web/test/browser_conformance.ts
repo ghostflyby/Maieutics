@@ -158,6 +158,26 @@ export async function runBrowserConformance(): Promise<string[]> {
     );
     const editor = root.querySelector<HTMLTextAreaElement>("textarea");
     assert(editor, "missing independent composer");
+    editor.value = "retained upload draft";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    const inputClick = HTMLInputElement.prototype.click;
+    HTMLInputElement.prototype.click = function () {
+      const files = new DataTransfer();
+      files.items.add(new File([new Uint8Array([0, 255, 13])], "binary.dat"));
+      this.files = files.files;
+      this.dispatchEvent(new Event("change"));
+    };
+    try {
+      button(root, "上传附件").click();
+      await waitFor(
+        () => root.textContent?.includes("内容超过浏览器读取上限") === true,
+        "oversized upload descriptor bypassed bounded JSON reading",
+      );
+      equal(editor.value, "retained upload draft", "rejected upload descriptor changed the draft");
+      passed.push("native binary uploads reject oversized descriptors without changing the draft");
+    } finally {
+      HTMLInputElement.prototype.click = inputClick;
+    }
     editor.value = "first input";
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -424,6 +444,80 @@ export async function runBrowserConformance(): Promise<string[]> {
   }
   passed.push(
     "completed root replay settles stale state and never replaces or contaminates a newer active projection",
+  );
+  for (
+    const [digit, status, completedFirst] of [
+      ["6", 404, false],
+      ["7", 400, false],
+      ["8", 503, false],
+      ["9", 404, true],
+    ] as const
+  ) {
+    const id = digit.repeat(32);
+    let onChange = () => {};
+    const session = new BrowserSession(
+      new BrowserConnection(location.origin, "a".repeat(64)),
+      { id, turns: 0, persistenceEnabled: false },
+      () => onChange(),
+    );
+    const until = (predicate: () => boolean, mechanism: string) =>
+      guarded(
+        new Promise<void>((resolve) => {
+          onChange = () => {
+            if (predicate()) resolve();
+          };
+          onChange();
+        }),
+        mechanism,
+      );
+    try {
+      await session.connect();
+      await until(() => session.state.connection === "connected", "cancel test did not attach");
+      const runId = session.state.run.runId;
+      const stopping = session.stop();
+      if (completedFirst) {
+        await until(
+          () => session.state.run.state === "completed",
+          "terminal event did not precede rejected cancel reply",
+        );
+        await fetch("/fixture/release-cancel");
+      }
+      await stopping;
+      equal(
+        session.state.connection,
+        status === 503 ? "offline" : "connected",
+        "typed cancel rejection tore down a healthy connection or server failure stayed live",
+      );
+      if (status === 503) {
+        equal(
+          session.state.run.state,
+          "unknown",
+          "ambiguous cancellation guessed a terminal state",
+        );
+      } else {
+        equal(
+          session.state.run.state,
+          completedFirst ? "completed" : status === 400 ? "running" : "unknown",
+          "cancel response overwrote a terminal event or left a rejected stop pending",
+        );
+        equal(session.state.run.runId, runId, "cancel rejection discarded late-event correlation");
+        await fetch(`/fixture/cancel-late-events?id=${id}`);
+        await until(
+          () => session.state.requests.some((item) => item.requestId === "after-cancel"),
+          "cancel rejection killed the event pump",
+        );
+        equal(
+          session.state.run.state,
+          "completed",
+          "late terminal event did not settle rejected cancel",
+        );
+      }
+    } finally {
+      await session.dispose();
+    }
+  }
+  passed.push(
+    "expected cancel rejections retain live streams and late terminal correlation while ambiguous failures go offline",
   );
   return passed;
 }

@@ -405,15 +405,24 @@ export class BrowserSession {
     this.requireConnected();
     const id = this.state.run.runId;
     if (!id) return;
+    const previousState = this.state.run.state;
     this.state.run.state = "stopping";
     this.changed();
     try {
       await this.connection.request(`/v1/agent/runs/${id}/cancel`, this.owner.signal, "POST");
     } catch (error) {
+      if (this.state.run.runId !== id) return;
       this.state.error = safeError(error);
-      this.state.run.state = "unknown";
-      this.state.connection = "offline";
-      this.owner.abort();
+      const expected = error instanceof BrowserError && error.status >= 400 && error.status < 500;
+      if (this.state.run.state === "stopping") {
+        this.state.run.state = expected && error.status !== 404 ? previousState : "unknown";
+      }
+      // Keep the run identity for a late terminal frame; an HTTP rejection does not end
+      // either subscription or the session's other requests.
+      if (!expected) {
+        this.state.connection = "offline";
+        this.owner.abort();
+      }
     }
     this.changed();
   }

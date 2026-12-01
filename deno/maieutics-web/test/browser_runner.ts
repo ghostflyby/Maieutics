@@ -17,6 +17,13 @@ const replayEvents = new Map<string, Set<WebSocket>>([
   ["3".repeat(32), new Set()],
   ["4".repeat(32), new Set()],
 ]);
+const cancelCases = [
+  { id: "6".repeat(32), runId: "cancel-missing", status: 404 },
+  { id: "7".repeat(32), runId: "cancel-invalid", status: 400 },
+  { id: "8".repeat(32), runId: "cancel-unavailable", status: 503 },
+  { id: "9".repeat(32), runId: "cancel-completed", status: 404 },
+].map((value) => ({ ...value, events: new Set<WebSocket>() }));
+const cancelResponseReleased = Promise.withResolvers<void>();
 let run: string | undefined;
 let turns = 0;
 let queued: string[] = [];
@@ -77,6 +84,18 @@ const result = await runInBrowser({
           return Response.json({ version: 1, url: url.origin, token, pid: 1 });
         }
         if (path.startsWith("/fixture/")) {
+          if (path.endsWith("/release-cancel")) cancelResponseReleased.resolve();
+          if (path.endsWith("/cancel-late-events")) {
+            const test = cancelCases.find((test) => test.id === url.searchParams.get("id"));
+            if (!test) throw new Error("missing cancel peers");
+            send(test.events, { type: "run.completed", runId: test.runId });
+            send(test.events, {
+              type: "input.request",
+              requestId: "after-cancel",
+              kind: "input",
+              prompt: "stream still live",
+            });
+          }
           if (path.endsWith("/route-started")) await routeStarted.promise;
           if (path.endsWith("/release-route")) routeReleased.resolve();
           if (path.endsWith("/replay-completed") || path.endsWith("/replay-stale")) {
@@ -126,6 +145,30 @@ const result = await runInBrowser({
           ) return new Response("unauthorized", { status: 401 });
           const { socket, response } = Deno.upgradeWebSocket(request);
           const projection = path.endsWith("/view/events");
+          const cancelCase = cancelCases.find((test) => path.includes(test.id));
+          if (cancelCase) {
+            if (!projection) cancelCase.events.add(socket);
+            socket.onclose = () => cancelCase.events.delete(socket);
+            socket.onopen = () =>
+              socket.send(
+                JSON.stringify(
+                  projection
+                    ? {
+                      type: "view.snapshot",
+                      page: {
+                        ...page,
+                        sessionId: cancelCase.id,
+                        revision: "0",
+                        total: 0,
+                        entries: [],
+                      },
+                      activeRunId: cancelCase.runId,
+                    }
+                    : { type: "hello", session: { ...session, id: cancelCase.id } },
+                ),
+              );
+            return response;
+          }
           const replayId = [...replayEvents.keys()].find((id) => path.includes(id));
           if (replayId) {
             const peers = replayEvents.get(replayId);
@@ -174,6 +217,7 @@ const result = await runInBrowser({
             conversationView: { version: 1 },
             workspaceRoot: "fixture",
             inputRequests: { version: 1 },
+            outputMedia: { version: 1 },
           });
         }
         if (path.endsWith("/profiles")) {
@@ -181,6 +225,17 @@ const result = await runInBrowser({
         }
         if (path.endsWith("/cancel")) {
           stopped = path.split("/").at(-2);
+          const cancelCase = cancelCases.find((test) => test.runId === stopped);
+          if (cancelCase) {
+            if (cancelCase.runId === "cancel-completed") {
+              send(cancelCase.events, { type: "run.completed", runId: cancelCase.runId });
+              await cancelResponseReleased.promise;
+            }
+            return Response.json({
+              code: cancelCase.status === 404 ? "not_found" : "request_failed",
+              message: "cancel rejected",
+            }, { status: cancelCase.status });
+          }
           if (stopped !== run) return new Response(null, { status: 404 });
           send(events, { type: "run.failed", runId: run, code: "agent_cancelled" });
           run = undefined;
@@ -188,6 +243,17 @@ const result = await runInBrowser({
         }
         if (path === "/v1/agent/sessions") {
           return Response.json(request.method === "POST" ? secondSession : []);
+        }
+        if (path.endsWith("/objects")) {
+          const bytes = new Uint8Array(await request.arrayBuffer());
+          if (bytes.join(",") !== "0,255,13") {
+            throw new Error("upload did not preserve native bytes");
+          }
+          return Response.json({
+            sha256: "b".repeat(64),
+            byteLength: bytes.length,
+            futureField: "x".repeat(64_000),
+          });
         }
         if (path.endsWith("/interaction")) {
           if (request.method === "POST") {

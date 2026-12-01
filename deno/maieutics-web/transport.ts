@@ -38,7 +38,7 @@ export class BrowserConnection {
         response.status,
       );
     }
-    return BrowserConnection.fromDiscovery(await response.json(), origin);
+    return BrowserConnection.fromDiscovery(await boundedJson(response, 64_000, signal), origin);
   }
   static fromDiscovery(value: unknown, origin: string): BrowserConnection {
     const file = value as { version?: number; url?: string; token?: string } | null;
@@ -56,12 +56,7 @@ export class BrowserConnection {
       "application/json",
     );
     if (response.status === 204) return undefined as T;
-    const bytes = await boundedBytes(response, 8 * 1024 * 1024, signal);
-    try {
-      return JSON.parse(new TextDecoder().decode(bytes)) as T;
-    } catch {
-      throw new BrowserError("protocol_error", "内核返回了无效的 JSON。");
-    }
+    return await boundedJson<T>(response, 8 * 1024 * 1024, signal);
   }
   async fetch(
     path: string,
@@ -121,6 +116,20 @@ export class BrowserConnection {
       if (resumeRunId) url.searchParams.set("resumeRunId", resumeRunId);
     }
     return socketFrames<T>(url, signal);
+  }
+}
+
+/** Parse a bounded JSON response and retain typed protocol failures at every entry point. */
+export async function boundedJson<T>(
+  response: Response,
+  maximum: number,
+  signal: AbortSignal,
+): Promise<T> {
+  const bytes = await boundedBytes(response, maximum, signal);
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+  } catch {
+    throw new BrowserError("protocol_error", "内核返回了无效的 JSON。");
   }
 }
 

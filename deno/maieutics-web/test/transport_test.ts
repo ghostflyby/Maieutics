@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects, assertStringIncludes } from "@std/assert";
-import { boundedBytes, BrowserConnection, BrowserError } from "../transport.ts";
+import { boundedBytes, boundedJson, BrowserConnection, BrowserError } from "../transport.ts";
 import { attachmentMarker } from "../attachments.ts";
 
 Deno.test("browser transport retains bearer auth, bounds reads, and never announces IDE", async () => {
@@ -39,6 +39,57 @@ Deno.test("browser transport retains bearer auth, bounds reads, and never announ
     await stream.return(undefined);
     await server.shutdown();
   }
+});
+
+Deno.test("bootstrap JSON is bounded and malformed replies retain typed protocol errors", async () => {
+  const owner = new AbortController();
+  const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async (request) => {
+    const { grant } = await request.json();
+    if (grant === "malformed") return new Response("{");
+    return Response.json({
+      version: 1,
+      url: new URL(request.url).origin,
+      token: "a".repeat(64),
+      futureField: grant === "oversized" ? "x".repeat(64_000) : "tolerated",
+    });
+  });
+  const origin = `http://127.0.0.1:${server.addr.port}`;
+  try {
+    await assertRejects(
+      () => BrowserConnection.authorize(origin, "oversized", owner.signal),
+      BrowserError,
+      "上限",
+    );
+    await assertRejects(
+      () => BrowserConnection.authorize(origin, "malformed", owner.signal),
+      BrowserError,
+      "无效的 JSON",
+    );
+    assertEquals((await BrowserConnection.authorize(origin, "valid", owner.signal)).origin, origin);
+  } finally {
+    owner.abort();
+    await server.shutdown();
+  }
+});
+
+Deno.test("bounded JSON cancels overflow streams before parsing and accepts in-bound values", async () => {
+  const owner = new AbortController();
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"value":"overflow"}'));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  await assertRejects(
+    () => boundedJson(new Response(stream), 8, owner.signal),
+    BrowserError,
+    "上限",
+  );
+  assertEquals(cancelled, true);
+  assertEquals(await boundedJson(new Response('{"ok":true}'), 32, owner.signal), { ok: true });
 });
 
 Deno.test("paused browser event consumers close rather than silently dropping frames", async () => {

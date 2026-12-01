@@ -11,7 +11,7 @@ import type { Capabilities, SessionInfo } from "../maieutics-vscode/protocol.ts"
 import { parseNotebook } from "../maieutics-vscode/notebookFormat.ts";
 import { SnapshotConversation } from "../maieutics-vscode/snapshotConversation.ts";
 import { attachmentMarker } from "./attachments.ts";
-import { boundedBytes, BrowserConnection, BrowserError } from "./transport.ts";
+import { boundedBytes, boundedJson, BrowserConnection, BrowserError } from "./transport.ts";
 import { BrowserSession, safeError } from "./session.ts";
 import { passiveHost } from "./presentation.ts";
 import { action } from "./components/binding.ts";
@@ -171,7 +171,7 @@ export class BrowserApplication {
       this.changed();
       return;
     }
-    if (!this.connection || !this.capabilities) return;
+    if (!this.capabilities) return;
     if (location.pathname === "/ui/settings") {
       this.page = "settings";
       this.changed();
@@ -332,7 +332,11 @@ export class BrowserApplication {
         file,
         file.type || "application/octet-stream",
       );
-      const object = await descriptor.json() as { sha256: string; byteLength: number };
+      const object = await boundedJson<{ sha256: string; byteLength: number }>(
+        descriptor,
+        64_000,
+        this.owner.signal,
+      );
       if (!/^[a-f0-9]{64}$/.test(object.sha256)) {
         throw new BrowserError("protocol_error", "对象引用无效。");
       }
@@ -426,7 +430,7 @@ export class BrowserApplication {
             ? h("a", { href: this.snapshot.fileUrl, download: this.snapshot.name }, "导出原始快照")
             : null,
         ]),
-        this.snapshot && location.pathname.endsWith(this.snapshot.id)
+        this.snapshot && location.pathname === `/ui/snapshots/${this.snapshot.id}`
           ? h(SnapshotReader, { view: this.snapshot.view, host: this.snapshot.host.host, localize })
           : action(
             "选择本地快照",
@@ -593,7 +597,7 @@ export class BrowserApplication {
               : null,
           ])
           : this.page === "snapshot"
-          ? this.snapshot && location.pathname.endsWith(this.snapshot.id)
+          ? this.snapshot && location.pathname === `/ui/snapshots/${this.snapshot.id}`
             ? h(SnapshotReader, {
               inert,
               view: this.snapshot.view,

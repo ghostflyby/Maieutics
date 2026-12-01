@@ -1,0 +1,483 @@
+import {
+  type ConversationPage,
+  ConversationRuntime,
+  type ConversationSubmission,
+} from "../maieutics-ui/mod.ts";
+import type { ViewFrame } from "../maieutics-vscode/conversationProtocol.ts";
+import type { EventFrame, SessionInfo } from "../maieutics-vscode/protocol.ts";
+import { BrowserConnection, BrowserError } from "./transport.ts";
+import { type Artifact, type QueueState, type RequestItem, type SessionView } from "./contracts.ts";
+import { passiveHost } from "./presentation.ts";
+import { TurnView } from "../maieutics-vscode/turnView.ts";
+
+/** Session observer survives route changes. It never owns the accepted Agent run. */
+export class BrowserSession {
+  readonly state: SessionView;
+  readonly answering = new Set<string>();
+  readonly answerErrors = new Map<string, string>();
+  private readonly presentation = passiveHost();
+  private owner = new AbortController();
+  private runtime: ConversationRuntime | undefined;
+  private readonly lifetime = new AbortController();
+  private pumps: Promise<void> = Promise.resolve();
+  private readyView = false;
+  private readyEvents = false;
+  private readonly seen = new Map<string, number>();
+  private readonly terminal = new Set<string>();
+  private connectionAttempt: Promise<void> | undefined;
+  private closed = false;
+  private disposal: Promise<void> | undefined;
+  private children: TurnView | undefined;
+  private childIds: string[] = [];
+  constructor(
+    private readonly connection: BrowserConnection,
+    info: SessionInfo,
+    private readonly changed: () => void,
+  ) {
+    this.state = {
+      info,
+      host: this.presentation.host,
+      connection: "connecting",
+      run: { state: "idle", tools: [] },
+      requests: [],
+      artifacts: [],
+      pendingAdmission: false,
+      admissionUnknown: false,
+      uploading: 0,
+      interaction: { humanRequests: true, imageOutput: false },
+    };
+  }
+  connect(): Promise<void> {
+    if (this.closed) return Promise.reject(new Error("session_closed"));
+    if (this.connectionAttempt) return this.connectionAttempt;
+    const attempt = this.restart();
+    this.connectionAttempt = attempt;
+    return attempt.finally(() => {
+      if (this.connectionAttempt === attempt) this.connectionAttempt = undefined;
+    });
+  }
+  private async restart() {
+    const draft = this.state.view?.draft ?? "";
+    this.owner.abort();
+    await this.pumps;
+    await this.runtime?.dispose();
+    this.runtime = undefined;
+    this.state.view = undefined;
+    this.lifetime.signal.throwIfAborted();
+    this.owner = new AbortController();
+    const signal = AbortSignal.any([this.owner.signal, this.lifetime.signal]);
+    this.readyView = false;
+    this.readyEvents = false;
+    this.state.connection = "connecting";
+    this.state.error = undefined;
+    this.changed();
+    const fail = (error: unknown) => {
+      if (signal.aborted) return;
+      this.state.connection = "offline";
+      this.state.error = safeError(error);
+      if (["running", "waiting", "stopping"].includes(this.state.run.state)) {
+        this.state.run.state = "unknown";
+      }
+      this.owner.abort();
+      this.changed();
+    };
+    const view = this.observeView(signal, draft).catch(fail);
+    const events = this.observeEvents(signal).catch(fail);
+    this.pumps = Promise.all([view, events]).then(() => {});
+    // This operation starts owned pumps; readiness is published only after both actual handshakes.
+    await Promise.resolve();
+  }
+  private ready() {
+    if (this.readyView && this.readyEvents) this.state.connection = "connected";
+    this.changed();
+  }
+  private async observeView(signal: AbortSignal, draft: string) {
+    const stream = this.connection.frames<ViewFrame>(this.state.info.id, "view/events", signal);
+    try {
+      let first = await stream.next();
+      while (
+        !first.done &&
+        (!first.value || !["view.snapshot", "view.change"].includes(first.value.type))
+      ) first = await stream.next();
+      if (first.done || first.value.type !== "view.snapshot") {
+        throw new BrowserError("protocol_error", "缺少会话视图快照。");
+      }
+      const page = first.value.page;
+      let initial: ConversationPage | undefined = page;
+      const runtime = new ConversationRuntime(this.state.info.id, {
+        readPage: async (query, caller) => {
+          if (initial && query.offset === undefined) {
+            const result = initial;
+            initial = undefined;
+            return result;
+          }
+          return await this.connection.request(
+            `/v1/agent/sessions/${this.state.info.id}/view/entries?epoch=${
+              encodeURIComponent(page.epoch)
+            }&limit=${query.limit}${query.offset === undefined ? "" : `&offset=${query.offset}`}`,
+            caller,
+          );
+        },
+        readContent: async (id, revision, caller) =>
+          await this.connection.request(
+            `/v1/agent/sessions/${this.state.info.id}/view/blocks/${encodeURIComponent(id)}?epoch=${
+              encodeURIComponent(page.epoch)
+            }&revision=${encodeURIComponent(revision)}`,
+            caller,
+          ),
+      });
+      this.runtime = runtime;
+      await runtime.loadPage(undefined, signal);
+      signal.throwIfAborted();
+      const attachment = runtime.attachView("browser");
+      attachment.setDraft(draft);
+      this.state.view = attachment;
+      if (first.value.activeRunId) this.active(first.value.activeRunId);
+      this.readyView = true;
+      this.ready();
+      for await (const frame of stream) {
+        signal.throwIfAborted();
+        if (!frame || typeof frame.type !== "string") continue;
+        if (frame.type === "view.snapshot") {
+          throw new BrowserError("protocol_error", "会话快照意外替换，请重新连接。");
+        }
+        if (frame.type !== "view.change") continue;
+        runtime.apply(frame.change);
+        if (frame.activeRunId) this.active(frame.activeRunId);
+        this.changed();
+      }
+    } finally {
+      await stream.return(undefined);
+    }
+  }
+  private active(id: string) {
+    if (this.state.run.runId === id && this.state.run.state === "unknown") {
+      this.state.run = {
+        ...this.state.run,
+        state: this.state.requests.length ? "waiting" : "running",
+      };
+    }
+    if (!this.terminal.has(id) && this.state.run.runId !== id) {
+      this.state.run = { state: "running", runId: id, tools: [] };
+      this.children = new TurnView(id);
+      this.childIds = [];
+    }
+  }
+  private async observeEvents(signal: AbortSignal) {
+    for await (
+      const frame of this.connection.frames<EventFrame>(
+        this.state.info.id,
+        "events",
+        signal,
+        this.state.run.runId,
+      )
+    ) {
+      signal.throwIfAborted();
+      if (!frame || typeof frame.type !== "string") continue;
+      if (frame.sequence !== undefined && frame.runId) {
+        if ((this.seen.get(frame.runId) ?? 0) >= frame.sequence) continue;
+        this.seen.set(frame.runId, frame.sequence);
+        if (this.seen.size > 32) this.seen.delete(this.seen.keys().next().value ?? "");
+      }
+      if (frame.type === "run.started" && frame.runId && frame.runActive === true) {
+        this.active(frame.runId);
+      }
+      for (const image of frame.images ?? []) {
+        if (!this.state.artifacts.some((item) => item.sha256 === image.sha256)) {
+          this.state.artifacts = [...this.state.artifacts, {
+            ...image,
+            name: `image-${image.sha256.slice(0, 8)}`,
+          }].slice(-128);
+        }
+      }
+      if (
+        frame.runId && this.state.run.runId && frame.runId !== this.state.run.runId && this.children
+      ) {
+        const changed = this.children.applySubagent(frame);
+        if (changed && !this.childIds.includes(frame.runId) && this.childIds.length < 16) {
+          this.childIds.push(frame.runId);
+        }
+        this.state.run = {
+          ...this.state.run,
+          children: (this.children.renderOutput().subagents ?? []).map((child, index) => ({
+            ...child,
+            runId: this.childIds[index] ?? "",
+          })),
+        };
+        this.changed();
+        continue;
+      }
+      if (frame.type === "hello") {
+        if (frame.session) this.state.info = frame.session;
+        const [queue, interaction] = await Promise.all([
+          this.connection.request<QueueState>(
+            `/v1/agent/sessions/${this.state.info.id}/queue`,
+            signal,
+          ),
+          this.connection.request<SessionView["interaction"]>(
+            `/v1/agent/sessions/${this.state.info.id}/interaction`,
+            signal,
+          ),
+        ]);
+        signal.throwIfAborted();
+        this.state.queue = queue;
+        this.state.interaction = interaction;
+        this.readyEvents = true;
+        this.ready();
+      } else if (frame.type === "session.updated" && frame.session) this.state.info = frame.session;
+      else if (frame.type === "input.pending") {
+        const pending = frame.requests ?? [];
+        if (pending.length > 64 || pending.some((r) => typeof r.requestId !== "string")) {
+          throw new BrowserError("request_capacity", "待回答请求超出容量或格式无效。");
+        }
+        this.state.requests = pending as RequestItem[];
+        for (const request of this.state.requests) {
+          if (this.answerErrors.has(request.requestId)) {
+            this.answering.delete(request.requestId);
+            this.answerErrors.set(
+              request.requestId,
+              "上次回答结果未确认；新快照仍显示此请求待回答，请核对后明确选择。",
+            );
+          }
+        }
+      } else if (frame.type === "input.request" && frame.requestId) {
+        const pending = this.state.requests.filter((r) => r.requestId !== frame.requestId);
+        if (pending.length >= 64) {
+          throw new BrowserError("request_capacity", "待回答请求超过容量。");
+        }
+        this.state.requests = [...pending, frame as RequestItem];
+      } else if (frame.type === "input.resolved") {
+        this.state.requests = this.state.requests.filter((r) => r.requestId !== frame.requestId);
+        if (frame.requestId) {
+          this.answering.delete(frame.requestId);
+          this.answerErrors.delete(frame.requestId);
+        }
+      } else if (frame.type === "queue.updated" && frame.queue) await this.refreshQueue();
+      else if (
+        frame.type === "run.started" && frame.runId && frame.runActive !== false &&
+        !this.state.run.runId
+      ) this.active(frame.runId);
+      else if (
+        (frame.type === "run.completed" || frame.type === "run.failed") &&
+        frame.runId === this.state.run.runId
+      ) {
+        if (frame.runId) this.terminal.add(frame.runId);
+        if (this.terminal.size > 32) {
+          this.terminal.delete(this.terminal.values().next().value ?? "");
+        }
+        this.state.run = {
+          ...this.state.run,
+          state: frame.type === "run.failed"
+            ? frame.code === "agent_cancelled" || frame.code === "cancelled"
+              ? "cancelled"
+              : "failed"
+            : "completed",
+          model: frame.model,
+          usage: frame.usage,
+          message: frame.message,
+        };
+        this.state.requests = this.state.requests.filter((r) => r.scoped);
+      } else if (frame.type === "run.missing") {
+        this.state.notice = "部分运行事件已不在回放缓冲区；当前历史来自新的会话快照。";
+      } else if (frame.type.startsWith("tool.") && frame.callId) {
+        const previous = this.state.run.tools.find((t) => t.id === frame.callId);
+        const tools = this.state.run.tools.filter((t) => t.id !== frame.callId);
+        const detail = JSON.stringify(
+          frame.result ?? frame.arguments ?? frame.content ?? null,
+          null,
+          2,
+        );
+        this.state.run = {
+          ...this.state.run,
+          tools: [...tools, {
+            id: frame.callId,
+            name: frame.tool ?? previous?.name ?? frame.callId,
+            status: frame.type,
+            detail: detail.length > 64_000
+              ? detail.slice(0, 64_000) + "\n[详情超过浏览器预览上限]"
+              : detail,
+          }].slice(-64),
+        };
+      }
+      if (this.state.requests.length && this.state.run.state === "running") {
+        this.state.run.state = "waiting";
+      } else if (!this.state.requests.length && this.state.run.state === "waiting") {
+        this.state.run.state = "running";
+      }
+      this.changed();
+    }
+  }
+  async submit(submission: ConversationSubmission) {
+    this.requireConnected();
+    if (this.state.pendingAdmission || this.state.admissionUnknown) return;
+    this.state.pendingAdmission = true;
+    this.state.error = undefined;
+    this.changed();
+    const queued = ["running", "waiting", "stopping"].includes(this.state.run.state);
+    try {
+      const answer = await this.connection.request<{ runId?: string; markdown?: string }>(
+        `/v1/agent/sessions/${this.state.info.id}/${queued ? "queue" : "turns"}`,
+        this.owner.signal,
+        "POST",
+        queued ? { items: [{ text: submission.text }] } : { text: submission.text },
+      );
+      if (answer.runId) this.active(answer.runId);
+      if (answer.markdown) this.state.notice = answer.markdown;
+      this.runtime?.confirmSubmission(submission.viewId, submission.revision);
+      if (queued) await this.refreshQueue();
+    } catch (error) {
+      this.state.error = safeError(error);
+      if (!(error instanceof BrowserError) || error.status === 0 || error.status >= 500) {
+        this.state.admissionUnknown = true;
+        this.state.notice = "提交结果未确认。草稿保留，不能自动重发；请核对历史后显式解除保护。";
+      }
+    } finally {
+      this.state.pendingAdmission = false;
+      this.changed();
+    }
+  }
+  async refreshQueue() {
+    this.state.queue = await this.connection.request(
+      `/v1/agent/sessions/${this.state.info.id}/queue`,
+      this.owner.signal,
+    );
+    this.changed();
+  }
+  async removeQueued(id?: string) {
+    this.requireConnected();
+    await this.connection.request(
+      `/v1/agent/sessions/${this.state.info.id}/queue${id ? `/${encodeURIComponent(id)}` : ""}`,
+      this.owner.signal,
+      "DELETE",
+    );
+    await this.refreshQueue();
+  }
+  async answer(request: RequestItem, action: string, value: string) {
+    this.requireConnected();
+    if (this.answering.has(request.requestId)) return;
+    this.answering.add(request.requestId);
+    this.answerErrors.delete(request.requestId);
+    this.changed();
+    try {
+      await this.connection.request(
+        request.scoped
+          ? `/v1/agent/sessions/${this.state.info.id}/inputs/${
+            encodeURIComponent(request.requestId)
+          }`
+          : `/v1/agent/inputs/${encodeURIComponent(request.requestId)}`,
+        this.owner.signal,
+        "POST",
+        {
+          action,
+          value: !request.scoped && request.kind === "elicitation" && action === "accept"
+            ? JSON.parse(value)
+            : value,
+        },
+      );
+      this.state.requests = this.state.requests.filter((r) => r.requestId !== request.requestId);
+      this.answering.delete(request.requestId);
+    } catch (error) {
+      this.answerErrors.set(request.requestId, safeError(error));
+      if (error instanceof BrowserError && error.status === 400) {
+        this.answering.delete(request.requestId);
+      }
+      if (error instanceof BrowserError && error.status === 404) {
+        this.state.requests = this.state.requests.filter((r) => r.requestId !== request.requestId);
+      }
+    }
+    this.changed();
+  }
+  async stop() {
+    this.requireConnected();
+    const id = this.state.run.runId;
+    if (!id) return;
+    this.state.run.state = "stopping";
+    this.changed();
+    try {
+      await this.connection.request(`/v1/agent/runs/${id}/cancel`, this.owner.signal, "POST");
+    } catch (error) {
+      this.state.error = safeError(error);
+      this.state.run.state = "unknown";
+      this.state.connection = "offline";
+      this.owner.abort();
+    }
+    this.changed();
+  }
+  async stopChild(id: string) {
+    this.requireConnected();
+    if (!this.childIds.includes(id)) {
+      throw new BrowserError("not_recipient", "子代理不属于当前运行。");
+    }
+    await this.connection.request(
+      `/v1/agent/runs/${encodeURIComponent(id)}/cancel`,
+      this.owner.signal,
+      "POST",
+    );
+  }
+  async settings(value: Partial<SessionView["interaction"]>) {
+    this.requireConnected();
+    this.state.interaction = await this.connection.request(
+      `/v1/agent/sessions/${this.state.info.id}/interaction`,
+      this.owner.signal,
+      "POST",
+      { humanRequests: this.state.interaction.humanRequests, ...value },
+    );
+    this.changed();
+  }
+  async rename(title: string) {
+    this.requireConnected();
+    const answer = await this.connection.request<{ title?: string }>(
+      `/v1/agent/sessions/${this.state.info.id}/rename`,
+      this.owner.signal,
+      "POST",
+      { title },
+    );
+    this.state.info = { ...this.state.info, title: answer.title };
+    this.changed();
+  }
+  async profile(id: string) {
+    this.requireConnected();
+    if (!/^[\w.\-/:]+$/.test(id)) {
+      throw new BrowserError("invalid_profile", "不支持的模型配置标识。");
+    }
+    await this.connection.request(
+      `/v1/agent/sessions/${this.state.info.id}/turns`,
+      this.owner.signal,
+      "POST",
+      { text: `%model use ${id}` },
+    );
+    this.state.profileId = id;
+    this.state.notice = "模型配置已更新，将在下一轮运行生效。";
+    this.changed();
+  }
+  async object(artifact: Artifact, signal: AbortSignal): Promise<Response> {
+    return await this.connection.fetch(
+      `/v1/objects/${artifact.sha256}`,
+      AbortSignal.any([this.owner.signal, signal]),
+    );
+  }
+  private requireConnected() {
+    if (this.state.connection !== "connected") {
+      throw new BrowserError("disconnected", "请先恢复连接。");
+    }
+  }
+  dispose(): Promise<void> {
+    return this.disposal ??= this.close();
+  }
+  private async close() {
+    this.closed = true;
+    this.lifetime.abort();
+    this.owner.abort();
+    await Promise.allSettled([this.connectionAttempt]);
+    await this.pumps;
+    await this.runtime?.dispose();
+    this.presentation.dispose();
+  }
+}
+export function safeError(error: unknown): string {
+  return error instanceof BrowserError
+    ? error.message
+    : error instanceof DOMException && error.name === "TimeoutError"
+    ? "请求超时，结果尚未确认。"
+    : "操作未完成，请检查连接或重新加载当前会话。";
+}

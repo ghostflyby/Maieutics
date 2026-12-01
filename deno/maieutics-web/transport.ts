@@ -1,0 +1,221 @@
+import type { ViewFrame } from "../maieutics-vscode/conversationProtocol.ts";
+import type { EventFrame } from "../maieutics-vscode/protocol.ts";
+
+/** Typed boundary errors never contain credentials or complete request URLs. */
+export class BrowserError extends Error {
+  constructor(readonly code: string, message: string, readonly status = 0) {
+    super(message);
+    this.name = "BrowserError";
+  }
+}
+
+/** One authorized local process; its credential is private to this transport. */
+export class BrowserConnection {
+  constructor(readonly origin: string, private readonly token: string) {
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f0-9]{64}$/.test(token)) {
+      throw new BrowserError("authorization", "无效的本机连接凭据。");
+    }
+  }
+  static async authorize(
+    origin: string,
+    grant: string,
+    signal: AbortSignal,
+  ): Promise<BrowserConnection> {
+    const response = await fetch(new URL("/ui/bootstrap", origin), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version: 1, grant }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new BrowserError(
+        "authorization",
+        "授权链接已使用或已过期，请重新授权。",
+        response.status,
+      );
+    }
+    return BrowserConnection.fromDiscovery(await response.json(), origin);
+  }
+  static fromDiscovery(value: unknown, origin: string): BrowserConnection {
+    const file = value as { version?: number; url?: string; token?: string } | null;
+    if (file?.version !== 1 || file.url !== origin || typeof file.token !== "string") {
+      throw new BrowserError("authorization", "发现文件必须属于当前页面连接的本机内核。");
+    }
+    return new BrowserConnection(origin, file.token);
+  }
+  async request<T>(path: string, signal: AbortSignal, method = "GET", value?: unknown): Promise<T> {
+    const response = await this.fetch(
+      path,
+      signal,
+      method,
+      value === undefined ? undefined : JSON.stringify(value),
+      "application/json",
+    );
+    if (response.status === 204) return undefined as T;
+    const bytes = await boundedBytes(response, 8 * 1024 * 1024, signal);
+    try {
+      return JSON.parse(new TextDecoder().decode(bytes)) as T;
+    } catch {
+      throw new BrowserError("protocol_error", "内核返回了无效的 JSON。");
+    }
+  }
+  async fetch(
+    path: string,
+    signal: AbortSignal,
+    method = "GET",
+    body?: BodyInit,
+    contentType?: string,
+  ): Promise<Response> {
+    if (!path.startsWith("/v1/") || path.startsWith("//")) {
+      throw new BrowserError("protocol_error", "无效的接口路径。");
+    }
+    const url = new URL(path, this.origin);
+    if (!url.pathname.startsWith("/v1/") || url.origin !== this.origin) {
+      throw new BrowserError("protocol_error", "接口路径越界。");
+    }
+    const headers = new Headers({ Authorization: `Bearer ${this.token}` });
+    if (contentType) headers.set("Content-Type", contentType);
+    const response = await fetch(url, {
+      method,
+      headers,
+      body,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+      redirect: "error",
+      credentials: "omit",
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      const text = new TextDecoder().decode(await boundedBytes(response, 64_000, signal));
+      let detail: { code?: string; message?: string } = {};
+      try {
+        detail = JSON.parse(text);
+      } catch { /* The typed status is still useful. */ }
+      throw new BrowserError(
+        detail.code ?? "request_failed",
+        detail.message ?? `请求失败（${response.status}）。`,
+        response.status,
+      );
+    }
+    return response;
+  }
+  /** Separate bounded half-duplex channels; browsers never announce IDE capabilities. */
+  frames<T extends ViewFrame | EventFrame>(
+    sessionId: string,
+    channel: "view/events" | "events",
+    signal: AbortSignal,
+    resumeRunId?: string,
+  ): AsyncGenerator<T> {
+    const url = new URL(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/${channel}`,
+      this.origin,
+    );
+    url.protocol = "ws:";
+    url.searchParams.set("token", this.token);
+    if (channel === "events") {
+      url.searchParams.set("inputRequests", "1");
+      url.searchParams.set("media", "text,image");
+      if (resumeRunId) url.searchParams.set("resumeRunId", resumeRunId);
+    }
+    return socketFrames<T>(url, signal);
+  }
+}
+
+/** Bounded, owned byte reads also apply to binary objects; no binary-to-JSON detour. */
+export async function boundedBytes(
+  response: Response,
+  maximum: number,
+  signal: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  const abort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const next = await reader.read();
+      if (next.done) break;
+      length += next.value.byteLength;
+      if (length > maximum) throw new BrowserError("capacity", "内容超过浏览器读取上限。");
+      chunks.push(next.value);
+    }
+    signal.throwIfAborted();
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return bytes;
+  } finally {
+    signal.removeEventListener("abort", abort);
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function* socketFrames<T>(url: URL, signal: AbortSignal): AsyncGenerator<T> {
+  signal.throwIfAborted();
+  const socket = new WebSocket(url);
+  const queue: T[] = [];
+  let wake: (() => void) | undefined;
+  let failure: unknown;
+  const stop = (error: unknown) => {
+    failure ??= error;
+    wake?.();
+  };
+  const abort = () => {
+    stop(signal.reason);
+    socket.close();
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  const timeout = setTimeout(() => {
+    stop(new BrowserError("unreachable", "连接超时，请重新连接。"));
+    socket.close();
+  }, 15_000);
+  socket.onerror = () => stop(new BrowserError("disconnected", "内核连接中断。"));
+  socket.onclose = () =>
+    stop(new BrowserError("disconnected", "内核连接中断，请重新连接以核对状态。"));
+  socket.onmessage = (event) => {
+    if (failure) return;
+    try {
+      if (typeof event.data !== "string" || event.data.length > 2_000_000 || queue.length >= 256) {
+        throw new BrowserError("stream_capacity", "事件流超过容量，请重新连接获取快照。");
+      }
+      const frame = JSON.parse(event.data);
+      if (frame?.type === (url.pathname.endsWith("/view/events") ? "view.snapshot" : "hello")) {
+        clearTimeout(timeout);
+      }
+      queue.push(frame);
+      wake?.();
+    } catch (error) {
+      stop(error);
+      socket.close();
+    }
+  };
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      if (failure) throw failure;
+      if (queue.length) {
+        const next = queue.shift();
+        if (next !== undefined) yield next;
+        continue;
+      }
+      await new Promise<void>((resolve) => wake = resolve);
+      wake = undefined;
+    }
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", abort);
+    socket.close();
+  }
+}

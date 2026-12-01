@@ -1,0 +1,13 @@
+{
+  "publish": false,
+  "exports": "./mod.ts",
+  "exclude": ["bundle/"],
+  "compilerOptions": { "lib": ["ES2023", "DOM", "DOM.Iterable", "deno.ns"] },
+  "imports": { "vue": "npm:vue@3.5.13" },
+  "tasks": {
+    "check": "deno check --frozen .",
+    "test": "deno test --frozen --allow-env=NODE_ENV --allow-net=127.0.0.1 test/",
+    "build": "deno bundle --frozen --platform=browser --format esm --minify -o bundle/app.js main.ts && deno bundle --frozen --platform=browser --format esm --minify -o bundle/components.js mod.ts && deno run --frozen --allow-read=.,../maieutics-ui/styles.css --allow-write=bundle build.ts",
+    "test:browser": "deno run --allow-read --allow-write --allow-run --allow-env --allow-net=127.0.0.1 test/browser_runner.ts"
+  }
+}

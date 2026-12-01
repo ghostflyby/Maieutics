@@ -1,0 +1,13 @@
+{
+  "request": {
+    "version": 1,
+    "grant": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "futureField": true
+  },
+  "response": {
+    "version": 1,
+    "url": "http://127.0.0.1:12345",
+    "token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "pid": 123
+  }
+}

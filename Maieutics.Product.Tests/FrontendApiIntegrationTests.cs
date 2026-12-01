@@ -2080,6 +2080,8 @@ public sealed class FrontendApiIntegrationTests
 
         public string DiscoveryPath { get; }
 
+        internal BrowserFrontend Browser => _host.Services.GetRequiredService<BrowserFrontend>();
+
         public string ConfigurationFile => _configurationFile;
 
         public JsonElement Discovery { get; }

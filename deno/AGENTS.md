@@ -49,6 +49,13 @@
   module contains no VS Code API or kernel credentials. Its browser assets are built separately, not
   embedded as REPL/plugin modules. Keep design status explicit until the proposed backend
   conversation projection, rich renderer integration, and iframe/native adapters are implemented.
+- `maieutics-web/` — local browser application over the executable's existing frontend APIs (ADR
+  0058). Owns the authorized transport, bounded session observers, routes and independently exported
+  page regions. Reuse `maieutics-ui` history/composer and the passive output client. Keep
+  credentials out of component bindings, authored output passive and IDE capabilities unannounced.
+  One inherited `--mui-*` theme styles every region; do not add binding wrappers or private themes.
+  Build and commit `bundle/` after source/style changes; the executable embeds that allowlisted
+  resource set. Real browser tests must cover isolated mounts and composed addressed interactions.
 - `shared/` — Control channel wire contract used by `maieutics-repl-client` and
   `maieutics-plugin-host` only. `protocol.ts` carries the versioned envelope and version constant;
   `bus.ts` opens the `/ws` connection, sends the hello handshake, and dispatches envelopes. The

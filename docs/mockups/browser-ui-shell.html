@@ -1,0 +1,1041 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+    <title>Maieutics · 独立浏览器界面设计</title>
+    <style>
+    :root {
+      color-scheme: light;
+      --canvas: #f7f8f6;
+      --surface: #fff;
+      --subtle: #f0f2ef;
+      --text: #25332d;
+      --muted: #626d66;
+      --line: #dde3dc;
+      --accent: #28664f;
+      --accent-text: #fff;
+      --tint: #e7f0e9;
+      --warn: #805616;
+      --warn-bg: #faf1df;
+      --danger: #a63c36;
+      --shadow: 0 16px 64px #182b2420;
+    }
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --canvas: #18211d;
+      --surface: #202b25;
+      --subtle: #27342c;
+      --text: #e5ece6;
+      --muted: #a9b8ac;
+      --line: #39473d;
+      --accent: #a5d4b6;
+      --accent-text: #14251c;
+      --tint: #2b4032;
+      --warn: #edcf97;
+      --warn-bg: #3b3324;
+      --danger: #ffb0a7;
+      --shadow: 0 16px 64px #0005;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--text);
+      font: 15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;
+    }
+    button,
+    input,
+    textarea,
+    select {
+      font: inherit;
+      color: inherit;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:disabled {
+      cursor: not-allowed;
+      opacity: .55;
+    }
+    button:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible,
+    select:focus-visible,
+    summary:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 3px;
+    }
+    button {
+      background: transparent;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      min-height: 44px;
+      padding: 7px 13px;
+    }
+    button:hover:not(:disabled) {
+      background: var(--subtle);
+    }
+    .primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-text);
+    }
+    .primary:hover:not(:disabled) {
+      background: var(--accent);
+      filter: brightness(.94);
+    }
+    .quiet {
+      border-color: transparent;
+    }
+    .muted {
+      color: var(--muted);
+    }
+    .small {
+      font-size: 13px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .between {
+      justify-content: space-between;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border-radius: 6px;
+      background: var(--subtle);
+      padding: 3px 8px;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      background: var(--accent);
+      border-radius: 50%;
+    }
+    .prototype {
+      min-height: 56px;
+      padding: 9px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      border-bottom: 1px solid var(--line);
+    }
+    .prototype label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+    }
+    select,
+    input {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      min-height: 40px;
+      padding: 6px 10px;
+    }
+    .shell {
+      height: calc(100dvh - 66px);
+      min-height: 620px;
+      display: flex;
+      overflow: hidden;
+      position: relative;
+    }
+    .sidebar {
+      width: 248px;
+      flex-shrink: 0;
+      padding: 24px 16px 16px;
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      background: var(--canvas);
+    }
+    .sidebar > :not(nav) {
+      flex-shrink: 0;
+    }
+    .sidebar nav {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+    }
+    .brand {
+      font-size: 22px;
+      letter-spacing: -.7px;
+      font-weight: 600;
+      padding: 0 10px;
+    }
+    .workspace {
+      padding: 0 10px;
+    }
+    .workspace strong {
+      display: block;
+      font-weight: 500;
+    }
+    .new {
+      width: 100%;
+      text-align: left;
+    }
+    .search {
+      width: 100%;
+      background: transparent;
+    }
+    .section-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 1.2px;
+      color: var(--muted);
+      margin: 0 10px 8px;
+    }
+    .session {
+      width: 100%;
+      min-height: 58px;
+      text-align: left;
+      border-color: transparent;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .session[aria-current="page"] {
+      background: var(--tint);
+    }
+    .session span:first-child {
+      flex: 1;
+      min-width: 0;
+    }
+    .session strong {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .session small {
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .sidebar-bottom {
+      margin-top: auto;
+      display: grid;
+      gap: 4px;
+    }
+    .sidebar-bottom button {
+      text-align: left;
+    }
+    .connection {
+      border-top: 1px solid var(--line);
+      margin-top: 8px;
+      padding: 14px 10px 0;
+    }
+    .main {
+      flex: 1;
+      min-width: 0;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+    }
+    .header {
+      min-height: 90px;
+      padding: 18px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      border-bottom: 1px solid var(--line);
+    }
+    h1 {
+      font-size: 18px;
+      line-height: 1.4;
+      margin: 0 0 5px;
+      font-weight: 550;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+    .status {
+      color: var(--accent);
+    }
+    .stop {
+      color: var(--danger);
+    }
+    .mobile-menu {
+      display: none;
+    }
+    .banner {
+      padding: 10px 28px;
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-bottom: 1px solid var(--line);
+    }
+    .history {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 32px max(26px,calc((100% - 760px)/2));
+      scrollbar-gutter: stable;
+    }
+    .date {
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+      margin-bottom: 25px;
+    }
+    .message {
+      margin-bottom: 30px;
+    }
+    .user {
+      margin-left: auto;
+      width: fit-content;
+      max-width: 88%;
+      background: var(--subtle);
+      padding: 14px 18px;
+      border-radius: 16px 16px 4px 16px;
+    }
+    .byline {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .mark {
+      color: var(--accent);
+      font-size: 20px;
+    }
+    h2 {
+      font-size: 20px;
+      font-weight: 550;
+      line-height: 1.45;
+      margin: 16px 0 10px;
+    }
+    p {
+      margin: 0 0 14px;
+    }
+    .message ul {
+      padding-left: 22px;
+      margin: 10px 0 20px;
+    }
+    .message li {
+      margin-bottom: 8px;
+    }
+    details {
+      border-left: 2px solid var(--line);
+      padding-left: 14px;
+      margin: 20px 0;
+    }
+    summary {
+      color: var(--muted);
+      font-size: 13px;
+      cursor: pointer;
+      min-height: 32px;
+    }
+    .tool {
+      margin: 8px 0;
+      padding: 8px 0;
+      font-size: 13px;
+    }
+    .artifact {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      text-align: left;
+      width: 100%;
+      max-width: 390px;
+      padding: 15px;
+      background: var(--canvas);
+    }
+    .file-icon {
+      display: grid;
+      place-items: center;
+      width: 42px;
+      height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      color: var(--accent);
+      font-size: 11px;
+    }
+    .file-meta strong {
+      font-size: 13px;
+      display: block;
+      font-weight: 500;
+    }
+    .file-meta small {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .composer-area {
+      flex-shrink: 0;
+      padding: 0 max(26px,calc((100% - 760px)/2)) 18px;
+      background: var(--surface);
+    }
+    .request {
+      padding: 16px 18px;
+      background: var(--warn-bg);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      margin-bottom: 12px;
+    }
+    .request h2 {
+      font-size: 15px;
+      margin: 0 0 5px;
+    }
+    .request fieldset {
+      border: 0;
+      margin: 12px 0;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+    }
+    .request legend {
+      font-size: 13px;
+      margin-bottom: 5px;
+    }
+    .request label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      min-height: 36px;
+    }
+    .request input {
+      min-height: auto;
+      accent-color: var(--accent);
+    }
+    .composer {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px;
+      box-shadow: 0 4px 20px #182b2406;
+    }
+    textarea {
+      display: block;
+      border: 0;
+      resize: vertical;
+      width: 100%;
+      min-height: 70px;
+      max-height: 180px;
+      padding: 5px;
+      background: transparent;
+      outline-offset: 0 !important;
+    }
+    .composer-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .composer-note {
+      font-size: 11px;
+      color: var(--muted);
+      margin: 9px 0 0;
+      text-align: center;
+    }
+    .inspector {
+      width: 340px;
+      flex-shrink: 0;
+      border-left: 1px solid var(--line);
+      background: var(--canvas);
+      padding: 20px;
+      overflow: auto;
+    }
+    .inspector-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 20px;
+    }
+    .tabs {
+      display: flex;
+      gap: 3px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 24px;
+    }
+    .tabs button {
+      flex: 1;
+      border-radius: 0;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      font-size: 13px;
+      padding: 7px;
+    }
+    .tabs button[aria-selected="true"] {
+      border-bottom-color: var(--accent);
+      color: var(--accent);
+    }
+    h3 {
+      font-size: 14px;
+      margin: 0 0 14px;
+      font-weight: 550;
+    }
+    dl {
+      margin: 0 0 25px;
+      display: grid;
+      grid-template-columns: 85px 1fr;
+      font-size: 13px;
+      gap: 12px;
+    }
+    dt {
+      color: var(--muted);
+    }
+    dd {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .child {
+      padding: 15px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      font-size: 13px;
+    }
+    .child p {
+      margin: 6px 0 0;
+    }
+    .queue-item {
+      border-bottom: 1px solid var(--line);
+      padding: 12px 0;
+      font-size: 13px;
+    }
+    .diagram {
+      padding: 20px 6px;
+      margin: 15px 0;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      text-align: center;
+      display: grid;
+      gap: 9px;
+      font-size: 13px;
+    }
+    .diagram .node {
+      background: var(--tint);
+      padding: 10px;
+      border-radius: 7px;
+    }
+    dialog {
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 24px;
+      width: min(480px,calc(100% - 28px));
+      max-height: 90dvh;
+      box-shadow: var(--shadow);
+    }
+    dialog::backdrop {
+      background: #14201a66;
+    }
+    dialog h2 {
+      margin-top: 0;
+    }
+    dialog .setting {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    dialog label {
+      display: flex;
+      justify-content: space-between;
+      gap: 15px;
+      align-items: center;
+    }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      padding: 12px 20px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+      z-index: 10;
+      max-width: 90vw;
+      font-size: 13px;
+    }
+    .empty {
+      padding: 40px 0;
+    }
+    @media (max-width:1279px) {
+      .inspector {
+        position: absolute;
+        right: 0;
+        top: 0;
+        bottom: 0;
+        z-index: 3;
+        width: min(380px,100%);
+        box-shadow: var(--shadow);
+      }
+    }
+    @media (max-width:1000px) {
+      .sidebar {
+        width: 215px;
+      }
+      .header {
+        padding: 16px 20px;
+      }
+      .history {
+        padding: 24px;
+      }
+      .composer-area {
+        padding: 0 24px 14px;
+      }
+    }
+    @media (max-width:767px) {
+      .prototype {
+        padding: 10px 14px;
+        flex-wrap: wrap;
+        gap: 7px;
+      }
+      .prototype .small {
+        display: none;
+      }
+      .shell {
+        height: calc(100dvh - 84px);
+        min-height: 600px;
+      }
+      .sidebar {
+        display: none;
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        z-index: 4;
+        width: 260px;
+        box-shadow: var(--shadow);
+      }
+      .shell.menu-open .sidebar {
+        display: flex;
+      }
+      .mobile-menu {
+        display: block;
+      }
+      .header {
+        padding: 12px;
+        align-items: flex-start;
+        min-height: 86px;
+      }
+      h1 {
+        font-size: 16px;
+      }
+      .header-actions {
+        gap: 2px;
+      }
+      .header-actions button {
+        padding: 6px 9px;
+      }
+      .history {
+        padding: 22px 16px;
+      }
+      .composer-area {
+        padding: 0 12px max(12px,env(safe-area-inset-bottom));
+      }
+      .request {
+        max-height: 35dvh;
+        overflow: auto;
+      }
+      .request fieldset {
+        display: block;
+      }
+      .composer-note {
+        text-align: left;
+      }
+      .header .badge {
+        display: none;
+      }
+    }
+    @media (prefers-reduced-motion:no-preference) {
+      button {
+        transition: background .12s ease;
+      }
+    }
+    </style>
+  </head>
+  <body>
+    <div class="prototype">
+      <div class="row"><strong>界面设计预览</strong><span class="small muted">模拟数据 · 未连接内核</span></div>
+      <div class="row"><label for="scenario">预览状态 <select id="scenario"><option value="idle">已完成</option><option value="running">运行中</option><option value="waiting">等待回答</option><option value="offline">连接中断</option><option value="failed">运行失败</option></select></label><button id="theme" class="quiet" aria-label="切换深浅主题">深色主题</button></div>
+    </div>
+    <div class="shell" id="shell">
+      <aside class="sidebar" aria-label="会话导航">
+        <div>
+          <div class="row between"><div class="brand">maieutics<span style="color:var(--accent)"> ·</span></div><button id="menu-close" class="quiet mobile-menu" aria-label="关闭会话导航">✕</button></div>
+          <div class="workspace small muted">一个让问题继续展开的空间</div>
+        </div>
+        <div class="workspace"><span class="section-label" style="margin:0">当前工作区</span><strong>Maieutics <span class="badge">本机</span></strong></div>
+        <div><button id="new-session" class="new primary">＋ 新建对话</button><label><span class="small muted" style="display:block;margin:14px 0 5px">查找已加载的会话标题</span><input id="search" class="search" type="search" placeholder="搜索会话…"></label></div>
+        <nav aria-label="会话列表" id="sessions"><div class="section-label">此标签页已打开</div><button class="session" data-session="design" aria-current="page"><span><strong>Agent 交互设计</strong><small>刚刚 · 3 轮对话</small></span><span class="dot" aria-label="当前会话"></span></button><div class="section-label" style="margin-top:22px">最近会话</div><button class="session" data-session="protocol"><span><strong>前端协议核对</strong><small>昨天</small></span></button><button class="session" data-session="render"><span><strong>输出渲染与图片展示</strong><small>昨天</small></span></button><p id="search-empty" class="small muted" hidden>没有匹配的已加载标题</p></nav>
+        <div class="sidebar-bottom"><button id="snapshot" class="quiet">▤ 打开交互快照</button><button id="settings" class="quiet">⚙ 设置</button><div class="connection small"><span class="dot" id="connection-dot"></span> <span id="connection-label">本机内核已连接 · 模拟</span></div></div>
+      </aside>
+      <main class="main">
+        <header class="header">
+          <div class="row" style="flex-wrap:nowrap"><button id="menu" class="quiet mobile-menu" aria-label="打开会话导航" aria-expanded="false">☰</button><div><h1 id="session-title">Agent 交互设计</h1><div class="row small muted"><span id="run-status" class="status" role="status">已完成</span><span>·</span><span>默认模型</span><span class="badge">人类可读取图片</span></div></div></div>
+          <div class="header-actions"><button id="stop" class="stop" hidden>■ 停止</button><button id="details-toggle" class="quiet" aria-expanded="false" aria-controls="inspector">详情</button></div>
+        </header>
+        <div class="banner small" id="offline-banner" hidden>连接已中断。运行状态可能已变化；草稿仍可编辑。 <button id="reconnect" class="quiet">模拟重连</button></div>
+        <div class="banner small" id="failure-banner" role="alert" hidden>示例：模型服务暂不可用。已显示的内容保留；可以编辑后再次发送。</div>
+        <section class="history" id="history" aria-label="对话历史">
+          <div class="date">今天</div>
+          <article class="message user">梳理 Agent 与子代理的交互方式，说明请求应该交给谁，并生成一张结构图。</article>
+          <article class="message"><div class="byline"><span class="mark">✳</span> Maieutics <span>·</span> 已完成</div><h2>请求找到正确的接收方</h2><p>子代理向父 Agent 请求信息，人类只接收明确交给自己的问题与审批。输出目标的读图能力在每次运行开始时确定。</p><ul><li><strong>父子交互：</strong>子代理可以暂停等待父 Agent 回答，再继续原任务。</li><li><strong>人类参与：</strong>需要你回答时，问题出现在输入区上方，不会藏在工具详情中。</li><li><strong>媒体输出：</strong>可读图目标接收图片引用，文本目标接收必要的文字说明。</li></ul><details><summary>已完成 2 项工具调用 · 1 个子代理报告</summary><div class="tool">✓ 读取设计文档 <span class="muted">workspace_read</span></div><div class="tool">✓ 核对请求接收方 <span class="muted">子代理已完成</span></div></details><button class="artifact" data-open-artifact><span class="file-icon">SVG</span><span class="file-meta"><strong>interaction-map.svg</strong><small>交互结构图 · 示例附件</small></span><span style="margin-left:auto">↗</span></button></article>
+        </section>
+        <div class="composer-area">
+          <section class="request" id="request" aria-labelledby="request-title" hidden>
+            <div class="row between"><h2 id="request-title">需要你回答</h2><span class="badge">通用问题 · 示例</span></div>
+            <p class="small">接下来优先细化哪一部分？</p>
+            <fieldset><legend>交付重点</legend><label><input type="radio" name="focus" value="浏览器页面" checked> 浏览器页面</label><label><input type="radio" name="focus" value="交互协议"> 交互协议</label></fieldset>
+            <div class="row"><button id="answer" class="primary">提交回答</button><button id="decline">暂不回答</button></div>
+          </section>
+          <form class="composer" id="composer"><label for="draft" class="small muted" id="draft-label">继续这段对话</label><textarea id="draft" placeholder="输入问题，或描述你想完成的工作…" maxlength="64000"></textarea><div class="composer-controls"><div class="row"><button id="attach" type="button" class="quiet" aria-label="附件交互说明">＋ 附件</button><button id="queue-open" type="button" class="quiet">队列 <span id="queue-count">0</span></button></div><button type="submit" class="primary" id="send" disabled>发送 ↑</button></div></form>
+          <p class="composer-note">⌘ / Ctrl + Enter 发送 · 预览中的操作只改变本页模拟状态</p>
+        </div>
+      </main>
+      <aside class="inspector" id="inspector" aria-labelledby="inspector-title" hidden>
+        <div class="inspector-title"><strong id="inspector-title">会话详情</strong><button id="details-close" class="quiet" aria-label="关闭详情">✕</button></div>
+        <div class="tabs" role="tablist" aria-label="详情分类"><button id="tab-run" role="tab" aria-controls="panel-run" aria-selected="true" tabindex="0">运行</button><button id="tab-queue" role="tab" aria-controls="panel-queue" aria-selected="false" tabindex="-1">队列</button><button id="tab-artifacts" role="tab" aria-controls="panel-artifacts" aria-selected="false" tabindex="-1">附件</button></div>
+        <section id="panel-run" role="tabpanel" aria-labelledby="tab-run">
+          <h3>本次运行</h3>
+          <dl>
+            <dt>状态</dt>
+            <dd id="detail-status">已完成</dd>
+            <dt>模型配置</dt>
+            <dd>默认模型 · 示例</dd>
+            <dt>输出目标</dt>
+            <dd>人类 · 支持图片</dd>
+            <dt>请求接收方</dt>
+            <dd>按每个请求的归属确定</dd>
+          </dl>
+          <h3>子代理</h3>
+          <div class="child"><span class="status">✓ 已完成</span><p>核对父子请求的接收方与等待语义。</p><p class="muted">报告已返回父 Agent。</p></div>
+        </section>
+        <section id="panel-queue" role="tabpanel" aria-labelledby="tab-queue" hidden>
+          <h3>等待运行的输入</h3>
+          <p class="small muted">显式加入队列后，才会在当前运行结束后执行。</p>
+          <div id="queue-items">
+            <p class="small muted">暂无等待项。</p>
+          </div>
+        </section>
+        <section id="panel-artifacts" role="tabpanel" aria-labelledby="tab-artifacts" hidden><h3>interaction-map.svg</h3><span class="badge">示例预览</span><div class="diagram" role="img" aria-label="人类向父 Agent 提交任务，父 Agent 与子代理互相发送请求和回答"><div class="node">人类</div><span>↓ 任务 / 人类回答</span><div class="node">父 Agent</div><span>↕ 子代理请求 / 父 Agent 回答</span><div class="node">子代理</div></div><p class="small muted">仅展示本次对话收到的附件引用，不是工作区文件管理器。</p></section>
+      </aside>
+    </div>
+    <dialog id="settings-dialog" aria-labelledby="settings-title">
+      <div class="row between"><h2 id="settings-title">设置</h2><button class="quiet" data-close-dialog aria-label="关闭设置">✕</button></div>
+      <p class="small muted">设计预览：这些选项不修改真实内核配置。</p>
+      <div class="setting"><label>外观 <select id="theme-select"><option value="light">浅色</option><option value="dark">深色</option></select></label></div>
+      <div class="setting"><label>人类输出目标可以读图 <input type="checkbox" id="image-setting" checked></label><p class="small muted">会话级设置；应用于下一次运行。与模型自身的读图能力分开。</p></div>
+      <div class="setting"><label>允许 Agent 向人类提问 <input type="checkbox" checked></label><p class="small muted">子代理向父 Agent 请求信息不受此选项控制。</p></div>
+      <div class="setting"><strong class="small">连接</strong><p class="small muted">本机 · Maieutics 工作区 · 当前是模拟连接</p></div>
+    </dialog>
+    <dialog id="snapshot-dialog" aria-labelledby="snapshot-title">
+      <div class="row between"><h2 id="snapshot-title">交互快照</h2><button class="quiet" data-close-dialog aria-label="关闭快照说明">✕</button></div>
+      <p>正式页面在这里选择本地 <code>.maieuticsnb</code> 文件，以只读方式查看历史。</p>
+      <p class="muted small">读取快照不会连接模型、启动内核或执行历史输出。本预览不解析文件。</p>
+    </dialog>
+    <div class="toast" id="notice" role="status" hidden></div>
+    <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const history = $("history");
+      const initialHistory = history.innerHTML;
+      const labels = { idle: "已完成", running: "运行中", waiting: "等待你回答", offline: "连接中断 · 状态待确认", failed: "运行失败" };
+      let current = "design";
+      let scenario = "idle";
+      let noticeTimer;
+      let inspectorTrigger;
+      const sessions = new Map([
+        ["design", { title: "Agent 交互设计", html: initialHistory, draft: "", scenario: "idle", queue: [] }],
+        ["protocol", { title: "前端协议核对", html: '<article class="message"><div class="byline">Maieutics · 历史示例</div><h2>协议核对记录</h2><p>会话视图修订号与运行事件序列分别管理。断线后获取新的视图快照，不自动重发输入。</p></article>', draft: "", scenario: "idle", queue: [] }],
+        ["render", { title: "输出渲染与图片展示", html: '<article class="message"><div class="byline">Maieutics · 历史示例</div><h2>先有可读的结果</h2><p>文本和被动预览优先。图片通过对象引用获取；可执行内容需要独立的宿主能力与策略。</p></article>', draft: "", scenario: "idle", queue: [] }],
+      ]);
+      function notice(text) {
+        clearTimeout(noticeTimer);
+        $("notice").textContent = text;
+        $("notice").hidden = false;
+        noticeTimer = setTimeout(() => $("notice").hidden = true, 4500);
+      }
+      function syncSend() {
+        $("send").disabled = !$("draft").value.trim() || scenario === "offline";
+      }
+      function state(value) {
+        scenario = value;
+        sessions.get(current).scenario = value;
+        $("scenario").value = value;
+        $("run-status").textContent = labels[value];
+        $("detail-status").textContent = labels[value];
+        $("stop").hidden = value !== "running" && value !== "waiting";
+        $("request").hidden = value !== "waiting";
+        $("offline-banner").hidden = value !== "offline";
+        $("failure-banner").hidden = value !== "failed";
+        $("connection-label").textContent = value === "offline" ? "连接已中断 · 模拟" : "本机内核已连接 · 模拟";
+        $("connection-dot").style.background = value === "offline" ? "var(--warn)" : "var(--accent)";
+        $("send").textContent = value === "running" || value === "waiting" ? "加入队列 ↑" : "发送 ↑";
+        $("draft-label").textContent = value === "running" || value === "waiting" ? "准备下一条输入，不打断当前运行" : "继续这段对话";
+        syncSend();
+      }
+      function tab(name) {
+        for (const value of ["run", "queue", "artifacts"]) {
+          const active = value === name;
+          $("tab-" + value).setAttribute("aria-selected", String(active));
+          $("tab-" + value).tabIndex = active ? 0 : -1;
+          $("panel-" + value).hidden = !active;
+        }
+      }
+      function openDetails(name, trigger) {
+        inspectorTrigger = trigger || document.activeElement;
+        $("inspector").hidden = false;
+        $("details-toggle").setAttribute("aria-expanded", "true");
+        tab(name);
+        syncSheet();
+        $("tab-" + name).focus();
+      }
+      function closeDetails() {
+        $("inspector").hidden = true;
+        $("details-toggle").setAttribute("aria-expanded", "false");
+        syncSheet();
+        if (inspectorTrigger instanceof HTMLElement && inspectorTrigger.isConnected) inspectorTrigger.focus();
+      }
+      function syncSheet() {
+        const modal = !$("inspector").hidden && matchMedia("(max-width:1279px)").matches;
+        const navigation = $("shell").classList.contains("menu-open") && matchMedia("(max-width:767px)").matches;
+        $("inspector").setAttribute("role", modal ? "dialog" : "complementary");
+        if (modal) $("inspector").setAttribute("aria-modal", "true");
+        else $("inspector").removeAttribute("aria-modal");
+        document.querySelector(".sidebar").setAttribute("role", navigation ? "dialog" : "complementary");
+        if (navigation) document.querySelector(".sidebar").setAttribute("aria-modal", "true");
+        else document.querySelector(".sidebar").removeAttribute("aria-modal");
+        document.querySelector("main").inert = modal || navigation;
+        document.querySelector(".sidebar").inert = modal;
+      }
+      matchMedia("(max-width:1279px)").addEventListener("change", syncSheet);
+      matchMedia("(max-width:767px)").addEventListener("change", syncSheet);
+      function renderQueue() {
+        const queue = sessions.get(current).queue;
+        $("queue-count").textContent = String(queue.length);
+        $("queue-items").replaceChildren();
+        if (!queue.length) {
+          const p = document.createElement("p");
+          p.className = "small muted";
+          p.textContent = "暂无等待项。";
+          $("queue-items").append(p);
+        }
+        queue.forEach((text, index) => {
+          const row = document.createElement("div");
+          row.className = "queue-item";
+          const p = document.createElement("p");
+          p.textContent = `${index + 1}. ${text}`;
+          const remove = document.createElement("button");
+          remove.textContent = "移除等待项";
+          remove.onclick = () => {
+            queue.splice(index, 1);
+            renderQueue();
+          };
+          row.append(p, remove);
+          $("queue-items").append(row);
+        });
+      }
+      function save() {
+        const item = sessions.get(current);
+        item.html = history.innerHTML;
+        item.draft = $("draft").value;
+      }
+      function select(id) {
+        save();
+        current = id;
+        const item = sessions.get(id);
+        history.innerHTML = item.html;
+        $("draft").value = item.draft;
+        $("session-title").textContent = item.title;
+        document.title = `${item.title} · Maieutics 界面预览`;
+        document.querySelectorAll("[data-session]").forEach((button) => {
+          if (button.dataset.session === id) button.setAttribute("aria-current", "page");
+          else button.removeAttribute("aria-current");
+        });
+        state(item.scenario);
+        renderQueue();
+        closeDetails();
+        $("shell").classList.remove("menu-open");
+        $("menu").setAttribute("aria-expanded", "false");
+        syncSheet();
+        $("draft").focus();
+      }
+      $("scenario").onchange = (event) => state(event.target.value);
+      function theme(value) {
+        document.documentElement.dataset.theme = value;
+        $("theme-select").value = value;
+        $("theme").textContent = value === "dark" ? "浅色主题" : "深色主题";
+      }
+      $("theme").onclick = () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+      $("theme-select").onchange = (event) => theme(event.target.value);
+      $("details-toggle").onclick = (event) => $("inspector").hidden ? openDetails("run", event.currentTarget) : closeDetails();
+      $("details-close").onclick = closeDetails;
+      for (const name of ["run", "queue", "artifacts"]) $("tab-" + name).onclick = () => tab(name);
+      document.querySelector(".tabs").onkeydown = (event) => {
+        const names = ["run", "queue", "artifacts"];
+        let index = names.findIndex((name) => $("tab-" + name) === document.activeElement);
+        if (index < 0 || !["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        index = event.key === "Home" ? 0 : event.key === "End" ? 2 : (index + (event.key === "ArrowRight" ? 1 : 2)) % 3;
+        tab(names[index]);
+        $("tab-" + names[index]).focus();
+      };
+      history.onclick = (event) => {
+        if (event.target.closest("[data-open-artifact]")) openDetails("artifacts", event.target.closest("button"));
+      };
+      $("queue-open").onclick = (event) => openDetails("queue", event.currentTarget);
+      $("stop").onclick = () => {
+        state("idle");
+        $("run-status").textContent = "已停止 · 模拟";
+        $("detail-status").textContent = "已停止 · 模拟";
+        notice("仅模拟停止当前运行，等待队列保持不变。");
+      };
+      $("answer").onclick = () => {
+        const choice = document.querySelector('input[name="focus"]:checked').value;
+        state("running");
+        notice(`已提交模拟回答：${choice}。当前运行继续。`);
+      };
+      $("decline").onclick = () => {
+        state("running");
+        notice("已模拟拒绝回答，当前运行继续处理该结果。");
+      };
+      $("reconnect").onclick = () => {
+        state("idle");
+        notice("模拟重新获取当前状态；不会重发任何输入。");
+      };
+      $("draft").oninput = () => {
+        sessions.get(current).draft = $("draft").value;
+        syncSend();
+      };
+      $("draft").onkeydown = (event) => {
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing && event.keyCode !== 229) {
+          event.preventDefault();
+          if (!$("send").disabled) $("composer").requestSubmit();
+        }
+      };
+      $("composer").onsubmit = (event) => {
+        event.preventDefault();
+        if ($("send").disabled) return;
+        const text = $("draft").value;
+        if (scenario === "running" || scenario === "waiting") {
+          if (sessions.get(current).queue.length >= 8) {
+            notice("模拟队列已满（8 条），草稿已保留。");
+            return;
+          }
+          sessions.get(current).queue.push(text);
+          renderQueue();
+          openDetails("queue", $("queue-open"));
+          notice("已加入模拟队列；没有提交真实 Agent turn。");
+        } else {
+          const article = document.createElement("article");
+          article.className = "message user";
+          article.textContent = text;
+          history.append(article);
+          state("running");
+          history.scrollTop = history.scrollHeight;
+          notice("已模拟接受输入。可用顶部状态选择器查看等待、断线或完成。");
+        }
+        $("draft").value = "";
+        sessions.get(current).draft = "";
+        syncSend();
+      };
+      $("sessions").onclick = (event) => {
+        const button = event.target.closest("[data-session]");
+        if (button) select(button.dataset.session);
+      };
+      $("search").oninput = () => {
+        let matches = 0;
+        document.querySelectorAll("[data-session]").forEach((button) => {
+          button.hidden = !sessions.get(button.dataset.session).title.toLowerCase().includes($("search").value.trim().toLowerCase());
+          if (!button.hidden) matches++;
+        });
+        $("search-empty").hidden = matches > 0;
+      };
+      $("new-session").onclick = () => {
+        if (sessions.size >= 16) {
+          notice("本页模拟会话已达到 16 个上限。");
+          return;
+        }
+        const id = "new-" + sessions.size;
+        sessions.set(id, { title: "新对话", html: '<article class="empty"><div class="byline">✳ Maieutics</div><h2>从一个问题开始</h2><p class="muted">描述你想探索或完成的事。</p></article>', draft: "", scenario: "idle", queue: [] });
+        const button = document.createElement("button");
+        button.className = "session";
+        button.dataset.session = id;
+        const span = document.createElement("span");
+        const strong = document.createElement("strong");
+        strong.textContent = "新对话";
+        span.append(strong);
+        button.append(span);
+        $("sessions").insertBefore(button, $("sessions").children[1]);
+        $("search").value = "";
+        document.querySelectorAll("[data-session]").forEach((item) => item.hidden = false);
+        $("search-empty").hidden = true;
+        select(id);
+        notice("新建的是本页模拟会话，没有连接真实内核。");
+      };
+      $("menu").onclick = () => {
+        const opened = $("shell").classList.toggle("menu-open");
+        $("menu").setAttribute("aria-expanded", String(opened));
+        syncSheet();
+        if (opened) $("menu-close").focus();
+      };
+      $("menu-close").onclick = () => {
+        $("shell").classList.remove("menu-open");
+        $("menu").setAttribute("aria-expanded", "false");
+        syncSheet();
+        $("menu").focus();
+      };
+      $("settings").onclick = () => $("settings-dialog").showModal();
+      $("snapshot").onclick = () => $("snapshot-dialog").showModal();
+      document.querySelectorAll("[data-close-dialog]").forEach((button) => button.onclick = () => button.closest("dialog").close());
+      $("attach").onclick = () => notice("正式版使用文件选择器上传二进制对象。本预览不读取文件。");
+      $("image-setting").onchange = (event) => {
+        document.querySelector(".header .badge").textContent = event.target.checked ? "人类可读取图片" : "下一轮使用文本输出";
+        notice("仅修改预览标记，不影响已经开始的运行。");
+      };
+      document.addEventListener("keydown", (event) => {
+        const activePanel = document.querySelector("[aria-modal='true']");
+        if (event.key === "Tab" && activePanel && !document.querySelector("dialog[open]")) {
+          const controls = [...activePanel.querySelectorAll('button:not([disabled]), input, [tabindex="0"]')].filter((node) => node.getClientRects().length);
+          const first = controls[0];
+          const last = controls[controls.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+        if (event.key === "Escape") {
+          const wasNavigationOpen = $("shell").classList.contains("menu-open");
+          closeDetails();
+          $("shell").classList.remove("menu-open");
+          $("menu").setAttribute("aria-expanded", "false");
+          syncSheet();
+          if (wasNavigationOpen) $("menu").focus();
+        }
+      });
+      state("idle");
+      syncSend();
+    })();
+    </script>
+  </body>
+</html>

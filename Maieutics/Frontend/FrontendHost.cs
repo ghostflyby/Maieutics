@@ -1929,6 +1929,7 @@ internal sealed class FrontendHost : IAsyncDisposable
 /// </summary>
 internal sealed class FrontendHostedService(
     FrontendOptions options,
+    BrowserFrontend browser,
     FrontendHost host,
     IHostApplicationLifetime lifetime,
     ILogger<FrontendHostedService> logger) : IHostedService
@@ -1954,7 +1955,14 @@ internal sealed class FrontendHostedService(
         try
         {
             await _started.Task.ConfigureAwait(false);
+            var browserLink = options.BrowserEnabled ? browser.IssueLaunchLink() : null;
             options.WriteDiscoveryFile();
+            if (browserLink is not null)
+            {
+                // Deliberate credential delivery to the launching user, never a diagnostic log.
+                await Console.Out.WriteLineAsync($"Maieutics browser: {browserLink}").ConfigureAwait(false);
+                await Console.Out.WriteLineAsync($"Browser discovery (private): {options.DiscoveryFile}").ConfigureAwait(false);
+            }
         }
         catch (Exception exception)
         {

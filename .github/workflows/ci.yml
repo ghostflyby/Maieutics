@@ -119,6 +119,13 @@ jobs:
         working-directory: deno/maieutics-ui
         run: deno task check:evidence
 
+      - name: Browser application and independent components
+        working-directory: deno/maieutics-web
+        run: |
+          deno task test:browser
+          deno task build
+          git diff --exit-code --stat -- bundle/
+
       - name: Verify committed offline SSR assets
         working-directory: deno/maieutics-output-renderer
         run: |

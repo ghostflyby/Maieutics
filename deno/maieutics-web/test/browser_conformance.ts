@@ -1,0 +1,343 @@
+import { assert, equal, waitFor } from "../../maieutics-ui/test/browser_assertions.ts";
+import { BrowserApplication } from "../application.ts";
+import { BrowserConnection } from "../transport.ts";
+import type { RequestModel } from "../contracts.ts";
+
+type Components = typeof import("../mod.ts");
+const button = (root: HTMLElement, label: string) => {
+  const found = [...root.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+    button.textContent === label
+  );
+  assert(found, `missing button: ${label}`);
+  return found;
+};
+export async function runBrowserConformance(): Promise<string[]> {
+  const passed: string[] = [];
+  const components = await import(new URL("/components.js", location.href).href) as Components;
+  const theme = document.createElement("section");
+  document.body.append(theme);
+  const outside = document.createElement("button");
+  outside.textContent = "unrelated host";
+  document.body.append(outside);
+  const outsideColor = getComputedStyle(outside).color;
+  const first = document.createElement("div");
+  const second = document.createElement("div");
+  theme.append(first, second);
+  let removed = "";
+  const queue = {
+    sessionId: "one",
+    running: null,
+    items: [{ id: "a", text: "first queue item" }],
+    capacity: 8,
+  };
+  const one = components.mountComponent(first, components.QueuePanel, {
+    queue,
+    onRemove: (id: string) => removed = id,
+    onClear() {},
+  });
+  const two = components.mountComponent(second, components.QueuePanel, {
+    queue: { ...queue, sessionId: "two" },
+    onRemove() {},
+    onClear() {},
+  });
+  try {
+    await waitFor(() => !!first.querySelector("button"), "standalone queue did not mount");
+    equal(first.children.length, 1, "independent mount added a binding wrapper");
+    theme.style.setProperty("--mui-text", "rgb(17, 51, 85)");
+    theme.style.setProperty("--mui-control-radius", "2px");
+    equal(
+      getComputedStyle(button(first, "移除等待项")).color,
+      "rgb(17, 51, 85)",
+      "global ancestor theme missed standalone controls",
+    );
+    equal(
+      getComputedStyle(button(second, "移除等待项")).borderRadius,
+      "2px",
+      "global radius missed another mount",
+    );
+    equal(
+      getComputedStyle(outside).color,
+      outsideColor,
+      "component styles changed unrelated host controls",
+    );
+    button(first, "移除等待项").click();
+    equal(removed, "a", "queue lost its addressed callback identity");
+    one.unmount();
+    assert(second.querySelector("button"), "unmounting one region destroyed another");
+    passed.push(
+      "independent mounts have shallow roots, isolated ownership and one global style configuration",
+    );
+  } finally {
+    one.unmount();
+    two.unmount();
+    theme.remove();
+    outside.remove();
+  }
+
+  const formRoot = document.createElement("div");
+  document.body.append(formRoot);
+  let answered = "";
+  const form = components.mountComponent<RequestModel>(formRoot, components.RequestForm, {
+    request: {
+      requestId: "request-one",
+      kind: "request",
+      prompt: "Typed answer",
+      schema: {
+        type: "object",
+        properties: { enabled: { type: "boolean" } },
+        required: ["enabled"],
+      },
+    },
+    onAnswer: (_action: string, value: string) => answered = value,
+  });
+  try {
+    await waitFor(() => !!formRoot.querySelector("form"), "independent request form did not mount");
+    button(formRoot, "提交回答").click();
+    equal(answered, '{"enabled":false}', "unchecked required boolean was omitted instead of false");
+    form.update({
+      request: {
+        requestId: "request-default",
+        kind: "request",
+        prompt: "Visible defaults",
+        schema: {
+          type: "object",
+          properties: { enabled: { type: "boolean", default: true } },
+        },
+      },
+      onAnswer: (_action: string, value: string) => answered = value,
+    });
+    await waitFor(
+      () => formRoot.querySelector<HTMLInputElement>("input")?.checked === true,
+      "displayed checkbox disagrees with its submitted schema default",
+    );
+    button(formRoot, "提交回答").click();
+    equal(answered, '{"enabled":true}', "visible schema default changed during answer submission");
+    form.update({
+      request: {
+        requestId: "request-two",
+        kind: "approval",
+        allowAlways: false,
+        prompt: "Allow process?",
+        schema: {
+          description: '{"argv":["/bin/tool","argument"],"workingDirectory":"/workspace"}',
+        },
+      },
+      onAnswer: (_action: string, value: string) => answered = value,
+    });
+    await waitFor(
+      () => formRoot.textContent?.includes("Allow process?") === true,
+      "request replacement did not update its own binding",
+    );
+    assert(
+      !formRoot.textContent?.includes("始终允许"),
+      "single-use process approval offered session consent",
+    );
+    assert(
+      formRoot.textContent?.includes("/workspace"),
+      "process approval omitted working directory",
+    );
+    passed.push(
+      "standalone request forms preserve typed false values and single-use approval semantics",
+    );
+  } finally {
+    form.unmount();
+    formRoot.remove();
+  }
+
+  const root = document.createElement("main");
+  document.body.append(root);
+  const app = new BrowserApplication(root);
+  app.mount();
+  try {
+    await app.authorize("fixture-grant");
+    await waitFor(
+      () =>
+        root.textContent?.includes("已连接本机内核") === true && !!root.querySelector("textarea"),
+      "browser failed to attach real protocol channels",
+    );
+    const editor = root.querySelector<HTMLTextAreaElement>("textarea");
+    assert(editor, "missing independent composer");
+    editor.value = "first input";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    editor.value = "newer draft";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.textContent?.includes("运行中") === true,
+      "turn admission never published running state",
+    );
+    equal(editor.value, "newer draft", "admission acknowledgement erased newer typing");
+    await fetch("/fixture/request");
+    await waitFor(
+      () => root.textContent?.includes("为交付填写姓名") === true,
+      "scoped input failed to reach nonvirtual request region",
+    );
+    const input = root.querySelector<HTMLInputElement>(".mweb-request input");
+    assert(input, "missing schema input");
+    input.value = "Ada";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    button(root, "提交回答").click();
+    await waitFor(
+      () => !root.querySelector(".mweb-request"),
+      "server resolution did not close the matching request",
+    );
+    editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(
+      () => root.textContent?.includes("队列 1") === true,
+      "busy submission bypassed explicit server queue",
+    );
+    button(root, "队列 1").click();
+    await waitFor(
+      () => root.textContent?.includes("newer draft") === true,
+      "queue detail failed to recover authoritative item text",
+    );
+    button(root, "移除等待项").click();
+    await waitFor(
+      () => root.textContent?.includes("队列 0") === true,
+      "queue removal failed to refresh server state",
+    );
+    button(root, "关闭详情").click();
+    await fetch("/fixture/disconnect");
+    await waitFor(
+      () => root.textContent?.includes("连接中断") === true,
+      "closed socket did not make run state stale",
+    );
+    const before = await (await fetch("/fixture/state")).json();
+    button(root, "重新连接").click();
+    await waitFor(
+      () =>
+        root.textContent?.includes("已连接本机内核") === true && !!root.querySelector("textarea"),
+      "reconnect failed to install fresh projection snapshot",
+    );
+    equal(
+      (await (await fetch("/fixture/state")).json()).turns,
+      before.turns,
+      "reconnect automatically resubmitted a turn",
+    );
+    assert(
+      root.textContent?.includes("运行中") && button(root, "停止"),
+      "fresh active-run snapshot failed to restore addressed run controls after disconnect",
+    );
+    passed.push(
+      "browser application submits once, preserves newer typing, answers scoped requests, queues explicitly and reconnects without replaying actions",
+    );
+    button(root, "停止").click();
+    await waitFor(
+      () => root.textContent?.includes("已取消") === true,
+      "cancellation terminal frame failed to settle the addressed run",
+    );
+    equal(
+      (await (await fetch("/fixture/state")).json()).stopped,
+      "run-1",
+      "stop action lost its authoritative run identity after reconnect",
+    );
+    await fetch("/fixture/uncertain");
+    const currentEditor = root.querySelector<HTMLTextAreaElement>("textarea");
+    assert(currentEditor, "missing composer after reconnect");
+    currentEditor.value = "uncertain input";
+    currentEditor.dispatchEvent(new Event("input", { bubbles: true }));
+    currentEditor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(
+      () => root.textContent?.includes("核对后解除提交保护") === true,
+      "uncertain POST did not retain explicit admission protection",
+    );
+    equal(currentEditor.value, "uncertain input", "uncertain admission discarded its draft");
+    assert(
+      root.querySelector<HTMLButtonElement>(".mui-submit")?.disabled,
+      "uncertain result allowed accidental resubmission",
+    );
+    const state = await (await fetch("/fixture/state")).json();
+    equal(state.turns, 2, "browser admitted duplicate turns");
+    equal(state.answers, 1, "browser answered request more than once");
+    passed.push("uncertain POST retains draft and blocks automatic or accidental retry");
+    // Validate that discovery recovery is origin-pinned even in the same live browser.
+    let rejected = false;
+    try {
+      BrowserConnection.fromDiscovery({
+        version: 1,
+        url: "http://127.0.0.1:1",
+        token: "a".repeat(64),
+      }, location.origin);
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "discovery import accepted another process origin");
+    const create = button(root, "＋ 新建对话");
+    assert(
+      getComputedStyle(create).backgroundColor !== "rgba(0, 0, 0, 0)",
+      "primary action lost its configured background to session-list styles",
+    );
+    create.click();
+    await waitFor(
+      () =>
+        root.querySelector("h1")?.textContent === "Second browser session" &&
+        !!root.querySelector("textarea"),
+      "new session did not open after output-target initialization",
+    );
+    assert(
+      !root.textContent?.includes("humanRequests is required"),
+      "output target update omitted the required nullable humanRequests field",
+    );
+    passed.push(
+      "new-session admission uses the actual interaction contract and keeps its primary action visible",
+    );
+  } finally {
+    await app.dispose();
+    root.remove();
+  }
+  const offlineRoot = document.createElement("main");
+  document.body.append(offlineRoot);
+  const offline = new BrowserApplication(offlineRoot);
+  const click = HTMLInputElement.prototype.click;
+  const originalFetch = globalThis.fetch;
+  let apiReads = 0;
+  globalThis.fetch = (input, init) => {
+    const path = input instanceof Request ? input.url : String(input);
+    if (new URL(path, location.href).pathname.startsWith("/v1/")) apiReads++;
+    return originalFetch(input, init);
+  };
+  HTMLInputElement.prototype.click = function () {
+    const transfer = new DataTransfer();
+    transfer.items.add(
+      new File(
+        [JSON.stringify({
+          maieutics: "maieutics-notebook",
+          version: 1,
+          cells: [{
+            kind: "agent",
+            text: "portable question",
+            output: { text: "portable answer" },
+          }],
+        })],
+        "portable.maieuticsnb",
+        { type: "application/json" },
+      ),
+    );
+    this.files = transfer.files;
+    this.dispatchEvent(new Event("change"));
+  };
+  try {
+    offline.mount();
+    button(offlineRoot, "只读打开交互快照").click();
+    await waitFor(
+      () => offlineRoot.textContent?.includes("portable question") === true,
+      "snapshot could not open without kernel authorization",
+    );
+    await waitFor(
+      () =>
+        [...offlineRoot.querySelectorAll("*")].some((node) =>
+          node.shadowRoot?.textContent?.includes("portable answer")
+        ),
+      "read-only snapshot lost its passive output",
+    );
+    assert(!offlineRoot.querySelector("textarea"), "read-only snapshot exposed a live composer");
+    equal(apiReads, 0, "opening a portable snapshot touched live kernel state");
+    passed.push("portable snapshots render without authorization, live API reads or a composer");
+  } finally {
+    HTMLInputElement.prototype.click = click;
+    globalThis.fetch = originalFetch;
+    await offline.dispose();
+    offlineRoot.remove();
+  }
+  return passed;
+}

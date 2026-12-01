@@ -1,0 +1,222 @@
+import { bundleBrowserEntry, runInBrowser } from "../../test/browser_runner.ts";
+
+const id = "1".repeat(32);
+const token = "a".repeat(64);
+const session = { id, turns: 0, persistenceEnabled: false, title: "Browser conformance" };
+const secondSession = { ...session, id: "2".repeat(32), title: "Second browser session" };
+const page = {
+  sessionId: id,
+  epoch: "epoch",
+  revision: "0",
+  total: 0,
+  entries: [] as Record<string, unknown>[],
+};
+const events = new Set<WebSocket>();
+const views = new Set<WebSocket>();
+let run: string | undefined;
+let turns = 0;
+let queued: string[] = [];
+let answers = 0;
+let stopped: string | undefined;
+let unknown = false;
+const send = (sockets: Set<WebSocket>, frame: unknown) => {
+  for (const socket of sockets) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
+  }
+};
+const pending = {
+  requestId: "request-name",
+  kind: "request",
+  scoped: true,
+  prompt: "为交付填写姓名",
+  schema: {
+    type: "object",
+    properties: { name: { type: "string", title: "姓名" } },
+    required: ["name"],
+  },
+};
+const result = await runInBrowser({
+  async prepare(directory, signal) {
+    const code = await bundleBrowserEntry(
+      new URL("browser_conformance.ts", import.meta.url),
+      `${directory}/test.js`,
+      signal,
+    );
+    const components = await bundleBrowserEntry(
+      new URL("../mod.ts", import.meta.url),
+      `${directory}/components.js`,
+      signal,
+    );
+    return {
+      code,
+      head:
+        '<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/conversation.css">',
+      async route(request) {
+        const url = new URL(request.url);
+        const path = url.pathname;
+        if (path === "/components.js") {
+          return new Response(components, { headers: { "content-type": "text/javascript" } });
+        }
+        if (path === "/styles.css" || path === "/conversation.css" || path === "/ui/output.css") {
+          const file = path === "/conversation.css"
+            ? "../../maieutics-ui/styles.css"
+            : path === "/styles.css"
+            ? "../styles.css"
+            : "../output.css";
+          return new Response(await Deno.readFile(new URL(file, import.meta.url)), {
+            headers: { "content-type": "text/css" },
+          });
+        }
+        if (path === "/ui/bootstrap") {
+          return Response.json({ version: 1, url: url.origin, token, pid: 1 });
+        }
+        if (path.startsWith("/fixture/")) {
+          if (path.endsWith("/request")) {
+            send(events, { type: "input.request", ...pending });
+          }
+          if (path.endsWith("/finish")) {
+            send(events, { type: "run.completed", runId: run });
+            run = undefined;
+          }
+          if (path.endsWith("/disconnect")) {
+            for (const socket of [...events, ...views]) {
+              socket.close();
+            }
+          }
+          if (path.endsWith("/uncertain")) unknown = true;
+          return Response.json({ turns, queued: queued.length, answers, stopped });
+        }
+        if (!path.startsWith("/v1/")) return new Response("not found", { status: 404 });
+        if (path.endsWith("/events")) {
+          if (
+            url.searchParams.get("token") !== token || url.searchParams.has("ide")
+          ) return new Response("unauthorized", { status: 401 });
+          const { socket, response } = Deno.upgradeWebSocket(request);
+          const projection = path.endsWith("/view/events");
+          const addressed = path.includes(secondSession.id) ? secondSession : session;
+          const peers = projection ? views : events;
+          peers.add(socket);
+          socket.onclose = () => peers.delete(socket);
+          socket.onopen = () =>
+            socket.send(JSON.stringify(
+              projection
+                ? {
+                  type: "view.snapshot",
+                  page: addressed === session
+                    ? page
+                    : { ...page, sessionId: addressed.id, revision: "0", total: 0, entries: [] },
+                  activeRunId: addressed === session ? run : undefined,
+                }
+                : { type: "hello", session: addressed },
+            ));
+          return response;
+        }
+        if (request.headers.get("Authorization") !== `Bearer ${token}`) {
+          return new Response("unauthorized", { status: 401 });
+        }
+        if (path.endsWith("/capabilities")) {
+          return Response.json({
+            protocolVersion: 1,
+            session,
+            conversationView: { version: 1 },
+            workspaceRoot: "fixture",
+            inputRequests: { version: 1 },
+          });
+        }
+        if (path.endsWith("/profiles")) {
+          return Response.json([{ id: "default", provider: "fixture", model: "fake" }]);
+        }
+        if (path.endsWith("/cancel")) {
+          stopped = path.split("/").at(-2);
+          if (stopped !== run) return new Response(null, { status: 404 });
+          send(events, { type: "run.failed", runId: run, code: "agent_cancelled" });
+          run = undefined;
+          return Response.json({ text: "cancel requested" });
+        }
+        if (path === "/v1/agent/sessions") {
+          return Response.json(request.method === "POST" ? secondSession : []);
+        }
+        if (path.endsWith("/interaction")) {
+          if (request.method === "POST") {
+            const body = await request.json();
+            if (!("humanRequests" in body)) {
+              return Response.json({
+                code: "invalid_request",
+                message: "humanRequests is required",
+              }, { status: 400 });
+            }
+          }
+          return Response.json({ humanRequests: true, imageOutput: false });
+        }
+        if (path.endsWith("/queue") && request.method === "POST") {
+          const body = await request.json();
+          queued.push(body.items[0].text);
+          send(events, {
+            type: "queue.updated",
+            queue: { items: queued.map((_, index) => ({ id: String(index) })) },
+          });
+          return Response.json({ items: [{ id: String(queued.length - 1) }] }, { status: 202 });
+        }
+        if (path.includes("/queue") && request.method === "DELETE") {
+          queued = [];
+          return new Response(null, { status: 204 });
+        }
+        if (path.endsWith("/queue")) {
+          return Response.json({
+            sessionId: id,
+            running: null,
+            items: queued.map((text, index) => ({ id: String(index), text })),
+            capacity: 8,
+          });
+        }
+        if (path.endsWith("/turns")) {
+          const body = await request.json();
+          turns++;
+          run = "run-" + turns;
+          const baseRevision = page.revision;
+          page.revision = String(Number(page.revision) + 1);
+          page.total++;
+          const entry = {
+            id: "input-" + turns,
+            ordinal: page.total - 1,
+            interactionId: run,
+            kind: "input",
+            contentRevision: "1",
+            preview: body.text,
+            state: "sealed",
+          };
+          page.entries.push(entry);
+          send(events, { type: "run.started", runId: run, runActive: true });
+          send(views, {
+            type: "view.change",
+            activeRunId: run,
+            change: { ...page, baseRevision, operations: [{ type: "upsert", entry }] },
+          });
+          if (unknown) {
+            unknown = false;
+            return Response.json({ code: "uncertain", message: "accepted before failure" }, {
+              status: 503,
+            });
+          }
+          return Response.json({ runId: run }, { status: 202 });
+        }
+        if (path.endsWith("/entries")) return Response.json(page);
+        if (path.includes("/blocks/")) {
+          const entry = page.entries.find((entry) =>
+            entry.id === decodeURIComponent(path.split("/").pop() ?? "")
+          );
+          return Response.json({ entryId: entry?.id, revision: "1", text: entry?.preview ?? "" });
+        }
+        if (path.includes("/inputs/")) {
+          answers++;
+          send(events, { type: "input.resolved", requestId: pending.requestId });
+          return Response.json({});
+        }
+        if (path.endsWith(id)) return Response.json(session);
+        if (path.endsWith(secondSession.id)) return Response.json(secondSession);
+        return Response.json({});
+      },
+    };
+  },
+});
+for (const name of result) console.log(`ok - ${name}`);

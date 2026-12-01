@@ -3,8 +3,8 @@
   "source": {
     "kind": "worktree-snapshot",
     "files_sha256": {
-      "../deno.json": "1663e4e59ed86e3c699f91c7d8e01dfefba084407e299c9f404f82f17d6b4e71",
-      "../deno.lock": "ff93f082d30db9435e7fdcc35d15468496f1ee402f1da5e29fc609a912c28f64",
+      "../deno.json": "5358285a9c6caa80860a6b6e1229841c511d54cb551e9fd4f834f3cedf100b65",
+      "../deno.lock": "dd489804aa6ee24938aa44cf20fd34f4f7eb492a8e515803fa804376974496e8",
       "../test/browser_runner.ts": "54c3b5c70a7dc50d9822d0b1b46acf2d6e568e4fa9aad0d1ab215edfe1603924",
       ".gitignore": "ed19d3c9c8a5e34d0179e0b1a9c2907d2e657738733e4a432a8cf81c76ce56f1",
       "build.ts": "90c01f85ebb2dfdc88aaffd271d87636f29a1a75333f806e43c061dc44588225",
@@ -37,11 +37,11 @@
       "test/localization_test.ts": "171a24776ae97d2b5a899ffa8e9d5d1e1b059d2427d7080cd90af12e1455d300",
       "test/review_conformance.ts": "46baf224e23fab2a1cf4cbde6df82577570a9f2eff86c665641ddd3b32599402",
       "vue/binding.ts": "dcebd63c1718fdaeaca6b8e73d24198df80dcbc51e1cece22120002e75f041d0",
-      "vue/composer.ts": "6d0032542550fa5c258b7bae48c3642f341b0c298efca7d5f3016db62d6c7363",
+      "vue/composer.ts": "c321e07db319aaceaba4d9e9373f247dceca4558b09e079273ca448f31732cfd",
       "vue/contracts.ts": "cefef0162d167bcaa9a2406a7b1f7dee179f35117c8d0c5e00d780b651427a7c",
       "vue/conversation.ts": "405de8bbab7e5206f1aa94f2646a04c6d9fab8f37934ee51a5d4a28a733bce66",
       "vue/history.ts": "319220030fbde3baa4c2b6babe2bb1059552969890f306784f7b7cf594780a70",
-      "vue/mount.ts": "b3a6e0244c005a1eeefdba581197f25f3b05b2a0258d06405f6a9edbc55064e7"
+      "vue/mount.ts": "986dfdb42faf36825bb8b8b5133e06890e613eeb68cc93e11157de208ad58159"
     }
   },
   "command": "deno task check:evidence",

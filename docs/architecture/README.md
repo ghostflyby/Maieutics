@@ -274,6 +274,7 @@ transcript.
 - [ADR 0055](decisions/0055-binary-actor-graphs.md): Binary Actor graphs and notebook data channels
 - [ADR 0056](decisions/0056-actor-reactive-refs.md): Readonly Vue state capabilities across Actors
 - [ADR 0057](decisions/0057-agent-interaction-model.md): Agent interaction — schema requests and output-target media capability awareness
+- [ADR 0058](decisions/0058-local-browser-frontend.md): Local browser frontend and one-use authorization
 
 ## Explicitly deferred
 

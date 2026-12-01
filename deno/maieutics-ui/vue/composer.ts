@@ -6,6 +6,8 @@ import type { ConversationSubmission } from "./contracts.ts";
 import { useBinding } from "./binding.ts";
 
 const composerProps = {
+  disabled: { type: Boolean, default: false },
+  submitLabel: { type: String, default: undefined },
   view: { type: Object as PropType<ConversationViewState>, required: true },
   localize: {
     type: Function as PropType<ConversationLocalizer>,
@@ -42,7 +44,7 @@ export const ConversationComposer = defineComponent({
           "aria-label": props.localize(messages.composer),
           onSubmit: (event: SubmitEvent) => {
             event.preventDefault();
-            if (view.signal.aborted) return;
+            if (view.signal.aborted || props.disabled) return;
             const submission = view.captureSubmission();
             if (submission.text.trim()) emit("submit", submission);
           },
@@ -59,6 +61,7 @@ export const ConversationComposer = defineComponent({
                 event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
                 // WebKit can emit compositionend before the IME-confirming Enter.
                 !event.isComposing && event.keyCode !== 229 && !view.signal.aborted &&
+                !props.disabled &&
                 event.currentTarget instanceof HTMLTextAreaElement
               ) {
                 event.preventDefault();
@@ -79,8 +82,8 @@ export const ConversationComposer = defineComponent({
           h("button", {
             class: "mui-button mui-submit",
             type: "submit",
-            disabled: closed.value || !draft.value.trim(),
-          }, props.localize(messages.send)),
+            disabled: closed.value || props.disabled || !draft.value.trim(),
+          }, props.submitLabel ?? props.localize(messages.send)),
         ]);
     });
   },

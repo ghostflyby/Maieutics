@@ -13,7 +13,7 @@ import { FixtureConversation } from "../fixtures/conversation.ts";
 import { assert, equal, geometryApplied, guarded, waitFor } from "./browser_assertions.ts";
 import { checkProjectionAnchor, runReviewConformance } from "./review_conformance.ts";
 import { runComponentConformance } from "./component_conformance.ts";
-import { checkShortScroll } from "./scroll_recovery_conformance.ts";
+import { checkBottomFollowing, checkShortScroll } from "./scroll_recovery_conformance.ts";
 
 /** Signal-driven scenarios run against actual Vue, geometry and browser Selection. */
 export async function runBrowserConformance(): Promise<string[]> {
@@ -34,6 +34,8 @@ export async function runBrowserConformance(): Promise<string[]> {
       return await runComponentConformance(artifact);
     case "short-scroll":
       return await checkShortScroll(artifact);
+    case "bottom-following":
+      return await checkBottomFollowing(artifact);
     case undefined:
       break;
     default:
@@ -41,6 +43,7 @@ export async function runBrowserConformance(): Promise<string[]> {
   }
   passed.push(...await checkFollowing());
   passed.push(...await checkShortScroll(artifact));
+  passed.push(...await checkBottomFollowing(artifact));
   const fixture = new FixtureConversation("browser", 10_000);
   const contentReads = new Map<string, number>();
   const runtime = new ConversationRuntime(fixture.sessionId, {

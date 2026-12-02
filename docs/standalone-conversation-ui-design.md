@@ -117,6 +117,11 @@ observed offset before acknowledgement, keeping the mounted window aligned with 
 Native scroll/scrollend covers platforms whose scrollbar controls consume pointer events; the
 virtualizer's owned idle observer releases the gesture when native scrollend is missing, while a
 held pointer continues to defer release.
+Wheel, touch and keyboard events invalidate pending navigation without changing live following on
+their own. Actual viewport movement changes following, so downward input at the live end neither
+exposes latest-output navigation nor stops following subsequent output.
+Movement detection clamps native offsets to the scrollable extent so elastic boundary overscroll
+does not start a history gesture.
 
 Core tests cover ordered/atomic changes, replay gaps, late snapshots, capacity bounds, cancellation,
 independent drafts, and complete-or-failed copy. Real browser conformance additionally covers

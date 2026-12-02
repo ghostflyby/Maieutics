@@ -5,6 +5,28 @@ export type SourceHashes = Readonly<Record<string, string>>;
 
 export const scrollMutations = [
   {
+    name: "elastic-overscroll-treated-as-history-movement",
+    scenario: "bottom-following",
+    mutation: {
+      file: "vue/history.ts",
+      before: "if (!fromApplication && !atEnd && Math.abs(scrollTop - lastScrollTop) > 1) {",
+      after: "if (!fromApplication && Math.abs(element.scrollTop - lastScrollTop) > 1) {",
+      expected_matches: 1,
+    },
+    assertion: "elastic overscroll at the live end disabled following",
+  },
+  {
+    name: "boundary-wheel-disables-following",
+    scenario: "bottom-following",
+    mutation: {
+      file: "vue/history.ts",
+      before: "onWheel: () => {",
+      after: "onWheel: () => { following.value = false;",
+      expected_matches: 1,
+    },
+    assertion: "input without moving away from the live end exposed the latest-output button",
+  },
+  {
     name: "gesture-height-cache-not-restored",
     scenario: "short-scroll",
     mutation: {

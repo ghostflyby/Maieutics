@@ -1025,6 +1025,10 @@ corrections. This policy belongs to the conversation viewport rather than an out
 Regression coverage includes repeated gestures inside a single tall output, the next gesture after
 page eviction, and both scroll directions with native scrollend suppressed. Removing height-cache
 restoration or idle release makes the corresponding browser assertion fail.
+Wheel, touch and keyboard input alone does not leave live following: actual viewport movement does.
+Boundary-input coverage keeps latest-output navigation hidden while attempting to scroll downward
+at the live end, retains following for new output and exposes navigation after actually scrolling up.
+Native offset comparison clamps elastic overscroll to the scrollable extent before detecting movement.
 
 Additional HTTP pages ahead of the reducer wait for the independently delivered stream watermark;
 they do not advance the global cursor or total. Stale/overflowed snapshots get one fresh-read retry,

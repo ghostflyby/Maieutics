@@ -1,6 +1,115 @@
 import { nextTick } from "vue";
 import { ConversationRuntime, type mountConversationHistory } from "../mod.ts";
+import { FixtureConversation } from "../fixtures/conversation.ts";
 import { assert, equal, geometryApplied, guarded, waitFor } from "./browser_assertions.ts";
+
+/** Boundary input without viewport movement must retain automatic live following. */
+export async function checkBottomFollowing(artifact: {
+  mountConversationHistory: typeof mountConversationHistory;
+}): Promise<string[]> {
+  const fixture = new FixtureConversation("bottom-following", 20);
+  const runtime = new ConversationRuntime(fixture.sessionId, fixture);
+  await runtime.loadPage();
+  const unsubscribe = fixture.subscribe((change) => runtime.apply(change));
+  const view = runtime.attachView("bottom-reader");
+  const root = document.createElement("div");
+  root.style.cssText = "height:600px;width:640px";
+  document.body.append(root);
+  const restored = Promise.withResolvers<void>();
+  const handle = artifact.mountConversationHistory(root, {
+    view,
+    host: { writeText: () => Promise.resolve() },
+    onAnchorRestored(anchor) {
+      if (anchor.reason === "gesture") restored.resolve();
+    },
+  });
+  try {
+    await waitFor(
+      () => !!root.querySelector('[data-entry-id="entry-199"] .mui-text') && geometryApplied(root),
+      "bottom-following fixture did not finish measuring",
+    );
+    await nextTick();
+    const viewport = root.querySelector<HTMLElement>(".mui-viewport");
+    assert(viewport, "bottom-following viewport missing");
+    assert(
+      viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2,
+      "bottom-following fixture did not start at the live end",
+    );
+    for (
+      const event of [
+        new WheelEvent("wheel", { deltaY: 120, bubbles: true }),
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+        new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }),
+        new KeyboardEvent("keydown", { key: "End", bubbles: true }),
+        new Event("touchstart", { bubbles: true }),
+      ]
+    ) {
+      viewport.dispatchEvent(event);
+      await nextTick();
+      assert(
+        !root.querySelector(".mui-latest"),
+        "input without moving away from the live end exposed the latest-output button",
+      );
+    }
+    const bottom = viewport.scrollTop;
+    try {
+      for (const overshoot of [80, 40, 10, 0]) {
+        Object.defineProperty(viewport, "scrollTop", {
+          configurable: true,
+          get: () => bottom + overshoot,
+        });
+        viewport.dispatchEvent(new Event("scroll"));
+        await nextTick();
+        assert(
+          !root.querySelector(".mui-latest") && viewport.dataset.scrollGesture === "idle",
+          "elastic overscroll at the live end disabled following",
+        );
+      }
+    } finally {
+      Reflect.deleteProperty(viewport, "scrollTop");
+    }
+    const id = fixture.submit("output after boundary input");
+    fixture.append(id, "\nnew live output".repeat(80));
+    fixture.seal(id);
+    await waitFor(
+      () =>
+        root.querySelector(`[data-entry-id="${id}"] .mui-text`)?.textContent?.includes(
+            "new live output",
+          ) === true && geometryApplied(root),
+      "output after boundary input did not finish measuring",
+    );
+    await nextTick();
+    assert(
+      viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2,
+      "boundary input disabled following for subsequent live output",
+    );
+    viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -200 }));
+    viewport.scrollTop -= 200;
+    viewport.dispatchEvent(new Event("scroll"));
+    await nextTick();
+    assert(root.querySelector(".mui-latest"), "leaving the live end did not expose navigation");
+    viewport.dispatchEvent(new Event("scrollend"));
+    await guarded(restored.promise, "leaving the live end did not settle its reading anchor");
+    await nextTick();
+    viewport.scrollTop = viewport.scrollHeight;
+    viewport.dispatchEvent(new Event("scroll"));
+    await nextTick();
+    viewport.dispatchEvent(new Event("scrollend"));
+    await nextTick();
+    assert(
+      !root.querySelector(".mui-latest"),
+      "returning to the live end did not resume following",
+    );
+    return [
+      "boundary input preserves live following and only actual scrolling exposes latest-output navigation",
+    ];
+  } finally {
+    handle.unmount();
+    unsubscribe();
+    await runtime.dispose();
+    root.remove();
+  }
+}
 
 /** A measured block can be much taller than the estimate for the entire conversation. */
 export async function checkShortScroll(artifact: {

@@ -24,29 +24,51 @@
       "locales/zh-CN.json": "a7dca8558b20c10a2d22a09e8c5e3b8f18fce08582ba724db2578ac49c77d557",
       "localization.ts": "7ea8977feb0abd5d2478574ef7008b7ffe00f61c96c2fca41bf33f0b395348a0",
       "mod.ts": "519e7cdb37943c797d0cc252cd0c1831e3845bc84e84d1e059717cbd999fbc34",
-      "README.md": "859e78913cda8cad490a56250039e8c3d51daf3cfa4273fb00de9b5e8df774d5",
+      "README.md": "d3e554ef3f47695bc3178fe15e9063026911dc7160e9ebce979a17fb1dbc4a83",
       "serve.ts": "d904e50debbf625b1854c6438f397715be64b8d30d9d216350ed6ef31b457247",
       "styles.css": "685fb662eefcff22037a776ea4fe392ff7a0a913799212354072a9f9215d6156",
       "test/browser_assertions.ts": "843e229b9a463da3078195aede711aed4e79749503d9af0e4c1d6fa80f2bedad",
-      "test/browser_conformance.ts": "8942c20b0654de3b9dcc0eff20ce4121761d4322ae83fc3c992a64fb654e5b5a",
+      "test/browser_conformance.ts": "84e3f7908932cb401864d5ea820534d546b0787e4c394bc94d64c25e92fa2c62",
       "test/browser_runner.ts": "3b70b8d14289d5f78b517bf2f64bf2265213c0425617bf372e14441ca9c8a186",
       "test/check_evidence.ts": "58da68c1266d3018dd4b5dcc5f778857e56ce040698a37f1a7b43a65cf22b44a",
       "test/component_conformance.ts": "4c891411e8aeeb5e8c5d2aa65a080246143456bedd467bd1e0a6ed1aabbcb2d2",
       "test/evidence_test.ts": "e97d57e039c3d642874b7f689c7f23e27e4941be3a818a0941cc96472163dbb9",
-      "test/evidence.ts": "1a773eeb51eb60a7b0c5a67c1c88428d8cf793fff6f3587f24d62ffddf5dc843",
+      "test/evidence.ts": "a63bca616b64230d33a01c9ca9a19b4fe84a78b46447c542ce7964daab476c6c",
       "test/localization_test.ts": "171a24776ae97d2b5a899ffa8e9d5d1e1b059d2427d7080cd90af12e1455d300",
       "test/review_conformance.ts": "46baf224e23fab2a1cf4cbde6df82577570a9f2eff86c665641ddd3b32599402",
-      "test/scroll_recovery_conformance.ts": "3812d65b28e375d34bec61e55ded812896e23f8dace5d6d3208e08654ae06207",
+      "test/scroll_recovery_conformance.ts": "123be5e9f421a2001f46693a39ecf2a8fce99ebe7618cc20ed4a010b97db7bd8",
       "vue/binding.ts": "dcebd63c1718fdaeaca6b8e73d24198df80dcbc51e1cece22120002e75f041d0",
       "vue/composer.ts": "c321e07db319aaceaba4d9e9373f247dceca4558b09e079273ca448f31732cfd",
       "vue/contracts.ts": "cefef0162d167bcaa9a2406a7b1f7dee179f35117c8d0c5e00d780b651427a7c",
       "vue/conversation.ts": "405de8bbab7e5206f1aa94f2646a04c6d9fab8f37934ee51a5d4a28a733bce66",
-      "vue/history.ts": "a9eea113839f14d60b95d1a51d63f2706dca52ad993f033dd968988a68172ed8",
+      "vue/history.ts": "222788e3c99ed2b14e4a64b24d0343af723ebe8ea781dd6e9cfc7c3eab559506",
       "vue/mount.ts": "986dfdb42faf36825bb8b8b5133e06890e613eeb68cc93e11157de208ad58159"
     }
   },
   "command": "deno task check:evidence",
   "cases": [
+    {
+      "name": "elastic-overscroll-treated-as-history-movement",
+      "mutation": {
+        "file": "vue/history.ts",
+        "before": "if (!fromApplication && !atEnd && Math.abs(scrollTop - lastScrollTop) > 1) {",
+        "after": "if (!fromApplication && Math.abs(element.scrollTop - lastScrollTop) > 1) {",
+        "expected_matches": 1
+      },
+      "assertion": "elastic overscroll at the live end disabled following",
+      "outcome": "failed"
+    },
+    {
+      "name": "boundary-wheel-disables-following",
+      "mutation": {
+        "file": "vue/history.ts",
+        "before": "onWheel: () => {",
+        "after": "onWheel: () => { following.value = false;",
+        "expected_matches": 1
+      },
+      "assertion": "input without moving away from the live end exposed the latest-output button",
+      "outcome": "failed"
+    },
     {
       "name": "gesture-height-cache-not-restored",
       "mutation": {
@@ -182,11 +204,12 @@
   ],
   "restored": {
     "outcome": "passed",
-    "scenario_count": 39,
+    "scenario_count": 40,
     "scenarios": [
       "following keeps the actual viewport at the measured live end beyond overscan",
       "short conversations retain a tall block's scroll extent and reading offset across repeated gestures",
       "wheel scrolling recovers both directions when native scrollend is not delivered",
+      "boundary input preserves live following and only actual scrolling exposes latest-output navigation",
       "100,000 entries mount a bounded tail and load bodies lazily",
       "measured slots contain variable-height output without overlapping adjacent blocks",
       "shared conversation runtime keeps independent view drafts",

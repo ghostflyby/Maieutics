@@ -13,6 +13,7 @@ import { FixtureConversation } from "../fixtures/conversation.ts";
 import { assert, equal, geometryApplied, guarded, waitFor } from "./browser_assertions.ts";
 import { checkProjectionAnchor, runReviewConformance } from "./review_conformance.ts";
 import { runComponentConformance } from "./component_conformance.ts";
+import { checkShortScroll } from "./scroll_recovery_conformance.ts";
 
 /** Signal-driven scenarios run against actual Vue, geometry and browser Selection. */
 export async function runBrowserConformance(): Promise<string[]> {
@@ -31,12 +32,15 @@ export async function runBrowserConformance(): Promise<string[]> {
       return await runReviewConformance(artifact);
     case "composer":
       return await runComponentConformance(artifact);
+    case "short-scroll":
+      return await checkShortScroll(artifact);
     case undefined:
       break;
     default:
       throw new Error(`Unknown scroll scenario: ${scenario}`);
   }
   passed.push(...await checkFollowing());
+  passed.push(...await checkShortScroll(artifact));
   const fixture = new FixtureConversation("browser", 10_000);
   const contentReads = new Map<string, number>();
   const runtime = new ConversationRuntime(fixture.sessionId, {
@@ -636,7 +640,7 @@ async function checkLoadedGesture(artifact: Artifact): Promise<string[]> {
   const heldRoot = document.createElement("div");
   heldRoot.style.height = "600px";
   document.body.append(heldRoot);
-  const entryRestored = Promise.withResolvers<ConversationAnchorRestoration>();
+  let entryRestored = Promise.withResolvers<ConversationAnchorRestoration>();
   const heldView = artifact.mountConversation(heldRoot, {
     runtime: heldRuntime,
     viewId: "held",
@@ -756,6 +760,39 @@ async function checkLoadedGesture(artifact: Artifact): Promise<string[]> {
     passed.push(
       "held scrollbar keeps position/extent through live output, lazy loads and page eviction",
     );
+    const restoredExtent = viewport.scrollHeight, restoredOffset = viewport.scrollTop;
+    const restoredBlock = heldRoot.querySelector('[data-entry-id="entry-75000"]');
+    assert(restoredBlock, "repeated gesture anchor block missing");
+    const restoredTop = restoredBlock.getBoundingClientRect().top;
+    entryRestored = Promise.withResolvers<ConversationAnchorRestoration>();
+    viewport.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        pointerId: 17,
+        button: 0,
+        clientX: bounds.right - 2,
+        clientY: bounds.top + 20,
+      }),
+    );
+    await nextTick();
+    equal(viewport.scrollHeight, restoredExtent, "next gesture lost retained range heights");
+    assert(
+      Math.abs(viewport.scrollTop - restoredOffset) <= 1 &&
+        Math.abs(restoredBlock.getBoundingClientRect().top - restoredTop) <= 1,
+      "next gesture moved the measured reading position",
+    );
+    globalThis.dispatchEvent(new PointerEvent("pointerup", { pointerId: 17 }));
+    await guarded(entryRestored.promise, "repeated gesture did not restore its loaded anchor");
+    await waitFor(
+      () => viewport.dataset.scrollGesture === "idle" && geometryApplied(heldRoot),
+      "repeated gesture did not settle its measured geometry",
+    );
+    assert(
+      Math.abs(viewport.scrollTop - restoredOffset) <= 1 &&
+        Math.abs(restoredBlock.getBoundingClientRect().top - restoredTop) <= 1,
+      "repeated gesture release moved the measured reading position",
+    );
+    passed.push("subsequent gestures preserve retained range geometry and the visible block");
   } finally {
     pageRelease.resolve();
     globalThis.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 17 }));

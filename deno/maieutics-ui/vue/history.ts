@@ -20,6 +20,7 @@ import {
   defaultRangeExtractor,
   elementScroll,
   measureElement,
+  observeElementOffset,
   useVirtualizer,
 } from "@tanstack/vue-virtual";
 import { ConversationRuntime, ConversationViewState, isActivity } from "../core/runtime.ts";
@@ -269,6 +270,7 @@ export const ConversationHistory = defineComponent({
       let scanFrame: number | undefined;
       let lastScrollTop = 0;
       let programmaticOffset: number | undefined;
+      let reportOffset: ((offset: number, scrolling: boolean) => void) | undefined;
       let rangeRequest: {
         key: string;
         offset: number;
@@ -364,7 +366,20 @@ export const ConversationHistory = defineComponent({
             if (!frozenLayout.value) {
               elementScroll(offset, options, instance);
               programmaticOffset = instance.scrollElement?.scrollTop;
+              if (programmaticOffset !== undefined) reportOffset?.(programmaticOffset, false);
             }
+          },
+          observeElementOffset: (instance, onChange) => {
+            const report = (offset: number, scrolling: boolean) => {
+              onChange(offset, scrolling);
+              if (!scrolling && heldPointer === undefined && !heldMouse) finishScrollGesture();
+            };
+            reportOffset = report;
+            const cleanup = observeElementOffset(instance, report);
+            return () => {
+              if (reportOffset === report) reportOffset = undefined;
+              cleanup?.();
+            };
           },
           overscan: 4,
           useAnimationFrameWithResizeObserver: true,
@@ -395,7 +410,7 @@ export const ConversationHistory = defineComponent({
         virtual.value.shouldAdjustScrollPositionOnItemSizeChange = () => false;
         virtual.value.measure();
       };
-      const finishScrollGesture = () => {
+      const finishScrollGesture = (): void => {
         heldPointer = undefined;
         heldMouse = false;
         const layout = frozenLayout.value, element = viewport.value;
@@ -406,9 +421,23 @@ export const ConversationHistory = defineComponent({
         const anchor = item && row ? layout.locate(row, element.scrollTop - item.start) : undefined;
         const generation = ++geometryGeneration, currentNavigation = navigation;
         virtual.value.cancelScroll();
+        const liveSizes = new Map(
+          [...element.querySelectorAll<HTMLElement>(
+            ":scope > .mui-history-space > .mui-slot > .mui-row[data-entry-id]",
+          )].map((node) => [
+            node.dataset.entryId,
+            node.offsetHeight,
+          ]),
+        );
         frozenLayout.value = undefined;
-        virtual.value.shouldAdjustScrollPositionOnItemSizeChange = undefined;
         virtual.value.measure();
+        // Seed the bounded current rows before Vue can commit an estimate-only extent.
+        // RO already observed any growth while frozen, so connected rows need fresh DOM sizes.
+        virtual.value.getTotalSize();
+        rows.value.forEach((current, index) => {
+          virtual.value.resizeItem(index, liveSizes.get(current.key) ?? layout.height(current));
+        });
+        virtual.value.shouldAdjustScrollPositionOnItemSizeChange = undefined;
         following.value = atEnd;
         if (anchor && !atEnd) {
           nextTick().then(() => {
@@ -428,7 +457,9 @@ export const ConversationHistory = defineComponent({
             if (target && position) {
               virtual.value.scrollToOffset(
                 position[0] +
-                  (target.type === "range" ? (anchor.ordinal - target.from) * estimatedHeight : 0) +
+                  (target.type === "range"
+                    ? (anchor.ordinal - target.from) * layout.height(target) / target.count
+                    : 0) +
                   anchor.inside,
               );
               emit("anchorRestored", {
@@ -492,6 +523,9 @@ export const ConversationHistory = defineComponent({
       });
       const loadRange = async (row: Extract<ConversationRow, { type: "range" }>, start: number) => {
         if (signal.aborted) return;
+        const rangeSize = virtual.value.getVirtualItems().find((item) => item.key === row.key)
+          ?.size;
+        const entryEstimate = (rangeSize ?? row.count * estimatedHeight) / row.count;
         const ordinal = frozenLayout.value?.locate(
           row,
           Math.max(0, (viewport.value?.scrollTop ?? start) - start),
@@ -500,7 +534,7 @@ export const ConversationHistory = defineComponent({
           row.from +
             Math.max(
               0,
-              Math.floor(((viewport.value?.scrollTop ?? start) - start) / estimatedHeight),
+              Math.floor(((viewport.value?.scrollTop ?? start) - start) / entryEstimate),
             ),
         );
         const offset = Math.max(

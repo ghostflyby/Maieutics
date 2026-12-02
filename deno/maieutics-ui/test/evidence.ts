@@ -5,6 +5,29 @@ export type SourceHashes = Readonly<Record<string, string>>;
 
 export const scrollMutations = [
   {
+    name: "gesture-height-cache-not-restored",
+    scenario: "short-scroll",
+    mutation: {
+      file: "vue/history.ts",
+      before:
+        "virtual.value.resizeItem(index, liveSizes.get(current.key) ?? layout.height(current));",
+      after: "void index; void liveSizes; void layout; void current;",
+      expected_matches: 1,
+    },
+    assertion: "gesture release jumped inside the long output",
+  },
+  {
+    name: "scroll-idle-fallback-disabled",
+    scenario: "short-scroll",
+    mutation: {
+      file: "vue/history.ts",
+      before: "if (!scrolling && heldPointer === undefined && !heldMouse) finishScrollGesture();",
+      after: "void scrolling;",
+      expected_matches: 1,
+    },
+    assertion: "wheel scrolling never released frozen geometry without native scrollend",
+  },
+  {
     name: "following-scroll-disabled",
     scenario: "following",
     mutation: {

@@ -109,8 +109,14 @@ range mount and wheel/key events alone are insufficient loading triggers.
 Page completion does not navigate to a row. A bounded ordinal geometry snapshot holds scroll extent,
 row coordinates, and fractional entry offsets stable during a scrollbar gesture, even as newly loaded
 pages replace gaps and measured entries are evicted into gaps. Measurements and anchor corrections
-resume on release around the final logical position. Native scroll/scrollend covers platforms whose
-scrollbar controls consume pointer events.
+resume on release around the final logical position. Restoration seeds every current bounded row
+from its natural mounted height or retained geometry before committing the new extent; clearing the
+measurement cache must not briefly replace a tall conversation with estimates. Retained gap heights
+participate in subsequent geometry snapshots. Anchor writes synchronously update the virtualizer's
+observed offset before acknowledgement, keeping the mounted window aligned with native scrollTop.
+Native scroll/scrollend covers platforms whose scrollbar controls consume pointer events; the
+virtualizer's owned idle observer releases the gesture when native scrollend is missing, while a
+held pointer continues to defer release.
 
 Core tests cover ordered/atomic changes, replay gaps, late snapshots, capacity bounds, cancellation,
 independent drafts, and complete-or-failed copy. Real browser conformance additionally covers
@@ -140,6 +146,10 @@ case creates actual pinned fragments and exercises pruning and error propagation
 the error at the source. Held-page fixtures settle
 on request abort, with an injected early-failure scenario proving disposal does not wait for the
 runner's outer timeout.
+Short-conversation regressions repeat gestures inside a single naturally tall output and suppress
+native scrollend while scrolling in both directions. Removing cache restoration or idle release
+fails its addressed assertion. A second gesture after page eviction preserves the retained range
+extent and the visible block's screen position.
 
 The VS Code extension now ships a separately bundled browser adapter in an editor-area
 `WebviewPanel`. The Sessions tree, New Session, and Resume Session open that view. Mounted session

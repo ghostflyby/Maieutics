@@ -48,7 +48,8 @@ public sealed class BrowserFrontendTests
                 options["Frontend"] = new JsonObject { ["Browser"] = true };
                 return node.ToJsonString();
             });
-        using var client = new HttpClient { BaseAddress = new Uri(harness.Url) };
+        using var client = new HttpClient();
+        client.BaseAddress = new Uri(harness.Url);
         client.DefaultRequestHeaders.Add("Origin", harness.Url);
         var expired = new Uri(harness.Browser.IssueLaunchLink()).Fragment["#grant=".Length..];
         clock.Advance(TimeSpan.FromMinutes(6));
@@ -83,7 +84,8 @@ public sealed class BrowserFrontendTests
                 options["Frontend"] = new JsonObject { ["Browser"] = true };
                 return node.ToJsonString();
             });
-        using var client = new HttpClient { BaseAddress = new Uri(harness.Url) };
+        using var client = new HttpClient();
+        client.BaseAddress = new Uri(harness.Url);
         foreach (var path in new[] { "/ui/", "/ui/app.js", "/ui/components.js", "/ui/styles.css", "/ui/conversation.css", "/ui/output.css", "/ui/sessions/example" })
         {
             using var asset = await client.GetAsync(path, budget.Token);

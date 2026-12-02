@@ -19,12 +19,15 @@ Scrollbar thumb jumps and movement within an already mounted unloaded range use 
 intersection to request the target page. Moving to a different target cancels obsolete page work;
 loading does not require a wheel, touch, or keyboard event. While dragging, the viewport freezes its
 coordinate system and defers height corrections; page/body loads and eviction cannot move the held
-thumb. Releasing the thumb restores measured heights around the same logical entry and offset. Tools
-remain summaries until expanded. “并排查看” opens a second view with its own composer and scroll
-position. Sending input creates a fixture reply; the footer controls append a fragment or seal that
-output. No Agent run is submitted. Persisted `pagehide`/`pageshow` transitions preserve the demo and
-its runtime for back/forward-cache restoration. A final non-persisted `pagehide` unmounts the
-application and disposes owned work.
+thumb. Releasing the thumb restores measured heights around the same logical entry and offset.
+Restoration seeds the current bounded rows before committing a new extent, including retained gap
+heights, so even a single tall message keeps its scrollbar. Programmatic anchor writes update the
+virtual window synchronously. The virtualizer's owned idle observer also ends a gesture when the
+browser does not deliver native `scrollend`. Tools remain summaries until expanded. “并排查看” opens
+a second view with its own composer and scroll position. Sending input creates a fixture reply; the
+footer controls append a fragment or seal that output. No Agent run is submitted. Persisted
+`pagehide`/`pageshow` transitions preserve the demo and its runtime for back/forward-cache
+restoration. A final non-persisted `pagehide` unmounts the application and disposes owned work.
 
 ## Host integration
 
@@ -294,7 +297,10 @@ failure rejects the gate. The restored scenario names and count must equal the a
 output. Matching JSON/hashes alone cannot satisfy this check. CI runs this complete gate without a
 redundant standalone browser run. The declared mutations also zero the gesture offsets and
 projection ordinal/offset, proving that the acknowledgement assertions check the coordinates of
-loaded and unloaded anchors.
+loaded and unloaded anchors. Additional mutations remove height-cache restoration and idle release.
+Their regressions cover repeated gestures through a short conversation with a tall output, plus
+scrolling in both directions with native `scrollend` suppressed. A retained-range case checks that
+starting the next gesture preserves both the measured extent and the visible block's position.
 
 All regular files under this module are hashed, without an extension whitelist, including hidden
 fixtures, documentation and binary inputs. The only exclusions are root `.git/`, `dist/`,

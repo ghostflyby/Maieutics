@@ -2,38 +2,37 @@ import type { ConversationRow } from "./types.ts";
 
 /** A bounded geometry snapshot keeps the native scrollbar's coordinate system fixed during input. */
 export class FrozenScrollLayout {
-  readonly #sizes = new Map<number, number>();
-  readonly #ordinals: number[];
-  readonly #deltas: number[] = [0];
+  readonly #spans: { from: number; count: number; delta: number; before: number }[] = [];
   constructor(
     rows: readonly ConversationRow[],
     measured: ReadonlyMap<string, number>,
     readonly estimate: number,
     readonly extent: number,
   ) {
+    let before = 0;
     for (const row of rows) {
-      if (row.type === "entry") this.#sizes.set(row.ordinal, measured.get(row.key) ?? estimate);
-    }
-    this.#ordinals = [...this.#sizes.keys()].sort((a, b) => a - b);
-    for (const ordinal of this.#ordinals) {
-      this.#deltas.push(
-        (this.#deltas.at(-1) ?? 0) + (this.#sizes.get(ordinal) ?? estimate) - estimate,
-      );
+      const from = row.type === "entry" ? row.ordinal : row.from;
+      const count = row.type === "entry" ? 1 : row.count;
+      const delta = (measured.get(row.key) ?? count * estimate) / count - estimate;
+      if (delta === 0) continue;
+      this.#spans.push({ from, count, delta, before });
+      before += count * delta;
     }
   }
   #prefix(ordinal: number): number {
-    let low = 0, high = this.#ordinals.length;
+    let low = 0, high = this.#spans.length;
     while (low < high) {
       const middle = low + Math.floor((high - low) / 2);
-      if (this.#ordinals[middle] < ordinal) low = middle + 1;
+      if (this.#spans[middle].from < ordinal) low = middle + 1;
       else high = middle;
     }
-    return this.#deltas[low];
+    const span = this.#spans[low - 1];
+    return span ? span.before + Math.min(ordinal - span.from, span.count) * span.delta : 0;
   }
   height(row: ConversationRow): number {
-    return row.type === "entry"
-      ? this.#sizes.get(row.ordinal) ?? this.estimate
-      : row.count * this.estimate + this.#prefix(row.from + row.count) - this.#prefix(row.from);
+    const from = row.type === "entry" ? row.ordinal : row.from;
+    const count = row.type === "entry" ? 1 : row.count;
+    return count * this.estimate + this.#prefix(from + count) - this.#prefix(from);
   }
   /** Keep the logical position when a loaded page is split, merged, or evicted during the gesture. */
   locate(row: ConversationRow, offset: number): { ordinal: number; inside: number } {

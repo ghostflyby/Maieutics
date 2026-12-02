@@ -1016,9 +1016,15 @@ kernel/frontend wire contracts are unchanged.
 The prototype admits history pages from actual viewport intersection, including scrollbar jumps.
 Page completion never forces row navigation. A bounded geometry snapshot keeps extent and offsets
 fixed while the scrollbar is held; lazy body measurement and page eviction cannot move the thumb.
-Release remeasures around the final logical entry and offset, with newer navigation and disposal
-fencing queued corrections. This policy belongs to the conversation viewport rather than an output
-surface.
+Release seeds current bounded rows from mounted natural heights or retained geometry before
+committing a new extent, then restores the final logical entry and offset. Retained range heights
+survive subsequent gestures; synchronous offset observation keeps the mounted window aligned with
+anchor writes. The virtualizer's owned idle observer supplies release when native scrollend is
+missing, without ending a held pointer gesture. Newer navigation and disposal fence queued
+corrections. This policy belongs to the conversation viewport rather than an output surface.
+Regression coverage includes repeated gestures inside a single tall output, the next gesture after
+page eviction, and both scroll directions with native scrollend suppressed. Removing height-cache
+restoration or idle release makes the corresponding browser assertion fail.
 
 Additional HTTP pages ahead of the reducer wait for the independently delivered stream watermark;
 they do not advance the global cursor or total. Stale/overflowed snapshots get one fresh-read retry,

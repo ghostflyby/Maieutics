@@ -28,10 +28,8 @@ public sealed class FrontendProcessSmokeTests
         await using var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted);
         await using var process = StartHostProcess(provider.Endpoint, workspace.Path, browser: true);
         var discovery = await process.WaitForDiscoveryAsync(budget.Token);
-        using var client = new HttpClient
-        {
-            BaseAddress = new Uri(Assert.IsType<string>(discovery.GetProperty("url").GetString()))
-        };
+        using var client = new HttpClient();
+        client.BaseAddress = new Uri(Assert.IsType<string>(discovery.GetProperty("url").GetString()));
         using var page = await client.GetAsync("/ui/", budget.Token);
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
         Assert.Contains("/ui/app.js", await page.Content.ReadAsStringAsync(budget.Token));

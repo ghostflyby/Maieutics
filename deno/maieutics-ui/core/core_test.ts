@@ -76,6 +76,23 @@ Deno.test("held scroll geometry survives page splitting and measured entry evict
   assertEquals(layout.locate(split[2], 73), { ordinal: 50, inside: 73 });
 });
 
+Deno.test("subsequent gestures preserve a retained range's measured extent when it splits", () => {
+  const range: ConversationRow = { type: "range", key: "retained-gap", from: 0, count: 10 };
+  const tail: ConversationRow = { type: "entry", key: "tail", ordinal: 10 };
+  const layout = new FrozenScrollLayout(
+    [range, tail],
+    new Map([[range.key, 2400], [tail.key, 80]]),
+    120,
+    2480,
+  );
+  assertEquals(layout.height(range), 2400);
+  assertEquals(layout.height({ type: "entry", key: "loaded", ordinal: 4 }), 240);
+  assertEquals(layout.height({ type: "range", key: "split", from: 2, count: 5 }), 1200);
+  assertEquals(layout.height({ type: "range", key: "all", from: 0, count: 11 }), layout.extent);
+  assertEquals(layout.locate(range, 1201), { ordinal: 5, inside: 1 });
+  assertEquals(layout.height({ type: "entry", key: "appended", ordinal: 11 }), 120);
+});
+
 Deno.test("decimal revisions retain precision above Number.MAX_SAFE_INTEGER", () => {
   assert(compareRevision("9007199254740993", "9007199254740992") > 0);
   assert(compareRevision("100", "99") > 0);

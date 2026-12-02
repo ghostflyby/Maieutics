@@ -3,7 +3,7 @@ import { applyMutation, type ScrollMutationCase } from "./evidence.ts";
 
 /** Exercise the standalone component artifact; mutations use a temporary module overlay. */
 export function runBrowserSuite(
-  options: { mutation?: ScrollMutationCase; signal?: AbortSignal } = {},
+  options: { mutation?: ScrollMutationCase; signal?: AbortSignal; scenario?: string } = {},
 ): Promise<string[]> {
   return runInBrowser({
     executable: Deno.env.get("MAIEUTICS_UI_BROWSER"),
@@ -42,7 +42,7 @@ export function runBrowserSuite(
           signal,
           importArgs,
         );
-      const scenario = options.mutation?.scenario;
+      const scenario = options.mutation?.scenario ?? options.scenario;
       const code = await bundle("browser_conformance.ts", "test.js");
       const conversationCode = scenario === "following"
         ? undefined

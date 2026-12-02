@@ -1,6 +1,6 @@
 # Standalone Vue conversation UI
 
-Status: passive UI and the first live VS Code editor-area integration implemented, 2026-11-21. The
+Status: passive UI, live VS Code integration and the local browser shell implemented, 2026-12-01. The
 bounded text projection is advertised as conversation view version 1. Rich rendering, persisted
 presentation history and the remaining stages 2–5 remain proposed; the normative frontend v1
 document specifies the smaller shipped contract.
@@ -18,6 +18,18 @@ Related: [frontend protocol](web-frontend-protocol.md),
 [streaming output rendering](streaming-output-rendering-design.md),
 [Vue UI and forms](custom-ui-framework-design.md), and
 [backend Vue migration](vue-reactive-ui-migration.md).
+
+The [standalone browser application shell](browser-ui-shell-design.md) specifies page
+navigation, the browser host, authorization requirements and a passive first release over the shipped
+conversation contracts. It does not imply that the richer stages below are implemented. In that
+browser deployment the executable belongs to its CLI/process owner; closing a tab only releases the
+browser attachment.
+
+All major browser regions follow the same independent-mount and external-theme principles as
+history and composer. The shell design's [component boundaries](browser-ui-shell-design.md#independent-components-and-shallow-composition)
+and [global style contract](browser-ui-shell-design.md#one-globally-configurable-style-system) apply
+to navigation, requests, run controls, detail panels and settings as well; page composition adds no
+redundant session/binding wrappers or private theme layers around them.
 
 ## Implemented prototype
 
@@ -883,12 +895,16 @@ shutdown; attach mode leaves that external process under its original owner.
 | 4     | Policy-gated iframe surface and bounded live view retention                                  | Explicit browser activation, protected-host execution/termination if advertised, wrapper handshake, navigation/redirect policy, resize/anchor stability, and stale capability rejection |
 | 5     | Long-document units and independently owned native windows                                   | Semantic split/merge preserves document/Vue context; embedded focus/clip lifecycle; external window ownership/revocation, first through a mock bridge and then a real host              |
 
-The first product slice completes stages 1–4 with whole-document message units and passive authored
+The richer conversation-surface release completes stages 1–4 with whole-document message units and passive authored
 output by default in the browser host; stage 1 alone is a prototype. Browser activation remains
 explicit, and automatic authored execution stays unavailable until a host passes the protected
 control/termination checks. Long passive outputs initially use bounded previews or renderer-specific
 windowing when they exceed one-unit budgets. Fine document virtualization and a particular native
 toolkit can follow without changing semantic block identities or conversation ownership.
+
+The [browser application shell](browser-ui-shell-design.md) can first deliver a narrower passive
+release over the shipped conversation view v1 and scoped human-input contracts. Its acceptance is
+specified separately; shipping that shell does not mark the richer stages above complete.
 
 Use fixtures with 10,000 turns/100,000 mixed entries, a very large single turn, near-limit source,
 continuous text/tool updates, live forms, delayed image dimensions, and width/font/theme changes.

@@ -13,9 +13,15 @@ advertise the supported output syntax and completion boundary to the model.
 
 Date: 2026-11-04
 
-Last updated: 2026-11-29
+Last updated: 2026-12-01
 
-The VS Code conversation editor is the sole live surface. Mounted session files open the same
+The VS Code conversation editor retains the full live rendering integration. The independent
+browser host (`maieutics --web`, ADR 0058) reuses the shared passive Markdown/tool renderer and
+conversation components, without choosing authored Vue/assistant execution or live Actor forms.
+Its human request forms use the existing input protocol, and its image preview uses authenticated
+binary object reads. Both hosts inherit the shared `--mui-*` theme contract; no second parser or
+Vue component runtime is introduced. Browser support does not complete the richer document stages.
+Mounted session files open the same
 live conversation shell. Disk `.maieuticsnb` snapshots open read-only in that shell, using local
 Markdown and frozen forms. Their version-one format remains supported. The Notebook controller,
 serializer, and MIME renderer assets are retired. The chronology below records earlier stages of

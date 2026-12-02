@@ -1,0 +1,91 @@
+# Local browser frontend
+
+Run `maieutics --web --workspace <existing-directory>` with the normal model configuration. Open the
+terminal's five-minute, one-use link. No VS Code or separate UI server is needed: `bundle/` ships
+inside the executable. The CLI prints the owner-only discovery file path separately. After refresh
+or expiry, explicitly select that same-process file on the authorization page. Credentials stay in
+tab memory; closing a tab does not stop accepted runs or the executable.
+
+See [ADR 0058](../../docs/architecture/decisions/0058-local-browser-frontend.md) and the
+[shell design](../../docs/browser-ui-shell-design.md).
+
+## Independent components
+
+`mod.ts` exports session navigation, header, run controls/details, connection notice, authorization,
+request list/form, queue, artifact list/preview, settings sections, composer actions, shell and
+snapshot reader. History and composer are the existing shared components. Each region has its own
+source file. The shell places named slots directly into a grid, without per-slot wrappers.
+
+Bindings contain explicit models/callbacks, not credentials, routers or sibling element IDs. Use
+source components in the same Vue runtime or plain mount bindings from `bundle/components.js`:
+
+```ts
+import { mountComponent, QueuePanel } from "/ui/components.js";
+const handle = mountComponent(element, QueuePanel, {
+  queue: snapshot,
+  onRemove(id) {/* Address the owning session's server adapter. */},
+  onClear() {/* Clear waiting items only. */},
+});
+handle.update(nextBinding);
+handle.unmount(); // Caller-owned execution and business state remain alive.
+```
+
+Model-bound regions use the default `model` prop. Direct-prop components such as `SnapshotReader`
+use `mountComponent(element, component, binding, {props:true})`. Existing history/composer mounts
+are also exported; Vue shell composition uses named slots. Do not pass a bundled component into
+another Vue runtime. Mounts do not add another frame around the region's own semantic root.
+
+Load `conversation.css` and `styles.css` once. One ancestor's `--mui-*` configuration controls
+colors, typography, spacing, radii, control size and shell geometry across independent mounts and
+overlays. Rules use low-priority layers and stable `mweb-*` hooks, without unrelated host resets.
+Theme changes do not remount controls or discard drafts/IME state.
+
+## Current behavior
+
+- Live addressed sessions, stored titles plus opened volatile sessions, paged history, explicit
+  server queue, stop, profile/interaction settings and uncertain-admission guards. Session-changing
+  command replies repin to the returned session without overwriting retained drafts. Completed root
+  replay settles stale run state; it cannot become a child or replace a newer active projection.
+  Snapshot navigation supersedes older session reads. Typed cancel rejections keep the event streams
+  alive and retain the run identity for late terminal frames. An already received terminal event is
+  never replaced by the cancel reply.
+- Scoped human questions and legacy stdin/approvals; bounded public tool/child reports. Child
+  questions addressed to the parent stay with the Agent. Process consent remains single-use.
+- Shared passive Markdown/tool presentation; no authored Vue execution or IDE capability. Image
+  references use authenticated binary fetch and bounded Blob previews/downloads. Existing session
+  output-target preferences are respected; new sessions declare the available image presenter.
+- Native binary uploads and canonical frontend-v1 markers. Pending upload disables submission, not
+  draft editing. Read-only local snapshots work without authorization or a model connection.
+- Chinese application labels, shared conversation localization, light/dark themes and responsive
+  sheets. Full application English labels and richer document/Actor surfaces remain follow-up work;
+  this passive slice does not claim the broader design's acceptance complete.
+
+Limits: eight session observers, 2,000 loaded catalog entries, 64 pending requests/tool details, 128
+retained received objects, 24 MiB object transfers, 8 MiB snapshots with 10,000 cells and 100,000
+entries. Capacity failures are visible. Search filters loaded titles; the stored catalog does not
+enumerate every live/zero-turn session. Sensitive drafts stay in memory.
+
+## Build and verification
+
+```sh
+deno task check
+deno task test
+deno task test:browser
+deno task build
+```
+
+Committed `bundle/` assets are embedded by `Maieutics.csproj`. CI rebuilds them and rejects drift.
+Dependencies reuse the workspace's pinned versions. Tests use local fake services and real Chromium,
+not external models. Shared component edits require shared UI/VS Code regression and evidence
+checks; host edits require executable tests, NativeAOT publish and smoke.
+
+### Deno permissions
+
+Build copying reads this module and the shared stylesheet and writes only `bundle/`. Bundling uses
+the build-time dependency cache. Runtime code uses browser fetch/WebSocket to the authorized origin,
+explicit clipboard/file-picker gestures and bounded Blob URLs; it has no Deno permissions and reads
+no local path automatically. Unit tests need `NODE_ENV` and loopback networking. Browser conformance
+additionally owns temporary bundles/profiles, a loopback fixture and a Chromium child through the
+shared test runner. JSON responses are read through the same bounded byte reader: generic API
+replies allow 8 MiB; bootstrap credentials and upload descriptors allow 64,000 bytes. Overflow
+cancels the read and cannot authorize the tab or append an attachment marker to its draft.

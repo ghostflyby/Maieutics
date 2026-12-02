@@ -7,6 +7,7 @@
     "./maieutics-output-renderer",
     "./maieutics-output-client",
     "./maieutics-ui",
+    "./maieutics-web",
     "./maieutics-vscode"
   ],
   "fmt": {

@@ -1,0 +1,349 @@
+import { bundleBrowserEntry, runInBrowser } from "../../test/browser_runner.ts";
+
+const id = "1".repeat(32);
+const token = "a".repeat(64);
+const session = { id, turns: 0, persistenceEnabled: false, title: "Browser conformance" };
+const secondSession = { ...session, id: "2".repeat(32), title: "Second browser session" };
+const page = {
+  sessionId: id,
+  epoch: "epoch",
+  revision: "0",
+  total: 0,
+  entries: [] as Record<string, unknown>[],
+};
+const events = new Set<WebSocket>();
+const views = new Set<WebSocket>();
+const replayEvents = new Map<string, Set<WebSocket>>([
+  ["3".repeat(32), new Set()],
+  ["4".repeat(32), new Set()],
+]);
+const cancelCases = [
+  { id: "6".repeat(32), runId: "cancel-missing", status: 404 },
+  { id: "7".repeat(32), runId: "cancel-invalid", status: 400 },
+  { id: "8".repeat(32), runId: "cancel-unavailable", status: 503 },
+  { id: "9".repeat(32), runId: "cancel-completed", status: 404 },
+].map((value) => ({ ...value, events: new Set<WebSocket>() }));
+const cancelResponseReleased = Promise.withResolvers<void>();
+let run: string | undefined;
+let turns = 0;
+let queued: string[] = [];
+let answers = 0;
+let stopped: string | undefined;
+let unknown = false;
+const routeStarted = Promise.withResolvers<void>();
+const routeReleased = Promise.withResolvers<void>();
+const send = (sockets: Set<WebSocket>, frame: unknown) => {
+  for (const socket of sockets) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
+  }
+};
+const pending = {
+  requestId: "request-name",
+  kind: "request",
+  scoped: true,
+  prompt: "为交付填写姓名",
+  schema: {
+    type: "object",
+    properties: { name: { type: "string", title: "姓名" } },
+    required: ["name"],
+  },
+};
+const result = await runInBrowser({
+  async prepare(directory, signal) {
+    const code = await bundleBrowserEntry(
+      new URL("browser_conformance.ts", import.meta.url),
+      `${directory}/test.js`,
+      signal,
+    );
+    const components = await bundleBrowserEntry(
+      new URL("../mod.ts", import.meta.url),
+      `${directory}/components.js`,
+      signal,
+    );
+    return {
+      code,
+      head:
+        '<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/conversation.css">',
+      async route(request) {
+        const url = new URL(request.url);
+        const path = url.pathname;
+        if (path === "/components.js") {
+          return new Response(components, { headers: { "content-type": "text/javascript" } });
+        }
+        if (path === "/styles.css" || path === "/conversation.css" || path === "/ui/output.css") {
+          const file = path === "/conversation.css"
+            ? "../../maieutics-ui/styles.css"
+            : path === "/styles.css"
+            ? "../styles.css"
+            : "../output.css";
+          return new Response(await Deno.readFile(new URL(file, import.meta.url)), {
+            headers: { "content-type": "text/css" },
+          });
+        }
+        if (path === "/ui/bootstrap") {
+          return Response.json({ version: 1, url: url.origin, token, pid: 1 });
+        }
+        if (path.startsWith("/fixture/")) {
+          if (path.endsWith("/release-cancel")) cancelResponseReleased.resolve();
+          if (path.endsWith("/cancel-late-events")) {
+            const test = cancelCases.find((test) => test.id === url.searchParams.get("id"));
+            if (!test) throw new Error("missing cancel peers");
+            send(test.events, { type: "run.completed", runId: test.runId });
+            send(test.events, {
+              type: "input.request",
+              requestId: "after-cancel",
+              kind: "input",
+              prompt: "stream still live",
+            });
+          }
+          if (path.endsWith("/route-started")) await routeStarted.promise;
+          if (path.endsWith("/release-route")) routeReleased.resolve();
+          if (path.endsWith("/replay-completed") || path.endsWith("/replay-stale")) {
+            const stale = path.endsWith("/replay-stale");
+            const peers = replayEvents.get((stale ? "4" : "3").repeat(32));
+            if (!peers) throw new Error("missing replay peers");
+            send(peers, { type: "run.missing", runId: "offline-root" });
+            send(peers, {
+              type: "run.started",
+              runId: "completed-root",
+              runActive: false,
+              sequence: 1,
+            });
+            send(peers, { type: "run.started", runId: "replayed-child", sequence: 2 });
+            send(peers, {
+              type: "text.delta",
+              runId: "replayed-child",
+              text: "child report",
+              sequence: 3,
+            });
+            send(peers, { type: "run.completed", runId: "replayed-child", sequence: 4 });
+            send(peers, { type: "run.completed", runId: "completed-root", sequence: 5 });
+            send(peers, {
+              type: "session.updated",
+              session: { ...session, id: (stale ? "4" : "3").repeat(32), title: "replay-finished" },
+            });
+          }
+          if (path.endsWith("/request")) {
+            send(events, { type: "input.request", ...pending });
+          }
+          if (path.endsWith("/finish")) {
+            send(events, { type: "run.completed", runId: run });
+            run = undefined;
+          }
+          if (path.endsWith("/disconnect")) {
+            for (const socket of [...events, ...views]) {
+              socket.close();
+            }
+          }
+          if (path.endsWith("/uncertain")) unknown = true;
+          return Response.json({ turns, queued: queued.length, answers, stopped });
+        }
+        if (!path.startsWith("/v1/")) return new Response("not found", { status: 404 });
+        if (path.endsWith("/events")) {
+          if (
+            url.searchParams.get("token") !== token || url.searchParams.has("ide")
+          ) return new Response("unauthorized", { status: 401 });
+          const { socket, response } = Deno.upgradeWebSocket(request);
+          const projection = path.endsWith("/view/events");
+          const cancelCase = cancelCases.find((test) => path.includes(test.id));
+          if (cancelCase) {
+            if (!projection) cancelCase.events.add(socket);
+            socket.onclose = () => cancelCase.events.delete(socket);
+            socket.onopen = () =>
+              socket.send(
+                JSON.stringify(
+                  projection
+                    ? {
+                      type: "view.snapshot",
+                      page: {
+                        ...page,
+                        sessionId: cancelCase.id,
+                        revision: "0",
+                        total: 0,
+                        entries: [],
+                      },
+                      activeRunId: cancelCase.runId,
+                    }
+                    : { type: "hello", session: { ...session, id: cancelCase.id } },
+                ),
+              );
+            return response;
+          }
+          const replayId = [...replayEvents.keys()].find((id) => path.includes(id));
+          if (replayId) {
+            const peers = replayEvents.get(replayId);
+            if (!peers) throw new Error("missing replay peers");
+            if (!projection) peers.add(socket);
+            socket.onclose = () => peers.delete(socket);
+            socket.onopen = () =>
+              socket.send(
+                JSON.stringify(
+                  projection
+                    ? {
+                      type: "view.snapshot",
+                      page: { ...page, sessionId: replayId, revision: "0", total: 0, entries: [] },
+                      activeRunId: replayId.startsWith("4") ? "new-active" : undefined,
+                    }
+                    : { type: "hello", session: { ...session, id: replayId } },
+                ),
+              );
+            return response;
+          }
+          const addressed = path.includes(secondSession.id) ? secondSession : session;
+          const peers = projection ? views : events;
+          peers.add(socket);
+          socket.onclose = () => peers.delete(socket);
+          socket.onopen = () =>
+            socket.send(JSON.stringify(
+              projection
+                ? {
+                  type: "view.snapshot",
+                  page: addressed === session
+                    ? page
+                    : { ...page, sessionId: addressed.id, revision: "0", total: 0, entries: [] },
+                  activeRunId: addressed === session ? run : undefined,
+                }
+                : { type: "hello", session: addressed },
+            ));
+          return response;
+        }
+        if (request.headers.get("Authorization") !== `Bearer ${token}`) {
+          return new Response("unauthorized", { status: 401 });
+        }
+        if (path.endsWith("/capabilities")) {
+          return Response.json({
+            protocolVersion: 1,
+            session,
+            conversationView: { version: 1 },
+            workspaceRoot: "fixture",
+            inputRequests: { version: 1 },
+            outputMedia: { version: 1 },
+          });
+        }
+        if (path.endsWith("/profiles")) {
+          return Response.json([{ id: "default", provider: "fixture", model: "fake" }]);
+        }
+        if (path.endsWith("/cancel")) {
+          stopped = path.split("/").at(-2);
+          const cancelCase = cancelCases.find((test) => test.runId === stopped);
+          if (cancelCase) {
+            if (cancelCase.runId === "cancel-completed") {
+              send(cancelCase.events, { type: "run.completed", runId: cancelCase.runId });
+              await cancelResponseReleased.promise;
+            }
+            return Response.json({
+              code: cancelCase.status === 404 ? "not_found" : "request_failed",
+              message: "cancel rejected",
+            }, { status: cancelCase.status });
+          }
+          if (stopped !== run) return new Response(null, { status: 404 });
+          send(events, { type: "run.failed", runId: run, code: "agent_cancelled" });
+          run = undefined;
+          return Response.json({ text: "cancel requested" });
+        }
+        if (path === "/v1/agent/sessions") {
+          return Response.json(request.method === "POST" ? secondSession : []);
+        }
+        if (path.endsWith("/objects")) {
+          const bytes = new Uint8Array(await request.arrayBuffer());
+          if (bytes.join(",") !== "0,255,13") {
+            throw new Error("upload did not preserve native bytes");
+          }
+          return Response.json({
+            sha256: "b".repeat(64),
+            byteLength: bytes.length,
+            futureField: "x".repeat(64_000),
+          });
+        }
+        if (path.endsWith("/interaction")) {
+          if (request.method === "POST") {
+            const body = await request.json();
+            if (!("humanRequests" in body)) {
+              return Response.json({
+                code: "invalid_request",
+                message: "humanRequests is required",
+              }, { status: 400 });
+            }
+          }
+          return Response.json({ humanRequests: true, imageOutput: false });
+        }
+        if (path.endsWith("/queue") && request.method === "POST") {
+          const body = await request.json();
+          queued.push(body.items[0].text);
+          send(events, {
+            type: "queue.updated",
+            queue: { items: queued.map((_, index) => ({ id: String(index) })) },
+          });
+          return Response.json({ items: [{ id: String(queued.length - 1) }] }, { status: 202 });
+        }
+        if (path.includes("/queue") && request.method === "DELETE") {
+          queued = [];
+          return new Response(null, { status: 204 });
+        }
+        if (path.endsWith("/queue")) {
+          return Response.json({
+            sessionId: id,
+            running: null,
+            items: queued.map((text, index) => ({ id: String(index), text })),
+            capacity: 8,
+          });
+        }
+        if (path.endsWith("/turns")) {
+          const body = await request.json();
+          if (body.text === `%session resume ${id}`) {
+            return Response.json({ markdown: "command session resumed", sessionId: id });
+          }
+          turns++;
+          run = "run-" + turns;
+          const baseRevision = page.revision;
+          page.revision = String(Number(page.revision) + 1);
+          page.total++;
+          const entry = {
+            id: "input-" + turns,
+            ordinal: page.total - 1,
+            interactionId: run,
+            kind: "input",
+            contentRevision: "1",
+            preview: body.text,
+            state: "sealed",
+          };
+          page.entries.push(entry);
+          send(events, { type: "run.started", runId: run, runActive: true });
+          send(views, {
+            type: "view.change",
+            activeRunId: run,
+            change: { ...page, baseRevision, operations: [{ type: "upsert", entry }] },
+          });
+          if (unknown) {
+            unknown = false;
+            return Response.json({ code: "uncertain", message: "accepted before failure" }, {
+              status: 503,
+            });
+          }
+          return Response.json({ runId: run }, { status: 202 });
+        }
+        if (path.endsWith("/entries")) return Response.json(page);
+        if (path.includes("/blocks/")) {
+          const entry = page.entries.find((entry) =>
+            entry.id === decodeURIComponent(path.split("/").pop() ?? "")
+          );
+          return Response.json({ entryId: entry?.id, revision: "1", text: entry?.preview ?? "" });
+        }
+        if (path.includes("/inputs/")) {
+          answers++;
+          send(events, { type: "input.resolved", requestId: pending.requestId });
+          return Response.json({});
+        }
+        if (path.endsWith(id)) return Response.json(session);
+        if (path.endsWith(secondSession.id)) return Response.json(secondSession);
+        if (path.endsWith("5".repeat(32))) {
+          routeStarted.resolve();
+          await routeReleased.promise;
+          return Response.json({ ...session, id: "5".repeat(32), title: "Slow session route" });
+        }
+        return Response.json({});
+      },
+    };
+  },
+});
+for (const name of result) console.log(`ok - ${name}`);

@@ -1,7 +1,8 @@
 # Maieutics Frontend Protocol (v1)
 
 Draft — implemented by the `Maieutics.Frontend` domain in the executable and
-consumed by the VS Code conversation editor (`deno/maieutics-vscode`). Companion to
+consumed by the VS Code conversation editor (`deno/maieutics-vscode`) and independent local browser
+application (`deno/maieutics-web`). Companion to
 ADR 0023.
 
 The protocol is an internal web application API surface (invariant 27): every
@@ -150,6 +151,35 @@ unsupported and over-budget diagrams retain ordinary fenced code. The image uses
 HTML/CSS projection and is regenerated from the saved Markdown.
 
 ## Discovery and authentication
+
+### Standalone browser entry
+
+`maieutics --web` serves version-matched inert assets under `/ui/` on the same loopback listener.
+The CLI delivers a short-lived link whose fragment contains a one-use grant, never the API bearer.
+The page removes the fragment before sending:
+
+```text
+POST /ui/bootstrap
+Origin: http://127.0.0.1:<frontend-port>
+Content-Type: application/json
+
+{"version":1,"grant":"<64 lowercase hex>"}
+```
+
+This is a browser-host authorization entry, separate from the bearer-gated `/v1` operations. It
+requires the exact frontend port, Host/Origin, a five-minute process grant, a 1 KiB payload limit
+and an eight-attempt budget. Atomic consumption returns the discovery shape below. Reuse/invalid/
+expired grant is `401`, wrong origin/host `403`, unsupported version or malformed JSON `400`, oversized
+body `413`, and non-JSON `415`. Unknown fields are tolerated. Static assets contain no credentials.
+
+In browser mode, a request carrying Origin must match the exact loopback origin. Native bearer
+clients without Origin keep their current behavior. `/v1` authentication is unchanged. The browser
+opts into human requests and supported media but never advertises `ide`. Credentials remain in tab
+memory, not cookies or localStorage. After reload, explicit import of the current process's private
+discovery file recovers authorization; a foreign origin is rejected. Browser mode creates that file
+when no path was supplied and removes it on shutdown. See [ADR 0058](architecture/decisions/0058-local-browser-frontend.md).
+
+### Native frontend discovery
 
 The frontend spawns the executable and passes the discovery file location:
 
@@ -500,7 +530,8 @@ Dismissing the input box should post an empty value.
 `{"humanRequests":true,"imageOutput":false}` settings. `POST` to the same route with
 `{"humanRequests":true}` or `{"humanRequests":false}` to override it, or
 `{"humanRequests":null}` to restore the configured default. The response carries the
-new effective settings. The optional `imageOutput` boolean declares whether the human output
+new effective settings. `humanRequests` is a required, nullable field, including when only changing
+image delivery. The optional `imageOutput` boolean declares whether the human output
 target can read images. The generating agent receives that capability as a system instruction,
 and the run uses it for image delivery. It is independent of `humanRequests` and the generating
 model's image input. Omitting it preserves its current value. Changes apply at the

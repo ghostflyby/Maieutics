@@ -36,6 +36,8 @@ public static class MaieuticsHost
     public static WebApplicationBuilder CreateApplicationBuilder(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
+        args = args.Select(argument => argument == "--web"
+            ? "--Maieutics:Frontend:Browser=true" : argument).ToArray();
         // The default JSON configuration sources use FSEvents-backed file watching, which can block
         // in constrained sandboxes. Polling is deterministic and matches the executable's config provider.
         Environment.SetEnvironmentVariable("DOTNET_USE_POLLING_FILE_WATCHER", "1");
@@ -320,7 +322,10 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<ReplControlCredentialRegistry>();
         builder.Services.AddSingleton<ReplEvalWebSocketHost>();
         builder.Services.AddSingleton<ReplOutputWebSocketHost>();
-        var frontendOptions = FrontendOptions.Create(builder.Configuration["Maieutics:Frontend:DiscoveryFile"]);
+        var discoveryFile = builder.Configuration["Maieutics:Frontend:DiscoveryFile"];
+        var frontendOptions = builder.Configuration.GetValue<bool>("Maieutics:Frontend:Browser")
+            ? FrontendOptions.CreateBrowser(discoveryFile)
+            : FrontendOptions.Create(discoveryFile);
         var protectedProcessPaths = new[]
         {
             configurationFile.Required ? configurationFile.Path : null,
@@ -340,6 +345,7 @@ public static class MaieuticsHost
                     Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"),
                     Environment.GetEnvironmentVariable("SSH_AUTH_SOCK"))));
         builder.Services.AddSingleton(frontendOptions);
+        builder.Services.AddSingleton<BrowserFrontend>();
         if (frontendOptions.Enabled)
             // Registered after the control listener so the Windows control-address probe keeps
             // observing the control listener first when two TCP addresses exist.
@@ -660,6 +666,8 @@ public static class MaieuticsHost
             // Map the frontend first: its bearer middleware then runs ahead of the control
             // bus's peer-identity middleware, which only guards its own paths.
             application.Services.GetRequiredService<FrontendHost>().MapEndpoints(application);
+            if (frontendOptions.BrowserEnabled)
+                application.Services.GetRequiredService<BrowserFrontend>().MapEndpoints(application);
         }
 
         if (OperatingSystem.IsWindows())

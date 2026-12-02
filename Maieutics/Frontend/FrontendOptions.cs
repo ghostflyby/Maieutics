@@ -38,17 +38,27 @@ internal sealed class FrontendOptions
     public string Token { get; private init; } = string.Empty;
 
     /// <summary>Gets whether the frontend API is enabled.</summary>
-    public bool Enabled => DiscoveryFile is not null;
+    public bool Enabled => DiscoveryFile is not null || BrowserEnabled;
+
+    /// <summary>Gets whether the local, bundled browser host is enabled.</summary>
+    public bool BrowserEnabled { get; private init; }
 
     /// <summary>Creates frontend options with a reserved port and a fresh token.</summary>
-    public static FrontendOptions Create(string? discoveryFile)
+    public static FrontendOptions Create(string? discoveryFile) => CreateCore(discoveryFile, false);
+
+    /// <summary>Enables the browser listener, optionally also publishing discovery.</summary>
+    public static FrontendOptions CreateBrowser(string? discoveryFile) => CreateCore(discoveryFile ??
+        Path.Combine(Path.GetTempPath(), $"maieutics-web-{Environment.ProcessId}-{Guid.NewGuid():N}.json"), true);
+
+    private static FrontendOptions CreateCore(string? discoveryFile, bool browser)
     {
-        if (discoveryFile is null)
+        if (discoveryFile is null && !browser)
             return new FrontendOptions { DiscoveryFile = null, Port = 0, Token = string.Empty };
 
         return new FrontendOptions
         {
-            DiscoveryFile = Path.GetFullPath(discoveryFile),
+            DiscoveryFile = discoveryFile is null ? null : Path.GetFullPath(discoveryFile),
+            BrowserEnabled = browser,
             Port = ReserveLoopbackPort(),
             Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant()
         };

@@ -52,6 +52,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\deno\maieutics-web\bundle\*" LogicalName="Browser/%(Filename)%(Extension)"/>
     <FrameworkReference Include="Microsoft.AspNetCore.App"/>
   </ItemGroup>
 

@@ -35,6 +35,10 @@ export interface ConversationHistoryBinding {
 
 /** Input needs only draft/submission state, independently of history or clipboard capabilities. */
 export interface ConversationComposerBinding {
+  /** Disable submission while preserving an editable draft. */
+  readonly disabled?: boolean;
+  /** Optional host-selected action label, for example an explicit server queue admission. */
+  readonly submitLabel?: string;
   readonly view: ConversationViewState;
   readonly localize?: ConversationLocalizer;
   readonly onSubmit?: (submission: ConversationSubmission) => void;

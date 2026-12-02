@@ -1,0 +1,532 @@
+import { assert, equal, guarded, waitFor } from "../../maieutics-ui/test/browser_assertions.ts";
+import { BrowserApplication } from "../application.ts";
+import { BrowserConnection } from "../transport.ts";
+import type { RequestModel } from "../contracts.ts";
+import { BrowserSession } from "../session.ts";
+
+type Components = typeof import("../mod.ts");
+const button = (root: HTMLElement, label: string) => {
+  const found = [...root.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+    button.textContent === label
+  );
+  assert(found, `missing button: ${label}`);
+  return found;
+};
+export async function runBrowserConformance(): Promise<string[]> {
+  const passed: string[] = [];
+  const components = await import(new URL("/components.js", location.href).href) as Components;
+  const theme = document.createElement("section");
+  document.body.append(theme);
+  const outside = document.createElement("button");
+  outside.textContent = "unrelated host";
+  document.body.append(outside);
+  const outsideColor = getComputedStyle(outside).color;
+  const first = document.createElement("div");
+  const second = document.createElement("div");
+  theme.append(first, second);
+  let removed = "";
+  const queue = {
+    sessionId: "one",
+    running: null,
+    items: [{ id: "a", text: "first queue item" }],
+    capacity: 8,
+  };
+  const one = components.mountComponent(first, components.QueuePanel, {
+    queue,
+    onRemove: (id: string) => removed = id,
+    onClear() {},
+  });
+  const two = components.mountComponent(second, components.QueuePanel, {
+    queue: { ...queue, sessionId: "two" },
+    onRemove() {},
+    onClear() {},
+  });
+  try {
+    await waitFor(() => !!first.querySelector("button"), "standalone queue did not mount");
+    equal(first.children.length, 1, "independent mount added a binding wrapper");
+    theme.style.setProperty("--mui-text", "rgb(17, 51, 85)");
+    theme.style.setProperty("--mui-control-radius", "2px");
+    equal(
+      getComputedStyle(button(first, "移除等待项")).color,
+      "rgb(17, 51, 85)",
+      "global ancestor theme missed standalone controls",
+    );
+    equal(
+      getComputedStyle(button(second, "移除等待项")).borderRadius,
+      "2px",
+      "global radius missed another mount",
+    );
+    equal(
+      getComputedStyle(outside).color,
+      outsideColor,
+      "component styles changed unrelated host controls",
+    );
+    button(first, "移除等待项").click();
+    equal(removed, "a", "queue lost its addressed callback identity");
+    one.unmount();
+    assert(second.querySelector("button"), "unmounting one region destroyed another");
+    passed.push(
+      "independent mounts have shallow roots, isolated ownership and one global style configuration",
+    );
+  } finally {
+    one.unmount();
+    two.unmount();
+    theme.remove();
+    outside.remove();
+  }
+
+  const formRoot = document.createElement("div");
+  document.body.append(formRoot);
+  let answered = "";
+  const form = components.mountComponent<RequestModel>(formRoot, components.RequestForm, {
+    request: {
+      requestId: "request-one",
+      kind: "request",
+      prompt: "Typed answer",
+      schema: {
+        type: "object",
+        properties: { enabled: { type: "boolean" } },
+        required: ["enabled"],
+      },
+    },
+    onAnswer: (_action: string, value: string) => answered = value,
+  });
+  try {
+    await waitFor(() => !!formRoot.querySelector("form"), "independent request form did not mount");
+    button(formRoot, "提交回答").click();
+    equal(answered, '{"enabled":false}', "unchecked required boolean was omitted instead of false");
+    form.update({
+      request: {
+        requestId: "request-default",
+        kind: "request",
+        prompt: "Visible defaults",
+        schema: {
+          type: "object",
+          properties: { enabled: { type: "boolean", default: true } },
+        },
+      },
+      onAnswer: (_action: string, value: string) => answered = value,
+    });
+    await waitFor(
+      () => formRoot.querySelector<HTMLInputElement>("input")?.checked === true,
+      "displayed checkbox disagrees with its submitted schema default",
+    );
+    button(formRoot, "提交回答").click();
+    equal(answered, '{"enabled":true}', "visible schema default changed during answer submission");
+    form.update({
+      request: {
+        requestId: "request-two",
+        kind: "approval",
+        allowAlways: false,
+        prompt: "Allow process?",
+        schema: {
+          description: '{"argv":["/bin/tool","argument"],"workingDirectory":"/workspace"}',
+        },
+      },
+      onAnswer: (_action: string, value: string) => answered = value,
+    });
+    await waitFor(
+      () => formRoot.textContent?.includes("Allow process?") === true,
+      "request replacement did not update its own binding",
+    );
+    assert(
+      !formRoot.textContent?.includes("始终允许"),
+      "single-use process approval offered session consent",
+    );
+    assert(
+      formRoot.textContent?.includes("/workspace"),
+      "process approval omitted working directory",
+    );
+    passed.push(
+      "standalone request forms preserve typed false values and single-use approval semantics",
+    );
+  } finally {
+    form.unmount();
+    formRoot.remove();
+  }
+
+  const root = document.createElement("main");
+  document.body.append(root);
+  const app = new BrowserApplication(root);
+  app.mount();
+  try {
+    await app.authorize("fixture-grant");
+    await waitFor(
+      () =>
+        root.textContent?.includes("已连接本机内核") === true && !!root.querySelector("textarea"),
+      "browser failed to attach real protocol channels",
+    );
+    const editor = root.querySelector<HTMLTextAreaElement>("textarea");
+    assert(editor, "missing independent composer");
+    editor.value = "retained upload draft";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    const inputClick = HTMLInputElement.prototype.click;
+    HTMLInputElement.prototype.click = function () {
+      const files = new DataTransfer();
+      files.items.add(new File([new Uint8Array([0, 255, 13])], "binary.dat"));
+      this.files = files.files;
+      this.dispatchEvent(new Event("change"));
+    };
+    try {
+      button(root, "上传附件").click();
+      await waitFor(
+        () => root.textContent?.includes("内容超过浏览器读取上限") === true,
+        "oversized upload descriptor bypassed bounded JSON reading",
+      );
+      equal(editor.value, "retained upload draft", "rejected upload descriptor changed the draft");
+      passed.push("native binary uploads reject oversized descriptors without changing the draft");
+    } finally {
+      HTMLInputElement.prototype.click = inputClick;
+    }
+    editor.value = "first input";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    editor.value = "newer draft";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.textContent?.includes("运行中") === true,
+      "turn admission never published running state",
+    );
+    equal(editor.value, "newer draft", "admission acknowledgement erased newer typing");
+    await fetch("/fixture/request");
+    await waitFor(
+      () => root.textContent?.includes("为交付填写姓名") === true,
+      "scoped input failed to reach nonvirtual request region",
+    );
+    const input = root.querySelector<HTMLInputElement>(".mweb-request input");
+    assert(input, "missing schema input");
+    input.value = "Ada";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    button(root, "提交回答").click();
+    await waitFor(
+      () => !root.querySelector(".mweb-request"),
+      "server resolution did not close the matching request",
+    );
+    editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(
+      () => root.textContent?.includes("队列 1") === true,
+      "busy submission bypassed explicit server queue",
+    );
+    button(root, "队列 1").click();
+    await waitFor(
+      () => root.textContent?.includes("newer draft") === true,
+      "queue detail failed to recover authoritative item text",
+    );
+    button(root, "移除等待项").click();
+    await waitFor(
+      () => root.textContent?.includes("队列 0") === true,
+      "queue removal failed to refresh server state",
+    );
+    button(root, "关闭详情").click();
+    await fetch("/fixture/disconnect");
+    await waitFor(
+      () => root.textContent?.includes("连接中断") === true,
+      "closed socket did not make run state stale",
+    );
+    const before = await (await fetch("/fixture/state")).json();
+    button(root, "重新连接").click();
+    await waitFor(
+      () =>
+        root.textContent?.includes("已连接本机内核") === true && !!root.querySelector("textarea"),
+      "reconnect failed to install fresh projection snapshot",
+    );
+    equal(
+      (await (await fetch("/fixture/state")).json()).turns,
+      before.turns,
+      "reconnect automatically resubmitted a turn",
+    );
+    assert(
+      root.textContent?.includes("运行中") && button(root, "停止"),
+      "fresh active-run snapshot failed to restore addressed run controls after disconnect",
+    );
+    passed.push(
+      "browser application submits once, preserves newer typing, answers scoped requests, queues explicitly and reconnects without replaying actions",
+    );
+    button(root, "停止").click();
+    await waitFor(
+      () => root.textContent?.includes("已取消") === true,
+      "cancellation terminal frame failed to settle the addressed run",
+    );
+    equal(
+      (await (await fetch("/fixture/state")).json()).stopped,
+      "run-1",
+      "stop action lost its authoritative run identity after reconnect",
+    );
+    await fetch("/fixture/uncertain");
+    const currentEditor = root.querySelector<HTMLTextAreaElement>("textarea");
+    assert(currentEditor, "missing composer after reconnect");
+    currentEditor.value = "uncertain input";
+    currentEditor.dispatchEvent(new Event("input", { bubbles: true }));
+    currentEditor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(
+      () => root.textContent?.includes("核对后解除提交保护") === true,
+      "uncertain POST did not retain explicit admission protection",
+    );
+    equal(currentEditor.value, "uncertain input", "uncertain admission discarded its draft");
+    assert(
+      root.querySelector<HTMLButtonElement>(".mui-submit")?.disabled,
+      "uncertain result allowed accidental resubmission",
+    );
+    const state = await (await fetch("/fixture/state")).json();
+    equal(state.turns, 2, "browser admitted duplicate turns");
+    equal(state.answers, 1, "browser answered request more than once");
+    passed.push("uncertain POST retains draft and blocks automatic or accidental retry");
+    // Validate that discovery recovery is origin-pinned even in the same live browser.
+    let rejected = false;
+    try {
+      BrowserConnection.fromDiscovery({
+        version: 1,
+        url: "http://127.0.0.1:1",
+        token: "a".repeat(64),
+      }, location.origin);
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "discovery import accepted another process origin");
+    const create = button(root, "＋ 新建对话");
+    assert(
+      getComputedStyle(create).backgroundColor !== "rgba(0, 0, 0, 0)",
+      "primary action lost its configured background to session-list styles",
+    );
+    create.click();
+    await waitFor(
+      () =>
+        root.querySelector("h1")?.textContent === "Second browser session" &&
+        !!root.querySelector("textarea"),
+      "new session did not open after output-target initialization",
+    );
+    assert(
+      !root.textContent?.includes("humanRequests is required"),
+      "output target update omitted the required nullable humanRequests field",
+    );
+    passed.push(
+      "new-session admission uses the actual interaction contract and keeps its primary action visible",
+    );
+    const commandEditor = root.querySelector<HTMLTextAreaElement>("textarea");
+    assert(commandEditor, "missing composer for addressed command");
+    commandEditor.value = `%session resume ${"1".repeat(32)}`;
+    commandEditor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelector<HTMLButtonElement>(".mui-submit")?.disabled === false,
+      "new session did not finish its protocol handshakes before command admission",
+    );
+    commandEditor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(
+      () => root.querySelector("h1")?.textContent === "Browser conformance",
+      "command response did not repin the browser to its returned session",
+    );
+    assert(root.textContent?.includes("command session resumed"), "repinning lost command output");
+    equal(
+      root.querySelector<HTMLTextAreaElement>("textarea")?.value,
+      "uncertain input",
+      "command navigation overwrote the addressed session's retained draft",
+    );
+    passed.push(
+      "session-changing commands repin the browser while retaining addressed drafts and command output",
+    );
+    const slowRoute = app.navigate(`/ui/sessions/${"5".repeat(32)}`);
+    await fetch("/fixture/route-started");
+    await app.navigate("/ui/snapshots/missing-local-snapshot");
+    await fetch("/fixture/release-route");
+    await slowRoute;
+    await waitFor(
+      () => root.textContent?.includes("选择本地快照") === true,
+      "late session response replaced the newer snapshot route",
+    );
+    assert(!root.querySelector("textarea"), "stale navigation reintroduced a live composer");
+    passed.push(
+      "snapshot navigation supersedes an in-flight session route without stale activation",
+    );
+  } finally {
+    await app.dispose();
+    root.remove();
+  }
+  const offlineRoot = document.createElement("main");
+  document.body.append(offlineRoot);
+  const offline = new BrowserApplication(offlineRoot);
+  const click = HTMLInputElement.prototype.click;
+  const originalFetch = globalThis.fetch;
+  let apiReads = 0;
+  globalThis.fetch = (input, init) => {
+    const path = input instanceof Request ? input.url : String(input);
+    if (new URL(path, location.href).pathname.startsWith("/v1/")) apiReads++;
+    return originalFetch(input, init);
+  };
+  HTMLInputElement.prototype.click = function () {
+    const transfer = new DataTransfer();
+    transfer.items.add(
+      new File(
+        [JSON.stringify({
+          maieutics: "maieutics-notebook",
+          version: 1,
+          cells: [{
+            kind: "agent",
+            text: "portable question",
+            output: { text: "portable answer" },
+          }],
+        })],
+        "portable.maieuticsnb",
+        { type: "application/json" },
+      ),
+    );
+    this.files = transfer.files;
+    this.dispatchEvent(new Event("change"));
+  };
+  try {
+    offline.mount();
+    button(offlineRoot, "只读打开交互快照").click();
+    await waitFor(
+      () => offlineRoot.textContent?.includes("portable question") === true,
+      "snapshot could not open without kernel authorization",
+    );
+    await waitFor(
+      () =>
+        [...offlineRoot.querySelectorAll("*")].some((node) =>
+          node.shadowRoot?.textContent?.includes("portable answer")
+        ),
+      "read-only snapshot lost its passive output",
+    );
+    assert(!offlineRoot.querySelector("textarea"), "read-only snapshot exposed a live composer");
+    equal(apiReads, 0, "opening a portable snapshot touched live kernel state");
+    passed.push("portable snapshots render without authorization, live API reads or a composer");
+  } finally {
+    HTMLInputElement.prototype.click = click;
+    globalThis.fetch = originalFetch;
+    await offline.dispose();
+    offlineRoot.remove();
+  }
+  for (const stale of [false, true]) {
+    const id = (stale ? "4" : "3").repeat(32);
+    let onChange = () => {};
+    const session = new BrowserSession(
+      new BrowserConnection(location.origin, "a".repeat(64)),
+      { id, turns: 0, persistenceEnabled: false },
+      () => onChange(),
+    );
+    const until = (predicate: () => boolean, mechanism: string) =>
+      guarded(
+        new Promise<void>((resolve, reject) => {
+          onChange = () => {
+            if (session.state.connection === "offline") reject(new Error(session.state.error));
+            else if (predicate()) resolve();
+          };
+          onChange();
+        }),
+        mechanism,
+      );
+    session.state.run = { state: "unknown", runId: "offline-root", tools: [] };
+    try {
+      await session.connect();
+      await until(() => session.state.connection === "connected", "replay test did not attach");
+      await fetch(stale ? "/fixture/replay-stale" : "/fixture/replay-completed");
+      await until(
+        () => session.state.info.title === "replay-finished",
+        "replay fence did not arrive",
+      );
+      equal(
+        session.state.run.runId,
+        stale ? "new-active" : "completed-root",
+        "replay selected the wrong root run",
+      );
+      equal(
+        session.state.run.state,
+        stale ? "running" : "completed",
+        "completed replay left a stale or phantom active root",
+      );
+      equal(
+        session.state.run.children?.length ?? 0,
+        stale ? 0 : 1,
+        "replay mixed top-level or stale-root events into child reports",
+      );
+    } finally {
+      await session.dispose();
+    }
+  }
+  passed.push(
+    "completed root replay settles stale state and never replaces or contaminates a newer active projection",
+  );
+  for (
+    const [digit, status, completedFirst] of [
+      ["6", 404, false],
+      ["7", 400, false],
+      ["8", 503, false],
+      ["9", 404, true],
+    ] as const
+  ) {
+    const id = digit.repeat(32);
+    let onChange = () => {};
+    const session = new BrowserSession(
+      new BrowserConnection(location.origin, "a".repeat(64)),
+      { id, turns: 0, persistenceEnabled: false },
+      () => onChange(),
+    );
+    const until = (predicate: () => boolean, mechanism: string) =>
+      guarded(
+        new Promise<void>((resolve) => {
+          onChange = () => {
+            if (predicate()) resolve();
+          };
+          onChange();
+        }),
+        mechanism,
+      );
+    try {
+      await session.connect();
+      await until(() => session.state.connection === "connected", "cancel test did not attach");
+      const runId = session.state.run.runId;
+      const stopping = session.stop();
+      if (completedFirst) {
+        await until(
+          () => session.state.run.state === "completed",
+          "terminal event did not precede rejected cancel reply",
+        );
+        await fetch("/fixture/release-cancel");
+      }
+      await stopping;
+      if (completedFirst) {
+        equal(
+          session.state.error,
+          undefined,
+          "late expected cancel rejection left an error banner on a settled run",
+        );
+      } else {
+        assert(session.state.error, "unsettled cancellation failure lost its diagnostic");
+      }
+      equal(
+        session.state.connection,
+        status === 503 ? "offline" : "connected",
+        "typed cancel rejection tore down a healthy connection or server failure stayed live",
+      );
+      if (status === 503) {
+        equal(
+          session.state.run.state,
+          "unknown",
+          "ambiguous cancellation guessed a terminal state",
+        );
+      } else {
+        equal(
+          session.state.run.state,
+          completedFirst ? "completed" : status === 400 ? "running" : "unknown",
+          "cancel response overwrote a terminal event or left a rejected stop pending",
+        );
+        equal(session.state.run.runId, runId, "cancel rejection discarded late-event correlation");
+        await fetch(`/fixture/cancel-late-events?id=${id}`);
+        await until(
+          () => session.state.requests.some((item) => item.requestId === "after-cancel"),
+          "cancel rejection killed the event pump",
+        );
+        equal(
+          session.state.run.state,
+          "completed",
+          "late terminal event did not settle rejected cancel",
+        );
+      }
+    } finally {
+      await session.dispose();
+    }
+  }
+  passed.push(
+    "expected cancel rejections retain live streams and late terminal correlation while ambiguous failures go offline",
+  );
+  return passed;
+}

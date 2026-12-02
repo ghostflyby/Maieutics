@@ -20,6 +20,33 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendProcessSmokeTests
 {
     [Fact(Timeout = 120_000)]
+    public async Task PublishedExecutableServesItsBrowserBundleWithoutRelaxingApiAuthentication()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(90));
+        await using var workspace = TempArea.Create("browser-smoke");
+        await using var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted);
+        await using var process = StartHostProcess(provider.Endpoint, workspace.Path, browser: true);
+        var discovery = await process.WaitForDiscoveryAsync(budget.Token);
+        using var client = new HttpClient
+        {
+            BaseAddress = new Uri(Assert.IsType<string>(discovery.GetProperty("url").GetString()))
+        };
+        using var page = await client.GetAsync("/ui/", budget.Token);
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Contains("/ui/app.js", await page.Content.ReadAsStringAsync(budget.Token));
+        using var bundle = await client.GetAsync("/ui/app.js", budget.Token);
+        Assert.Equal(HttpStatusCode.OK, bundle.StatusCode);
+        Assert.NotEmpty(await bundle.Content.ReadAsByteArrayAsync(budget.Token));
+        using var denied = await client.GetAsync("/v1/agent/session", budget.Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            discovery.GetProperty("token").GetString());
+        using var authorized = await client.GetAsync("/v1/agent/session", budget.Token);
+        Assert.Equal(HttpStatusCode.OK, authorized.StatusCode);
+    }
+
+    [Fact(Timeout = 120_000)]
     public async Task PublishedExecutableCreatesVueFormDataThroughItsRealRepl()
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -801,7 +828,7 @@ public sealed class FrontendProcessSmokeTests
     private static SmokeHostProcess StartHostProcess(
         Uri endpoint,
         string workspaceRoot, bool autoTitle = false, string? dataRoot = null,
-        MaieuticsProcessSandboxReadMode? readMode = null, string? relativeDiscoveryFile = null)
+        MaieuticsProcessSandboxReadMode? readMode = null, string? relativeDiscoveryFile = null, bool browser = false)
     {
         var nativeExecutable = Environment.GetEnvironmentVariable("MAIEUTICS_TEST_HOST_EXECUTABLE");
         var executablePath = string.IsNullOrWhiteSpace(nativeExecutable)
@@ -828,6 +855,7 @@ public sealed class FrontendProcessSmokeTests
             UseShellExecute = false
         };
         if (assemblyPath is not null) startInfo.ArgumentList.Add(assemblyPath);
+        if (browser) startInfo.ArgumentList.Add("--web");
         startInfo.ArgumentList.Add("--config");
         startInfo.ArgumentList.Add(configurationFile);
         startInfo.ArgumentList.Add("--frontend-discovery");

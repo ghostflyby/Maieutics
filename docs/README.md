@@ -1,10 +1,14 @@
 # Maieutics Documentation
 
-The product frontend is the custom web protocol consumed by the VS Code conversation editor. The reusable
+The product frontend is the custom web protocol consumed by the VS Code conversation editor and the local
+browser application (`maieutics --web`). The reusable
 Jupyter libraries were extracted to the standalone JupyterSharp repository and are no longer part of this solution.
 
 ## Frontend
 
+- [Standalone browser application shell](browser-ui-shell-design.md) — implemented passive browser host, component boundaries, interaction states and [design-only page preview](mockups/browser-ui-shell.html)
+- [Browser frontend usage and component API](../deno/maieutics-web/README.md) — launch, authorization recovery, independent mounts and builds
+- [Standalone conversation UI](standalone-conversation-ui-design.md) — shared conversation components, implemented VS Code integration and remaining rendering/projection work
 - [Web frontend protocol](web-frontend-protocol.md) — the primary frontend: discovery, REST, and event streams
 - [ADR 0023: Custom web frontend protocol and the VSCode notebook frontend](architecture/decisions/0023-custom-web-frontend-protocol-and-vscode-notebook.md) (protocol decision and historical editor)
 - [Frontend migration gaps](frontend-migration-gaps.md) — historical migration record for the retired VS Code Notebook frontend

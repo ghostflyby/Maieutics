@@ -8,6 +8,10 @@ frontend paths, the versioned REST endpoints, and the per-session event WebSocke
 
 ## Constraints
 
+- The opt-in browser host serves inert `/ui/` assets and a separately authenticated, one-use
+  bootstrap grant (ADR 0058). This entry never relaxes the `/v1` bearer gate. Validate the exact
+  loopback listener, Host/Origin, bounded/versioned body and atomic grant consumption. Treat the
+  terminal launch link as deliberate credential delivery, never as an application diagnostic.
 - Every frontend request is authenticated by the per-process bearer token compared in constant time; the events
   WebSocket may take the token as a query parameter because the browser-standard WebSocket API cannot set headers.
 - Events are half-duplex (executable to frontend). The run stream never drops frames: backpressure closes the

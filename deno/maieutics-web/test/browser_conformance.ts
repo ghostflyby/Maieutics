@@ -483,6 +483,15 @@ export async function runBrowserConformance(): Promise<string[]> {
         await fetch("/fixture/release-cancel");
       }
       await stopping;
+      if (completedFirst) {
+        equal(
+          session.state.error,
+          undefined,
+          "late expected cancel rejection left an error banner on a settled run",
+        );
+      } else {
+        assert(session.state.error, "unsettled cancellation failure lost its diagnostic");
+      }
       equal(
         session.state.connection,
         status === 503 ? "offline" : "connected",

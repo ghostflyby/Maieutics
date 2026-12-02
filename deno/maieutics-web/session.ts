@@ -412,8 +412,8 @@ export class BrowserSession {
       await this.connection.request(`/v1/agent/runs/${id}/cancel`, this.owner.signal, "POST");
     } catch (error) {
       if (this.state.run.runId !== id) return;
-      this.state.error = safeError(error);
       const expected = error instanceof BrowserError && error.status >= 400 && error.status < 500;
+      if (!expected || this.state.run.state === "stopping") this.state.error = safeError(error);
       if (this.state.run.state === "stopping") {
         this.state.run.state = expected && error.status !== 404 ? previousState : "unknown";
       }

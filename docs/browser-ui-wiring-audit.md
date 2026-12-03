@@ -50,3 +50,10 @@ Intentional boundaries: offline files cannot execute stored source; DOM/layout-d
 libraries, plugin HTTP capabilities, native IDE/windows, generic form checkpoints, durable
 presentation journals and cross-view editing do not gain invented browser implementations. These
 remain separate design stages. A passing generic component mount is not backend wiring evidence.
+
+Review correction: restored the offline snapshot's localized `h1`, removed a duplicated `await`,
+completed four transport-error translations and corrected the shared-code ownership description.
+Controlled component-mount tests reproduce the original append cancellation before the fix, then
+verify pending append/seal retention, latest-template delivery, rewrite/disposal cancellation and
+recovery after a superseded mount fails. The offline snapshot browser scenario now asserts its
+English semantic heading. Rebuilt browser and VS Code assets accompany these source corrections.

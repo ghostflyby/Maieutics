@@ -665,6 +665,183 @@ async function nativeFetch(api: OutputClient): Promise<void> {
   }
 }
 
+async function pendingComponentMount(api: OutputClient, failFirst = false): Promise<void> {
+  const container = element();
+  const requests: RenderRequest[] = [];
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let mountingSignal: AbortSignal | undefined;
+  let mounts = 0, disposals = 0;
+  const updates: string[] = [];
+  const renderer = api.createOutputRenderer({
+    sendMessage(message) {
+      if (message.type === "render") requests.push(message);
+    },
+    async mountVueIsland(node, _code, _progressive, signal) {
+      mounts++;
+      mountingSignal = signal;
+      entered.resolve();
+      await release.promise;
+      if (failFirst && mounts === 1) throw new Error("controlled_mount_failure");
+      const dispose = () => {
+        disposals++;
+      };
+      dispose.update = (_key: string, code: string) => {
+        updates.push(code);
+        const button = node.querySelector("button");
+        if (button) button.textContent = code;
+        return Promise.resolve(true);
+      };
+      return dispose;
+    },
+  });
+  let drawing = new AbortController();
+  const paint = async (text: string, streaming = true) => {
+    drawing.abort();
+    drawing = new AbortController();
+    await renderer.render(
+      { id: "mounting", kind: "assistant", value: { text, streaming } },
+      container,
+      drawing.signal,
+    );
+  };
+  const reply = (request: RenderRequest, renderCode: string) =>
+    renderer.receive({
+      ...request,
+      type: "rendered",
+      renderedSource: request.text,
+      html: `<button class="mounting-counter">${renderCode}</button>`,
+      css: "",
+      vue: {
+        version: 1,
+        scopeId: `data-v-${request.documentId}`,
+        code: "component",
+        setupKey: "a".repeat(64),
+        renderCode,
+      },
+    });
+  try {
+    await paint("prefix");
+    const first = requests.at(-1);
+    assert(first);
+    const delivery = reply(first, "first");
+    await entered.promise;
+    await paint("prefix second");
+    await paint("prefix second latest");
+    await paint("prefix second latest", false);
+    assertEquals(
+      requests.at(-1)?.progressive,
+      true,
+      "sealing while mounting discarded the progressive setup epoch",
+    );
+    assertEquals(
+      mountingSignal?.aborted,
+      false,
+      "append revisions aborted the in-flight component mount",
+    );
+    const counter = renderedRoot(container, ".mounting-counter").querySelector("button");
+    release.resolve();
+    await delivery;
+    assertEquals(disposals, 0, "a superseded drawing request disposed a retained mount");
+    const latest = requests.at(-1);
+    assert(latest);
+    await reply(latest, "latest");
+    assertEquals(mounts, failFirst ? 2 : 1, "unexpected setup restart count");
+    assertEquals(
+      updates,
+      failFirst ? [] : ["latest"],
+      "latest template did not reach the retained setup",
+    );
+    assertEquals(
+      renderedRoot(container, ".mounting-counter").querySelector("button")?.textContent,
+      "latest",
+      "latest reply mounted into a retired, invisible boundary",
+    );
+    if (!failFirst) {
+      assertStrictEquals(
+        renderedRoot(container, "button").querySelector("button"),
+        counter,
+        "pending mount lost its original DOM boundary",
+      );
+    }
+  } finally {
+    release.resolve();
+    renderer.dispose();
+    container.remove();
+  }
+  assertEquals(disposals, 1, "retained component must be disposed exactly once");
+}
+
+async function retiredComponentMount(api: OutputClient): Promise<void> {
+  for (const retire of ["rewrite", "dispose"] as const) {
+    const container = element(), requests: RenderRequest[] = [];
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    let mountingSignal: AbortSignal | undefined, disposals = 0;
+    const renderer = api.createOutputRenderer({
+      sendMessage(message) {
+        if (message.type === "render") requests.push(message);
+      },
+      async mountVueIsland(_node, _code, _progressive, signal) {
+        mountingSignal = signal;
+        entered.resolve();
+        await release.promise;
+        return () => {
+          disposals++;
+        };
+      },
+    });
+    try {
+      await renderer.render({
+        id: "retired",
+        kind: "assistant",
+        value: { text: "original", streaming: true },
+      }, container);
+      const request = requests.at(-1);
+      assert(request);
+      const delivery = renderer.receive({
+        ...request,
+        type: "rendered",
+        renderedSource: request.text,
+        html: '<p class="retired-mount">Original</p>',
+        css: "",
+        vue: {
+          version: 1,
+          scopeId: `data-v-${request.documentId}`,
+          code: "component",
+          setupKey: "a".repeat(64),
+          renderCode: "first",
+        },
+      });
+      await entered.promise;
+      if (retire === "rewrite") {
+        await renderer.render({
+          id: "retired",
+          kind: "assistant",
+          value: { text: "original extended", streaming: true },
+        }, container);
+        await renderer.render({
+          id: "retired",
+          kind: "assistant",
+          value: { text: "original rewritten", streaming: true },
+        }, container);
+      } else renderer.disposeOutput("retired");
+      assertEquals(mountingSignal?.aborted, true, `${retire} failed to cancel the pending mount`);
+      release.resolve();
+      await delivery;
+      assertEquals(disposals, 1, "late mount completion did not release its disposer exactly once");
+      if (retire === "rewrite") {
+        assert(
+          !container.querySelector('[data-render-engine="vue"]'),
+          "retired mount resurrected a replaced output",
+        );
+      }
+    } finally {
+      release.resolve();
+      renderer.dispose();
+      container.remove();
+    }
+  }
+}
+
 /** Runs against the separately bundled shared client in Chromium. */
 export async function runBrowserConformance(): Promise<string[]> {
   const artifact = "/outputClient.js";
@@ -672,6 +849,9 @@ export async function runBrowserConformance(): Promise<string[]> {
   await renderedOutput(api);
   await streamingRevisions(api);
   await pendingRender(api);
+  await pendingComponentMount(api);
+  await pendingComponentMount(api, true);
+  await retiredComponentMount(api);
   await failedMarkdownPreparation(api);
   await snapshotInteractions(api);
   await toolDisclosure(api);
@@ -682,6 +862,8 @@ export async function runBrowserConformance(): Promise<string[]> {
     "shared Markdown is inert and template, SSR, and Vue replies replace their addressed output",
     "streaming replies preserve append order, stay passive and respect rewrites and sealing",
     "pending Markdown preparation cannot repaint a newer or disposed output",
+    "append revisions retain one in-flight component mount and apply the latest template",
+    "rewrites and disposal cancel pending mounts without resurrecting retired regions",
     "a failing host Markdown adapter leaves readable source and a categorized diagnostic",
     "SSR anchors and code tabs operate inside their addressed shadow boundary",
     "tool expansion survives updates and stays local to its output",

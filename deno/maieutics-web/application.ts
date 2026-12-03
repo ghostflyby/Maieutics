@@ -402,7 +402,7 @@ export class BrowserApplication {
     const view = runtime.attachView(id);
     const host = passiveHost(this.localize);
     await this.snapshot?.runtime.dispose();
-    await await this.snapshot?.host.dispose();
+    await this.snapshot?.host.dispose();
     if (this.snapshot) URL.revokeObjectURL(this.snapshot.fileUrl);
     this.snapshot = {
       id,
@@ -437,7 +437,7 @@ export class BrowserApplication {
             history.pushState(null, "", "/ui/");
             this.changed();
           }),
-          h("h1this.localize(", `只读 · ${this.snapshot?.name ?? ")请选择快照"}`),
+          h("h1", this.localize("只读 · {0}", this.snapshot?.name ?? this.localize("请选择快照"))),
           this.snapshot
             ? h(
               "a",

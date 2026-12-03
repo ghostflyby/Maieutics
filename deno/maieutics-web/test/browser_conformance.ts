@@ -436,8 +436,9 @@ export async function runBrowserConformance(): Promise<string[]> {
     this.dispatchEvent(new Event("change"));
   };
   try {
+    localStorage.setItem("maieutics.locale", "en");
     offline.mount();
-    button(offlineRoot, "只读打开交互快照").click();
+    button(offlineRoot, "Open read-only snapshot").click();
     await waitFor(
       () => offlineRoot.textContent?.includes("portable question") === true,
       "snapshot could not open without kernel authorization",
@@ -449,12 +450,18 @@ export async function runBrowserConformance(): Promise<string[]> {
         ),
       "read-only snapshot lost its passive output",
     );
+    equal(
+      offlineRoot.querySelector("h1")?.textContent,
+      "Read-only · portable.maieuticsnb",
+      "offline snapshot lost its localized semantic heading",
+    );
     assert(!offlineRoot.querySelector("textarea"), "read-only snapshot exposed a live composer");
     equal(apiReads, 0, "opening a portable snapshot touched live kernel state");
     passed.push("portable snapshots render without authorization, live API reads or a composer");
   } finally {
     HTMLInputElement.prototype.click = click;
     globalThis.fetch = originalFetch;
+    localStorage.removeItem("maieutics.locale");
     await offline.dispose();
     offlineRoot.remove();
   }

@@ -58,8 +58,8 @@
   One inherited `--mui-*` theme styles every region; do not add binding wrappers or private themes.
   Build and commit `bundle/` after source/style changes; the executable embeds that allowlisted
   resource set. Real browser tests must cover isolated mounts and composed addressed interactions.
-- `shared/` — Control channel wire contract used by `maieutics-repl-client` and
-  `maieutics-plugin-host` only. `protocol.ts` carries the versioned envelope and version constant;
+- `shared/` — Control channel contracts and binary comm codec. The control bus serves the
+  REPL client and plugin host; the comm codec also serves the output client and VS Code frontend. `protocol.ts` carries the versioned envelope and version constant;
   `bus.ts` opens the `/ws` connection, sends the hello handshake, and dispatches envelopes. The
   plugin SDK must stay self-contained and must not import `shared/`.
 - Future Deno modules (for example out-of-process extensions and hooks from ADR 0004) live here as

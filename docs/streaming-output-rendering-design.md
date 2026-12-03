@@ -1676,3 +1676,20 @@ browser theme/motion preferences. Global style configuration remains the inherit
 The protected runtime intentionally differs from VS Code's host implementation while sharing content
 selection and compiler semantics. Its conformance task is a CI gate; ordinary component mounts alone
 are not accepted as evidence of backend wiring.
+
+### Pending browser component mounts (2026-12-03 review correction)
+
+An append-only revision or final seal may arrive before asynchronous component mounting completes.
+Keep the pending region and its execution lifetime while preparing the latest source; do not treat
+`ready:false` as permission to retire an append-compatible setup. The completed mount is admitted by
+region identity and lifetime, independently of its retired drawing request. Its original application
+receipt can establish setup readiness in the same source epoch; the queued latest template then
+updates that setup. Sealing retains progressive negotiation while the mount is pending. Rewrites,
+MIME/region replacement and disposal abort the attachment. Late success disposes exactly once and
+late failure cannot restore an obsolete fallback. The shared request pump waits for one bounded
+mount rather than restarting it for every arriving delta.
+
+Browser conformance holds mount completion behind an explicit gate, sends multiple revisions and a
+seal, then verifies one setup, latest-template delivery and exact disposal. Separate retirement cases
+assert cancellation and reject stale resurrection. The append test fails on the pre-correction
+renderer because its mounting signal is aborted by the next revision.

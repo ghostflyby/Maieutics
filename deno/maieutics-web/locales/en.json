@@ -118,5 +118,9 @@
   "输出交互未完成，请重试当前输出。": "Output interaction did not complete. Retry this output.",
   "输出编译或交互不可用，已保留可读正文及诊断。": "Output compilation or interaction is unavailable. Readable content and diagnostics were retained.",
   "表单连接已结束，请重新打开该输出。": "The form connection ended. Reopen this output.",
-  "队列 {0}": "Queue {0}"
+  "队列 {0}": "Queue {0}",
+  "授权链接已使用或已过期，请重新授权。": "The authorization link was used or expired. Authorize again.",
+  "发现文件必须属于当前页面连接的本机内核。": "The discovery file must belong to the local kernel connected to this page.",
+  "输出编译响应无效。": "The output compiler response is invalid.",
+  "输出诊断响应无效。": "The output diagnostic response is invalid."
 }

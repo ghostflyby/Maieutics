@@ -2,7 +2,13 @@ import { bundleBrowserEntry, runInBrowser } from "../../test/browser_runner.ts";
 
 const id = "1".repeat(32);
 const token = "a".repeat(64);
-const session = { id, turns: 0, persistenceEnabled: false, title: "Browser conformance" };
+const session = {
+  profileId: "default",
+  id,
+  turns: 0,
+  persistenceEnabled: false,
+  title: "Browser conformance",
+};
 const secondSession = { ...session, id: "2".repeat(32), title: "Second browser session" };
 const page = {
   sessionId: id,
@@ -221,7 +227,11 @@ const result = await runInBrowser({
           });
         }
         if (path.endsWith("/profiles")) {
-          return Response.json([{ id: "default", provider: "fixture", model: "fake" }]);
+          return Response.json([{ id: "default", provider: "fixture", model: "fake" }, {
+            id: "alternate",
+            provider: "fixture",
+            model: "other",
+          }]);
         }
         if (path.endsWith("/cancel")) {
           stopped = path.split("/").at(-2);
@@ -290,6 +300,10 @@ const result = await runInBrowser({
         }
         if (path.endsWith("/turns")) {
           const body = await request.json();
+          if (body.text === "%model use alternate") {
+            session.profileId = "alternate";
+            return Response.json({ markdown: "selected", sessionId: id });
+          }
           if (body.text === `%session resume ${id}`) {
             return Response.json({ markdown: "command session resumed", sessionId: id });
           }

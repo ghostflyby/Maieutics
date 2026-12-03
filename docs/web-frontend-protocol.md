@@ -911,6 +911,13 @@ single-active servers still rejected a session other than their single
 active one (`409 session_not_active` from turns, `404 session_not_active`
 from events/comms).
 
+`SessionInfo.profileId` is an optional additive field identifying the session override or the
+configured process selection for its **next** run. Older servers may omit it. It is returned by
+addressed metadata (including reads of new/forked sessions) and metadata-bearing hello/update frames; it never implies
+that an active run switched profiles or that a fallback acquisition used that model. `run.model`
+remains authoritative for the acquired run model. Clients changing a profile through an addressed
+command read metadata back before confirming the selection. Catalog summaries may omit this field.
+
 The session listing is a persisted catalog, not the live-session registry: a fresh
 zero-turn session may be absent until its first turn is committed or it is renamed.
 Clients must not interpret absence from this listing as `not_found`. The foreground

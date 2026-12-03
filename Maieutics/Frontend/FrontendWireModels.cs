@@ -118,7 +118,8 @@ internal sealed record FrontendSessionInfo(
     [property: JsonPropertyName("titleRevision")] long TitleRevision = 0,
     [property: JsonPropertyName("titleMode")] string TitleMode = "manual",
     [property: JsonPropertyName("titleLocked")] bool TitleLocked = false,
-    [property: JsonPropertyName("titleSource")] string TitleSource = "preview");
+    [property: JsonPropertyName("titleSource")] string TitleSource = "preview",
+    [property: JsonPropertyName("profileId")] string? ProfileId = null);
 
 /// <summary>Describes one stored (persisted) session.</summary>
 internal sealed record FrontendStoredSession(

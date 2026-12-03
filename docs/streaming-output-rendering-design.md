@@ -13,14 +13,16 @@ advertise the supported output syntax and completion boundary to the model.
 
 Date: 2026-11-04
 
-Last updated: 2026-12-01
+Last updated: 2026-12-03
 
-The VS Code conversation editor retains the full live rendering integration. The independent
-browser host (`maieutics --web`, ADR 0058) reuses the shared passive Markdown/tool renderer and
-conversation components, without choosing authored Vue/assistant execution or live Actor forms.
-Its human request forms use the existing input protocol, and its image preview uses authenticated
-binary object reads. Both hosts inherit the shared `--mui-*` theme contract; no second parser or
-Vue component runtime is introduced. Browser support does not complete the richer document stages.
+The VS Code conversation editor and independent browser host now share conversation presentation
+selection, render request coordination, response validation and form-state transport in
+`deno/maieutics-output-client`. Both use the authenticated kernel compiler for VitePress fences,
+containers, math, Mermaid, templates and verified assistant/Vue output. The browser supplies an owned,
+network-denied Worker/custom-DOM renderer instead of executing authored code in its credential-bearing
+page (ADR 0059). Live data-only forms connect through addressed binary comms; binary image references
+use bounded authenticated streams and owned Blob URLs. Offline snapshots remain passive. Both hosts
+inherit the shared `--mui-*` theme contract. Browser support does not complete the richer document stages.
 Mounted session files open the same
 live conversation shell. Disk `.maieuticsnb` snapshots open read-only in that shell, using local
 Markdown and frozen forms. Their version-one format remains supported. The Notebook controller,
@@ -1643,3 +1645,34 @@ cannot detect silent peer death. ADR 0056 records the required external supervis
 unsupervised dynamic-acquire limitation; renderer adapters must establish that lifetime before
 relying on terminal mirror status. The ordered Actor codec list is a wire compatibility contract,
 and enumerable symbol keys in shared state are rejected explicitly.
+
+## Browser presentation wiring (implemented 2026-12-03)
+
+`maieutics-output-client/conversation.ts` is the shared MIME/assistant/tool selection boundary.
+`bridge.ts`, `renderProtocol.ts`, `commTransport.ts` and `formBridge.ts` hold host-neutral delivery,
+validation and form state; the VS Code paths retain compatibility exports. Browser transport keeps
+its bearer private and bounds compiler replies. All host capabilities are explicit. A rendering
+failure offers local retry with a new request identity; it never repeats a model submission.
+
+The browser supplies `mountVueIsland` through `ProtectedComponents`. Compiled logic executes in a
+network-denied module worker with one pinned Vue runtime and a custom renderer. Versioned commands
+cross to a positive DOM policy; no authored factory executes in the page. The host owns operation
+deadlines, heartbeat, generation checks, direct termination and SSR fallback. See ADR 0059 for the
+supported subset and limits. DOM references/layout-dependent libraries and plugin fetch are not
+supported by this worker adapter. An unsupported capability or policy violation retains readable
+static output and offers retry. A valid component may use only one `<script setup>` per output;
+multiple blocks remain a visible compiler error, not an alternate scope convention.
+
+A revision request's cancellation is separate from the mounted region lifetime: appending a compatible
+progressive template keeps its setup and controls. Replacing/recycling the region terminates execution.
+Form surfaces have their own child root, so changing MIME family removes the form's Shadow DOM.
+Incomplete comm replay is a typed failure and freezes the form. Binary resources retain row-owned
+leases across content revisions, with a 16-object/32 MiB cache, 24 MiB per-object limit and at most four
+inline objects per output; eviction and disposal revoke all owned URLs. This is presentation caching,
+not a new persistence format. Native binary frames/streams remain binary throughout.
+
+`maieutics-web` additionally supplies explicit Chinese/English component localization and nonsensitive
+browser theme/motion preferences. Global style configuration remains the inherited `--mui-*` contract.
+The protected runtime intentionally differs from VS Code's host implementation while sharing content
+selection and compiler semantics. Its conformance task is a CI gate; ordinary component mounts alone
+are not accepted as evidence of backend wiring.

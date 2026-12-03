@@ -265,7 +265,7 @@ async function pendingRender(api: OutputClient): Promise<void> {
     await renderer.receive({ ...latest, type: "unavailable" });
     assertEquals(committed(), null, "An unavailable replacement retained stale SSR");
     assertEquals(
-      find(container, "[data-markdown-index]").textContent,
+      find(container, "[data-markdown-index]").firstChild?.textContent,
       "latest source",
       "The newest fallback must be fully prepared before it is revealed",
     );
@@ -322,7 +322,15 @@ async function failedMarkdownPreparation(api: OutputClient): Promise<void> {
     assert(request, "A native fallback failure prevented SSR dispatch");
     await renderer.receive({ ...request, type: "unavailable" });
     const fallback = find<HTMLElement>(container, "[data-markdown-index]");
-    assertEquals(fallback.shadowRoot?.textContent, text, "Native failure left the source hidden");
+    assertEquals(
+      fallback.shadowRoot?.firstChild?.textContent,
+      text,
+      "Native failure left the source hidden",
+    );
+    assert(
+      find(fallback.shadowRoot ?? fallback, "[data-render-retry] button"),
+      "Failed rendering needs a local retry",
+    );
     const applied = sent.findLast((message) => message.type === "applied");
     assertEquals(applied?.native?.error, "TypeError", "The diagnostic must report a category");
     assert(!JSON.stringify(sent).includes("private native renderer details"));

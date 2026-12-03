@@ -73,6 +73,8 @@
   "Submit": "提交",
   "Cancel": "取消",
   "Snapshot — this form is not connected": "快照 — 此表单未连接",
+  "Rich rendering is unavailable; readable source is retained.": "富内容渲染未完成，已保留可读正文。",
+  "Retry rendering": "重试渲染",
   "Maieutics conversation": "Maieutics 会话",
   "Connecting…": "正在连接…",
   "Conversation actions": "会话操作",

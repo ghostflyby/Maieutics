@@ -165,7 +165,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             id.Value.ToString("N"),
             turns,
             _sessionManager.PersistenceEnabled,
-            title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source);
+            title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
+            SelectedProfile(id));
     }
 
     /// <summary>Whether one session has a stored row, without mutating the live set
@@ -187,8 +188,14 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             session.Id.Value.ToString("N"),
             session.GetTranscriptSnapshot().Turns.Length,
             _sessionManager.PersistenceEnabled,
-            title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source);
+            title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
+            SelectedProfile(session.Id));
     }
+
+    private string? SelectedProfile(AgentSessionId sessionId) =>
+        _runtimeConfiguration is { } runtime
+            ? _sessionManager.GetProfileOverride(sessionId) ?? runtime.GetModelProfileSelection().SelectedProfileId
+            : null;
 
     internal Task WaitForTitleChangeAsync(string sessionId, long revision, CancellationToken token) =>
         _sessionManager.Titles.WaitForChangeAsync(ParseSessionId(sessionId), revision, token);

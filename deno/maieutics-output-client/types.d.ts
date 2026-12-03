@@ -64,6 +64,13 @@ export declare const formatOutputMessage: OutputLocalizer;
 /** Host services. No VS Code APIs, credentials, network or clipboard globals are captured. */
 export interface OutputRendererOptions {
   readonly localize?: OutputLocalizer;
+  /** Host-owned execution boundary. Browser hosts can mount compiled components in a worker. */
+  readonly mountVueIsland?: (
+    container: HTMLElement,
+    code: string,
+    progressive: { setupKey: string; renderCode: string } | undefined,
+    signal: AbortSignal,
+  ) => VueIslandDisposer | Promise<VueIslandDisposer>;
   /** Use passive Markdown locally without requesting backend rendering. */
   readonly offline?: boolean;
   /** Dispatch synchronously; the host owns asynchronous delivery and observes its failures. */
@@ -93,6 +100,8 @@ export interface OutputRenderer {
 /** Owned component island. Only use code supplied by the authenticated presentation backend. */
 export interface VueIslandDisposer {
   (): void;
+  /** A protected host can retain readable SSR after stopping a failed component. */
+  state?(): "mounted" | "failed";
   update?(setupKey: string, renderCode: string): Promise<boolean>;
 }
 

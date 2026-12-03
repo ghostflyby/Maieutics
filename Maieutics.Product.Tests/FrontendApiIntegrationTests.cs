@@ -1160,6 +1160,12 @@ public sealed class FrontendApiIntegrationTests
         Assert.Equal(HttpStatusCode.OK, fork.StatusCode);
         var forkBody = await fork.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
         var forkId = forkBody.GetProperty("id").GetString()!;
+        var originalInfo = await client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{sessionId}", TestContext.Current.CancellationToken);
+        Assert.Equal("openai-profile", originalInfo.GetProperty("profileId").GetString());
+        var forkInfo = await client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{forkId}", TestContext.Current.CancellationToken);
+        Assert.Equal("claude-profile", forkInfo.GetProperty("profileId").GetString());
 
         // The override is the fork's own: its next turn runs on Anthropic while
         // the process selection stays on the configured default (OpenAI).

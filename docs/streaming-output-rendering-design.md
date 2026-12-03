@@ -1693,3 +1693,13 @@ Browser conformance holds mount completion behind an explicit gate, sends multip
 seal, then verifies one setup, latest-template delivery and exact disposal. Separate retirement cases
 assert cancellation and reject stale resurrection. The append test fails on the pre-correction
 renderer because its mounting signal is aborted by the next revision.
+
+The follow-up review verifies structural replacement while native preparation is suspended. A mount
+can finish in the still-visible old region during that wait, so region identity at mount completion
+alone cannot authorize compile-only requests for its replacement. At structural commit, document-level
+cancellation invalidates bridge receipts and initialization before replacement requests are flushed.
+The previous presentation remains alive until native preparation completes; append-compatible retained
+regions continue admitting their original mount receipts. Both already-ready and in-flight old mounts
+are covered. A superseded mount failure also marks its retained static region as SSR, preserving the
+user's selected code tab on the next render. Controlled browser cases reproduce the incorrect
+compile-only selection and lost tab on unfixed code, without timing delays or polling.

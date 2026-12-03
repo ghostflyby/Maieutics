@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertRejects, assertStrictEquals, assertThrows } from "@std/assert";
+import { OutputRenderingBridge } from "../bridge.ts";
 import messages from "../locales/en.json" with { type: "json" };
 
 type OutputClient = typeof import("../mod.ts");
@@ -709,7 +710,9 @@ async function pendingComponentMount(api: OutputClient, failFirst = false): Prom
       ...request,
       type: "rendered",
       renderedSource: request.text,
-      html: `<button class="mounting-counter">${renderCode}</button>`,
+      html: `<button class="mounting-counter">${renderCode}</button>
+        <fieldset class="vp-code-group"><input type="radio" name="${request.documentId}-tabs" id="${request.documentId}-first" checked><label for="${request.documentId}-first">first.ts</label>
+        <input type="radio" name="${request.documentId}-tabs" id="${request.documentId}-second"><label for="${request.documentId}-second">second.ts</label></fieldset>`,
       css: "",
       vue: {
         version: 1,
@@ -742,10 +745,22 @@ async function pendingComponentMount(api: OutputClient, failFirst = false): Prom
     release.resolve();
     await delivery;
     assertEquals(disposals, 0, "a superseded drawing request disposed a retained mount");
+    if (failFirst) {
+      find<HTMLLabelElement>(renderedRoot(container, ".mounting-counter"), "label:last-child")
+        .click();
+      await paint("prefix second latest extended");
+    }
     const latest = requests.at(-1);
     assert(latest);
     await reply(latest, "latest");
     assertEquals(mounts, failFirst ? 2 : 1, "unexpected setup restart count");
+    if (failFirst) {
+      assert(
+        find<HTMLInputElement>(renderedRoot(container, ".mounting-counter"), "input[id$=second]")
+          .checked,
+        "a superseded failed mount lost the user's code tab on the next render",
+      );
+    }
     assertEquals(
       updates,
       failFirst ? [] : ["latest"],
@@ -769,6 +784,105 @@ async function pendingComponentMount(api: OutputClient, failFirst = false): Prom
     container.remove();
   }
   assertEquals(disposals, 1, "retained component must be disposed exactly once");
+}
+
+async function replacedComponentBoundary(api: OutputClient, pendingMount: boolean): Promise<void> {
+  const container = element();
+  const mountEntered = Promise.withResolvers<void>();
+  const mountRelease = Promise.withResolvers<void>();
+  const nativeEntered = Promise.withResolvers<void>();
+  const nativeRelease = Promise.withResolvers<void>();
+  const admissions: Promise<void>[] = [], deliveries: Promise<void>[] = [];
+  const modes: boolean[] = [];
+  const bridge = new OutputRenderingBridge({
+    render(documentId, text, _signal, _template, _vue, _assistant, progressive) {
+      modes.push(progressive?.compileOnly === true);
+      return Promise.resolve({
+        version: 1,
+        documentId,
+        renderedSource: text,
+        html: `<button class="boundary-counter">${text}</button>`,
+        css: "",
+        vue: {
+          version: 1,
+          scopeId: `data-v-${documentId}`,
+          code: progressive?.compileOnly ? "" : "component",
+          setupKey: "a".repeat(64),
+          renderCode: text,
+        },
+      });
+    },
+    post(message) {
+      deliveries.push(renderer.receive(message));
+      return Promise.resolve();
+    },
+    log() {},
+  });
+  const renderer = api.createOutputRenderer({
+    sendMessage(message) {
+      admissions.push(bridge.handle(message));
+    },
+    async renderMarkdown(text, node) {
+      if (text === "prefix extended") {
+        nativeEntered.resolve();
+        await nativeRelease.promise;
+      }
+      node.attachShadow({ mode: "open" }).textContent = text;
+    },
+    async mountVueIsland() {
+      mountEntered.resolve();
+      await mountRelease.promise;
+      return () => {};
+    },
+  });
+  let redraw: Promise<void> | undefined;
+  try {
+    await renderer.render({
+      id: "boundary",
+      kind: "assistant",
+      value: { text: "prefix", streaming: true },
+    }, container);
+    await Promise.all(admissions.splice(0));
+    await mountEntered.promise;
+    if (!pendingMount) {
+      mountRelease.resolve();
+      await Promise.all(deliveries);
+      await Promise.all(admissions.splice(0));
+    }
+    // Adding activity replaces the markup while native preparation is suspended.
+    redraw = renderer.render({
+      id: "boundary",
+      kind: "assistant",
+      value: {
+        text: "prefix extended",
+        streaming: true,
+        tools: [{ tool: "read_file", status: "ok" }],
+      },
+    }, container);
+    await nativeEntered.promise;
+    mountRelease.resolve();
+    await Promise.all(deliveries);
+    await Promise.all(admissions.splice(0));
+    nativeRelease.resolve();
+    await redraw;
+    await Promise.all(admissions.splice(0));
+    await Promise.all(deliveries);
+    assertEquals(modes, [false, false], "a replaced DOM boundary inherited compile-only readiness");
+    assertEquals(
+      find(renderedRoot(container, ".boundary-counter"), "button").textContent,
+      "prefix extended",
+      "the replacement boundary remained native Markdown",
+    );
+  } finally {
+    mountRelease.resolve();
+    nativeRelease.resolve();
+    await redraw;
+    await Promise.all(admissions);
+    await Promise.all(deliveries);
+    renderer.dispose();
+    await bridge.dispose();
+    container.remove();
+  }
 }
 
 async function retiredComponentMount(api: OutputClient): Promise<void> {
@@ -849,6 +963,8 @@ export async function runBrowserConformance(): Promise<string[]> {
   await renderedOutput(api);
   await streamingRevisions(api);
   await pendingRender(api);
+  await replacedComponentBoundary(api, true);
+  await replacedComponentBoundary(api, false);
   await pendingComponentMount(api);
   await pendingComponentMount(api, true);
   await retiredComponentMount(api);
@@ -862,7 +978,8 @@ export async function runBrowserConformance(): Promise<string[]> {
     "shared Markdown is inert and template, SSR, and Vue replies replace their addressed output",
     "streaming replies preserve append order, stay passive and respect rewrites and sealing",
     "pending Markdown preparation cannot repaint a newer or disposed output",
-    "append revisions retain one in-flight component mount and apply the latest template",
+    "structural redraws require a full factory even when an old mount completes during preparation",
+    "append revisions retain one in-flight component mount and preserve failed-mount code tabs",
     "rewrites and disposal cancel pending mounts without resurrecting retired regions",
     "a failing host Markdown adapter leaves readable source and a categorized diagnostic",
     "SSR anchors and code tabs operate inside their addressed shadow boundary",

@@ -859,6 +859,7 @@ export function createRenderer(
         ) return;
         if (!current(request.outputId, state, request.revision, request.signal)) {
           Object.assign(mountingRegion, { ready: true, mounting: false });
+          request.node.dataset.renderEngine = "ssr";
           acknowledge("ssr");
           return;
         }
@@ -1074,6 +1075,13 @@ export function createRenderer(
       await hydrate(content);
       if (!current(output.id, state, revision, signal)) return;
       if (!retained) {
+        // Prepared replacement boundaries cannot reuse setup readiness from the
+        // still-visible document, even if its mount completed during hydration.
+        if (state.content) {
+          for (const documentId of state.documents) {
+            sendMessage({ source: "maieutics-output", type: "cancel", documentId });
+          }
+        }
         for (const region of state.regions.values()) releaseRegion(region);
         state.regions = regions;
         if (state.content?.parentNode === element) state.content.replaceWith(content);

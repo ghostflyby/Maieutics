@@ -1420,9 +1420,14 @@ source epoch and require a full initial factory. Template changes invalidate com
 Complete synchronous setup is required; arbitrary later declarations and async setup are unsupported.
 
 The conversation rendering bridge enables `compileOnly` only after a correlated local `applied` acknowledgement
-confirms a Vue commit for a current progressive result. Message delivery alone is insufficient.
-Correlated current fallback commits invalidate that hint, including admission-overload fallbacks;
-stale acknowledgements after rewrites, newer commits or
+confirms a Vue commit for a progressive result in the same retained region and source epoch. An
+append or final seal may supersede the drawing request while preserving an in-flight mount; that
+mount's correlated acknowledgement can still establish initialization. Message delivery alone is
+insufficient. Structural DOM replacement sends the existing document-level `cancel` before dispatching
+replacement requests, invalidating receipts and initialization even when an old mount completed while
+native Markdown was being prepared. The replacement region requires a full initial factory.
+Correlated fallback commits in the retained region invalidate that hint, including admission-overload
+fallbacks; stale acknowledgements after rewrites, newer commits or
 disposal cannot restore it. Receipt retention is bounded, and an evicted hint requires a full initial
 result. Receipts store identities, epoch, sequence and accepted prefix length rather than retaining
 source snapshots. This is frontend-local coordination; the authenticated stateless HTTP shapes are unchanged.

@@ -51,17 +51,19 @@
   conversation projection, rich renderer integration, and iframe/native adapters are implemented.
 - `maieutics-web/` — local browser application over the executable's existing frontend APIs (ADR
   0058). Owns the authorized transport, bounded session observers, routes and independently exported
-  page regions. Reuse `maieutics-ui` history/composer and the shared output-client presentation adapter. Keep
-  credentials out of component bindings and workers, and IDE capabilities unannounced. Authored
-  browser logic runs only through the owned network-denied component worker (ADR 0059), never in
-  the credential-bearing page; snapshots remain passive. Preserve direct termination and bounds.
-  One inherited `--mui-*` theme styles every region; do not add binding wrappers or private themes.
-  Build and commit `bundle/` after source/style changes; the executable embeds that allowlisted
-  resource set. Real browser tests must cover isolated mounts and composed addressed interactions.
-- `shared/` — Control channel contracts and binary comm codec. The control bus serves the
-  REPL client and plugin host; the comm codec also serves the output client and VS Code frontend. `protocol.ts` carries the versioned envelope and version constant;
-  `bus.ts` opens the `/ws` connection, sends the hello handshake, and dispatches envelopes. The
-  plugin SDK must stay self-contained and must not import `shared/`.
+  page regions. Reuse `maieutics-ui` history/composer and the shared output-client presentation
+  adapter. Keep credentials out of component bindings and workers, and IDE capabilities unannounced.
+  Authored browser logic runs only through the owned network-denied component worker (ADR 0059),
+  never in the credential-bearing page; snapshots remain passive. Preserve direct termination and
+  bounds. One inherited `--mui-*` theme styles every region; do not add binding wrappers or private
+  themes. Build and commit `bundle/` after source/style changes; the executable embeds that
+  allowlisted resource set. Real browser tests must cover isolated mounts and composed addressed
+  interactions.
+- `shared/` — Control channel contracts and binary comm codec. The control bus serves the REPL
+  client and plugin host; the comm codec also serves the output client and VS Code frontend.
+  `protocol.ts` carries the versioned envelope and version constant; `bus.ts` opens the `/ws`
+  connection, sends the hello handshake, and dispatches envelopes. The plugin SDK must stay
+  self-contained and must not import `shared/`.
 - Future Deno modules (for example out-of-process extensions and hooks from ADR 0004) live here as
   separate submodules with their own `deno.json`.
 

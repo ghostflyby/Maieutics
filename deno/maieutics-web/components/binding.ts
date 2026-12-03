@@ -1,3 +1,4 @@
+import { identity, type Localizer } from "../localize.ts";
 import {
   type Component,
   createApp,
@@ -9,11 +10,17 @@ import {
 } from "vue";
 
 /** A view has one explicit binding and returns its own semantic root, not a binding wrapper. */
-export function boundComponent<T extends object>(name: string, render: (model: T) => VNodeChild) {
+export function boundComponent<T extends object>(
+  name: string,
+  render: (model: T, localize: Localizer) => VNodeChild,
+) {
   return defineComponent({
     name,
-    props: { model: { type: Object as PropType<T>, required: true } },
-    setup: (props) => () => render(props.model as T),
+    props: {
+      localize: { type: Function as PropType<Localizer>, default: identity },
+      model: { type: Object as PropType<T>, required: true },
+    },
+    setup: (props) => () => render(props.model as T, props.localize),
   });
 }
 /** Caller owns the binding and business state; the handle owns only its Vue attachment. */

@@ -62,6 +62,7 @@ export function createOutputRenderer(options: OutputRendererOptions): OutputRend
     stylesheetUrl: options.stylesheetUrl,
     localize: options.localize,
     offline: options.offline,
+    mountVue: options.mountVueIsland,
   });
   return {
     async render(output, element, signal) {

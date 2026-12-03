@@ -5,8 +5,7 @@ import {
   ConversationRuntime,
   type ConversationViewState,
 } from "../maieutics-ui/mod.ts";
-import en from "../maieutics-ui/locales/en.json" with { type: "json" };
-import zh from "../maieutics-ui/locales/zh-CN.json" with { type: "json" };
+import { createLocalizer } from "./localize.ts";
 import type { Capabilities, SessionInfo } from "../maieutics-vscode/protocol.ts";
 import { parseNotebook } from "../maieutics-vscode/notebookFormat.ts";
 import { SnapshotConversation } from "../maieutics-vscode/snapshotConversation.ts";
@@ -35,17 +34,6 @@ import {
 import { focusBoundary } from "./components/focus.ts";
 import type { Artifact, ArtifactPreviewModel } from "./contracts.ts";
 
-const translations = new Map(
-  Object.keys(en).map(
-    (key) => [(en as Record<string, string>)[key], (zh as Record<string, string>)[key]],
-  ),
-);
-const localize = (message: string, ...args: readonly (string | number)[]) =>
-  (translations.get(message) ?? message).replace(
-    /\{(\d+)\}/g,
-    (all, index) => args[Number(index)] === undefined ? all : String(args[Number(index)]),
-  );
-
 /** The application owns adapters and routes; independent view components receive plain bindings. */
 export class BrowserApplication {
   private readonly owner = new AbortController();
@@ -62,6 +50,9 @@ export class BrowserApplication {
   private inspector = false;
   private tab: "run" | "queue" | "artifacts" = "run";
   private theme = "light";
+  private readonly locale = ref("zh-CN");
+  private motion = "auto";
+  private readonly localize = createLocalizer(() => this.locale.value);
   private filter = "";
   private creating = false;
   private message = "";
@@ -88,6 +79,9 @@ export class BrowserApplication {
   constructor(private readonly root: HTMLElement) {}
   mount() {
     try {
+      this.locale.value = localStorage.getItem("maieutics.locale") === "en" ? "en" : "zh-CN";
+      const motion = localStorage.getItem("maieutics.motion");
+      this.motion = motion === "reduce" || motion === "full" ? motion : "auto";
       this.theme = localStorage.getItem("maieutics.theme") === "dark" ? "dark" : "light";
     } catch { /* Preferences are optional. */ }
     this.root.classList.add("mweb-application");
@@ -172,13 +166,11 @@ export class BrowserApplication {
       return;
     }
     if (!this.capabilities) return;
-    if (location.pathname === "/ui/settings") {
-      this.page = "settings";
-      this.changed();
-      return;
-    }
+    const settings = location.pathname === "/ui/settings";
     const id = location.pathname.startsWith("/ui/sessions/")
       ? location.pathname.split("/")[3]
+      : settings
+      ? this.selected ?? this.capabilities.session.id
       : this.capabilities.session.id;
     if (!/^[a-f0-9]{32}$/i.test(id)) throw new BrowserError("not_found", "无效的会话地址。");
     let session = this.sessions.get(id);
@@ -195,18 +187,19 @@ export class BrowserApplication {
       );
       this.owner.signal.throwIfAborted();
       if (generation !== this.navGeneration) return;
-      session = new BrowserSession(this.connection, info, this.changed);
+      session = new BrowserSession(this.connection, info, this.changed, this.localize);
       this.sessions.set(id, session);
       await session.connect();
     }
     if (generation !== this.navGeneration) return;
     this.owner.signal.throwIfAborted();
     this.selected = id;
-    this.page = "conversation";
+    this.page = settings ? "settings" : "conversation";
     this.navigation = false;
     this.inspector = false;
     this.clearPreview();
     document.title = `${session.state.info.title ?? "新对话"} · Maieutics`;
+    if (settings) await session.refreshSettings();
     this.changed();
   }
   /** Navigate and observe settlement without giving a region ownership of the router. */
@@ -263,8 +256,27 @@ export class BrowserApplication {
     this.applyTheme();
     this.changed();
   };
+  private setLocale = (locale: string) => {
+    this.locale.value = locale === "en" ? "en" : "zh-CN";
+    this.preference("locale", this.locale.value);
+    this.applyTheme();
+    this.changed();
+  };
+  private setMotion = (motion: string) => {
+    this.motion = motion === "reduce" || motion === "full" ? motion : "auto";
+    this.preference("motion", this.motion);
+    this.applyTheme();
+    this.changed();
+  };
+  private preference(key: string, value: string) {
+    try {
+      localStorage.setItem(`maieutics.${key}`, value);
+    } catch { /* Optional preferences. */ }
+  }
   private applyTheme() {
     this.root.dataset.theme = this.theme;
+    this.root.dataset.motion = this.motion;
+    this.root.lang = this.locale.value;
   }
   private closeDetails = () => {
     this.inspector = false;
@@ -388,9 +400,9 @@ export class BrowserApplication {
       throw error;
     }
     const view = runtime.attachView(id);
-    const host = passiveHost();
+    const host = passiveHost(this.localize);
     await this.snapshot?.runtime.dispose();
-    this.snapshot?.host.dispose();
+    await this.snapshot?.host.dispose();
     if (this.snapshot) URL.revokeObjectURL(this.snapshot.fileUrl);
     this.snapshot = {
       id,
@@ -420,32 +432,43 @@ export class BrowserApplication {
     if (!this.connection && this.page === "snapshot") {
       return h("section", { class: "mweb-offline-snapshot" }, [
         h("header", [
-          action("返回授权页", () => {
+          action(this.localize("返回授权页"), () => {
             this.page = "conversation";
             history.pushState(null, "", "/ui/");
             this.changed();
           }),
-          h("h1", `只读 · ${this.snapshot?.name ?? "请选择快照"}`),
+          h("h1", this.localize("只读 · {0}", this.snapshot?.name ?? this.localize("请选择快照"))),
           this.snapshot
-            ? h("a", { href: this.snapshot.fileUrl, download: this.snapshot.name }, "导出原始快照")
+            ? h(
+              "a",
+              { href: this.snapshot.fileUrl, download: this.snapshot.name },
+              this.localize("导出原始快照"),
+            )
             : null,
         ]),
         this.snapshot && location.pathname === `/ui/snapshots/${this.snapshot.id}`
-          ? h(SnapshotReader, { view: this.snapshot.view, host: this.snapshot.host.host, localize })
+          ? h(SnapshotReader, {
+            view: this.snapshot.view,
+            host: this.snapshot.host.host,
+            localize: this.localize,
+          })
           : action(
-            "选择本地快照",
+            this.localize("选择本地快照"),
             () => this.filePicker(".maieuticsnb", (file) => this.openSnapshot(file)),
           ),
       ]);
     }
     if (!this.connection) {
       return h(AuthorizationView, {
+        localize: this.localize,
         model: {
           busy: this.authorizationBusy,
           error: this.message,
           onDiscovery: () =>
             this.filePicker(".json", async (file) => {
-              if (file.size > 4096) throw new BrowserError("authorization", "发现文件过大。");
+              if (file.size > 4096) {
+                throw new BrowserError("authorization", this.localize("发现文件过大。"));
+              }
               await this.connect(
                 BrowserConnection.fromDiscovery(JSON.parse(await file.text()), location.origin),
               );
@@ -473,20 +496,25 @@ export class BrowserApplication {
     const inert = inspectorModal || navigationModal;
     const details = () => this.openDetails();
     return h(BrowserShell, {
+      localize: this.localize,
       class: { "mweb-navigation-open": this.navigation, "mweb-inspector-open": this.inspector },
     }, {
       navigation: () =>
         h("aside", {
           class: "mweb-sidebar",
-          "aria-label": "会话导航",
+          "aria-label": this.localize("会话导航"),
           inert: inspectorModal,
           ...focusBoundary(navigationModal, this.closeNavigation),
         }, [
           h("strong", { class: "mweb-brand" }, "maieutics ·"),
-          h("p", { class: "mweb-workspace" }, this.capabilities?.workspaceRoot ?? "本机工作区"),
-          action("收起导航", this.closeNavigation, false, "mweb-mobile"),
+          h(
+            "p",
+            { class: "mweb-workspace" },
+            this.capabilities?.workspaceRoot ?? this.localize("本机工作区"),
+          ),
+          action(this.localize("收起导航"), this.closeNavigation, false, "mweb-mobile"),
           h("label", [
-            "查找已加载标题",
+            this.localize("查找已加载标题"),
             h("input", {
               type: "search",
               value: this.filter,
@@ -497,12 +525,14 @@ export class BrowserApplication {
             }),
           ]),
           h(SessionList, {
+            localize: this.localize,
             model: {
               sessions: visible.map((info) => ({
                 ...info,
                 state: this.sessions.get(info.id)?.state.run.state,
               })),
               selected: this.selected,
+              openSessionIds: [...this.sessions.keys()],
               busy: this.creating || this.creationUnknown,
               onSelect: (id: string) => this.navigate(`/ui/sessions/${id}`),
               onCreate: () => this.act(() => this.createSession()),
@@ -522,23 +552,24 @@ export class BrowserApplication {
             this.navigation = !this.navigation;
             this.changed();
           },
-        }, "会话导航"),
+        }, this.localize("会话导航")),
         h(ConversationHeader, {
+          localize: this.localize,
           inert,
           model: {
             readonly: this.page === "snapshot",
             title: this.page === "settings"
-              ? "设置"
+              ? this.localize("设置")
               : this.page === "snapshot"
-              ? `只读 · ${this.snapshot?.name}`
-              : state?.info.title ?? "新对话",
+              ? this.localize("只读 · {0}", this.snapshot?.name ?? "")
+              : state?.info.title ?? this.localize("新对话"),
             run: state?.run ?? { state: "idle", tools: [] },
             disabled,
             onStop: () => current && this.act(() => current.stop()),
             onDetails: details,
             onRename: () => {
               if (!current) return;
-              const title = prompt("会话标题", state?.info.title ?? "");
+              const title = prompt(this.localize("会话标题"), state?.info.title ?? "");
               if (title !== null) this.act(() => current.rename(title));
             },
           },
@@ -548,6 +579,7 @@ export class BrowserApplication {
         h("section", { class: "mweb-notices", inert }, [
           state
             ? h(ConnectionNotice, {
+              localize: this.localize,
               model: {
                 state: state.connection,
                 error: state.error,
@@ -556,11 +588,13 @@ export class BrowserApplication {
             })
             : null,
           this.message || state?.notice
-            ? h("p", { role: "status" }, this.message || state?.notice)
+            ? h("p", { role: "status" }, this.localize(this.message || state?.notice || ""))
             : null,
           state?.admissionUnknown
-            ? action("核对后解除提交保护", () => {
-              if (confirm("结果仍未确认，重新发送可能产生重复运行。确定允许新的提交？")) {
+            ? action(this.localize("核对后解除提交保护"), () => {
+              if (
+                confirm(this.localize("结果仍未确认，重新发送可能产生重复运行。确定允许新的提交？"))
+              ) {
                 state.admissionUnknown = false;
                 state.notice = undefined;
                 this.changed();
@@ -570,10 +604,25 @@ export class BrowserApplication {
         ]),
       history: () =>
         this.page === "settings"
-          ? h("section", { class: "mweb-settings-page", inert, "aria-label": "设置页面" }, [
-            h(AppearanceSettings, { model: { theme: this.theme, onTheme: this.setTheme } }),
+          ? h("section", {
+            class: "mweb-settings-page",
+            inert,
+            "aria-label": this.localize("设置页面"),
+          }, [
+            h(AppearanceSettings, {
+              localize: this.localize,
+              model: {
+                theme: this.theme,
+                onTheme: this.setTheme,
+                locale: this.locale.value,
+                onLocale: this.setLocale,
+                motion: this.motion,
+                onMotion: this.setMotion,
+              },
+            }),
             state
               ? h(SessionSettings, {
+                localize: this.localize,
                 model: {
                   interaction: state.interaction,
                   disabled,
@@ -582,18 +631,25 @@ export class BrowserApplication {
                   onChange: (value: Partial<typeof state.interaction>) =>
                     this.act(() => current?.settings(value) ?? Promise.resolve()),
                   onProfile: (id: string) =>
-                    this.act(() => current?.profile(id) ?? Promise.resolve()),
+                    this.act(() => {
+                      this.message = "";
+                      return current?.profile(id) ?? Promise.resolve();
+                    }),
                 },
               })
               : null,
             h(ConnectionInfo, {
+              localize: this.localize,
               model: {
-                workspace: this.capabilities?.workspaceRoot ?? "本机",
+                workspace: this.capabilities?.workspaceRoot ?? this.localize("本机"),
                 origin: location.origin,
               },
             }),
             this.selected
-              ? action("返回对话", () => this.navigate(`/ui/sessions/${this.selected}`))
+              ? action(
+                this.localize("返回对话"),
+                () => this.navigate(`/ui/sessions/${this.selected}`),
+              )
               : null,
           ])
           : this.page === "snapshot"
@@ -602,12 +658,12 @@ export class BrowserApplication {
               inert,
               view: this.snapshot.view,
               host: this.snapshot.host.host,
-              localize,
+              localize: this.localize,
             })
             : h("section", { class: "mweb-empty", inert }, [
               h("p", this.message),
               action(
-                "选择本地快照",
+                this.localize("选择本地快照"),
                 () => this.filePicker(".maieuticsnb", (file) => this.openSnapshot(file)),
               ),
             ])
@@ -616,13 +672,14 @@ export class BrowserApplication {
             inert,
             view: state.view,
             host: state.host,
-            localize,
-            title: "对话历史",
+            localize: this.localize,
+            title: this.localize("对话历史"),
           })
-          : h("section", { class: "mweb-empty", inert }, "正在获取会话快照…"),
+          : h("section", { class: "mweb-empty", inert }, this.localize("正在获取会话快照…")),
       requests: () =>
         this.page === "conversation" && current
           ? h(PendingRequestList, {
+            localize: this.localize,
             inert,
             model: {
               requests: state?.requests ?? [],
@@ -638,15 +695,19 @@ export class BrowserApplication {
           : null,
       composer: () =>
         this.page === "conversation" && state?.view
-          ? h("section", { class: "mweb-compose-area", inert, "aria-label": "输入与队列" }, [
+          ? h("section", {
+            class: "mweb-compose-area",
+            inert,
+            "aria-label": this.localize("输入与队列"),
+          }, [
             h(ConversationComposer, {
               view: state.view,
-              localize,
+              localize: this.localize,
               disabled: disabled || state.pendingAdmission || state.admissionUnknown ||
                 state.uploading > 0,
               submitLabel: ["running", "waiting", "stopping"].includes(state.run.state)
-                ? "加入队列"
-                : "发送",
+                ? this.localize("加入队列")
+                : this.localize("发送"),
               onSubmit: (submission: Parameters<BrowserSession["submit"]>[0]) =>
                 this.act(async () => {
                   const generation = this.navGeneration;
@@ -661,6 +722,7 @@ export class BrowserApplication {
                 }),
             }),
             h(ComposerActions, {
+              localize: this.localize,
               model: {
                 uploading: state.uploading > 0,
                 uploadDisabled: disabled || !this.capabilities?.outputMedia,
@@ -675,22 +737,26 @@ export class BrowserApplication {
         this.inspector && state && current
           ? h("aside", {
             class: "mweb-inspector",
-            "aria-label": "会话详情",
+            "aria-label": this.localize("会话详情"),
             ...focusBoundary(inspectorModal, this.closeDetails),
           }, [
-            action("关闭详情", this.closeDetails),
+            action(this.localize("关闭详情"), this.closeDetails),
             h(
               "nav",
-              { "aria-label": "详情分类" },
+              { "aria-label": this.localize("详情分类") },
               (["run", "queue", "artifacts"] as const).map((tab, index) =>
-                action(["运行", "队列", "附件"][index], () => {
-                  this.tab = tab;
-                  this.changed();
-                })
+                action(
+                  [this.localize("运行"), this.localize("队列"), this.localize("附件")][index],
+                  () => {
+                    this.tab = tab;
+                    this.changed();
+                  },
+                )
               ),
             ),
             this.tab === "run"
               ? h(RunDetails, {
+                localize: this.localize,
                 model: {
                   ...state.run,
                   disabled,
@@ -699,6 +765,7 @@ export class BrowserApplication {
               })
               : this.tab === "queue"
               ? h(QueuePanel, {
+                localize: this.localize,
                 model: {
                   queue: state.queue,
                   disabled,
@@ -707,13 +774,14 @@ export class BrowserApplication {
                 },
               })
               : h(ArtifactList, {
+                localize: this.localize,
                 model: {
                   artifacts: state.artifacts,
                   onSelect: (artifact: Artifact) => this.act(() => this.previewArtifact(artifact)),
                 },
               }),
             this.tab === "artifacts" && this.preview.artifact
-              ? h(ArtifactPreview, { model: this.preview })
+              ? h(ArtifactPreview, { localize: this.localize, model: this.preview })
               : null,
           ])
           : null,
@@ -735,7 +803,7 @@ export class BrowserApplication {
     await Promise.all([...this.sessions.values()].map((session) => session.dispose()));
     await Promise.allSettled([...this.tasks]);
     await this.snapshot?.runtime.dispose();
-    this.snapshot?.host.dispose();
+    await this.snapshot?.host.dispose();
     if (this.snapshot) URL.revokeObjectURL(this.snapshot.fileUrl);
   }
 }

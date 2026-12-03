@@ -103,11 +103,14 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider? clo
         var type = name switch
         {
             "index.html" => "text/html; charset=utf-8",
-            "app.js" or "components.js" => "text/javascript; charset=utf-8",
+            "app.js" or "components.js" or "component-worker.js" => "text/javascript; charset=utf-8",
             "styles.css" or "conversation.css" or "output.css" => "text/css; charset=utf-8",
             _ => null
         };
         if (type is null) return Results.NotFound();
+        if (name == "component-worker.js")
+            context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src 'unsafe-eval'; " +
+                "connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'";
         var stream = typeof(BrowserFrontend).Assembly.GetManifestResourceStream($"Browser/{name}");
         return stream is null ? Results.NotFound() : Results.Stream(stream, type);
     }
@@ -122,7 +125,7 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider? clo
         headers["Cross-Origin-Opener-Policy"] = "same-origin";
         headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
             $"connect-src 'self' ws://127.0.0.1:{options.Port}; img-src 'self' blob: data:; " +
-            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+            "worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
     }
 }
 

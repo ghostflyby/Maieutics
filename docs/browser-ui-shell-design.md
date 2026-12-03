@@ -1,13 +1,12 @@
 # Standalone browser application shell
 
-Status: passive browser implementation available, 2026-12-01. `maieutics --web` serves the real
-application in `deno/maieutics-web`; [ADR 0058](architecture/decisions/0058-local-browser-frontend.md)
-records its authorization and ownership decision. Navigation, independent component regions,
-real session channels, queue, requests, passive output and local snapshots are implemented.
-Broader acceptance below remains a roadmap: full application English labels, richer document/Actor
-surfaces and additional platform/mobile conformance are not claimed complete. The linked
-[page preview](mockups/browser-ui-shell.html) uses local simulated state and makes no network
-requests.
+Status: browser implementation with shared live presentation, 2026-12-03. `maieutics --web`
+serves `deno/maieutics-web`; ADR 0058 owns authorization and ADR 0059 owns protected component
+execution. Navigation, independent regions, session channels, queue, requests, compiled rich output,
+live data-only forms, images and offline snapshots are connected. Chinese/English labels, theme,
+reduced motion and open/recent grouping use explicit component bindings. Native windows, durable
+presentation journals, generic form checkpoints and additional platform/mobile conformance remain
+separate work. The [page preview](mockups/browser-ui-shell.html) is a simulated layout reference.
 
 The [conversation UI design](standalone-conversation-ui-design.md) owns the reusable history,
 composer, projection and output surfaces. This document owns browser navigation, page hierarchy,
@@ -339,7 +338,7 @@ flowchart LR
     Runtime --> Components[Existing history and composer]
     Shell[Browser routes and host services] --> Adapter
     Shell --> Components
-    Shell --> Output[Shared passive output and artifact presenters]
+    Shell --> Output[Shared output and artifact presenters]
 ```
 
 The browser shell is a product module alongside `deno/maieutics-ui`, in
@@ -356,10 +355,29 @@ not block Stop or input replies. Advertise only implemented browser capabilities
 services, debugger, native windows and arbitrary document editing are absent and receive existing
 typed unsupported outcomes instead of hanging requests.
 
-The first release defaults to passive Markdown, images, typed tools and safe supported forms.
-Model-authored Vue/HTML is not executed in the credential-bearing application document. The existing
-design's protected execution/termination acceptance remains a separate prerequisite to enabling
-executable authored output. A generic iframe alone is not that guarantee.
+Live content uses the shared authenticated Markdown/template/assistant compiler and MIME selector.
+Authored logic never executes in the credential-bearing application document: the browser supplies
+an owned, network-denied module Worker and bounded DOM-command adapter (ADR 0059). Product-owned
+controls and data-only forms render inline. Unsupported component capabilities or execution failure
+retain readable SSR and local retry. Offline snapshots remain passive. A generic iframe is not used
+as an execution/termination guarantee.
+
+### Browser component transport v1
+
+Each worker has one host owner and two deliberate directions: correlated host-to-worker operations
+(`mount`, `update`, `event`, `ping`) with `ready`/`pong` replies, and worker-to-host DOM command batches.
+Every envelope carries `version:1`; operations/replies have an integer `id`. Unknown envelope fields
+are tolerated; unsupported versions/operations or malformed replies retire this execution attachment.
+Messages are never relayed onto the frontend wire. Only verified compiled code, setup identity and
+bounded primitive event fields enter the worker; no credential, live session transport or raw socket
+does. The private worker object and generation establish attachment identity.
+
+Bounds: eight workers per observed session, 400,000 code characters, 64 pending operations,
+1.5-second operation deadline and one-second heartbeat. A batch has at most 1,024 commands/512,000
+serialized characters, with at most 128 replies per operation budget. Node allocation (including
+static subtrees) is capped at 4,096, retained text at 1,000,000 characters and listeners at 1,024.
+DOM attributes/URLs/styles are allowlisted and output remains paint-contained. Host termination does
+not await the worker. No OS memory quota is claimed for arbitrary script allocations.
 
 ## Startup, authorization and lifetime
 

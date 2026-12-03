@@ -5,11 +5,11 @@ import type { HeaderModel } from "../contracts.ts";
 /** Useful semantic root; composing controls adds no decorative card/frame hierarchy. */
 export const ConversationHeader = boundComponent<HeaderModel>(
   "ConversationHeader",
-  (m) =>
+  (m, t) =>
     h("header", { class: "mweb-header" }, [
       h("h1", m.title),
-      m.readonly ? null : action("重命名", m.onRename),
-      m.readonly ? null : h(RunControls, { model: m }),
-      m.readonly ? null : action("详情", m.onDetails),
+      m.readonly ? null : action(t("重命名"), m.onRename),
+      m.readonly ? null : h(RunControls, { model: m, localize: t }),
+      m.readonly ? null : action(t("详情"), m.onDetails),
     ]),
 );

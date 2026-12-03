@@ -4,13 +4,14 @@ import { RequestForm } from "./requestForm.ts";
 import type { RequestListModel } from "../contracts.ts";
 export const PendingRequestList = boundComponent<RequestListModel>(
   "PendingRequestList",
-  (m) =>
+  (m, t) =>
     h(
       "section",
-      { class: "mweb-requests", "aria-label": "待回答请求" },
+      { class: "mweb-requests", "aria-label": t("待回答请求") },
       m.requests.map((request) =>
         h(RequestForm, {
           key: request.requestId,
+          localize: t,
           model: {
             request,
             busy: m.busy.has(request.requestId),

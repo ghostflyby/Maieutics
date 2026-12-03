@@ -67,6 +67,7 @@ export const runLabels: Record<RunState, string> = {
   unknown: "状态待确认",
 };
 export interface SessionListModel {
+  openSessionIds?: readonly string[];
   sessions: readonly (SessionInfo & { state?: RunState })[];
   selected?: string;
   onSelect(id: string): void;
@@ -120,6 +121,10 @@ export interface ArtifactPreviewModel {
   error?: string;
 }
 export interface AppearanceModel {
+  locale?: string;
+  motion?: string;
+  onLocale?(locale: string): void;
+  onMotion?(motion: string): void;
   theme: string;
   onTheme(theme: string): void;
 }

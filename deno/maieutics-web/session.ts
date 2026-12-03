@@ -1,3 +1,4 @@
+import type { Localizer } from "./localize.ts";
 import {
   type ConversationPage,
   ConversationRuntime,
@@ -7,7 +8,7 @@ import type { ViewFrame } from "../maieutics-vscode/conversationProtocol.ts";
 import type { EventFrame, SessionInfo } from "../maieutics-vscode/protocol.ts";
 import { BrowserConnection, BrowserError } from "./transport.ts";
 import { type Artifact, type QueueState, type RequestItem, type SessionView } from "./contracts.ts";
-import { passiveHost } from "./presentation.ts";
+import { BrowserPresentation } from "./presentation.ts";
 import { TurnView } from "../maieutics-vscode/turnView.ts";
 
 /** Session observer survives route changes. It never owns the accepted Agent run. */
@@ -15,7 +16,7 @@ export class BrowserSession {
   readonly state: SessionView;
   readonly answering = new Set<string>();
   readonly answerErrors = new Map<string, string>();
-  private readonly presentation = passiveHost();
+  private readonly presentation: BrowserPresentation;
   private owner = new AbortController();
   private runtime: ConversationRuntime | undefined;
   private readonly lifetime = new AbortController();
@@ -33,7 +34,12 @@ export class BrowserSession {
     private readonly connection: BrowserConnection,
     info: SessionInfo,
     private readonly changed: () => void,
+    localize?: Localizer,
   ) {
+    this.presentation = new BrowserPresentation(connection, info.id, (message) => {
+      this.state.notice = message;
+      this.changed();
+    }, localize);
     this.state = {
       info,
       host: this.presentation.host,
@@ -45,6 +51,7 @@ export class BrowserSession {
       admissionUnknown: false,
       uploading: 0,
       interaction: { humanRequests: true, imageOutput: false },
+      profileId: info.profileId,
     };
   }
   connect(): Promise<void> {
@@ -185,6 +192,7 @@ export class BrowserSession {
       }
       if (frame.sequence !== undefined && frame.runId) {
         if ((this.seen.get(frame.runId) ?? 0) >= frame.sequence) continue;
+        this.seen.delete(frame.runId);
         this.seen.set(frame.runId, frame.sequence);
         if (this.seen.size > 32) this.seen.delete(this.seen.keys().next().value ?? "");
       }
@@ -215,7 +223,10 @@ export class BrowserSession {
         continue;
       }
       if (frame.type === "hello") {
-        if (frame.session) this.state.info = frame.session;
+        if (frame.session) {
+          this.state.info = frame.session;
+          this.state.profileId = frame.session.profileId ?? this.state.profileId;
+        }
         const [queue, interaction] = await Promise.all([
           this.connection.request<QueueState>(
             `/v1/agent/sessions/${this.state.info.id}/queue`,
@@ -231,8 +242,10 @@ export class BrowserSession {
         this.state.interaction = interaction;
         this.readyEvents = true;
         this.ready();
-      } else if (frame.type === "session.updated" && frame.session) this.state.info = frame.session;
-      else if (frame.type === "input.pending") {
+      } else if (frame.type === "session.updated" && frame.session) {
+        this.state.info = frame.session;
+        this.state.profileId = frame.session.profileId ?? this.state.profileId;
+      } else if (frame.type === "input.pending") {
         const pending = frame.requests ?? [];
         if (pending.length > 64 || pending.some((r) => typeof r.requestId !== "string")) {
           throw new BrowserError("request_capacity", "待回答请求超出容量或格式无效。");
@@ -469,8 +482,26 @@ export class BrowserSession {
       "POST",
       { text: `%model use ${id}` },
     );
-    this.state.profileId = id;
+    await this.refreshSettings();
+    if (this.state.profileId !== id) {
+      throw new BrowserError("profile_not_applied", "未确认模型配置变更，已显示内核当前选择。");
+    }
     this.state.notice = "模型配置已更新，将在下一轮运行生效。";
+    this.changed();
+  }
+  async refreshSettings() {
+    const signal = this.owner.signal;
+    const [info, interaction] = await Promise.all([
+      this.connection.request<SessionInfo>(`/v1/agent/sessions/${this.state.info.id}`, signal),
+      this.connection.request<SessionView["interaction"]>(
+        `/v1/agent/sessions/${this.state.info.id}/interaction`,
+        signal,
+      ),
+    ]);
+    signal.throwIfAborted();
+    this.state.info = info;
+    this.state.profileId = info.profileId;
+    this.state.interaction = interaction;
     this.changed();
   }
   async object(artifact: Artifact, signal: AbortSignal): Promise<Response> {
@@ -494,7 +525,7 @@ export class BrowserSession {
     await Promise.allSettled([this.connectionAttempt]);
     await this.pumps;
     await this.runtime?.dispose();
-    this.presentation.dispose();
+    await this.presentation.dispose();
   }
 }
 export function safeError(error: unknown): string {

@@ -234,3 +234,19 @@ ordinary assistant output and saved files gain no authority automatically.
 
 Approved reusable plugin component delivery and automatic context assignment in the conversation
 remain subsequent work; this change supplies the public transport and low-level mounting primitives.
+
+## Source integration for conversation hosts
+
+`conversation.ts` owns assistant/tool/MIME selection for both the VS Code webview and local browser
+application. `bridge.ts`, `renderProtocol.ts`, `commTransport.ts` and `formBridge.ts` share compiler
+request coordination, validation, bounded binary comms and form state. Their VS Code compatibility
+entrypoints re-export the same implementations. Hosts supply transport, clipboard, optional binary
+resources and component execution; presentation metadata is not interpreted in a second host switch.
+These source adapters do not change the existing standalone ESM exports.
+
+`createOutputRenderer` accepts an optional `mountVueIsland` host capability. The local browser uses
+it for the network-denied Worker/custom-DOM surface in ADR 0059; authored factories never enter the
+credential-bearing page. The default mount remains available to existing editor hosts. Execution
+lifetime belongs to the mounted region rather than an individual revision request. Compilation
+failure preserves readable content and diagnostics, and retry requests only another rendering pass.
+Offline output does not acquire live execution or comm authority from stored MIME markers.

@@ -18,6 +18,6 @@ export const SnapshotReader = defineComponent({
       view: props.view,
       host: props.host,
       localize: props.localize,
-      title: "只读交互快照",
+      title: props.localize("只读交互快照"),
     }),
 });

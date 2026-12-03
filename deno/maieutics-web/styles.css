@@ -372,3 +372,25 @@
     }
   }
 }
+
+@layer maieutics-web {
+  .mweb-application[data-motion="reduce"] *,
+  .mweb-application[data-motion="reduce"] *::before,
+  .mweb-application[data-motion="reduce"] *::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mweb-application[data-motion="auto"] *,
+    .mweb-application[data-motion="auto"] *::before,
+    .mweb-application[data-motion="auto"] *::after {
+      animation-duration: 0s !important;
+      transition-duration: 0s !important;
+      scroll-behavior: auto !important;
+    }
+  }
+  .maieutics-object img {
+    max-inline-size: 100%;
+  }
+}

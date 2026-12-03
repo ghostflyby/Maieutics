@@ -3,17 +3,17 @@ import { action, boundComponent } from "./binding.ts";
 import type { ConnectionModel } from "../contracts.ts";
 export const ConnectionNotice = boundComponent<ConnectionModel>(
   "ConnectionNotice",
-  (m) =>
-    h("section", { class: "mweb-connection", "aria-label": "连接状态", role: "status" }, [
+  (m, t) =>
+    h("section", { class: "mweb-connection", "aria-label": t("连接状态"), role: "status" }, [
       h(
         "span",
         m.state === "connected"
-          ? "已连接本机内核"
+          ? t("已连接本机内核")
           : m.state === "connecting"
-          ? "正在连接…"
-          : "连接中断，运行状态待确认",
+          ? t("正在连接…")
+          : t("连接中断，运行状态待确认"),
       ),
-      m.error ? h("p", { class: "mweb-error" }, m.error) : null,
-      m.state === "offline" ? action("重新连接", m.onReconnect) : null,
+      m.error ? h("p", { class: "mweb-error" }, t(m.error)) : null,
+      m.state === "offline" ? action(t("重新连接"), m.onReconnect) : null,
     ]),
 );

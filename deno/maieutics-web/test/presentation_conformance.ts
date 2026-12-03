@@ -1,0 +1,495 @@
+import { PresentationResources } from "../../maieutics-output-client/resources.ts";
+import { BrowserPresentation, passiveHost } from "../presentation.ts";
+import { BrowserConnection } from "../transport.ts";
+import type { ConversationEntry, TextContent } from "../../maieutics-ui/mod.ts";
+import { assert, equal, guarded } from "../../maieutics-ui/test/browser_assertions.ts";
+
+function waitFor(predicate: () => boolean, mechanism: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const observer = new MutationObserver(check);
+    const timer = setTimeout(() => {
+      observer.disconnect();
+      reject(new Error(mechanism));
+    }, 15_000);
+    function check() {
+      const observe = (node: Node) => {
+        if (node instanceof Element && node.shadowRoot) {
+          observer.observe(node.shadowRoot, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            characterData: true,
+          });
+          observe(node.shadowRoot);
+        }
+        for (const child of node.childNodes) observe(child);
+      };
+      observe(document.body);
+      if (predicate()) {
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve();
+      }
+    }
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true,
+    });
+    check();
+  });
+}
+
+/** Inspect owned shadow roots as well as ordinary DOM without depending on paint timing. */
+function find(root: Node, selector: string): Element | undefined {
+  if (root instanceof Element && root.matches(selector)) return root;
+  if (root instanceof Element && root.shadowRoot) {
+    const next = find(root.shadowRoot, selector);
+    if (next) return next;
+  }
+  for (const child of root.childNodes) {
+    const next = find(child, selector);
+    if (next) return next;
+  }
+}
+export async function runBrowserConformance(): Promise<string[]> {
+  const passed: string[] = [];
+  const notices: string[] = [];
+  const presentation = new BrowserPresentation(
+    new BrowserConnection(location.origin, "a".repeat(64)),
+    "1".repeat(32),
+    (message) => notices.push(message),
+  );
+  const root = document.createElement("div");
+  document.body.append(root);
+  const surface = presentation.host.mountBlock?.(root);
+  assert(surface, "browser presentation surface missing");
+  const lifetime = new AbortController();
+  let revision = 0;
+  let drawing = new AbortController();
+  const show = async (text: string, kind = "assistant", value?: unknown, streaming = false) => {
+    drawing.abort();
+    drawing = new AbortController();
+    revision++;
+    const entry: ConversationEntry = {
+      id: "message",
+      ordinal: 0,
+      kind: "message",
+      state: streaming ? "open" : "sealed",
+      interactionId: "turn",
+      contentRevision: String(revision),
+      preview: "output",
+    };
+    const content: TextContent = {
+      entryId: entry.id,
+      revision: entry.contentRevision,
+      text,
+      presentation: { version: 1, kind, ...(value === undefined ? {} : { value }) },
+    };
+    await surface.render(entry, content, AbortSignal.any([lifetime.signal, drawing.signal]));
+  };
+  try {
+    await show(
+      "::: tip Content\nContainer body\n:::\n\n$x^2$\n\n~~~mermaid\nflowchart LR\n A-->B\n~~~\n\n~~~ts [example.ts]\nconst x = 1\n~~~",
+      "markdown",
+    );
+    await waitFor(
+      () =>
+        !!find(root, ".math-inline svg") && !!find(root, ".mermaid-diagram") &&
+        !!find(root, ".language-ts .code-copy") && !!find(root, ".custom-block.tip"),
+      "browser did not receive actual VitePress/math/Mermaid/fence SSR",
+    ).catch(() => {
+      throw new Error(JSON.stringify({
+        mechanism: "browser SSR",
+        notices,
+        engine: find(root, "[data-render-engine]")?.getAttribute("data-render-engine"),
+        math: !!find(root, ".math-inline svg"),
+        mermaid: !!find(root, ".mermaid-diagram"),
+        fence: !!find(root, ".code-copy"),
+        container: !!find(root, ".custom-block.tip"),
+        text: root.textContent?.slice(0, 100),
+      }));
+    });
+    passed.push(
+      "browser uses the kernel compiler for VitePress containers, fences, math and Mermaid",
+    );
+    await show(
+      `<script setup>import {ref} from 'vue';const count=ref(0);const name=ref('World');const step=ref('1')</script>\n\n<button class="increment" @click="count++">Count {{count}}</button><input class="name" v-model="name"><select v-model="step"><option value="1">One</option><option value="5">Five</option></select><p class="greeting">Hello {{name}} {{step}}</p>`,
+    );
+    await waitFor(
+      () => !!find(root, '[data-vue-state="mounted"]'),
+      "protected browser component did not mount",
+    );
+    const increment = find(root, ".increment");
+    assert(increment instanceof HTMLButtonElement, "counter button missing");
+    increment.click();
+    await waitFor(
+      () => find(root, ".increment")?.textContent === "Count 1",
+      "worker click did not update reactive output",
+    );
+    const input = find(root, ".name");
+    assert(input instanceof HTMLInputElement, "worker text input missing");
+    input.value = "Safari";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => find(root, ".greeting")?.textContent?.includes("Safari") === true,
+      "worker v-model did not propagate native input",
+    );
+    const select = find(root, "select");
+    assert(select instanceof HTMLSelectElement, "worker select missing");
+    select.value = "5";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => find(root, ".greeting")?.textContent === "Hello Safari 5",
+      "worker selection did not update the model",
+    );
+    passed.push(
+      "protected components preserve Vue state and support clicks, text input and selects",
+    );
+    const source = `<script setup>import {ref} from 'vue';const count=ref(0)</script>
+
+<button class="progressive" @click="count++">Value {{count}}</button>`;
+    await show(source, "assistant", undefined, true);
+    await waitFor(
+      () => !!find(root, ".progressive")?.closest('[data-vue-state="mounted"]'),
+      "progressive component did not mount",
+    );
+    (find(root, ".progressive") as HTMLButtonElement).click();
+    await waitFor(
+      () => find(root, ".progressive")?.textContent === "Value 1",
+      "progressive initial state did not update",
+    );
+    const initialButton = find(root, ".progressive");
+    await show(
+      source + '\n\n<p class="appended">Appended {{count}}</p>',
+      "assistant",
+      undefined,
+      true,
+    );
+    await waitFor(
+      () => find(root, ".appended")?.textContent === "Appended 1",
+      "content revision reset the worker setup scope",
+    );
+    equal(
+      find(root, ".progressive"),
+      initialButton,
+      "progressive content remounted a live component",
+    );
+    passed.push(
+      "progressive browser revisions preserve the mounted worker and reactive setup state",
+    );
+    await show(
+      `<script setup>import {ref} from 'vue';const values=ref([]);const choice=ref('a');const visible=ref(false)</script>
+
+<input class="checkbox" type="checkbox" value="x" v-model="values"><input class="radio" type="radio" value="b" v-model="choice"><p class="models">{{values.join(',')}} {{choice}}</p><p class="hidden" v-show="visible">Hidden</p>`,
+    );
+    await waitFor(
+      () => !!find(root, ".checkbox")?.closest('[data-vue-state="mounted"]'),
+      "checkbox fixture did not mount",
+    );
+    (find(root, ".checkbox") as HTMLInputElement).click();
+    (find(root, ".radio") as HTMLInputElement).click();
+    await waitFor(
+      () => find(root, ".models")?.textContent === "x b",
+      "array checkbox or radio model did not round-trip",
+    );
+    assert(find(root, ".hidden")?.hasAttribute("hidden"), "v-show did not retain its hidden state");
+    passed.push(
+      "protected components support checkbox arrays, radio models and visibility directives",
+    );
+    await show(
+      `<script setup>import {ref} from 'vue';const realm=typeof window==='undefined'&&typeof document==='undefined';const result=ref('pending');fetch('/canary').then(()=>result.value='network allowed',()=>result.value='network denied')</script>\n\n<p class="network">{{result}}</p><p class="realm">{{realm}}</p>`,
+    );
+    await waitFor(
+      () => find(root, ".network")?.textContent === "network denied",
+      "authored component retained ambient network access",
+    );
+    equal(
+      await (await fetch("/canary-count")).json(),
+      0,
+      "worker request escaped the network-denied CSP",
+    );
+    equal(find(root, ".realm")?.textContent, "true", "component retained access to the page realm");
+    passed.push("authored workers cannot access the kernel network or the page realm");
+    await show(
+      `<script setup>import {onMounted} from 'vue';onMounted(()=>postMessage({version:1,type:'dom',commands:[['create',999,'img','',''],['prop',999,'src',location.origin+'/canary']]}))</script>
+
+<p class="policy-fallback">Readable static output</p>`,
+    );
+    await waitFor(
+      () => !!find(root, '[data-vue-state="failed"]') && !!find(root, ".policy-fallback"),
+      "forged worker DOM escaped host validation",
+    );
+    equal(
+      await (await fetch("/canary-count")).json(),
+      0,
+      "forged DOM caused an ambient network request",
+    );
+    passed.push("forged worker DOM commands are validated and fail locally without network access");
+    await show(
+      `<script setup>const block=()=>{while(true){}}</script>\n\n<button class="block" @click="block">Block worker</button>`,
+    );
+    await waitFor(
+      () => !!find(root, ".block")?.closest('[data-vue-state="mounted"]'),
+      "blocking fixture did not mount",
+    );
+    const block = find(root, ".block");
+    assert(block instanceof HTMLButtonElement, "blocking control missing");
+    block.click();
+    const stop = document.createElement("button");
+    stop.textContent = "Host control";
+    document.body.append(stop);
+    let responsive = false;
+    stop.addEventListener("click", () => {
+      responsive = true;
+    });
+    stop.click();
+    assert(responsive, "component execution blocked its host control");
+    await waitFor(
+      () => !!find(root, '[data-vue-state="failed"]'),
+      "unresponsive worker was not terminated by its owner",
+    );
+    assert(
+      find(root, ".block")?.textContent?.includes("Block worker"),
+      "worker termination discarded its readable SSR",
+    );
+    stop.remove();
+    passed.push("busy component handlers are terminated while host controls remain responsive");
+    await show(
+      `<script setup>import {ref} from 'vue';const n=ref(0)</script>\n\n<button>{{n}}</button>\n\n<script setup>const other=1</script>`,
+    );
+    await waitFor(
+      () => !!find(root, "[data-component-diagnostic]"),
+      "component compile failure did not expose source diagnostics",
+    );
+    passed.push("invalid component output retains readable source and compiler diagnostics");
+    await show("temporary-render-failure", "markdown");
+    await waitFor(
+      () => !!find(root, "[data-render-retry]"),
+      "render transport failure did not expose local retry",
+    );
+    const retry = find(root, "[data-render-retry] button");
+    assert(retry instanceof HTMLButtonElement, "render retry missing");
+    retry.click();
+    await waitFor(
+      () => !!find(root, '[data-render-engine="ssr"]') && !find(root, "[data-render-retry]"),
+      "render retry did not recover without resubmitting a turn",
+    );
+    passed.push("a rendering failure can be retried locally without repeating the Agent turn");
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext("2d");
+    assert(context, "image fixture canvas missing");
+    context.fillRect(0, 0, 1, 1);
+    const png = await guarded(
+      new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob(
+          (blob) => blob ? resolve(blob) : reject(new Error("image fixture encoding failed")),
+          "image/png",
+        )
+      ),
+      "image fixture did not encode",
+    );
+    const reference = await (await fetch("/fixture/image", { method: "POST", body: png })).json();
+    await show("Image object", "mime", { "image/png": reference });
+    const image = root.querySelector(".maieutics-object img");
+    assert(image instanceof HTMLImageElement, "binary image reference was not presented inline");
+    if (!image.complete) {
+      await guarded(
+        new Promise<void>((resolve, reject) => {
+          image.onload = () => resolve();
+          image.onerror = () => reject(new Error("binary image did not decode"));
+        }),
+        "binary image did not load",
+      );
+    }
+    equal(image.naturalWidth, 1, "binary object bytes changed before image presentation");
+    assert(
+      image.src.startsWith("blob:"),
+      "image presenter exposed the kernel credential or remote object URL",
+    );
+    passed.push("binary MIME images render inline through owned bounded object URLs");
+    await show("Form", "mime", {
+      "application/vnd.maieutics.form+json": {
+        version: 1,
+        modelId: "form-1",
+        state: { title: "Connecting form", fields: [] },
+      },
+    });
+    await waitFor(
+      () =>
+        find(root, "h3")?.textContent === "Connected form" ||
+        !!find(root, 'input[aria-label="Name"]') ||
+        find(root, "form")?.textContent?.includes("Connected form") === true,
+      "form did not restore state through the binary comm connection",
+    ).catch(() => {
+      throw new Error(
+        JSON.stringify({
+          mechanism: "form baseline restoration",
+          notices,
+          text: find(root, "form")?.textContent?.slice(0, 512),
+          root: root.textContent?.slice(0, 512),
+        }),
+      );
+    });
+    root.style.setProperty("--mui-accent", "rgb(17, 51, 85)");
+    root.style.setProperty("--mui-control-radius", "7px");
+    const themedSubmit = find(root, 'button[type="submit"]');
+    assert(themedSubmit instanceof HTMLButtonElement, "themed form submit missing");
+    equal(
+      getComputedStyle(themedSubmit).backgroundColor,
+      "rgb(17, 51, 85)",
+      "live form ignored the global accent token",
+    );
+    equal(
+      getComputedStyle(themedSubmit).borderRadius,
+      "7px",
+      "live form ignored the global control radius",
+    );
+    const field = find(root, "input");
+    assert(field instanceof HTMLInputElement, "form field missing");
+    field.value = "Safari";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    const submit = find(root, 'button[type="submit"]');
+    assert(
+      submit instanceof HTMLButtonElement && !submit.disabled,
+      "live form submit is unavailable",
+    );
+    submit.click();
+    await waitFor(
+      () => find(root, "form")?.textContent?.includes("Received Safari") === true,
+      "form submit did not round-trip to its addressed model",
+    );
+    await show("Back to Markdown", "markdown");
+    await waitFor(
+      () => !!find(root, '[data-render-engine="ssr"]') && !find(root, "form"),
+      "switching away from a form left its old shadow surface attached",
+    );
+    passed.push(
+      "live forms restore and submit over the addressed comm plane and release on MIME replacement",
+    );
+  } finally {
+    lifetime.abort();
+    surface.dispose();
+    await presentation.dispose();
+    root.remove();
+  }
+  const urls = new Set<string>();
+  const revoked = new Set<string>();
+  const create = URL.createObjectURL;
+  const revoke = URL.revokeObjectURL;
+  URL.createObjectURL = (blob) => {
+    const url = create(blob);
+    urls.add(url);
+    return url;
+  };
+  URL.revokeObjectURL = (url) => {
+    revoked.add(url);
+    revoke(url);
+  };
+  let reads = 0;
+  let cancelled = false;
+  const resources = new PresentationResources((_hash, signal) => {
+    reads++;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0, 255, 13]));
+        controller.close();
+      },
+    });
+    signal.addEventListener("abort", () => {
+      cancelled = true;
+    }, { once: true });
+    return Promise.resolve(stream);
+  });
+  const mediaRoot = document.createElement("div");
+  document.body.append(mediaRoot);
+  try {
+    const ref = { sha256: "b".repeat(64), size: 3, mediaType: "application/pdf" };
+    const firstDraw = new AbortController();
+    await resources.render("a", [ref], mediaRoot, firstDraw.signal);
+    const url = mediaRoot.querySelector("a")?.href;
+    firstDraw.abort();
+    await resources.render("a", [ref], mediaRoot, new AbortController().signal);
+    equal(reads, 1, "content revisions duplicated a binary object transfer");
+    equal(
+      mediaRoot.querySelector("a")?.href,
+      url,
+      "content revision replaced its row's leased URL",
+    );
+    resources.release("a");
+    for (let index = 1; index <= 17; index++) {
+      const hash = index.toString(16).padStart(64, "0");
+      await resources.render(
+        "next",
+        [{ ...ref, sha256: hash }],
+        mediaRoot,
+        new AbortController().signal,
+      );
+      resources.release("next");
+    }
+    assert(revoked.size >= 2, "binary object cache did not evict unpinned URLs at capacity");
+    await resources.render(
+      "oversized",
+      [{ ...ref, size: 24 * 1024 * 1024 + 1 }],
+      mediaRoot,
+      new AbortController().signal,
+    );
+    assert(
+      !mediaRoot.querySelector("a"),
+      "oversized object was admitted to the presentation cache",
+    );
+    await resources.dispose();
+    assert(cancelled, "object cache disposal did not cancel its owned reads");
+    equal(revoked.size, urls.size, "object cache disposal leaked a Blob URL");
+    passed.push(
+      "binary presentation leases survive revisions and evict and revoke every owned URL",
+    );
+  } finally {
+    await resources.dispose();
+    URL.createObjectURL = create;
+    URL.revokeObjectURL = revoke;
+    mediaRoot.remove();
+  }
+  const offline = passiveHost();
+  const passive = document.createElement("div");
+  document.body.append(passive);
+  const frozen = offline.host.mountBlock(passive);
+  try {
+    await frozen.render({
+      id: "offline",
+      ordinal: 0,
+      kind: "message",
+      state: "sealed",
+      interactionId: "snapshot",
+      contentRevision: "1",
+      preview: "snapshot",
+    }, {
+      entryId: "offline",
+      revision: "1",
+      text: "Snapshot source",
+      presentation: {
+        version: 1,
+        kind: "mime",
+        value: {
+          "application/vnd.maieutics.vue+json": {
+            version: 1,
+            source: "<script setup>while(true){}</script>",
+            format: "sfc",
+          },
+          "text/plain": "Snapshot source",
+        },
+      },
+    }, new AbortController().signal);
+    equal(passive.textContent, "Snapshot source", "offline MIME marker granted executable output");
+    assert(!find(passive, "[data-vue-state]"), "offline output opened a live worker");
+    passed.push("portable snapshot execution markers remain passive without a live capability");
+  } finally {
+    frozen.dispose();
+    await offline.dispose();
+    passive.remove();
+  }
+  return passed;
+}

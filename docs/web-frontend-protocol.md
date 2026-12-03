@@ -911,6 +911,13 @@ single-active servers still rejected a session other than their single
 active one (`409 session_not_active` from turns, `404 session_not_active`
 from events/comms).
 
+`SessionInfo.profileId` is an optional additive field identifying the session override or the
+configured process selection for its **next** run. Older servers may omit it. It is returned by
+addressed metadata (including reads of new/forked sessions) and metadata-bearing hello/update frames; it never implies
+that an active run switched profiles or that a fallback acquisition used that model. `run.model`
+remains authoritative for the acquired run model. Clients changing a profile through an addressed
+command read metadata back before confirming the selection. Catalog summaries may omit this field.
+
 The session listing is a persisted catalog, not the live-session registry: a fresh
 zero-turn session may be absent until its first turn is committed or it is renamed.
 Clients must not interpret absence from this listing as `not_found`. The foreground
@@ -1413,9 +1420,14 @@ source epoch and require a full initial factory. Template changes invalidate com
 Complete synchronous setup is required; arbitrary later declarations and async setup are unsupported.
 
 The conversation rendering bridge enables `compileOnly` only after a correlated local `applied` acknowledgement
-confirms a Vue commit for a current progressive result. Message delivery alone is insufficient.
-Correlated current fallback commits invalidate that hint, including admission-overload fallbacks;
-stale acknowledgements after rewrites, newer commits or
+confirms a Vue commit for a progressive result in the same retained region and source epoch. An
+append or final seal may supersede the drawing request while preserving an in-flight mount; that
+mount's correlated acknowledgement can still establish initialization. Message delivery alone is
+insufficient. Structural DOM replacement sends the existing document-level `cancel` before dispatching
+replacement requests, invalidating receipts and initialization even when an old mount completed while
+native Markdown was being prepared. The replacement region requires a full initial factory.
+Correlated fallback commits in the retained region invalidate that hint, including admission-overload
+fallbacks; stale acknowledgements after rewrites, newer commits or
 disposal cannot restore it. Receipt retention is bounded, and an evicted hint requires a full initial
 result. Receipts store identities, epoch, sequence and accepted prefix length rather than retaining
 source snapshots. This is frontend-local coordination; the authenticated stateless HTTP shapes are unchanged.

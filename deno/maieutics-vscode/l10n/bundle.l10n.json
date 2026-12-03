@@ -73,6 +73,8 @@
   "Submit": "Submit",
   "Cancel": "Cancel",
   "Snapshot — this form is not connected": "Snapshot — this form is not connected",
+  "Rich rendering is unavailable; readable source is retained.": "Rich rendering is unavailable; readable source is retained.",
+  "Retry rendering": "Retry rendering",
   "Maieutics conversation": "Maieutics conversation",
   "Connecting…": "Connecting…",
   "Conversation actions": "Conversation actions",

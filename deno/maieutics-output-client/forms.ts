@@ -183,8 +183,8 @@ const CSS =
 .maieutics-form{max-width:520px}.title{font-weight:600;margin:4px 0}.stale{opacity:.65;font-style:italic}
 fieldset{border:0;padding:0;margin:0}.row{display:flex;align-items:center;gap:8px;margin:4px 0}.row>span{min-width:110px}
 .row input:not([type=checkbox]),select{flex:1;min-width:0}.actions{display:flex;gap:8px;margin-top:8px}
-button{padding:4px 12px;cursor:pointer}.submit{background:var(--vscode-button-background,#3451b2);color:var(--vscode-button-foreground,white);border:0}
-.cancel{background:transparent;color:inherit;border:1px solid var(--vscode-panel-border,#888)}fieldset:disabled button{cursor:default}`;
+button{padding:var(--mui-space-1,4px) var(--mui-space-3,12px);border-radius:var(--mui-control-radius,2px);font:inherit;cursor:pointer}.submit{background:var(--mui-accent,var(--vscode-button-background,#3451b2));color:var(--mui-accent-text,var(--vscode-button-foreground,white));border:0}
+.cancel{background:transparent;color:inherit;border:1px solid var(--mui-border,var(--vscode-panel-border,#888))}fieldset:disabled button{cursor:default}`;
 
 /** Vue form renderer shared by notebook and standalone hosts. The host owns transport subscriptions. */
 export function createFormRenderer(

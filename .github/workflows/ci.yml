@@ -123,6 +123,7 @@ jobs:
         working-directory: deno/maieutics-web
         run: |
           deno task test:browser
+          deno task test:presentation
           deno task build
           git diff --exit-code --stat -- bundle/
 

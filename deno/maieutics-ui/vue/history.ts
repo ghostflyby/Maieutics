@@ -748,35 +748,36 @@ export const ConversationHistory = defineComponent({
             onScrollend: scrollEnded,
             onWheel: () => {
               navigation++;
-              following.value = false;
             },
             onTouchstart: () => {
               navigation++;
-              following.value = false;
             },
             onKeydown: (event: KeyboardEvent) => {
               if (
                 ["ArrowUp", "PageUp", "Home", "ArrowDown", "PageDown", "End"].includes(event.key)
               ) {
                 navigation++;
-                following.value = false;
               }
             },
             onScroll: () => {
               const element = viewport.value;
               if (!element) return;
+              const scrollTop = Math.max(
+                0,
+                Math.min(element.scrollTop, element.scrollHeight - element.clientHeight),
+              );
               const fromApplication = programmaticOffset !== undefined &&
                 Math.abs(element.scrollTop - programmaticOffset) < 1;
               programmaticOffset = undefined;
+              const atEnd = element.scrollHeight - element.clientHeight - scrollTop < 24;
               // Native scrollbar controls may consume pointer events; scroll/scrollend is the fallback.
-              if (!fromApplication && Math.abs(element.scrollTop - lastScrollTop) > 1) {
+              if (!fromApplication && !atEnd && Math.abs(scrollTop - lastScrollTop) > 1) {
                 beginScrollGesture();
               }
-              const atEnd = element.scrollHeight - element.clientHeight - element.scrollTop < 24;
-              if (atEnd && !frozenLayout.value) following.value = true;
-              else if (element.scrollTop < lastScrollTop - 1) following.value = false;
-              if (!following.value && Math.abs(element.scrollTop - lastScrollTop) > 1) navigation++;
-              lastScrollTop = element.scrollTop;
+              if (atEnd) following.value = true;
+              else if (scrollTop < lastScrollTop - 1) following.value = false;
+              if (!following.value && Math.abs(scrollTop - lastScrollTop) > 1) navigation++;
+              lastScrollTop = scrollTop;
               requestRangeScan();
             },
           }, [

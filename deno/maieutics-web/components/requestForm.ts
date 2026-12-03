@@ -1,10 +1,14 @@
+import { identity, type Localizer } from "../localize.ts";
 import { defineComponent, h, type PropType, reactive, ref, watch } from "vue";
 import type { RequestModel } from "../contracts.ts";
 
 /** One sensitive form owns only its unsent fields, not request or transport lifetime. */
 export const RequestForm = defineComponent({
   name: "RequestForm",
-  props: { model: { type: Object as PropType<RequestModel>, required: true } },
+  props: {
+    localize: { type: Function as PropType<Localizer>, default: identity },
+    model: { type: Object as PropType<RequestModel>, required: true },
+  },
   setup(props) {
     const values = reactive(new Map<string, string | boolean>());
     const localError = ref("");
@@ -14,6 +18,7 @@ export const RequestForm = defineComponent({
     });
     return () => {
       const m = props.model;
+      const t = props.localize;
       const request = m.request;
       const schema = record(request.schema);
       const properties = record(schema.properties);
@@ -39,7 +44,7 @@ export const RequestForm = defineComponent({
                   if (
                     !Number.isFinite(number) ||
                     (rule.type === "integer" && !Number.isInteger(number))
-                  ) throw new Error(`${name} 需要有效的数字。`);
+                  ) throw new Error(t("{0} 需要有效的数字。", name));
                   return [name, number];
                 }
                 if (rule.type === "object" || rule.type === "array") {
@@ -51,27 +56,27 @@ export const RequestForm = defineComponent({
           } else if (!approval) result = values.get("input") ?? "";
           if (action === "accept" && structured && Array.isArray(schema.required)) {
             for (const name of schema.required) {
-              if (!(name in record(result))) throw new Error(`请填写 ${String(name)}。`);
+              if (!(name in record(result))) throw new Error(t("请填写 {0}。", String(name)));
             }
           }
           m.onAnswer(action, structured ? JSON.stringify(result) : String(result));
         } catch (error) {
-          localError.value = error instanceof Error ? error.message : "请检查输入。";
+          localError.value = error instanceof Error ? error.message : t("请检查输入。");
         }
       };
       return h("form", {
         class: "mweb-request",
-        "aria-label": "回答请求",
+        "aria-label": t("回答请求"),
         onSubmit: (e: SubmitEvent) => {
           e.preventDefault();
           if (!m.busy && !tooLarge) submit("accept");
         },
       }, [
-        h("h2", approval ? "需要你批准" : "需要你回答"),
-        h("p", request.prompt ?? "请输入"),
-        request.tool ? h("p", `工具：${request.tool}`) : null,
+        h("h2", approval ? t("需要你批准") : t("需要你回答")),
+        h("p", request.prompt ?? t("请输入")),
+        request.tool ? h("p", t("工具：{0}", request.tool)) : null,
         schema.description ? h("pre", String(schema.description)) : null,
-        tooLarge ? h("p", { role: "alert" }, "此请求超出展示容量，不能批准或提交。") : null,
+        tooLarge ? h("p", { role: "alert" }, t("此请求超出展示容量，不能批准或提交。")) : null,
         ...(!approval && !tooLarge
           ? structured
             ? fields.map(([name, field]) => {
@@ -91,7 +96,7 @@ export const RequestForm = defineComponent({
                 })
                 : choices
                 ? h("select", { ...common, value: values.get(name) ?? rule.default ?? "" }, [
-                  h("option", { value: "", disabled: true }, "请选择"),
+                  h("option", { value: "", disabled: true }, t("请选择")),
                   ...choices.map((value) => h("option", { value: String(value) }, String(value))),
                 ])
                 : h("input", {
@@ -110,7 +115,7 @@ export const RequestForm = defineComponent({
             })
             : [
               h("label", [
-                "输入",
+                t("输入"),
                 h("input", {
                   type: request.password ? "password" : "text",
                   autocomplete: "off",
@@ -128,19 +133,19 @@ export const RequestForm = defineComponent({
         h(
           "button",
           { type: "submit", disabled: m.busy || tooLarge, class: "mweb-primary" },
-          approval ? "仅允许本次" : "提交回答",
+          approval ? t("仅允许本次") : t("提交回答"),
         ),
         approval && request.allowAlways !== false
           ? h("button", {
             type: "button",
             disabled: m.busy || tooLarge,
             onClick: () => submit("always"),
-          }, "此会话始终允许")
+          }, t("此会话始终允许"))
           : null,
         h(
           "button",
           { type: "button", disabled: m.busy, onClick: () => m.onAnswer("decline", "") },
-          approval ? "拒绝" : "暂不回答",
+          approval ? t("拒绝") : t("暂不回答"),
         ),
       ]);
     };

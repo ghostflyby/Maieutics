@@ -28,6 +28,10 @@ a second view with its own composer and scroll position. Sending input creates a
 footer controls append a fragment or seal that output. No Agent run is submitted. Persisted
 `pagehide`/`pageshow` transitions preserve the demo and its runtime for back/forward-cache
 restoration. A final non-persisted `pagehide` unmounts the application and disposes owned work.
+Wheel, touch and keyboard input leave live following only when the viewport actually scrolls away.
+Attempting to scroll down at the live end keeps the latest-output button hidden and continues to
+follow new output. Elastic overscroll beyond a native scroll boundary does not count as movement
+into history.
 
 ## Host integration
 

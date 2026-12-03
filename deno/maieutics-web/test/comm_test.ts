@@ -1,0 +1,99 @@
+import { assertEquals, assertRejects } from "@std/assert";
+import { openCommSocket } from "../../maieutics-output-client/commTransport.ts";
+import { PresentationError } from "../../maieutics-output-client/renderProtocol.ts";
+import { encodeCommEnvelope } from "../../shared/comm_codec.ts";
+
+function fixture(send: (socket: WebSocket) => void) {
+  const closed = Promise.withResolvers<void>();
+  const owner = new AbortController();
+  const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, (request) => {
+    const { socket, response } = Deno.upgradeWebSocket(request);
+    socket.onopen = () => send(socket);
+    socket.onclose = () => closed.resolve();
+    return response;
+  });
+  return {
+    url: `ws://127.0.0.1:${server.addr.port}/comms`,
+    signal: owner.signal,
+    closed: closed.promise,
+    async dispose() {
+      owner.abort();
+      await server.shutdown();
+    },
+  };
+}
+Deno.test("comm transport rejects incomplete replay and malformed binary with typed failures", async () => {
+  for (const truncated of [true, false]) {
+    const host = fixture((socket) => {
+      socket.send(JSON.stringify({ live: [], replayed: true, truncated, futureField: 1 }));
+      if (!truncated) socket.send(new Uint8Array([1, 2, 3]));
+    });
+    try {
+      if (truncated) {
+        const failure = await assertRejects(
+          () => openCommSocket(host.url, host.signal),
+          PresentationError,
+        );
+        assertEquals(failure.code, "replay_gap");
+      } else {
+        const connection = await openCommSocket(host.url, host.signal);
+        const failure = await assertRejects(() => connection.messages.next(), PresentationError);
+        assertEquals(failure.code, "protocol_error");
+        connection.close();
+      }
+      await host.closed;
+    } finally {
+      await host.dispose();
+    }
+  }
+});
+Deno.test("comm backpressure retains accepted wire order and fails rather than silently dropping", async () => {
+  const host = fixture((socket) => {
+    socket.send(JSON.stringify({ live: [], replayed: true, truncated: false }));
+    socket.send(JSON.stringify({ type: "future.extension", futureField: true }));
+    for (let sequence = 1; sequence <= 257; sequence++) {
+      socket.send(
+        encodeCommEnvelope(sequence, {
+          kind: 1,
+          commId: "model",
+          data: { sequence },
+          buffers: [new Uint8Array([0, 255, 13])],
+        }).slice(),
+      );
+    }
+  });
+  try {
+    const connection = await openCommSocket(host.url, host.signal);
+    // Closure is the strict successor of the queue's capacity failure; no consumer races it.
+    await host.closed;
+    for (let sequence = 1; sequence <= 256; sequence++) {
+      const { value } = await connection.messages.next();
+      assertEquals(value?.kind, "comm");
+      if (value?.kind === "comm") {
+        assertEquals(value.sequence, sequence);
+        assertEquals(value.message.buffers[0], new Uint8Array([0, 255, 13]));
+      }
+    }
+    const failure = await assertRejects(() => connection.messages.next(), PresentationError);
+    assertEquals(failure.code, "backpressure");
+    connection.close();
+  } finally {
+    await host.dispose();
+  }
+});
+Deno.test("comm cancellation settles pending readers and closes its socket", async () => {
+  const host = fixture((socket) => socket.send(JSON.stringify({ live: [], replayed: true })));
+  const caller = new AbortController();
+  try {
+    const connection = await openCommSocket(host.url, caller.signal);
+    const pending = connection.messages.next();
+    caller.abort();
+    await assertRejects(() => pending, DOMException);
+    await host.closed;
+    connection.close();
+    connection.close();
+  } finally {
+    caller.abort();
+    await host.dispose();
+  }
+});

@@ -1,65 +1,177 @@
-import { createOutputRenderer } from "../maieutics-output-client/mod.ts";
+import { identity, type Localizer } from "./localize.ts";
+import { createConversationSurfaces } from "../maieutics-output-client/conversation.ts";
+import { OutputRenderingBridge } from "../maieutics-output-client/bridge.ts";
+import { createFormRenderer } from "../maieutics-output-client/mod.ts";
+import { UiBridge } from "../maieutics-output-client/formBridge.ts";
+import type { Capabilities } from "../maieutics-vscode/protocol.ts";
 import type { ConversationHost } from "../maieutics-ui/mod.ts";
+import { BrowserConnection } from "./transport.ts";
+import { ProtectedComponents } from "./protectedComponent.ts";
+import { PresentationResources } from "../maieutics-output-client/resources.ts";
 
-/** Reuse the shared passive Markdown/tool renderer; never select authored Vue execution. */
-export function passiveHost(): { host: ConversationHost; dispose(): void } {
-  const renderer = createOutputRenderer({
-    offline: true,
-    stylesheetUrl: "/ui/output.css",
-    sendMessage(message) {
-      if (message.type === "copy") {
-        void navigator.clipboard.writeText(message.text).then(
-          () => renderer.receive({ ...message, type: "copy-result", ok: true }),
-          () => renderer.receive({ ...message, type: "copy-result", ok: false }),
-        ).catch(() => console.error("Clipboard acknowledgement failed."));
-      }
-    },
-  });
+/** The browser owns transport and execution capabilities, while presentation semantics are shared. */
+export class BrowserPresentation {
+  readonly host: ConversationHost;
+  private readonly lifetime = new AbortController();
+  private readonly bridge: OutputRenderingBridge;
+  private readonly forms: UiBridge;
+  private readonly surfaces: ReturnType<typeof createConversationSurfaces>;
+  private readonly tasks = new Set<Promise<void>>();
+  private readonly components: ProtectedComponents;
+  private readonly resources: PresentationResources;
+  private capabilities: Promise<Capabilities> | undefined;
+  private closing: Promise<void> | undefined;
+  constructor(
+    connection: BrowserConnection,
+    sessionId: string,
+    report: (message: string) => void,
+    localize: Localizer = identity,
+  ) {
+    this.components = new ProtectedComponents(localize);
+    this.resources = new PresentationResources(async (hash, signal) => {
+      const response = await connection.fetch(`/v1/objects/${hash}`, signal);
+      if (!response.body) throw new Error("object_unavailable");
+      return response.body;
+    }, localize);
+    const track = (operation: Promise<unknown>) => {
+      const task = operation.then(() => {}, () => {
+        if (!this.lifetime.signal.aborted) report("输出交互未完成，请重试当前输出。");
+      }).finally(() => this.tasks.delete(task));
+      this.tasks.add(task);
+    };
+    this.bridge = new OutputRenderingBridge({
+      writeClipboard: (text) => navigator.clipboard.writeText(text),
+      render: async (id, source, cancellation, template, vue, assistant, progressive) => {
+        const signal = AbortSignal.any([cancellation, this.lifetime.signal]);
+        this.capabilities ??= connection.request<Capabilities>(
+          "/v1/agent/capabilities",
+          this.lifetime.signal,
+        ).catch((error) => {
+          this.capabilities = undefined;
+          throw error;
+        });
+        const capabilities = await this.capabilities;
+        signal.throwIfAborted();
+        if (
+          capabilities.rendering?.version !== 1 ||
+          template && capabilities.rendering.templateVersion !== 1 ||
+          vue && capabilities.rendering.vueVersion !== 1
+        ) return undefined;
+        return await connection.renderMarkdown(
+          id,
+          source,
+          signal,
+          template,
+          vue,
+          assistant && capabilities.rendering.assistantVersion === 1 &&
+            (!progressive?.streaming || capabilities.rendering.progressiveVersion === 1),
+          capabilities.rendering.progressiveVersion === 1 ? progressive : undefined,
+        );
+      },
+      post: (message) => this.surfaces.receive(message),
+      log: () => {
+        if (!this.lifetime.signal.aborted) report("输出编译或交互不可用，已保留可读正文及诊断。");
+      },
+    });
+    this.forms = new UiBridge({
+      connect: (signal) =>
+        connection.commSocket(sessionId, AbortSignal.any([signal, this.lifetime.signal])),
+      post: (message) => {
+        track(formRenderer.receive(message));
+      },
+      log: () => {
+        if (!this.lifetime.signal.aborted) report("表单连接已结束，请重新打开该输出。");
+      },
+    });
+    const formRenderer = createFormRenderer({
+      localize,
+      sendMessage: (message) => track(this.forms.handleRendererMessage(message)),
+    });
+    this.surfaces = createConversationSurfaces(
+      (message) => track(this.bridge.handle(message, { waitForIdle: false })),
+      "/ui/output.css",
+      localize,
+      false,
+      (text) => navigator.clipboard.writeText(text),
+      {
+        mountVueIsland: (element, code, progressive, signal) =>
+          this.components.mount(element, code, progressive, signal),
+        forms: {
+          ...formRenderer,
+          dispose: () => {
+            formRenderer.dispose();
+            return Promise.resolve();
+          },
+        },
+        resources: this.resources,
+      },
+    );
+    this.host = {
+      writeText: (text) => navigator.clipboard.writeText(text),
+      mountBlock: (element) => {
+        element.style.setProperty("contain", "layout style paint", "important");
+        const surface = this.surfaces.mountBlock(element);
+        const lifetime = new AbortController();
+        externalLinks(element, lifetime.signal);
+        return {
+          render: surface.render,
+          dispose() {
+            lifetime.abort();
+            surface.dispose();
+          },
+        };
+      },
+    };
+  }
+  dispose(): Promise<void> {
+    return this.closing ??= this.close();
+  }
+  private async close() {
+    this.lifetime.abort();
+    this.components.dispose();
+    await this.surfaces.dispose();
+    await this.resources.dispose();
+    await Promise.all([this.bridge.dispose(), this.forms.dispose()]);
+    await Promise.all([...this.tasks]);
+  }
+}
+
+/** Offline snapshots use the exact same MIME mapping without opening any live capability. */
+export function passiveHost(localize: Localizer = identity) {
+  const surfaces = createConversationSurfaces(
+    () => {},
+    "/ui/output.css",
+    localize,
+    true,
+    (text) => navigator.clipboard.writeText(text),
+  );
   return {
     host: {
-      writeText: (text) => navigator.clipboard.writeText(text),
-      mountBlock(element) {
-        let id: string | undefined;
-        let disposed = false;
-        const navigate = (event: MouseEvent) => {
-          const link = event.composedPath().find((node) => node instanceof HTMLAnchorElement);
-          if (!(link instanceof HTMLAnchorElement)) return;
-          const url = new URL(link.href, location.href);
-          if (link.getAttribute("href")?.startsWith("#")) return;
-          event.preventDefault();
-          if (url.protocol === "http:" || url.protocol === "https:") {
-            globalThis.open(
-              url.href,
-              "_blank",
-              "noopener,noreferrer",
-            );
-          }
-        };
-        element.addEventListener("click", navigate);
+      writeText: (text: string) => navigator.clipboard.writeText(text),
+      mountBlock: (element: HTMLElement) => {
+        const surface = surfaces.mountBlock(element);
+        const owner = new AbortController();
+        externalLinks(element, owner.signal);
         return {
-          async render(entry, content, signal) {
-            if (disposed) return;
-            id = entry.id;
-            const p = content.presentation;
-            const value = p?.kind === "tool"
-              ? { tools: [p.value] }
-              : p?.kind === "snapshot-turn"
-              ? p.value
-              : { text: content.text, streaming: entry.state === "open" };
-            await renderer.render({ id: entry.id, kind: "turn", value }, element, signal);
-          },
+          render: surface.render,
           dispose() {
-            if (disposed) return;
-            disposed = true;
-            element.removeEventListener("click", navigate);
-            if (id) renderer.disposeOutput(id);
-            element.replaceChildren();
+            owner.abort();
+            surface.dispose();
           },
         };
       },
     },
-    dispose() {
-      renderer.dispose();
-    },
+    dispose: () => surfaces.dispose(),
   };
+}
+function externalLinks(element: HTMLElement, signal: AbortSignal) {
+  element.addEventListener("click", (event) => {
+    const link = event.composedPath().find((node) => node instanceof HTMLAnchorElement);
+    if (!(link instanceof HTMLAnchorElement) || link.getAttribute("href")?.startsWith("#")) return;
+    event.preventDefault();
+    const url = new URL(link.href, location.href);
+    if (url.protocol === "http:" || url.protocol === "https:") {
+      globalThis.open(url.href, "_blank", "noopener,noreferrer");
+    }
+  }, { signal });
 }

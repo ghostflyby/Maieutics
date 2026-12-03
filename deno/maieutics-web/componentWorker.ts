@@ -1,0 +1,337 @@
+import * as Vue from "vue";
+
+type Handler = (event: Record<string, unknown>) => unknown;
+type Command = readonly unknown[];
+const scope = globalThis as unknown as {
+  postMessage(value: unknown): void;
+  onmessage: ((event: MessageEvent) => unknown) | null;
+};
+const send = (value: Record<string, unknown>) => scope.postMessage({ ...value, version: 1 });
+const nodes = new Map<number, RemoteNode>();
+let serial = 0, queued = false, commands: Command[] = [];
+let app:
+  | ReturnType<ReturnType<typeof Vue.createRenderer<RemoteNode, RemoteNode>>["createApp"]>
+  | undefined;
+let render: Vue.ShallowRef<(...args: unknown[]) => unknown> | undefined;
+let setupKey: string | undefined;
+let failed = false;
+function fail() {
+  if (!failed) {
+    failed = true;
+    send({ type: "failed" });
+  }
+}
+function emit(command: Command) {
+  if (failed) return;
+  if (commands.length >= 1024) {
+    fail();
+    return;
+  }
+  commands.push(command);
+  if (!queued) {
+    queued = true;
+    queueMicrotask(flush);
+  }
+}
+function flush() {
+  queued = false;
+  if (commands.length && !failed) {
+    const batch = commands;
+    commands = [];
+    send({ type: "dom", commands: batch });
+  }
+}
+class RemoteNode {
+  readonly id: number;
+  parent: RemoteNode | null = null;
+  children: RemoteNode[] = [];
+  listeners = new Map<string, Handler[]>();
+  props: Record<string, unknown> = {};
+  constructor(readonly tag: string, namespace?: string, text?: string) {
+    if (nodes.size >= 4096) throw new Error("component_node_limit");
+    this.id = ++serial;
+    nodes.set(this.id, this);
+    emit(["create", this.id, tag, namespace ?? "", text ?? ""]);
+  }
+  addEventListener(type: string, handler: Handler) {
+    const key = `event:${type}`;
+    this.listeners.set(key, [...(this.listeners.get(key) ?? []), handler]);
+    emit(["listen", this.id, key, type]);
+  }
+  removeEventListener(type: string, handler: Handler) {
+    const key = `event:${type}`;
+    this.listeners.set(key, (this.listeners.get(key) ?? []).filter((item) => item !== handler));
+  }
+  setAttribute(key: string, value: unknown) {
+    this.patch(key, value);
+  }
+  removeAttribute(key: string) {
+    this.patch(key, null);
+  }
+  patch(key: string, value: unknown) {
+    this.props[key] = value;
+    emit(["prop", this.id, key, value]);
+  }
+}
+function insert(node: RemoteNode, parent: RemoteNode, anchor?: RemoteNode | null) {
+  if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+  const index = anchor ? parent.children.indexOf(anchor) : -1;
+  parent.children.splice(index < 0 ? parent.children.length : index, 0, node);
+  node.parent = parent;
+  emit(["insert", node.id, parent.id, anchor?.id ?? 0]);
+}
+function assign(vnode: Vue.VNode, value: unknown) {
+  const callback = vnode.props?.["onUpdate:modelValue"];
+  if (Array.isArray(callback)) { for (const item of callback) item(value); }
+  else if (typeof callback === "function") callback(value);
+}
+const textModel = {
+  created(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.addEventListener(binding.modifiers.lazy ? "change" : "input", (event) => {
+      if (event.isComposing) return;
+      let value: unknown = (event.target as Record<string, unknown>).value;
+      if (binding.modifiers.trim && typeof value === "string") value = value.trim();
+      if (binding.modifiers.number || vnode.props?.type === "number") {
+        const parsed = parseFloat(String(value));
+        if (!Number.isNaN(parsed)) value = parsed;
+      }
+      assign(vnode, value);
+    });
+  },
+  mounted(el: RemoteNode, binding: Vue.DirectiveBinding) {
+    el.patch("value", binding.value ?? "");
+  },
+  beforeUpdate(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.listeners.delete(binding.modifiers.lazy ? "event:change" : "event:input");
+    textModel.created(el, binding, vnode);
+    el.patch("value", binding.value ?? "");
+  },
+};
+const selectModel = {
+  created(el: RemoteNode, _binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.addEventListener("change", (event) => {
+      const target = event.target as { values: string[]; multiple: boolean; value: string };
+      assign(
+        vnode,
+        target.multiple
+          ? _binding.value instanceof Set ? new Set(target.values) : target.values
+          : target.value,
+      );
+    });
+  },
+  mounted(el: RemoteNode, binding: Vue.DirectiveBinding) {
+    el.patch(
+      "selectedValues",
+      binding.value instanceof Set
+        ? [...binding.value]
+        : Array.isArray(binding.value)
+        ? binding.value
+        : [binding.value],
+    );
+  },
+  updated(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.listeners.delete("event:change");
+    selectModel.created(el, binding, vnode);
+    selectModel.mounted(el, binding);
+  },
+};
+const equivalent = (a: unknown, b: unknown) => String(a) === String(b);
+const checkModel = {
+  created(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.addEventListener("change", (event) => {
+      const checked = (event.target as { checked: boolean }).checked;
+      const value = vnode.props?.value ?? "on";
+      const model = binding.value;
+      if (Array.isArray(model)) {
+        assign(
+          vnode,
+          checked
+            ? model.some((item) => equivalent(item, value)) ? model : [...model, value]
+            : model.filter((item) => !equivalent(item, value)),
+        );
+      } else if (model instanceof Set) {
+        const next = new Set(model);
+        if (checked) next.add(value);
+        else next.delete(value);
+        assign(vnode, next);
+      } else {assign(
+          vnode,
+          checked ? vnode.props?.["true-value"] ?? true : vnode.props?.["false-value"] ?? false,
+        );}
+    });
+  },
+  mounted(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    const value = vnode.props?.value ?? "on";
+    el.patch(
+      "checked",
+      Array.isArray(binding.value)
+        ? binding.value.some((item) => equivalent(item, value))
+        : binding.value instanceof Set
+        ? binding.value.has(value)
+        : equivalent(binding.value, vnode.props?.["true-value"] ?? true),
+    );
+  },
+  updated(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.listeners.delete("event:change");
+    checkModel.created(el, binding, vnode);
+    checkModel.mounted(el, binding, vnode);
+  },
+};
+const radioModel = {
+  created(el: RemoteNode, _binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.addEventListener("change", () => assign(vnode, vnode.props?.value));
+  },
+  mounted(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.patch("checked", equivalent(binding.value, vnode.props?.value));
+  },
+  updated(el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) {
+    el.listeners.delete("event:change");
+    radioModel.created(el, binding, vnode);
+    radioModel.mounted(el, binding, vnode);
+  },
+};
+function modelFor(el: RemoteNode, vnode: Vue.VNode) {
+  return el.tag === "select"
+    ? selectModel
+    : vnode.props?.type === "checkbox"
+    ? checkModel
+    : vnode.props?.type === "radio"
+    ? radioModel
+    : textModel;
+}
+const dynamicModel = Object.fromEntries(
+  ["created", "mounted", "beforeUpdate", "updated"].map((
+    phase,
+  ) => [phase, (el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) => {
+    const model = modelFor(el, vnode) as Record<
+      string,
+      (el: RemoteNode, binding: Vue.DirectiveBinding, vnode: Vue.VNode) => void
+    >;
+    model[phase]?.(el, binding, vnode);
+  }]),
+);
+const workerVue = {
+  ...Vue,
+  vModelText: textModel,
+  vModelSelect: selectModel,
+  vModelCheckbox: checkModel,
+  vModelRadio: radioModel,
+  vModelDynamic: dynamicModel,
+  vShow: {
+    mounted: (el: RemoteNode, value: Vue.DirectiveBinding) => el.patch("hidden", !value.value),
+    updated: (el: RemoteNode, value: Vue.DirectiveBinding) => el.patch("hidden", !value.value),
+  },
+};
+const host = Vue.createRenderer<RemoteNode, RemoteNode>({
+  createElement: (tag, namespace) => new RemoteNode(tag, namespace),
+  createText: (text) => new RemoteNode("#text", undefined, text),
+  createComment: (text) => new RemoteNode("#comment", undefined, text),
+  setText: (node, text) => emit(["text", node.id, text]),
+  setElementText: (node, text) => {
+    for (const child of node.children) child.parent = null;
+    node.children = [];
+    emit(["text", node.id, text]);
+  },
+  parentNode: (node) => node.parent,
+  nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
+  insert,
+  remove(node) {
+    if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+    node.parent = null;
+    emit(["remove", node.id]);
+  },
+  patchProp(node, key, _previous, value) {
+    if (key.startsWith("onUpdate:")) return;
+    if (/^on[A-Z]/.test(key)) {
+      node.listeners.set(
+        key,
+        typeof value === "function" ? [value] : Array.isArray(value) ? value : [],
+      );
+      emit([
+        "listen",
+        node.id,
+        key,
+        key.slice(2).replace(/(?:Once|Capture|Passive)+$/, "").toLowerCase(),
+      ]);
+    } else if (key !== "true-value" && key !== "false-value") node.patch(key, value);
+  },
+  insertStaticContent(content, parent, anchor, namespace) {
+    const node = new RemoteNode("#static", namespace, content);
+    insert(node, parent, anchor);
+    return [node, node];
+  },
+});
+scope.onmessage = async (event: MessageEvent) => {
+  if (failed) return;
+  const message = event.data;
+  try {
+    if (!message || message.version !== 1) throw new Error("component_protocol_version");
+    if (message.type === "ping") {
+      send({ type: "pong", id: message.id });
+      return;
+    }
+    if (
+      message.type === "mount" && !app && typeof message.code === "string" &&
+      message.code.length <= 400_000
+    ) {
+      const component = new Function("Vue", "Maieutics", message.code)(
+        workerVue,
+        Object.freeze({
+          useFetch: () => () => Promise.reject(new Error("plugin_fetch_unavailable")),
+        }),
+      );
+      setupKey = message.setupKey;
+      render = Vue.shallowRef(component.render);
+      component.render = function (...args: unknown[]) {
+        if (Array.isArray(args[1])) args[1].length = 0;
+        const node = render?.value.apply(this, args);
+        const deopt = (item: unknown) => {
+          if (!Vue.isVNode(item)) return;
+          item.patchFlag = -2;
+          if (Array.isArray(item.children)) { for (const child of item.children) deopt(child); }
+        };
+        deopt(node);
+        return node;
+      };
+      app = host.createApp(component);
+      app.config.warnHandler = () => {};
+      app.config.errorHandler = fail;
+      const root = Object.create(RemoteNode.prototype) as RemoteNode;
+      Object.assign(root, {
+        id: 0,
+        tag: "#root",
+        parent: null,
+        children: [],
+        listeners: new Map(),
+        props: {},
+      });
+      nodes.set(0, root);
+      app.mount(root);
+    } else if (
+      message.type === "update" && app && render && message.setupKey === setupKey &&
+      typeof message.code === "string" && message.code.length <= 400_000
+    ) {
+      const next = new Function("Vue", message.code)(workerVue);
+      if (typeof next !== "function") throw new Error("invalid_render_update");
+      render.value = next;
+    } else if (message.type === "event" && app) {
+      const node = nodes.get(message.node);
+      if (!node || typeof message.key !== "string") throw new Error("unknown_event_target");
+      const input = message.event as Record<string, unknown>;
+      const target = { ...input, id: node.id };
+      const delivered = {
+        ...input,
+        target,
+        currentTarget: target,
+        stopPropagation() {},
+        preventDefault() {},
+      };
+      for (const callback of node.listeners.get(message.key) ?? []) await callback(delivered);
+    } else throw new Error("invalid_worker_operation");
+    await Vue.nextTick();
+    flush();
+    if (!failed) send({ type: "ready", id: message.id });
+  } catch {
+    fail();
+  }
+};

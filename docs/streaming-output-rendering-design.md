@@ -1638,3 +1638,9 @@ remain unchanged. Extension builds consume shared Form Actor source and stage as
 under `dist/`. Clean checkout build/test/publish and VSIX packaging no longer depend on committed
 artifacts. The former generated-file freshness gates are replaced by normal build dependencies
 and existing behavioral/offline/host tests.
+
+MSBuild frontend generation defaults to automatic Deno availability detection. `BuildFrontend=false`
+skips generation and packaging for C# analysis; `true` requires the toolchain. Skipping preserves
+existing `dist/` files and embeds any existing runtime assets, while an empty checkout can compile
+for analysis without them. Runtime/browser/SSR acceptance requires generated resources. InspectCode
+and CodeQL disable generation explicitly.

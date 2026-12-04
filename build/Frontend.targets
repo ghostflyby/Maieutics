@@ -1,6 +1,8 @@
 <Project>
-  <Target Name="GenerateFrontendResources" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true' and '$(NoBuild)' != 'true'">
+  <Import Project="Frontend.Toolchain.targets" />
+  <Target Name="GenerateFrontendResources" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveFrontendToolchain" Condition="'$(DesignTimeBuild)' != 'true' and '$(NoBuild)' != 'true'">
     <MSBuild Projects="$(MSBuildThisFileDirectory)Frontend.proj" Targets="BuildKernel" BuildInParallel="false"
+             Condition="'$(_BuildFrontend)' == 'true'" Properties="BuildFrontend=true;DenoExecutable=$(_ResolvedDenoExecutable)"
              RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained" />
     <ItemGroup>
       <BrowserAsset Include="$(MSBuildThisFileDirectory)../deno/maieutics-web/dist/**/*" />

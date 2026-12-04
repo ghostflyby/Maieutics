@@ -27,12 +27,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: 2.9.6
-          cache: true
-
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
@@ -46,7 +40,7 @@ jobs:
       # Pinned: the rule set changes between releases and would flip the gate.
       # Warnings and errors only: code scanning turns every result into an alert.
       - name: Run InspectCode
-        run: dotnet tool exec --yes JetBrains.ReSharper.GlobalTools@2026.2.3.1 -- inspectcode Maieutics.slnx --output=inspect.sarif --format=Sarif --severity=WARNING --swea --verbosity=WARN
+        run: dotnet tool exec --yes JetBrains.ReSharper.GlobalTools@2026.2.3.1 -- inspectcode Maieutics.slnx --properties=BuildFrontend=false --output=inspect.sarif --format=Sarif --severity=WARNING --swea --verbosity=WARN
 
       # InspectCode exits 0 regardless of findings; only error level fails.
       - name: Enforce the failure gate

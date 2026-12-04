@@ -365,5 +365,7 @@ resources still await the authorized resource/module design. No producers are st
 
 Native Deno build/check/test tasks prepare their worker and stylesheet dependencies directly.
 `build/Frontend.proj` invokes the same compiler tasks and tracks incremental outputs for .NET
-builds; the executable embeds the resulting service and CSS automatically. Deno tasks require Deno
-alone. Generated resources are never committed; runtime grants and offline execution are unchanged.
+builds; the executable embeds the resulting service and CSS automatically. MSBuild defaults to
+generation when Deno is available; `BuildFrontend=false` skips it for C# analysis, and `true`
+requires Deno. Deno tasks require Deno alone. Generated resources are never committed; runtime
+grants and offline execution are unchanged.

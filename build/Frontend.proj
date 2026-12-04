@@ -1,6 +1,6 @@
 <Project DefaultTargets="Build">
+  <Import Project="Frontend.Toolchain.targets" />
   <PropertyGroup>
-    <DenoExecutable Condition="'$(DenoExecutable)' == ''">deno</DenoExecutable>
     <DenoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../deno/'))</DenoRoot>
     <InputsFile>$(MSBuildThisFileDirectory)dist/inputs.list</InputsFile>
     <OutputManifest>$(MSBuildThisFileDirectory)dist/$(Module).outputs.list</OutputManifest>
@@ -40,12 +40,15 @@
       <ModuleDependency Include="%(SelectedModule.DependencyDirectory)/**/*" Condition="'%(SelectedModule.DependencyDirectory)' != ''" />
     </ItemGroup>
   </Target>
-  <Target Name="CompileModule" DependsOnTargets="PrepareInputs"
+  <Target Name="CompileModule" DependsOnTargets="ResolveFrontendToolchain">
+    <CallTarget Targets="CompileAvailableModule" Condition="'$(_BuildFrontend)' == 'true'" />
+  </Target>
+  <Target Name="CompileAvailableModule" DependsOnTargets="PrepareInputs"
           Inputs="$(InputsFile);@(FrontendSource);@(ModuleDependency)" Outputs="$(OutputManifest);@(PreviousOutput)">
     <Delete Files="$(OutputManifest)" />
     <RemoveDir Directories="@(OwnedDirectory)" />
     <!-- Deno owns its diagnostic format and exit code. Preserve external output verbatim. -->
-    <Exec IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(ModuleWorkingDirectory)" Command="&quot;$(DenoExecutable)&quot; task %(CompileTask.Identity)" />
+    <Exec IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(ModuleWorkingDirectory)" Command="&quot;$(_ResolvedDenoExecutable)&quot; task %(CompileTask.Identity)" />
     <!-- Evaluate globs after compilers finish; record every output for missing-file detection. -->
     <PropertyGroup>
       <GeneratedGlobs>@(OwnedDirectory->'%(Identity)/**/*')</GeneratedGlobs>
@@ -59,35 +62,35 @@
     <WriteLinesToFile File="$(OutputManifest)" Lines="@(GeneratedOutput->'%(FullPath)')" Overwrite="true" />
   </Target>
   <!-- Different Module globals give each compiler stage its own incremental target instance. -->
-  <Target Name="BuildWeb">
-    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Web" BuildInParallel="false" />
+  <Target Name="BuildWeb" DependsOnTargets="ResolveFrontendToolchain">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Web;BuildFrontend=true;DenoExecutable=$(_ResolvedDenoExecutable)" Condition="'$(_BuildFrontend)' == 'true'" BuildInParallel="false" />
   </Target>
-  <Target Name="BuildVueWorker">
-    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=VueWorker" BuildInParallel="false" />
+  <Target Name="BuildVueWorker" DependsOnTargets="ResolveFrontendToolchain">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=VueWorker;BuildFrontend=true;DenoExecutable=$(_ResolvedDenoExecutable)" Condition="'$(_BuildFrontend)' == 'true'" BuildInParallel="false" />
   </Target>
   <Target Name="Prepare" DependsOnTargets="BuildVueWorker" />
-  <Target Name="BuildRenderer" DependsOnTargets="Prepare">
-    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Renderer" BuildInParallel="false" />
+  <Target Name="BuildRenderer" DependsOnTargets="ResolveFrontendToolchain;Prepare">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Renderer;BuildFrontend=true;DenoExecutable=$(_ResolvedDenoExecutable)" Condition="'$(_BuildFrontend)' == 'true'" BuildInParallel="false" />
   </Target>
   <Target Name="BuildRendererStyles" DependsOnTargets="BuildRenderer" />
   <Target Name="BuildKernel" DependsOnTargets="BuildWeb;BuildRenderer" />
-  <Target Name="BuildOutputClient">
-    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=OutputClient" BuildInParallel="false" />
+  <Target Name="BuildOutputClient" DependsOnTargets="ResolveFrontendToolchain">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=OutputClient;BuildFrontend=true;DenoExecutable=$(_ResolvedDenoExecutable)" Condition="'$(_BuildFrontend)' == 'true'" BuildInParallel="false" />
   </Target>
   <Target Name="BuildFormHost" DependsOnTargets="BuildOutputClient" />
-  <Target Name="BuildExtension">
-    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Extension" BuildInParallel="false" />
+  <Target Name="BuildExtension" DependsOnTargets="ResolveFrontendToolchain">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Extension;BuildFrontend=true;DenoExecutable=$(_ResolvedDenoExecutable)" Condition="'$(_BuildFrontend)' == 'true'" BuildInParallel="false" />
   </Target>
   <Target Name="BuildConversation" DependsOnTargets="BuildExtension" />
   <Target Name="BuildExtensionMedia" DependsOnTargets="BuildExtension" />
-  <Target Name="BuildExtensionTests" DependsOnTargets="BuildExtension">
-    <Exec IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(DenoRoot)maieutics-vscode" Command="&quot;$(DenoExecutable)&quot; task compile:test" />
+  <Target Name="BuildExtensionTests" DependsOnTargets="ResolveFrontendToolchain;BuildExtension">
+    <Exec Condition="'$(_BuildFrontend)' == 'true'" IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(DenoRoot)maieutics-vscode" Command="&quot;$(_ResolvedDenoExecutable)&quot; task compile:test" />
   </Target>
-  <Target Name="PackageExtension" DependsOnTargets="BuildExtension">
-    <Exec IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(DenoRoot)maieutics-vscode" Command="&quot;$(DenoExecutable)&quot; task package:raw" />
+  <Target Name="PackageExtension" DependsOnTargets="ResolveFrontendToolchain;BuildExtension">
+    <Exec Condition="'$(_BuildFrontend)' == 'true'" IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(DenoRoot)maieutics-vscode" Command="&quot;$(_ResolvedDenoExecutable)&quot; task package:raw" />
   </Target>
-  <Target Name="BuildUi">
-    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Ui" BuildInParallel="false" />
+  <Target Name="BuildUi" DependsOnTargets="ResolveFrontendToolchain">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Ui;BuildFrontend=true;DenoExecutable=$(_ResolvedDenoExecutable)" Condition="'$(_BuildFrontend)' == 'true'" BuildInParallel="false" />
   </Target>
   <Target Name="Build" DependsOnTargets="BuildKernel;BuildExtension;BuildOutputClient;BuildUi" />
   <Target Name="Clean">

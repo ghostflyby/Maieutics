@@ -91,3 +91,6 @@ additionally owns temporary bundles/profiles, a loopback fixture and a Chromium 
 shared test runner. JSON responses are read through the same bounded byte reader: generic API
 replies allow 8 MiB; bootstrap credentials and upload descriptors allow 64,000 bytes. Overflow
 cancels the read and cannot authorize the tab or append an attachment marker to its draft.
+
+.NET analysis builds can set `BuildFrontend=false` to skip generation; `BuildFrontend=true` requires
+Deno and complete generation. Existing `dist/` assets are still embedded when generation is skipped.

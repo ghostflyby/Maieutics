@@ -20,6 +20,25 @@ project removes configuration/framework/RID properties when called by the execut
 outputs are independent of those properties. Normal MSBuild graph scheduling shares that project
 between configurations.
 
+`BuildFrontend` controls generation and packaging:
+
+| Value | Behavior |
+|---|---|
+| `auto` (default) | Build when `DenoExecutable` is found on PATH or at its configured path; otherwise leave all frontend outputs untouched. |
+| `false` | Skip frontend generation and packaging without probing or starting Deno. |
+| `true` | Require Deno and fail if it cannot be found. Use this for builds that must produce complete runtime resources. |
+
+```sh
+dotnet build Maieutics.slnx -p:BuildFrontend=false   # C# analysis without Deno
+dotnet publish Maieutics/Maieutics.csproj -p:BuildFrontend=true
+```
+
+Detection only checks files; it does not run a version probe. A present Deno whose compilation fails
+still fails the build. Existing `dist/` files are collected for embedding even when generation is
+skipped. An empty checkout can compile for C# analysis without those resources; browser UI and SSR
+runtime validation require generated resources. InspectCode and CodeQL explicitly disable frontend
+generation and install no Deno. Explicit `Clean` still removes generated directories.
+
 Targets declare compiler stages and owned directories. After each successful compilation, MSBuild
 scans those directories and writes an output file list under ignored `build/dist/`. Subsequent builds
 read that generated list as incremental outputs: deleting any recorded file rebuilds its stage.
@@ -38,5 +57,5 @@ collect only runtime assets. The Deno check/test entry points prepare the genera
 before reading it. Extension host code imports the shared Form Actor source directly; page CSS,
 translated catalogs and license copies are staged by native Deno tasks under the extension's
 `dist/` before build/test/package. Deno-only CI jobs install Deno; .NET jobs also install the .NET
-SDK and invoke the same compiler tasks through MSBuild. Runtime packages remain offline and
+SDK and invoke the same compiler tasks through MSBuild when frontend generation is enabled. Runtime packages remain offline and
 self-contained. `deno task clean` removes module outputs without invoking MSBuild.

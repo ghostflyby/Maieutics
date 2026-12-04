@@ -19,12 +19,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: 2.9.6
-          cache: true
-
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
@@ -38,7 +32,7 @@ jobs:
           queries: security-extended
 
       - name: Build
-        run: dotnet build Maieutics.slnx -c Release --nologo
+        run: dotnet build Maieutics.slnx -c Release --nologo -p:BuildFrontend=false
 
       - uses: github/codeql-action/analyze@v4
         with:

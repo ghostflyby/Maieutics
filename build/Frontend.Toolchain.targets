@@ -1,0 +1,34 @@
+<Project>
+  <PropertyGroup>
+    <DenoExecutable Condition="'$(DenoExecutable)' == ''">deno</DenoExecutable>
+    <BuildFrontend Condition="'$(BuildFrontend)' == ''">auto</BuildFrontend>
+  </PropertyGroup>
+  <Target Name="ResolveFrontendToolchain">
+    <Error Condition="'$(BuildFrontend)' != 'auto' and '$(BuildFrontend)' != 'true' and '$(BuildFrontend)' != 'false'"
+           Text="BuildFrontend must be auto, true or false." />
+    <PropertyGroup Condition="'$(BuildFrontend)' != 'false'">
+      <_DenoSearchPath>$([System.Environment]::GetEnvironmentVariable('PATH'))</_DenoSearchPath>
+      <_DenoFileName>$([System.IO.Path]::GetFileName('$(DenoExecutable)'))</_DenoFileName>
+      <_DenoExtension>$([System.IO.Path]::GetExtension('$(DenoExecutable)'))</_DenoExtension>
+      <_DenoHasPath Condition="'$(_DenoFileName)' != '$(DenoExecutable)'">true</_DenoHasPath>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(BuildFrontend)' != 'false'">
+      <_DenoSearchDirectory Include="$(_DenoSearchPath.Split('$([System.IO.Path]::PathSeparator)'))" />
+      <_DenoCandidate Include="$(DenoExecutable)" Condition="'$(_DenoHasPath)' == 'true'" />
+      <_DenoCandidate Include="@(_DenoSearchDirectory->'%(Identity)/$(DenoExecutable)')" Condition="'$(_DenoHasPath)' != 'true'" />
+      <_DenoCandidate Include="@(_DenoSearchDirectory->'%(Identity)/$(DenoExecutable).exe');@(_DenoSearchDirectory->'%(Identity)/$(DenoExecutable).com');@(_DenoSearchDirectory->'%(Identity)/$(DenoExecutable).cmd');@(_DenoSearchDirectory->'%(Identity)/$(DenoExecutable).bat')"
+                      Condition="'$(_DenoHasPath)' != 'true' and $([MSBuild]::IsOSPlatform('Windows')) and '$(_DenoExtension)' == ''" />
+      <_AvailableDeno Include="@(_DenoCandidate)" Condition="$([System.IO.File]::Exists('%(_DenoCandidate.FullPath)'))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_AvailableDenoPaths>@(_AvailableDeno->'%(FullPath)')</_AvailableDenoPaths>
+      <_ResolvedDenoExecutable Condition="'$(_AvailableDenoPaths)' != ''">$(_AvailableDenoPaths.Split(';')[0])</_ResolvedDenoExecutable>
+      <_BuildFrontend>false</_BuildFrontend>
+      <_BuildFrontend Condition="'$(BuildFrontend)' != 'false' and '$(_ResolvedDenoExecutable)' != ''">true</_BuildFrontend>
+    </PropertyGroup>
+    <Error Condition="'$(BuildFrontend)' == 'true' and '$(_ResolvedDenoExecutable)' == ''"
+           Text="Deno executable '$(DenoExecutable)' was not found. Install Deno or set DenoExecutable to its path." />
+    <Message Condition="'$(BuildFrontend)' == 'auto' and '$(_BuildFrontend)' != 'true'" Importance="normal"
+             Text="Deno was not found; skipping frontend generation and packaging. Existing dist outputs are unchanged." />
+  </Target>
+</Project>

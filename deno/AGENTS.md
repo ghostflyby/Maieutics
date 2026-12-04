@@ -105,9 +105,11 @@ pass real-child startup coverage as well as source type checks.
 The output renderer ships as the generated `maieutics-output-renderer/dist/runtime/service.js`
 resource. `build/Frontend.proj` integrates generation and incremental dependency ordering for .NET;
 `Maieutics.csproj` invokes it before resource collection. Deno build/check/test/package tasks run
-natively and must not call MSBuild or require the .NET SDK. Run its offline smoke; do not add those
-source files to `DenoReplModule.Entries`. The self-contained VS Code extension likewise ships
-through its own bundle rather than the kernel's REPL resources.
+natively and must not call MSBuild or require the .NET SDK. MSBuild generation defaults to auto
+detection of Deno; `BuildFrontend=false` skips it for C# analysis and `true` requires Deno. Existing
+`dist/` resources remain eligible for embedding when generation is skipped. Run its offline smoke;
+do not add those source files to `DenoReplModule.Entries`. The self-contained VS Code extension
+likewise ships through its own bundle rather than the kernel's REPL resources.
 
 ## Validation
 

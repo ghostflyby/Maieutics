@@ -39,8 +39,8 @@
   "tasks": {
     "check": "deno task prepare && deno check --frozen",
     "test": "deno task prepare && deno test --allow-env --allow-read --allow-write --allow-net --allow-run --allow-import --unstable-worker-options && node maieutics-node-runtime/node_worker_patch_test_runner.cjs",
-    "prepare": "dotnet msbuild ../build/Frontend.proj -nologo -t:Prepare",
-    "build": "dotnet msbuild ../build/Frontend.proj -nologo",
-    "clean": "dotnet msbuild ../build/Frontend.proj -nologo -t:Clean"
+    "prepare": "deno task --config maieutics-output-renderer/deno.json compile:worker",
+    "build": "deno task --config maieutics-web/deno.json build && deno task --config maieutics-output-renderer/deno.json build && deno task --config maieutics-output-client/deno.json build:host && deno task --config maieutics-output-client/deno.json build && deno task --config maieutics-vscode/deno.json build && deno task --config maieutics-ui/deno.json build",
+    "clean": "deno run --frozen --allow-read=. --allow-write=. clean.ts"
   }
 }

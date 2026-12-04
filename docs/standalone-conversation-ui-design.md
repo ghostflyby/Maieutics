@@ -956,7 +956,7 @@ virtualizer/build integration, durable projection schema and retention configura
 document reconciliation algorithm, and desktop/native toolkit. Those choices must satisfy the
 declared contracts without moving provider or host-specific types into Agent contracts.
 
-Frontend build ownership now resides in `build/Frontend.proj`. Generated browser modules, copied
-styles/catalogs and package licenses are ignored `dist/` outputs. Executable and extension entry
-points invoke that graph before consuming artifacts; manual regeneration and committed asset
-freshness checks are no longer part of the workflow.
+Native Deno tasks build browser modules, copied styles/catalogs and package licenses into ignored
+`dist/` outputs. They run independently of .NET. `build/Frontend.proj` invokes those tasks and tracks
+incremental dependencies before the executable consumes artifacts. Manual regeneration and committed
+asset freshness checks are no longer part of the workflow.

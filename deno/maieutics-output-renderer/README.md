@@ -363,8 +363,7 @@ the SSR flag does not automatically transfer arbitrary state between processes. 
 fenced examples do not gain execution authority. Dynamic imports, defineClientComponent and external
 resources still await the authorized resource/module design. No producers are started.
 
-MSBuild owns build ordering and incremental outputs under `dist/`, including the worker and
-stylesheet. The public build/check/test tasks prepare their dependencies through
-`build/Frontend.proj`; executable builds embed the resulting service and CSS automatically.
-Generated resources are never committed. Build tools require .NET SDK and Deno; runtime grants and
-offline execution are unchanged.
+Native Deno build/check/test tasks prepare their worker and stylesheet dependencies directly.
+`build/Frontend.proj` invokes the same compiler tasks and tracks incremental outputs for .NET
+builds; the executable embeds the resulting service and CSS automatically. Deno tasks require Deno
+alone. Generated resources are never committed; runtime grants and offline execution are unchanged.

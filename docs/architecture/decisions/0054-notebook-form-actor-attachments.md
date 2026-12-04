@@ -71,8 +71,8 @@ MiB combined bytes. Bootstrap/native-message post owners also have bounded count
 attachment explicitly; models and unrelated editors retain their owners.
 
 The output-client build produces a browser ESM and separate self-contained host ESM with
-declarations under ignored `dist/`. The extension imports shared host source directly; MSBuild
-bundles it into the self-contained Node entry and stages browser assets and license copies under
+declarations under ignored `dist/`. The extension imports shared host source directly; native Deno
+tasks bundle it into the self-contained Node entry and stage browser assets and license copies under
 `dist/`. No generated artifacts are committed. Neither standalone ESM includes process creation or Node adapters;
 the extension-only WebSocket gateway uses pinned ws 8.23.0. Original Actor runtime LICENSE/NOTICE
 and the ws MIT license accompany the distributions.

@@ -87,8 +87,8 @@ renderer for revision checks, pending preparation, diagnostics and source/respon
 The VS Code conversation webview compiles the shared renderer and conversation components into one
 browser bundle. The read-only snapshot editor uses the renderer's `offline` option to display
 passive Markdown with the bundled parser. The extension's Node runtime imports the shared Form Actor
-source directly and bundles it through MSBuild; no copied runtime bundle is maintained. Browser
-tests exercise the standalone ESM, SSR, progressive state, and abort during preparation.
+source directly and bundles it through native Deno tasks; no copied runtime bundle is maintained.
+Browser tests exercise the standalone ESM, SSR, progressive state, and abort during preparation.
 
 Run `deno task test:browser` for shared Markdown, SSR replies, form state, and native browser
 streaming. The runner needs a Chromium executable, loopback HTTP, and permission to read sources,
@@ -235,6 +235,6 @@ ordinary assistant output and saved files gain no authority automatically.
 Approved reusable plugin component delivery and automatic context assignment in the conversation
 remain subsequent work; this change supplies the public transport and low-level mounting primitives.
 
-Build entry points use `build/Frontend.proj` and require the .NET SDK as well as Deno. Standalone
+Build entry points run directly with Deno; MSBuild invokes the same compiler tasks. Standalone
 generated files stay in ignored `dist/`; the extension host bundles the shared TS source directly.
 License copies are staged under the extension's `dist/licenses/`.

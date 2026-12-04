@@ -47,6 +47,11 @@ for (const path of ["../maieutics-ui/locales/", outputCatalogs, "locales/"]) {
     }
   }
 }
+try {
+  await Deno.remove(new URL("dist/l10n/", root), { recursive: true });
+} catch (error) {
+  if (!(error instanceof Deno.errors.NotFound)) throw error;
+}
 await Deno.mkdir(new URL("dist/l10n/", root), { recursive: true });
 for (const [locale, bundle] of bundles) {
   const name = locale === "en" ? "bundle.l10n.json" : `bundle.l10n.${locale}.json`;

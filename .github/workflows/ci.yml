@@ -54,11 +54,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Set up .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
-
       - name: Set up Deno
         uses: denoland/setup-deno@v2
         with:
@@ -72,7 +67,8 @@ jobs:
         run: deno install --frozen
 
       - name: Build frontend assets
-        run: dotnet msbuild build/Frontend.proj -nologo
+        working-directory: deno
+        run: deno task build
 
       - name: Check formatting
         working-directory: deno
@@ -380,11 +376,6 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
-
-      - name: Set up .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
 
       - name: Set up Deno
         uses: denoland/setup-deno@v2

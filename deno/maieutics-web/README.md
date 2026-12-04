@@ -74,12 +74,12 @@ deno task test:browser
 deno task build
 ```
 
-`build/Frontend.proj` generates ignored `dist/` assets. `dotnet build` and `dotnet publish` invoke
-it before embedding resources; no manual frontend build is required. Public Deno build tasks use the
-same MSBuild graph. `dotnet msbuild build/Frontend.proj -t:Clean` removes generated assets.
-Dependencies reuse the workspace's pinned versions. Tests use local fake services and real Chromium,
-not external models. Shared component edits require shared UI/VS Code regression checks; host edits
-require executable tests, NativeAOT publish and smoke.
+Native Deno build tasks generate ignored `dist/` assets and work with Deno alone. `dotnet build` and
+`dotnet publish` invoke those tasks through `build/Frontend.proj` before embedding resources; no
+manual frontend build is required. From the Deno workspace, `deno task clean` removes generated
+module assets. Dependencies reuse the workspace's pinned versions. Tests use local fake services and
+real Chromium, not external models. Shared component edits require shared UI/VS Code regression
+checks; host edits require executable tests, NativeAOT publish and smoke.
 
 ### Deno permissions
 

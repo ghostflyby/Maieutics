@@ -1,8 +1,9 @@
 # Frontend builds
 
-`Frontend.proj` owns frontend build dependencies and incremental compilation. All generated files
-live in ignored module `dist/` directories. Deno's public build tasks delegate here; `compile` tasks
-are compiler leaves, not independent build orchestrators.
+`Frontend.proj` integrates frontend dependencies and incremental compilation with .NET builds. All
+generated files live in ignored module `dist/` directories. Dependency direction is one-way:
+MSBuild invokes native Deno tasks. Deno build/check/test/package entry points use Deno directly and
+require no .NET SDK.
 
 ```sh
 dotnet msbuild build/Frontend.proj                  # all frontend artifacts
@@ -35,6 +36,7 @@ The renderer separates intermediate worker modules (`dist/build/`), embedded res
 (`dist/runtime/`) and offline smoke bundles (`dist/test/`). Resource globs run after compilation and
 collect only runtime assets. The Deno check/test entry points prepare the generated Vue worker
 before reading it. Extension host code imports the shared Form Actor source directly; page CSS,
-translated catalogs and license copies are staged under the extension's `dist/` before build/test/package.
-Runtime packages remain offline and self-contained; only build machines require Deno and the .NET
-SDK.
+translated catalogs and license copies are staged by native Deno tasks under the extension's
+`dist/` before build/test/package. Deno-only CI jobs install Deno; .NET jobs also install the .NET
+SDK and invoke the same compiler tasks through MSBuild. Runtime packages remain offline and
+self-contained. `deno task clean` removes module outputs without invoking MSBuild.

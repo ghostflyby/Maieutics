@@ -11,14 +11,10 @@
     <FrontendModule Include="VueWorker" ModuleDirectory="maieutics-output-renderer" Tasks="compile:worker" OutputDirectories="$(DenoRoot)maieutics-output-renderer/dist/build" />
     <FrontendModule Include="Renderer" ModuleDirectory="maieutics-output-renderer" Tasks="compile:styles;compile" OutputDirectories="$(DenoRoot)maieutics-output-renderer/dist/runtime;$(DenoRoot)maieutics-output-renderer/dist/test" DependencyDirectory="$(DenoRoot)maieutics-output-renderer/dist/build" />
     <FrontendModule Include="OutputClient" ModuleDirectory="maieutics-output-client" Tasks="compile:host;compile" OutputDirectories="$(DenoRoot)maieutics-output-client/dist" />
-    <FrontendModule Include="Extension" ModuleDirectory="maieutics-vscode" Tasks="compile:conversation;compile" OutputDirectories="$(DenoRoot)maieutics-vscode/dist" />
+    <FrontendModule Include="Extension" ModuleDirectory="maieutics-vscode" Tasks="build" OutputDirectories="$(DenoRoot)maieutics-vscode/dist" />
     <FrontendModule Include="Ui" ModuleDirectory="maieutics-ui" Tasks="compile" OutputDirectories="$(DenoRoot)maieutics-ui/dist" />
     <FrontendSource Include="$(DenoRoot)**/*;$(MSBuildThisFileDirectory)*.proj;$(MSBuildThisFileDirectory)*.targets;$(MSBuildThisFileDirectory)../LICENSE"
                     Exclude="$(DenoRoot)**/dist/**;$(DenoRoot)**/node_modules/**;$(DenoRoot)**/.vscode-test/**;$(DenoRoot)**/.DS_Store;$(DenoRoot)research/**" />
-    <ExtensionLicense Include="$(DenoRoot)maieutics-plugin-sdk/actor-runtime/LICENSE" Destination="$(DenoRoot)maieutics-vscode/dist/licenses/actor-runtime.LICENSE" />
-    <ExtensionLicense Include="$(DenoRoot)maieutics-plugin-sdk/actor-runtime/NOTICE" Destination="$(DenoRoot)maieutics-vscode/dist/licenses/actor-runtime.NOTICE" />
-    <ExtensionLicense Include="$(DenoRoot)maieutics-vscode/licenses/ws.LICENSE" Destination="$(DenoRoot)maieutics-vscode/dist/licenses/ws.LICENSE" />
-    <ExtensionLicense Include="$(MSBuildThisFileDirectory)../LICENSE" Destination="$(DenoRoot)maieutics-vscode/dist/licenses/Maieutics.LICENSE" />
   </ItemGroup>
   <Target Name="PrepareInputs">
     <ItemGroup>
@@ -50,8 +46,6 @@
     <RemoveDir Directories="@(OwnedDirectory)" />
     <!-- Deno owns its diagnostic format and exit code. Preserve external output verbatim. -->
     <Exec IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(ModuleWorkingDirectory)" Command="&quot;$(DenoExecutable)&quot; task %(CompileTask.Identity)" />
-    <MakeDir Directories="$(DenoRoot)maieutics-vscode/dist/licenses" Condition="'$(Module)' == 'Extension'" />
-    <Copy SourceFiles="@(ExtensionLicense)" DestinationFiles="@(ExtensionLicense->'%(Destination)')" Condition="'$(Module)' == 'Extension'" />
     <!-- Evaluate globs after compilers finish; record every output for missing-file detection. -->
     <PropertyGroup>
       <GeneratedGlobs>@(OwnedDirectory->'%(Identity)/**/*')</GeneratedGlobs>

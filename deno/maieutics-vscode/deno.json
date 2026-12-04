@@ -17,19 +17,20 @@
   "tasks": {
     "check": "deno check .",
     "test": "deno test --allow-net --allow-read --allow-write --allow-env --allow-run .",
-    "build": "dotnet msbuild ../../build/Frontend.proj -nologo -t:BuildExtension",
-    "build:test": "dotnet msbuild ../../build/Frontend.proj -nologo -t:BuildExtensionTests",
-    "test:vscode": "deno task build && deno task build:test && deno run -A test/vscode_runner.ts",
+    "build": "deno task build:media && deno task compile",
+    "build:test": "deno task build && deno task compile:test",
+    "test:vscode": "deno task build:test && deno run -A test/vscode_runner.ts",
     "test:browser": "deno run --frozen --allow-run --allow-read --allow-write --allow-env --allow-net=127.0.0.1 test/browser/runner.ts",
-    "build:media": "dotnet msbuild ../../build/Frontend.proj -nologo -t:BuildExtensionMedia",
+    "build:media": "deno task build:conversation && deno task build:licenses",
     "watch": "deno bundle --frozen --format cjs --external vscode -o dist/extension.js extension.ts --watch",
-    "package": "dotnet msbuild ../../build/Frontend.proj -nologo -t:PackageExtension",
-    "build:conversation": "dotnet msbuild ../../build/Frontend.proj -nologo -t:BuildConversation",
+    "package": "deno task build && deno task package:raw",
+    "build:conversation": "deno task compile:conversation",
     "check:conversation": "deno check webview/conversation.ts",
     "compile": "deno bundle --frozen --format cjs --external vscode --minify -o dist/extension.js extension.ts",
     "compile:test": "deno bundle --frozen --format cjs --external vscode -o dist/test/extensionHost.cjs test/extensionHost/main.ts",
     "compile:conversation": "deno run --frozen --allow-read --allow-write --allow-run buildConversation.ts",
-    "package:raw": "deno run -A --no-lock npm:@vscode/vsce@3.9.2 package --no-dependencies --out dist/"
+    "package:raw": "deno run -A --no-lock npm:@vscode/vsce@3.9.2 package --no-dependencies --out dist/",
+    "build:licenses": "deno run --frozen --allow-read=licenses,../maieutics-plugin-sdk/actor-runtime/LICENSE,../maieutics-plugin-sdk/actor-runtime/NOTICE,../../LICENSE --allow-write=dist/licenses buildLicenses.ts"
   },
   "exclude": [
     "buildConversation.ts",

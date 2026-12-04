@@ -62,11 +62,11 @@
     "@shikijs/langs/kotlin": "npm:@shikijs/langs@2.5.0/kotlin"
   },
   "tasks": {
-    "check": "dotnet msbuild ../../build/Frontend.proj -nologo -t:Prepare && deno check --frozen .",
-    "test": "dotnet msbuild ../../build/Frontend.proj -nologo -t:Prepare && deno test --allow-read=vendor/vitepress,styles.host.css --allow-env=NODE_ENV,VSCODE_TEXTMATE_DEBUG --unstable-worker-options",
-    "build": "dotnet msbuild ../../build/Frontend.proj -nologo -t:BuildRenderer",
+    "check": "deno task compile:worker && deno check --frozen .",
+    "test": "deno task compile:worker && deno test --allow-read=vendor/vitepress,styles.host.css --allow-env=NODE_ENV,VSCODE_TEXTMATE_DEBUG --unstable-worker-options",
+    "build": "deno task compile:worker && deno task build:styles && deno task compile",
     "smoke:offline": "deno run --unstable-worker-options --no-config --no-npm --no-remote --cached-only --deny-net --deny-run --deny-read --deny-write --allow-env=VSCODE_TEXTMATE_DEBUG dist/test/smoke.js",
-    "build:styles": "dotnet msbuild ../../build/Frontend.proj -nologo -t:BuildRendererStyles",
+    "build:styles": "deno task compile:styles",
     "compile:worker": "deno bundle --frozen --platform=browser --config deno.worker.json --minify -o dist/build/vue_worker.js vue_worker.ts && deno run --frozen --allow-read=dist/build/vue_worker.js --allow-write=dist/build/vue_worker_source.js build_vue_worker.ts",
     "compile:styles": "deno run --frozen --allow-read=vendor/vitepress,styles.host.css --allow-write=dist build_styles.ts",
     "compile": "deno bundle --frozen --minify -o dist/test/smoke.js smoke.ts && deno bundle --frozen --minify -o dist/runtime/service.js service_main.ts && deno run --frozen --allow-read=dist/runtime/service.js,vendor/ --allow-write=dist/runtime/service.js bundle_output.ts"

@@ -19,7 +19,7 @@
   "tasks": {
     "check": "deno check .",
     "test": "deno test --allow-env=NODE_ENV core/ test/localization_test.ts",
-    "build": "dotnet msbuild ../../build/Frontend.proj -nologo -t:BuildUi",
+    "build": "deno task compile",
     "demo": "deno task build && deno run --frozen --allow-net=127.0.0.1 --allow-read=dist serve.ts",
     "test:browser": "deno run --frozen --allow-env --allow-read --allow-write --allow-run --allow-net=127.0.0.1 test/browser_runner.ts",
     "compile": "deno bundle --frozen --platform=browser --format esm --minify -o dist/conversation.js mod.ts && deno bundle --frozen --platform=browser --format esm --minify -o dist/demo.js demo/main.ts && deno run --frozen --allow-read=demo,styles.css --allow-write=dist build.ts"

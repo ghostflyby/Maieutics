@@ -34,8 +34,8 @@
   Hosts supply message delivery, optional Markdown and action handling. The standalone build emits
   `dist/outputClient.js` and declarations. The conversation browser build consumes the same source
   entry. Form Actor attachments expose source to the extension host and build a standalone
-  ESM/declaration pair under `dist/`. MSBuild owns generated assets and package staging; never
-  commit generated files.
+  ESM/declaration pair under `dist/`. Native Deno tasks own compilation and package staging; MSBuild
+  invokes them for .NET builds. Never commit generated files.
 - `maieutics-output-renderer/` — executable-owned passive Markdown, explicit data-template and Vue
   SSR primitives for `docs/streaming-output-rendering-design.md`. Owns offline content rendering and
   highlighter lifetime. MSBuild generates `dist/runtime/service.js` and `dist/runtime/styles.css`
@@ -103,9 +103,10 @@ add a second hand-maintained file table. Source deletion must remove bootstrap/i
 pass real-child startup coverage as well as source type checks.
 
 The output renderer ships as the generated `maieutics-output-renderer/dist/runtime/service.js`
-resource. `build/Frontend.proj` owns generation, dependency ordering and cleaning for all frontend
-assets; `Maieutics.csproj` invokes it before resource collection. Run its offline smoke; do not add
-those source files to `DenoReplModule.Entries`. The self-contained VS Code extension likewise ships
+resource. `build/Frontend.proj` integrates generation and incremental dependency ordering for .NET;
+`Maieutics.csproj` invokes it before resource collection. Deno build/check/test/package tasks run
+natively and must not call MSBuild or require the .NET SDK. Run its offline smoke; do not add those
+source files to `DenoReplModule.Entries`. The self-contained VS Code extension likewise ships
 through its own bundle rather than the kernel's REPL resources.
 
 ## Validation

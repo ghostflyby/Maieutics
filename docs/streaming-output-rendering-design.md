@@ -1630,8 +1630,9 @@ and enumerable symbol keys in shared state are rejected explicitly.
 
 ### Frontend build ownership (2026-12-04)
 
-`build/Frontend.proj` now owns all frontend compilation, copied styles/catalogs/licenses and
-package dependencies. Outputs live only in ignored module `dist/` directories. The executable
+Native Deno tasks own frontend compilation and copied styles/catalogs/licenses. They run independently
+of .NET. `build/Frontend.proj` invokes these tasks and tracks incremental dependencies for .NET builds.
+Outputs live only in ignored module `dist/` directories. The executable
 invokes kernel asset generation before resource collection; resource names and runtime protocols
 remain unchanged. Extension builds consume shared Form Actor source and stage assets/licenses
 under `dist/`. Clean checkout build/test/publish and VSIX packaging no longer depend on committed

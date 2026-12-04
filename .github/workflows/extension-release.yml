@@ -28,11 +28,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Set up .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
-
       - name: Set up Deno
         uses: denoland/setup-deno@v2
         with:

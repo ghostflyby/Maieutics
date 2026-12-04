@@ -81,15 +81,16 @@ started with (`maieutics --frontend-discovery <path>`).
 ## Development
 
 The conversation bundle compiles [`maieutics-output-client`](../maieutics-output-client/README.md)
-and the history/composer components with one Vue runtime. MSBuild builds browser sources, styles,
-message catalogs and licenses into ignored `dist/` before the extension entry. `build`, `package`
-and editor tests use that same graph; `build:media` is an optional targeted entry. CI checks
-behavior and the browser dependency graph. The real-editor suite covers saved files, addressed
-paging, submission, SSR, live forms, and native IDE interactions.
+and the history/composer components with one Vue runtime. Native Deno tasks build browser sources,
+styles, message catalogs and licenses into ignored `dist/` before the extension entry. `build`,
+`package` and editor tests use those tasks; `build:media` is an optional targeted entry. MSBuild
+invokes the same tasks when building the frontend graph from .NET. CI checks behavior and the
+browser dependency graph. The real-editor suite covers saved files, addressed paging, submission,
+SSR, live forms, and native IDE interactions.
 
-The build requires the .NET SDK for MSBuild and Deno for compilation. Dependencies live in
-`deno.json` (`package.json` is only the extension manifest), and `@vscode/vsce` runs directly under
-`deno run npm:@vscode/vsce` (the old chalk incompatibility, deno#26637, is fixed on current Deno).
+The extension build requires Deno. Dependencies live in `deno.json` (`package.json` is only the
+extension manifest), and `@vscode/vsce` runs directly under `deno run npm:@vscode/vsce` (the old
+chalk incompatibility, deno#26637, is fixed on current Deno).
 
 ```sh
 deno task check   # type-check the workspace sources and tests
@@ -145,7 +146,8 @@ the extension host. For live forms, the webview CSP admits only the resolved ori
 extension-owned binary Actor gateway; the browser receives a generation-bound, one-use capability
 instead of kernel credentials. Copy uses the host clipboard only after the user's copy action. The
 browser build needs read/write/run permissions for bundling and copying assets; it adds no kernel or
-Deno runtime grants.
+Deno runtime grants. Build-time license staging reads the repository license, Actor LICENSE/NOTICE
+and authored `licenses/` files, and writes only `dist/licenses/`.
 
 The IDE file-system bridge receives standalone requests on the session socket even when no Agent
 turn is active, and serves them through the editor's workspace APIs under the kernel's existing

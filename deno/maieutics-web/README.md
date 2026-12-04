@@ -1,7 +1,7 @@
 # Local browser frontend
 
 Run `maieutics --web --workspace <existing-directory>` with the normal model configuration. Open the
-terminal's five-minute, one-use link. No VS Code or separate UI server is needed: `bundle/` ships
+terminal's five-minute, one-use link. No VS Code or separate UI server is needed: `dist/` ships
 inside the executable. The CLI prints the owner-only discovery file path separately. After refresh
 or expiry, explicitly select that same-process file on the authorization page. Credentials stay in
 tab memory; closing a tab does not stop accepted runs or the executable.
@@ -17,7 +17,7 @@ snapshot reader. History and composer are the existing shared components. Each r
 source file. The shell places named slots directly into a grid, without per-slot wrappers.
 
 Bindings contain explicit models/callbacks, not credentials, routers or sibling element IDs. Use
-source components in the same Vue runtime or plain mount bindings from `bundle/components.js`:
+source components in the same Vue runtime or plain mount bindings from `dist/components.js`:
 
 ```ts
 import { mountComponent, QueuePanel } from "/ui/components.js";
@@ -74,15 +74,17 @@ deno task test:browser
 deno task build
 ```
 
-Committed `bundle/` assets are embedded by `Maieutics.csproj`. CI rebuilds them and rejects drift.
+`build/Frontend.proj` generates ignored `dist/` assets. `dotnet build` and `dotnet publish` invoke
+it before embedding resources; no manual frontend build is required. Public Deno build tasks use the
+same MSBuild graph. `dotnet msbuild build/Frontend.proj -t:Clean` removes generated assets.
 Dependencies reuse the workspace's pinned versions. Tests use local fake services and real Chromium,
-not external models. Shared component edits require shared UI/VS Code regression and evidence
-checks; host edits require executable tests, NativeAOT publish and smoke.
+not external models. Shared component edits require shared UI/VS Code regression checks; host edits
+require executable tests, NativeAOT publish and smoke.
 
 ### Deno permissions
 
-Build copying reads this module and the shared stylesheet and writes only `bundle/`. Bundling uses
-the build-time dependency cache. Runtime code uses browser fetch/WebSocket to the authorized origin,
+Build copying reads this module and the shared stylesheet and writes only `dist/`. Bundling uses the
+build-time dependency cache. Runtime code uses browser fetch/WebSocket to the authorized origin,
 explicit clipboard/file-picker gestures and bounded Blob URLs; it has no Deno permissions and reads
 no local path automatically. Unit tests need `NODE_ENV` and loopback networking. Browser conformance
 additionally owns temporary bundles/profiles, a loopback fixture and a Chromium child through the

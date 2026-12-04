@@ -13,7 +13,7 @@ advertise the supported output syntax and completion boundary to the model.
 
 Date: 2026-11-04
 
-Last updated: 2026-12-01
+Last updated: 2026-12-04
 
 The VS Code conversation editor retains the full live rendering integration. The independent
 browser host (`maieutics --web`, ADR 0058) reuses the shared passive Markdown/tool renderer and
@@ -668,8 +668,7 @@ The VitePress instructions are now a static `extensions.SystemPrompt` contributi
 `deno/maieutics-output-renderer/system-prompt.json` manifest. The composition root registers this
 code-shipped contribution with `SystemPromptCatalog`, alongside approved external plugin contributions.
 There is no renderer-specific profile decorator or unconditional output instruction in the session
-manager. This data resource is embedded separately; it is not part of `bundle/service.js` and changes
-to its text do not require rebuilding the SSR bundle.
+manager. This data resource is embedded separately from `dist/runtime/service.js`.
 
 Plugin instruction contribution routes are:
 
@@ -1468,15 +1467,11 @@ concurrent disposal with active/queued requests and post-close rejection, worker
 and a separately owned kernel target. Assertions wait on generation completion or protocol replies,
 not sleeps. Platform test jobs run the pinned runtime and retain their own outcome.
 
-The Deno CI job now rebuilds and runs `git diff --exit-code --stat -- bundle/` from the renderer
-module before offline smoke. Both committed service and embedded worker-source artifacts must match;
-the .NET job can no longer silently embed a stale committed service while source tests pass against
-a freshly overwritten file. The separate bundled `smoke.ts` entry runs without package resolution
-or I/O grants. It exercises the Markdown plugins and passive rendering, copy metadata and source
-diagnostics, template reconciliation, scoped Vue, assistant frontmatter, and ClientOnly/SSR behavior.
-The service freshness check covers the committed artifacts, while this smoke exercises the bundled
-renderer paths offline. The check has been exercised with a deliberately modified artifact
-(rejected) and a clean Deno 2.9.6 rebuild (accepted). Renderer wire/API and notebook formats are unchanged.
+MSBuild now builds the service and embedded worker-source artifacts before resource collection
+(see Frontend build ownership below). The separate bundled `smoke.ts` entry runs without package
+resolution or I/O grants. It exercises the Markdown plugins and passive rendering, copy metadata and
+source diagnostics, template reconciliation, scoped Vue, assistant frontmatter, and ClientOnly/SSR
+behavior. CI runs this bundled renderer offline. Renderer wire/API and notebook formats are unchanged.
 
 The recovery increment passes 17 focused renderer integration cases on pinned Deno 2.9.6. The full
 .NET suite on local Deno 2.9.8 passes 1,596 tests with eight existing platform/external-service skips
@@ -1632,3 +1627,13 @@ cannot detect silent peer death. ADR 0056 records the required external supervis
 unsupervised dynamic-acquire limitation; renderer adapters must establish that lifetime before
 relying on terminal mirror status. The ordered Actor codec list is a wire compatibility contract,
 and enumerable symbol keys in shared state are rejected explicitly.
+
+### Frontend build ownership (2026-12-04)
+
+`build/Frontend.proj` now owns all frontend compilation, copied styles/catalogs/licenses and
+package dependencies. Outputs live only in ignored module `dist/` directories. The executable
+invokes kernel asset generation before resource collection; resource names and runtime protocols
+remain unchanged. Extension builds consume shared Form Actor source and stage assets/licenses
+under `dist/`. Clean checkout build/test/publish and VSIX packaging no longer depend on committed
+artifacts. The former generated-file freshness gates are replaced by normal build dependencies
+and existing behavioral/offline/host tests.

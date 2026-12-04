@@ -1,8 +1,7 @@
 import type { FrontendClient } from "./client.ts";
 import { OutputRenderingBridge } from "./outputRendering.ts";
 import { FormActorGateway } from "./formActorGateway.ts";
-// @deno-types="./runtime/formActorHost.d.ts"
-import { FormActorHost } from "./runtime/formActorHost.js";
+import { FormActorHost } from "../maieutics-output-client/formActorHost.ts";
 import { UiBridgeViews } from "./uiBridge.ts";
 import { waitForStartup } from "./startupWait.ts";
 

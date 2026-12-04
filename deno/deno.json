@@ -14,18 +14,13 @@
     "lineWidth": 100,
     "indentWidth": 2,
     "exclude": [
-      "maieutics-output-renderer/styles.css",
       "maieutics-output-renderer/vendor/vitepress/styles/",
-      "maieutics-vscode/webview/",
-      "maieutics-vscode/runtime/formActorHost.js",
-      "maieutics-vscode/media/conversation.js"
+      "maieutics-vscode/webview/"
     ]
   },
   "lint": {
     "exclude": [
-      "maieutics-vscode/webview/",
-      "maieutics-vscode/runtime/formActorHost.js",
-      "maieutics-vscode/media/conversation.js"
+      "maieutics-vscode/webview/"
     ]
   },
   "imports": {
@@ -42,7 +37,10 @@
     "@ghostflyby/worker-actor/browser": "./maieutics-plugin-sdk/actor-runtime/browser.ts"
   },
   "tasks": {
-    "check": "deno check",
-    "test": "deno test --allow-env --allow-read --allow-write --allow-net --allow-run --allow-import --unstable-worker-options && node maieutics-node-runtime/node_worker_patch_test_runner.cjs"
+    "check": "deno task prepare && deno check --frozen",
+    "test": "deno task prepare && deno test --allow-env --allow-read --allow-write --allow-net --allow-run --allow-import --unstable-worker-options && node maieutics-node-runtime/node_worker_patch_test_runner.cjs",
+    "prepare": "dotnet msbuild ../build/Frontend.proj -nologo -t:Prepare",
+    "build": "dotnet msbuild ../build/Frontend.proj -nologo",
+    "clean": "dotnet msbuild ../build/Frontend.proj -nologo -t:Clean"
   }
 }

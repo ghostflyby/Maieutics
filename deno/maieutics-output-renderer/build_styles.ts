@@ -158,5 +158,9 @@ export async function readStyles(): Promise<string> {
 }
 
 if (import.meta.main) {
-  await Deno.writeTextFile(new URL("./styles.css", import.meta.url), await readStyles());
+  await Deno.mkdir(new URL("./dist/runtime/", import.meta.url), { recursive: true });
+  await Deno.writeTextFile(
+    new URL("./dist/runtime/styles.css", import.meta.url),
+    await readStyles(),
+  );
 }

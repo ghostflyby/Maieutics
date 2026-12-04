@@ -81,22 +81,22 @@ started with (`maieutics --frontend-discovery <path>`).
 ## Development
 
 The conversation bundle compiles [`maieutics-output-client`](../maieutics-output-client/README.md)
-and the history/composer components with one Vue runtime. Run `deno task build:media` after changing
-browser sources, styles, or message catalogs. It builds the conversation webview assets and the
-shared Form Actor host. CI checks asset freshness and the browser dependency graph. The real-editor
-suite covers saved files, addressed paging, submission, SSR, live forms, and native IDE
-interactions.
+and the history/composer components with one Vue runtime. MSBuild builds browser sources, styles,
+message catalogs and licenses into ignored `dist/` before the extension entry. `build`, `package`
+and editor tests use that same graph; `build:media` is an optional targeted entry. CI checks
+behavior and the browser dependency graph. The real-editor suite covers saved files, addressed
+paging, submission, SSR, live forms, and native IDE interactions.
 
-The toolchain is pure Deno — dependencies live in `deno.json` (`package.json` is only the extension
-manifest), and `@vscode/vsce` runs directly under `deno run npm:@vscode/vsce` (the old chalk
-incompatibility, deno#26637, is fixed on current Deno).
+The build requires the .NET SDK for MSBuild and Deno for compilation. Dependencies live in
+`deno.json` (`package.json` is only the extension manifest), and `@vscode/vsce` runs directly under
+`deno run npm:@vscode/vsce` (the old chalk incompatibility, deno#26637, is fixed on current Deno).
 
 ```sh
 deno task check   # type-check the workspace sources and tests
 deno task test    # unit tests (pure modules + protocol client against a mock server)
 deno task test:browser # Chromium layout at narrow and wide editor viewport widths
 deno task build   # bundle dist/extension.js (CJS, vscode external)
-deno task package # deno run npm:@vscode/vsce package --no-dependencies → .vsix
+deno task package # deno run npm:@vscode/vsce package --no-dependencies → dist/*.vsix
 ```
 
 The member `deno.json` checks the extension and its browser entry against ES2024, including

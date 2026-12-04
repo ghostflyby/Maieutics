@@ -1,0 +1,16 @@
+<Project>
+  <Target Name="GenerateFrontendResources" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true' and '$(NoBuild)' != 'true'">
+    <MSBuild Projects="$(MSBuildThisFileDirectory)Frontend.proj" Targets="BuildKernel" BuildInParallel="false"
+             RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained" />
+    <ItemGroup>
+      <BrowserAsset Include="$(MSBuildThisFileDirectory)../deno/maieutics-web/dist/**/*" />
+      <RendererAsset Include="$(MSBuildThisFileDirectory)../deno/maieutics-output-renderer/dist/runtime/**/*" />
+      <EmbeddedResource Include="@(BrowserAsset)" LogicalName="$([System.String]::Copy('Browser/%(BrowserAsset.RecursiveDir)%(BrowserAsset.Filename)%(BrowserAsset.Extension)').Replace('\', '/'))" />
+      <EmbeddedResource Include="@(RendererAsset)" LogicalName="$([System.String]::Copy('Deno/maieutics-output-renderer/%(RendererAsset.RecursiveDir)%(RendererAsset.Filename)%(RendererAsset.Extension)').Replace('\', '/'))" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CleanFrontendResources" AfterTargets="CoreClean" Condition="'$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="$(MSBuildThisFileDirectory)Frontend.proj" Targets="Clean" BuildInParallel="false"
+             RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained" />
+  </Target>
+</Project>

@@ -1,15 +1,16 @@
 /** Browser-only dependency graph; no Vue code enters the Node extension-host bundle. */
 import { fileURLToPath } from "node:url";
 const root = new URL("./", import.meta.url);
+await Deno.mkdir(new URL("dist/", root), { recursive: true });
 const result = await new Deno.Command(Deno.execPath(), {
-  args: ["bundle", "--platform", "browser", "--minify", "-o", fileURLToPath(new URL("media/conversation.js", root)), new URL("webview/conversation.ts", root).href],
+  args: ["bundle", "--frozen", "--platform", "browser", "--minify", "-o", fileURLToPath(new URL("dist/conversation.js", root)), new URL("webview/conversation.ts", root).href],
   stdout: "inherit",
   stderr: "inherit",
 }).output();
 if (!result.success) throw new Error("Conversation browser bundle failed");
-await Deno.copyFile(new URL("../maieutics-ui/styles.css", root), new URL("media/conversation.css", root));
-await Deno.copyFile(new URL("webview/theme.css", root), new URL("media/conversationTheme.css", root));
-await Deno.copyFile(new URL("webview/output.css", root), new URL("media/conversationOutput.css", root));
+await Deno.copyFile(new URL("../maieutics-ui/styles.css", root), new URL("dist/conversation.css", root));
+await Deno.copyFile(new URL("webview/theme.css", root), new URL("dist/conversationTheme.css", root));
+await Deno.copyFile(new URL("webview/output.css", root), new URL("dist/conversationOutput.css", root));
 
 // Convert the owning modules' message catalogs to VS Code's source-string bundles.
 const bundles = new Map<string, Map<string, string>>();
@@ -46,10 +47,10 @@ for (const path of ["../maieutics-ui/locales/", outputCatalogs, "locales/"]) {
     }
   }
 }
-await Deno.mkdir(new URL("l10n/", root), { recursive: true });
+await Deno.mkdir(new URL("dist/l10n/", root), { recursive: true });
 for (const [locale, bundle] of bundles) {
   const name = locale === "en" ? "bundle.l10n.json" : `bundle.l10n.${locale}.json`;
-  await Deno.writeTextFile(new URL(`l10n/${name}`, root), JSON.stringify(Object.fromEntries(bundle), null, 2) + "\n");
+  await Deno.writeTextFile(new URL(`dist/l10n/${name}`, root), JSON.stringify(Object.fromEntries(bundle), null, 2) + "\n");
 }
 
 async function readCatalog(url: URL): Promise<Record<string, string>> {

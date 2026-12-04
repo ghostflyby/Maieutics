@@ -955,3 +955,8 @@ ownership rules above are the baseline design. Implementation spikes still choos
 virtualizer/build integration, durable projection schema and retention configuration, semantic
 document reconciliation algorithm, and desktop/native toolkit. Those choices must satisfy the
 declared contracts without moving provider or host-specific types into Agent contracts.
+
+Frontend build ownership now resides in `build/Frontend.proj`. Generated browser modules, copied
+styles/catalogs and package licenses are ignored `dist/` outputs. Executable and extension entry
+points invoke that graph before consuming artifacts; manual regeneration and committed asset
+freshness checks are no longer part of the workflow.

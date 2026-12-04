@@ -1,0 +1,105 @@
+<Project DefaultTargets="Build">
+  <PropertyGroup>
+    <DenoExecutable Condition="'$(DenoExecutable)' == ''">deno</DenoExecutable>
+    <DenoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../deno/'))</DenoRoot>
+    <InputsFile>$(MSBuildThisFileDirectory)dist/inputs.list</InputsFile>
+    <OutputManifest>$(MSBuildThisFileDirectory)dist/$(Module).outputs.list</OutputManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Declare compiler stages and owned directories, never individual generated filenames. -->
+    <FrontendModule Include="Web" ModuleDirectory="maieutics-web" Tasks="compile" OutputDirectories="$(DenoRoot)maieutics-web/dist" />
+    <FrontendModule Include="VueWorker" ModuleDirectory="maieutics-output-renderer" Tasks="compile:worker" OutputDirectories="$(DenoRoot)maieutics-output-renderer/dist/build" />
+    <FrontendModule Include="Renderer" ModuleDirectory="maieutics-output-renderer" Tasks="compile:styles;compile" OutputDirectories="$(DenoRoot)maieutics-output-renderer/dist/runtime;$(DenoRoot)maieutics-output-renderer/dist/test" DependencyDirectory="$(DenoRoot)maieutics-output-renderer/dist/build" />
+    <FrontendModule Include="OutputClient" ModuleDirectory="maieutics-output-client" Tasks="compile:host;compile" OutputDirectories="$(DenoRoot)maieutics-output-client/dist" />
+    <FrontendModule Include="Extension" ModuleDirectory="maieutics-vscode" Tasks="compile:conversation;compile" OutputDirectories="$(DenoRoot)maieutics-vscode/dist" />
+    <FrontendModule Include="Ui" ModuleDirectory="maieutics-ui" Tasks="compile" OutputDirectories="$(DenoRoot)maieutics-ui/dist" />
+    <FrontendSource Include="$(DenoRoot)**/*;$(MSBuildThisFileDirectory)*.proj;$(MSBuildThisFileDirectory)*.targets;$(MSBuildThisFileDirectory)../LICENSE"
+                    Exclude="$(DenoRoot)**/dist/**;$(DenoRoot)**/node_modules/**;$(DenoRoot)**/.vscode-test/**;$(DenoRoot)**/.DS_Store;$(DenoRoot)research/**" />
+    <ExtensionLicense Include="$(DenoRoot)maieutics-plugin-sdk/actor-runtime/LICENSE" Destination="$(DenoRoot)maieutics-vscode/dist/licenses/actor-runtime.LICENSE" />
+    <ExtensionLicense Include="$(DenoRoot)maieutics-plugin-sdk/actor-runtime/NOTICE" Destination="$(DenoRoot)maieutics-vscode/dist/licenses/actor-runtime.NOTICE" />
+    <ExtensionLicense Include="$(DenoRoot)maieutics-vscode/licenses/ws.LICENSE" Destination="$(DenoRoot)maieutics-vscode/dist/licenses/ws.LICENSE" />
+    <ExtensionLicense Include="$(MSBuildThisFileDirectory)../LICENSE" Destination="$(DenoRoot)maieutics-vscode/dist/licenses/Maieutics.LICENSE" />
+  </ItemGroup>
+  <Target Name="PrepareInputs">
+    <ItemGroup>
+      <SelectedModule Include="@(FrontendModule)" Condition="'%(FrontendModule.Identity)' == '$(Module)'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <ModuleOutputDirectories>@(SelectedModule->'%(OutputDirectories)')</ModuleOutputDirectories>
+      <ModuleCompileTasks>@(SelectedModule->'%(Tasks)')</ModuleCompileTasks>
+      <ModuleWorkingDirectory>$(DenoRoot)@(SelectedModule->'%(ModuleDirectory)')</ModuleWorkingDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <OwnedDirectory Include="$(ModuleOutputDirectories)" />
+      <CompileTask Include="$(ModuleCompileTasks)" />
+    </ItemGroup>
+    <Error Condition="'@(SelectedModule)' == ''" Text="Unknown frontend module: $(Module)" />
+    <MakeDir Directories="$(MSBuildThisFileDirectory)dist" />
+    <!-- Record input membership so additions and deletions also invalidate compilation. -->
+    <WriteLinesToFile File="$(InputsFile)" Lines="@(FrontendSource->'%(FullPath)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ReadLinesFromFile File="$(OutputManifest)" Condition="Exists('$(OutputManifest)')">
+      <Output TaskParameter="Lines" ItemName="PreviousOutput" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <ModuleDependency Include="%(SelectedModule.DependencyDirectory)/**/*" Condition="'%(SelectedModule.DependencyDirectory)' != ''" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CompileModule" DependsOnTargets="PrepareInputs"
+          Inputs="$(InputsFile);@(FrontendSource);@(ModuleDependency)" Outputs="$(OutputManifest);@(PreviousOutput)">
+    <Delete Files="$(OutputManifest)" />
+    <RemoveDir Directories="@(OwnedDirectory)" />
+    <!-- Deno owns its diagnostic format and exit code. Preserve external output verbatim. -->
+    <Exec IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(ModuleWorkingDirectory)" Command="&quot;$(DenoExecutable)&quot; task %(CompileTask.Identity)" />
+    <MakeDir Directories="$(DenoRoot)maieutics-vscode/dist/licenses" Condition="'$(Module)' == 'Extension'" />
+    <Copy SourceFiles="@(ExtensionLicense)" DestinationFiles="@(ExtensionLicense->'%(Destination)')" Condition="'$(Module)' == 'Extension'" />
+    <!-- Evaluate globs after compilers finish; record every output for missing-file detection. -->
+    <PropertyGroup>
+      <GeneratedGlobs>@(OwnedDirectory->'%(Identity)/**/*')</GeneratedGlobs>
+    </PropertyGroup>
+    <ItemGroup>
+      <GeneratedOutput Include="$(GeneratedGlobs)" />
+    </ItemGroup>
+    <Error Condition="'@(GeneratedOutput)' == ''" Text="Frontend module $(Module) generated no files." />
+    <!-- Copy preserves source timestamps; all outputs belong to this successful generation. -->
+    <Touch Files="@(GeneratedOutput)" />
+    <WriteLinesToFile File="$(OutputManifest)" Lines="@(GeneratedOutput->'%(FullPath)')" Overwrite="true" />
+  </Target>
+  <!-- Different Module globals give each compiler stage its own incremental target instance. -->
+  <Target Name="BuildWeb">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Web" BuildInParallel="false" />
+  </Target>
+  <Target Name="BuildVueWorker">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=VueWorker" BuildInParallel="false" />
+  </Target>
+  <Target Name="Prepare" DependsOnTargets="BuildVueWorker" />
+  <Target Name="BuildRenderer" DependsOnTargets="Prepare">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Renderer" BuildInParallel="false" />
+  </Target>
+  <Target Name="BuildRendererStyles" DependsOnTargets="BuildRenderer" />
+  <Target Name="BuildKernel" DependsOnTargets="BuildWeb;BuildRenderer" />
+  <Target Name="BuildOutputClient">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=OutputClient" BuildInParallel="false" />
+  </Target>
+  <Target Name="BuildFormHost" DependsOnTargets="BuildOutputClient" />
+  <Target Name="BuildExtension">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Extension" BuildInParallel="false" />
+  </Target>
+  <Target Name="BuildConversation" DependsOnTargets="BuildExtension" />
+  <Target Name="BuildExtensionMedia" DependsOnTargets="BuildExtension" />
+  <Target Name="BuildExtensionTests" DependsOnTargets="BuildExtension">
+    <Exec IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(DenoRoot)maieutics-vscode" Command="&quot;$(DenoExecutable)&quot; task compile:test" />
+  </Target>
+  <Target Name="PackageExtension" DependsOnTargets="BuildExtension">
+    <Exec IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(DenoRoot)maieutics-vscode" Command="&quot;$(DenoExecutable)&quot; task package:raw" />
+  </Target>
+  <Target Name="BuildUi">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileModule" Properties="Module=Ui" BuildInParallel="false" />
+  </Target>
+  <Target Name="Build" DependsOnTargets="BuildKernel;BuildExtension;BuildOutputClient;BuildUi" />
+  <Target Name="Clean">
+    <ItemGroup>
+      <FrontendDist Include="@(FrontendModule->'$(DenoRoot)%(ModuleDirectory)/dist')" />
+    </ItemGroup>
+    <RemoveDir Directories="@(FrontendDist);$(MSBuildThisFileDirectory)dist" />
+  </Target>
+</Project>

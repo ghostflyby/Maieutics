@@ -86,20 +86,20 @@ renderer for revision checks, pending preparation, diagnostics and source/respon
 
 The VS Code conversation webview compiles the shared renderer and conversation components into one
 browser bundle. The read-only snapshot editor uses the renderer's `offline` option to display
-passive Markdown with the bundled parser. `deno task build:vscode` stages the shared Form Actor host
-and its metadata for the extension's Node runtime. CI verifies rebuild freshness. Browser tests
-exercise the standalone ESM, SSR, progressive state, and abort during preparation.
+passive Markdown with the bundled parser. The extension's Node runtime imports the shared Form Actor
+source directly and bundles it through MSBuild; no copied runtime bundle is maintained. Browser
+tests exercise the standalone ESM, SSR, progressive state, and abort during preparation.
 
 Run `deno task test:browser` for shared Markdown, SSR replies, form state, and native browser
 streaming. The runner needs a Chromium executable, loopback HTTP, and permission to read sources,
 write a temporary browser profile and bundles, and launch Deno and Chromium.
 
 This browser module needs no Deno permissions at runtime. Its build reads source/dependencies and
-writes local `dist/`. `build:vscode` additionally writes the extension's local Actor host files. No
-new runtime filesystem, environment or process permission is introduced. Plugin Fetch requires the
-browser host to allow its specific gateway connection, or to inject a streaming native Fetch
-adapter. Source-level Deno tests allow NODE_ENV for Vue's Node entry; the bundled browser artifact
-has no environment permission dependency.
+writes local `dist/`. `build:host` emits the standalone Form Actor host and metadata in the same
+directory. No new runtime filesystem, environment or process permission is introduced. Plugin Fetch
+requires the browser host to allow its specific gateway connection, or to inject a streaming native
+Fetch adapter. Source-level Deno tests allow NODE_ENV for Vue's Node entry; the bundled browser
+artifact has no environment permission dependency.
 
 ## Declarative Vue forms
 
@@ -142,8 +142,8 @@ to `host.receive(editor, message)` and adapter state to `host.post(editor,
 message)`. Report
 visibility changes through `updateVisible`, revoke changed/closed pins through `releaseWhere`, and
 await `dispose`. This ESM contains no Vue, VS Code, process creation or Node adapter dependencies.
-`build:vscode` copies its exact bytes/declarations into the extension's `runtime/`, alongside the
-separately copied browser ESM in `media/`.
+`build:host` produces its bytes/declarations under `dist/`. The extension bundles the shared TS
+source directly and generates its browser ESM separately under its own `dist/`.
 
 Only live mounts request a host-issued connection. The advertised surfaces are form
 mount/unmount/events and browser state delivery. Correlated calls use the stock payload codecs over
@@ -161,12 +161,12 @@ bounded too. Editor, view, RPC and logical-channel budgets are also bounded. Bin
 The current form API carries data-only field/state values; raw comm binary buffers do not cross this
 attachment.
 
-The build reads the existing local Actor runtime sources and writes local `dist/`; copying also
-writes the host artifact pair in `../maieutics-vscode/runtime/`. Browser networking obeys the
-host-issued endpoint and host CSP. Kernel Deno permission flags remain unchanged.
+The build reads the existing local Actor runtime sources and writes local `dist/`. Browser
+networking obeys the host-issued endpoint and host CSP. Kernel Deno permission flags remain
+unchanged.
 
-The build copies the original Actor runtime LICENSE/NOTICE into `dist/` and the extension's
-`runtime/`; distribute them with these bundled artifacts.
+The build copies the original Actor runtime LICENSE/NOTICE into `dist/` and the extension's `dist/`;
+distribute them with these bundled artifacts.
 
 The conversation form data channel uses `maieutics-binary-graph/1` over a one-use authenticated
 WebSocket (ADR 0055). The JSON renderer bridge carries request/offer/release/closed controls only.
@@ -234,3 +234,7 @@ ordinary assistant output and saved files gain no authority automatically.
 
 Approved reusable plugin component delivery and automatic context assignment in the conversation
 remain subsequent work; this change supplies the public transport and low-level mounting primitives.
+
+Build entry points use `build/Frontend.proj` and require the .NET SDK as well as Deno. Standalone
+generated files stay in ignored `dist/`; the extension host bundles the shared TS source directly.
+License copies are staged under the extension's `dist/licenses/`.

@@ -4,7 +4,7 @@ Executable-owned rendering primitives for the
 [streaming output design](../../docs/streaming-output-rendering-design.md). The first implementation
 provides complete passive Markdown, explicit data-only templates and live Vue component snapshots
 through Markdown-it, the `@mdit-vue` heading plugin, Shiki, and Vue SSR. The executable embeds
-`bundle/service.js` and starts the rendering child on the first authenticated
+`dist/runtime/service.js` and starts the rendering child on the first authenticated
 `POST /v1/render/markdown` request. No user REPL or plugin host is needed. The
 [Notebook demo](../maieutics-vscode/demo/README.md) exercises this service through the production
 extension bridge with native Markdown fallback.
@@ -48,9 +48,9 @@ these handlers on replacement/disposal; other Shadow DOM hosts need an equivalen
 TypeScript, JavaScript, JSON, Python, Bash, C#, C/C++, Java, Go, Rust, SQL, YAML, TOML, HTML, CSS,
 Markdown, diff, Dockerfile, XML, PowerShell, Ruby, Swift and Kotlin grammars and both GitHub light
 and dark themes are bundled statically. Unknown languages use escaped plain text without dynamically
-loading packages or starting workers. `styles.css` is generated from the pinned VitePress 1.6.4
-default-theme content CSS, with output scoping and VS Code host-variable adapters; see the
-default-theme section below.
+loading packages or starting workers. `dist/runtime/styles.css` is generated from the pinned
+VitePress 1.6.4 default-theme content CSS, with output scoping and VS Code host-variable adapters;
+see the default-theme section below.
 
 Fences accept literal filename titles (`ts [report.ts]`), line numbers (`ts:line-numbers`,
 `ts:line-numbers=7`, `ts:no-line-numbers`), and highlighted line lists or ranges (`ts{1,3-5}`).
@@ -189,9 +189,9 @@ It does not suppress bundler diagnostics or add unused native build dependencies
 
 The renderer's model-facing instructions live in `system-prompt.json`, a static
 `extensions.SystemPrompt` declaration. The kernel composition root registers it through the generic
-system-instruction contribution pipeline. It is embedded separately from `bundle/service.js`;
-editing this prompt does not require rebuilding the SSR JavaScript bundle. External plugins can
-provide the same contribution under declaration approval (ADR 0049).
+system-instruction contribution pipeline. It is embedded separately from `dist/runtime/service.js`;
+the prompt remains separate from the compiled rendering implementation. External plugins can provide
+the same contribution under declaration approval (ADR 0049).
 
 Run from this directory after installing the workspace's locked dependencies:
 
@@ -199,22 +199,20 @@ Run from this directory after installing the workspace's locked dependencies:
 deno task check
 deno task test
 deno task build
-git diff --exit-code --stat -- bundle/ styles.css
 deno task smoke:offline
 ```
 
-The build produces an ignored `dist/smoke.js` bundle containing the rendering engine, bundled
+The build produces an ignored `dist/test/smoke.js` bundle containing the rendering engine, bundled
 grammars, and a representative fixture. The smoke command disables npm and remote-module resolution
 and denies network, child-process, filesystem read, and filesystem write access. It validates SSR,
 containers, TOC/custom anchors, alerts, highlighting, reference links, and inert document code. The
 generated bundle is an integration probe, not a shipped executable resource. The build also first
 builds a browser-ESM worker using the separate `deno.worker.json`/`deno.worker.lock`, embeds its
-JavaScript source into committed `bundle/vue_worker_source.js`, and regenerates the committed
-`bundle/service.js` embedded by the executable. The separate worker lock prevents its standalone
-bundle graph from pruning workspace dependencies. Offline smoke also executes real Vue SSR. Rebuild
-and commit it whenever its source or dependencies change. CI uses Deno 2.9.6 and rejects a tracked
-bundle diff after rebuilding, before running offline smoke; use the pinned runtime to reproduce the
-check.
+JavaScript source into generated `dist/build/vue_worker_source.js`, and regenerates the generated
+`dist/runtime/service.js` embedded by the executable. The separate worker lock prevents its
+standalone bundle graph from pruning workspace dependencies. Offline smoke also executes real Vue
+SSR. MSBuild regenerates these ignored outputs when source or dependencies change; CI runs the
+offline behavior checks using Deno 2.9.6.
 
 ## Deno permissions
 
@@ -314,10 +312,11 @@ component failures. Older clients ignore it. No extra Deno permissions are neede
 `vendor/vitepress/styles/` retains verbatim v1.6.4 `base.css`, `vars.css`, `vp-doc.css`, and
 `custom-block.css`, with original hashes in the upstream manifest. `build_styles.ts` reuses Vue's
 public style compiler/PostCSS tree to select content resets, collect the transitively required
-variables, scope every selector to `.maieutics-output`, and produce the committed `styles.css`. The
-MIT notice ships in that artifact. No VitePress site app, global html/body rules, navigation, font
-downloads, form-control resets or team layout is imported. Heading/list/paragraph/quote/table,
-inline code, rounded custom blocks and code presentation use upstream declarations.
+variables, scope every selector to `.maieutics-output`, and produce the generated
+`dist/runtime/styles.css`. The MIT notice ships in that artifact. No VitePress site app, global
+html/body rules, navigation, font downloads, form-control resets or team layout is imported.
+Heading/list/paragraph/quote/table, inline code, rounded custom blocks and code presentation use
+upstream declarations.
 
 `styles.host.css` keeps only host/markup adapters: native radio code groups, text copy controls,
 inline `data-line` numbers, local anchors, data-template states, and math. Diff symbols move to
@@ -333,8 +332,9 @@ The baseline CSS is bounded to 48,000 characters; component CSS remains bounded 
 48,000. New VS Code receivers admit their combined 96,000-character response. Older 64k receivers
 can still display normal output but may fall back for unusually large authored component CSS. There
 is no request or notebook format change. `deno task build:styles` regenerates CSS; the normal build
-includes it. A focused artifact/hash test and CI's post-build diff enforce freshness alongside the
-offline SSR bundle. No new runtime permissions or dependencies are required.
+includes it. MSBuild tracks sources and generated outputs; source tests check scoping,
+self-containment and the CSS budget, and CI runs the offline SSR smoke. No new runtime permissions
+or dependencies are required.
 
 ## Client-only regions and SSR target flag
 
@@ -362,3 +362,9 @@ work in a child, onMounted, or a guarded browser branch. Keep initial hydrated s
 the SSR flag does not automatically transfer arbitrary state between processes. Passive Markdown and
 fenced examples do not gain execution authority. Dynamic imports, defineClientComponent and external
 resources still await the authorized resource/module design. No producers are started.
+
+MSBuild owns build ordering and incremental outputs under `dist/`, including the worker and
+stylesheet. The public build/check/test tasks prepare their dependencies through
+`build/Frontend.proj`; executable builds embed the resulting service and CSS automatically.
+Generated resources are never committed. Build tools require .NET SDK and Deno; runtime grants and
+offline execution are unchanged.

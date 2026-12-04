@@ -115,9 +115,9 @@ jobs:
         working-directory: deno/maieutics-vscode
         run: deno task test:browser
 
-      - name: Verify standalone UI mutations and restored browser suite
+      - name: Standalone conversation UI in a real browser
         working-directory: deno/maieutics-ui
-        run: deno task check:evidence
+        run: deno task test:browser
 
       - name: Browser application and independent components
         working-directory: deno/maieutics-web

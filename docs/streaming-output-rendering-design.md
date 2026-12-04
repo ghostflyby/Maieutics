@@ -1023,16 +1023,14 @@ anchor writes. The virtualizer's owned idle observer supplies release when nativ
 missing, without ending a held pointer gesture. Newer navigation and disposal fence queued
 corrections. This policy belongs to the conversation viewport rather than an output surface.
 Regression coverage includes repeated gestures inside a single tall output, the next gesture after
-page eviction, and both scroll directions with native scrollend suppressed. Removing height-cache
-restoration or idle release makes the corresponding browser assertion fail.
+page eviction, and both scroll directions with native scrollend suppressed.
 
 Additional HTTP pages ahead of the reducer wait for the independently delivered stream watermark;
 they do not advance the global cursor or total. Stale/overflowed snapshots get one fresh-read retry,
 and page admission that would retain no requested records fails atomically. The shared text cache
 keeps its hard limit: a successful exact read can return uncached text to a bounded mounted caller
 when all retention capacity is pinned. Cross-bundle capacity diagnostics use stable error codes.
-Browser regressions assert actual live-end geometry and non-frozen history anchor preservation,
-with each assertion verified to fail when its correction is removed. Persisted demo page transitions
+Browser regressions assert actual live-end geometry and non-frozen history anchor preservation. Persisted demo page transitions
 retain the application for restoration and leave final non-persisted cleanup registered.
 Concurrent first page requests choose an atomic snapshot baseline; older initial replies must
 refresh. Catch-up waits expose progress, have a configurable failure budget, and support explicit
@@ -1047,13 +1045,8 @@ Windows paths. History acknowledges projection and gesture-release anchor writes
 including reason, ordinal and offset and an optional loaded-entry ID; conformance awaits that event
 before comparing geometry. The anchor fixture uses distinct fixed row heights that are multiples
 of the virtualizer estimate, keeping its chosen interior offset independent of font metrics;
-separate cases exercise natural variable-height output. Reproducible mutation inputs, measured
-worktree hashes and normalized failure assertions are committed with the UI tests, without a Git
-revision claim or local environment details. CI verifies input hashes, executes all declared mutations and requires their intended browser
-verdicts, then compares the restored scenario names/count with actual execution. Temporary import-map
-overlays avoid editing workspace files. The inventory has no extension whitelist and only explicit
-generated/cache exclusions; symlinks are rejected. Mutation coverage includes
-an omitted anchor write with its acknowledgement still enabled. Real fragment pruning exercises
+separate cases exercise natural variable-height output. CI runs the complete browser suite directly.
+Real fragment pruning exercises
 `range_capacity` propagation; fragmentation and pinned-index pressure use distinct diagnostics.
 
 Semantic output blocks, document presentation units, and rendering surfaces have separate

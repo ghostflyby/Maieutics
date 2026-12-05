@@ -170,6 +170,13 @@ internal sealed class FrontendHost : IAsyncDisposable
             GuardAsync(context, () => Task.FromResult(Results.Json(
                 _service.DescribeSession(sessionId), FrontendJsonContext.Default.FrontendSessionInfo))));
         frontend.MapPost("/v1/agent/sessions/{sessionId}/resume", HandleResumeSession);
+        frontend.MapPut("/v1/agent/sessions/{sessionId}/profile", async (HttpContext context, string sessionId) =>
+        {
+            var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendSessionProfileRequest);
+            if (request is null) return;
+            await GuardAsync(context, () => Task.FromResult(Results.Json(
+                _service.ChangeProfile(sessionId, request.ProfileId), FrontendJsonContext.Default.FrontendSessionProfile)));
+        });
         frontend.MapPost("/v1/agent/sessions/{sessionId}/rename", HandleRenameSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/title-policy", async (HttpContext context, string sessionId) =>
         {
@@ -191,6 +198,22 @@ internal sealed class FrontendHost : IAsyncDisposable
                 FrontendJsonContext.Default.FrontendInteractionSettings)));
         });
         frontend.MapPost("/v1/agent/sessions/{sessionId}/fork", HandleForkSession);
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/turns/{runId}/input",
+            (HttpContext context, string sessionId, string runId) => GuardAsync(context, () =>
+                Task.FromResult(Results.Json(_service.GetCommittedInput(sessionId, runId),
+                    FrontendJsonContext.Default.FrontendCommittedInput))));
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/history",
+            (HttpContext context, string sessionId, string? cursor, int? limit, long? start) => GuardAsync(context, () =>
+                Task.FromResult(Results.Json(_service.History.Read(sessionId, cursor, limit ?? 8, start ?? 0),
+                    FrontendJsonContext.Default.FrontendHistoryPage))));
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/search",
+            (HttpContext context, string sessionId, string? q, string? cursor, int? limit) => GuardAsync(context, () =>
+                Task.FromResult(Results.Json(_service.History.Search(sessionId, q ?? "", cursor, limit ?? 16),
+                    FrontendJsonContext.Default.FrontendHistorySearchPage))));
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/view/locate",
+            (HttpContext context, string sessionId, string runId, int messageIndex) => GuardAsync(context, () =>
+                Task.FromResult(Results.Json(_service.LocateHistory(sessionId, runId, messageIndex),
+                    FrontendJsonContext.Default.FrontendHistoryLocation))));
         frontend.MapPost("/v1/agent/sessions/{sessionId}/gc", HandleGcSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/repair", HandleRepairSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/turns", HandleTurn);
@@ -447,7 +470,9 @@ internal sealed class FrontendHost : IAsyncDisposable
             ConversationView: new FrontendConversationCapability(1),
             InputRequests: _inputRequests is null ? null : new FrontendInputRequestsCapability(1),
             OutputMedia: new FrontendOutputMediaCapability(1, _objectStore is null ? ["text"] : ["text", "image"]),
-            StructuredInput: new FrontendStructuredInputCapability(1, FrontendTurnSubmission.MaxContextItems)),
+            StructuredInput: new FrontendStructuredInputCapability(1, FrontendTurnSubmission.MaxContextItems),
+            SessionProfile: _service.HasProfileSelection ? new FrontendSessionProfileCapability(1) : null,
+            History: new FrontendHistoryCapability(1)),
             FrontendJsonContext.Default.FrontendCapabilities);
     }
 
@@ -1107,6 +1132,7 @@ internal sealed class FrontendHost : IAsyncDisposable
             return;
         }
 
+        var profileChanges = _service.ObserveProfileChanges();
         FrontendSessionInfo helloSession = _service.DescribeSession(sessionId);
 
         // The socket, peer source, and send gate below are disposed when this handler returns.
@@ -1189,6 +1215,36 @@ internal sealed class FrontendHost : IAsyncDisposable
                 await peer.CancelAsync().ConfigureAwait(false);
             }
         }
+        async Task PumpProfileMetadataAsync()
+        {
+            var last = new FrontendSessionProfile(helloSession.OverrideProfileId, helloSession.EffectiveProfileId);
+            try
+            {
+                while (!metadataLifetime.IsCancellationRequested)
+                {
+                    using (var observe = CancellationTokenSource.CreateLinkedTokenSource(metadataLifetime.Token))
+                    {
+                        var sessionChange = profileChanges.Session.WaitAsync(observe.Token);
+                        var configurationChange = profileChanges.Runtime.WaitAsync(observe.Token);
+                        await (await Task.WhenAny(sessionChange, configurationChange).ConfigureAwait(false)).ConfigureAwait(false);
+                        await observe.CancelAsync().ConfigureAwait(false);
+                    }
+
+                    profileChanges = _service.ObserveProfileChanges();
+                    var current = _service.DescribeProfile(new AgentSessionId(addressedSession));
+                    if (current == last) continue;
+                    last = current;
+                    await SendAsync(() => SendFrameAsync(socket, new FrontendEventFrame("session.profile_changed"),
+                        metadataLifetime.Token), metadataLifetime.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (metadataLifetime.IsCancellationRequested) { }
+            catch (Exception exception)
+            {
+                _logger.LogWarning("Session profile socket failed for {SessionId} ({FailureType}).", sessionId, exception.GetType().Name);
+                await peer.CancelAsync().ConfigureAwait(false);
+            }
+        }
         async Task PumpInputsAsync(AgentRequestRegistry.Subscription subscription)
         {
             try
@@ -1212,6 +1268,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         }
 
         var metadataPump = singleRunId is null ? PumpTitleMetadataAsync() : Task.CompletedTask;
+        var profilePump = singleRunId is null && _service.HasProfileSelection ? PumpProfileMetadataAsync() : Task.CompletedTask;
         var inputPump = inputs is null ? Task.CompletedTask : PumpInputsAsync(inputs);
         try
         {
@@ -1357,7 +1414,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         {
             await serving.CancelAsync().ConfigureAwait(false);
             await metadataLifetime.CancelAsync().ConfigureAwait(false);
-            await Task.WhenAll(metadataPump, inputPump).ConfigureAwait(false);
+            await Task.WhenAll(metadataPump, profilePump, inputPump).ConfigureAwait(false);
             if (ideRegistration is { } registration) _ideSockets?.Withdraw(sessionId, registration);
             try
             {
@@ -1914,7 +1971,8 @@ internal sealed class FrontendHost : IAsyncDisposable
             "view_unavailable" => StatusCodes.Status503ServiceUnavailable,
             "render_busy" => StatusCodes.Status429TooManyRequests,
             "view_capacity" => StatusCodes.Status429TooManyRequests,
-            "epoch_changed" or "content_revision_gap" => StatusCodes.Status409Conflict,
+            "epoch_changed" or "content_revision_gap" or "history_snapshot_expired" => StatusCodes.Status409Conflict,
+            "history_turn_too_large" => StatusCodes.Status413PayloadTooLarge,
             _ => StatusCodes.Status400BadRequest
         };
         context.Response.ContentType = "application/json";

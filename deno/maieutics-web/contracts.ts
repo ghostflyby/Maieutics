@@ -54,6 +54,7 @@ export interface SessionView {
   notice?: string;
   uploading: number;
   profileId?: string;
+  overrideProfileId?: string;
   interaction: { humanRequests: boolean; imageOutput: boolean };
 }
 export const runLabels: Record<RunState, string> = {
@@ -138,7 +139,9 @@ export interface SettingsModel {
   interaction: SessionView["interaction"];
   disabled?: boolean;
   profileId?: string;
+  overrideProfileId?: string;
+  typedProfile?: boolean;
   profiles: readonly { id: string; model: string; provider: string }[];
   onChange(value: Partial<SessionView["interaction"]>): void;
-  onProfile(id: string): void;
+  onProfile(id: string | null): void;
 }

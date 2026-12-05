@@ -24,7 +24,8 @@ internal static class AgentTranscriptCodec
         AgentRunId runId,
         AgentModelIdentity? modelIdentity,
         IReadOnlyList<ChatMessage> messages,
-        bool truncated = false)
+        bool truncated = false,
+        AgentAuthoredInput? authoredInput = null)
     {
         ArgumentNullException.ThrowIfNull(messages);
         ValidateMessages(messages);
@@ -40,7 +41,8 @@ internal static class AgentTranscriptCodec
             canonical.ToImmutableArray(),
             serialized,
             publicBytes,
-            truncated);
+            truncated,
+            authoredInput);
     }
 
     internal static ChatMessage DetachPrivateMessage(ChatMessage message)
@@ -146,7 +148,7 @@ internal static class AgentTranscriptCodec
                 turn.RunId,
                 DeserializeMessages(turn.PublicBytes),
                 turn.ModelIdentity,
-                turn.Truncated));
+                turn.Truncated) { AuthoredInput = turn.AuthoredInput });
 
         return new AgentTranscript(state.SessionId, state.Version, turns.ToImmutable());
     }
@@ -398,9 +400,11 @@ internal sealed record AgentTranscriptStateTurn(
     ImmutableArray<ChatMessage> Messages,
     byte[] CanonicalBytes,
     byte[] PublicBytes,
-    bool Truncated)
+    bool Truncated,
+    AgentAuthoredInput? AuthoredInput = null)
 {
     /// <summary>Gets the compact UTF-8 JSON byte size of the canonical messages; the history
     /// byte budget counts this per turn.</summary>
     internal int MessageByteCount => CanonicalBytes.Length;
+    internal long RetainedByteCount => CanonicalBytes.LongLength + (AuthoredInput?.ByteEstimate ?? 0);
 }

@@ -21,6 +21,29 @@ export class SnapshotConversation {
             : undefined,
         );
       }
+      if (cell.recorded) {
+        const context = cell.recorded.authoredInput?.context ?? [];
+        if (context.length > 0) {
+          this.add(
+            interactionId,
+            "display",
+            context.map((item) => `${item.kind}: ${item.name}`).join("\n"),
+          );
+        }
+        for (const [messageIndex, message] of cell.recorded.messages.entries()) {
+          const text = message.parts.filter((part) => part.kind === "text").map((part) =>
+            part.text ?? ""
+          ).join("\n");
+          if (messageIndex === 0 && text && text !== input) {
+            this.add(interactionId, "display", text);
+          }
+          for (const part of message.parts) {
+            if (part.kind === "data" && part.value !== undefined) {
+              this.add(interactionId, "display", JSON.stringify(part.value));
+            }
+          }
+        }
+      }
       const output = cell.output;
       if (output === undefined) continue;
       for (const part of timelineOutputSnapshots(output)) {

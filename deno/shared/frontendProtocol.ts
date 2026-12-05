@@ -14,6 +14,8 @@ export type { RenderDiagnostic } from "../maieutics-output-client/renderProtocol
 export const ProtocolVersion = 1;
 
 export interface Capabilities {
+  sessionProfile?: { version: number };
+  history?: { version: number };
   structuredInput?: { version: number; maxContextItems: number };
   protocolVersion: number;
   serverVersion: string;
@@ -38,7 +40,12 @@ export interface Capabilities {
   };
 }
 
-export interface SessionInfo {
+export interface SessionProfile {
+  overrideProfileId?: string;
+  effectiveProfileId?: string;
+}
+
+export interface SessionInfo extends SessionProfile {
   id: string;
   turns: number;
   persistenceEnabled: boolean;
@@ -92,6 +99,7 @@ export interface TranscriptTurn {
   truncated: boolean;
   model?: { profileId: string; provider: string; model: string };
   messages: TranscriptMessage[];
+  authoredInput?: import("./frontendInput.ts").StructuredInput;
 }
 
 export interface Transcript {
@@ -236,6 +244,7 @@ export type EventFrameType =
   | "tool.finished"
   | "turn.truncated"
   | "session.updated"
+  | "session.profile_changed"
   | "run.completed"
   | "run.failed"
   | "run.missing"

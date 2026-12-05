@@ -5,6 +5,7 @@ import {
   type ConversationSubmission,
   type DraftSnapshot,
   QueueDraftRecovery,
+  snapshotFromInput,
 } from "../maieutics-ui/mod.ts";
 import type { ViewFrame } from "../shared/frontendConversation.ts";
 import type { EventFrame, SessionInfo } from "../shared/frontendProtocol.ts";
@@ -34,8 +35,11 @@ export class BrowserSession {
   private children: TurnView | undefined;
   private childIds: string[] = [];
   private queueRead = 0;
+  private profileRead = 0;
+  initialDraft?: StructuredInput;
   readonly savedDrafts: DraftSnapshot[] = [];
   structured = false;
+  typedProfile = false;
   constructor(
     private readonly connection: BrowserConnection,
     info: SessionInfo,
@@ -71,7 +75,8 @@ export class BrowserSession {
     });
   }
   private async restart() {
-    const draft = this.state.view?.input.snapshot() ?? { text: "", items: [] };
+    const draft = this.state.view?.input.snapshot() ??
+      (this.initialDraft ? snapshotFromInput(this.initialDraft) : { text: "", items: [] });
     this.owner.abort();
     await this.pumps;
     await this.runtime?.dispose();
@@ -145,6 +150,7 @@ export class BrowserSession {
       signal.throwIfAborted();
       const attachment = runtime.attachView("browser");
       attachment.input.restore(draft);
+      this.initialDraft = undefined;
       this.state.view = attachment;
       if (first.value.activeRunId) this.active(first.value.activeRunId);
       this.readyView = true;
@@ -247,11 +253,16 @@ export class BrowserSession {
         signal.throwIfAborted();
         this.state.queue = queue;
         this.state.interaction = interaction;
+        if (this.typedProfile) await this.refreshProfile(signal);
         this.readyEvents = true;
         this.ready();
+      } else if (frame.type === "session.profile_changed") {
+        await this.refreshProfile(signal);
       } else if (frame.type === "session.updated" && frame.session) {
         this.state.info = frame.session;
-        this.state.profileId = frame.session.profileId ?? this.state.profileId;
+        if (!this.typedProfile) {
+          this.state.profileId = frame.session.profileId ?? this.state.profileId;
+        }
       } else if (frame.type === "input.pending") {
         const pending = frame.requests ?? [];
         if (pending.length > 64 || pending.some((r) => typeof r.requestId !== "string")) {
@@ -536,22 +547,43 @@ export class BrowserSession {
     this.state.info = { ...this.state.info, title: answer.title };
     this.changed();
   }
-  async profile(id: string) {
+  async profile(id: string | null) {
     this.requireConnected();
-    if (!/^[\w.\-/:]+$/.test(id)) {
+    if (this.typedProfile) {
+      await this.connection.request(
+        `/v1/agent/sessions/${this.state.info.id}/profile`,
+        this.owner.signal,
+        "PUT",
+        { profileId: id },
+      );
+      await this.refreshProfile(this.owner.signal);
+      return;
+    }
+    if (id !== null && !/^[\w.\-/:]+$/.test(id)) {
       throw new BrowserError("invalid_profile", "不支持的模型配置标识。");
     }
     await this.connection.request(
       `/v1/agent/sessions/${this.state.info.id}/turns`,
       this.owner.signal,
       "POST",
-      { text: `%model use ${id}` },
+      { text: id === null ? "%model reset" : `%model use ${id}` },
     );
     await this.refreshSettings();
-    if (this.state.profileId !== id) {
+    if (id !== null && this.state.profileId !== id) {
       throw new BrowserError("profile_not_applied", "未确认模型配置变更，已显示内核当前选择。");
     }
     this.state.notice = "模型配置已更新，将在下一轮运行生效。";
+    this.changed();
+  }
+  async refreshProfile(signal: AbortSignal) {
+    const revision = ++this.profileRead;
+    const info = await this.connection.request<SessionInfo>(
+      `/v1/agent/sessions/${this.state.info.id}`,
+      signal,
+    );
+    if (signal.aborted || revision !== this.profileRead) return;
+    this.state.profileId = info.effectiveProfileId ?? info.profileId;
+    this.state.overrideProfileId = info.overrideProfileId;
     this.changed();
   }
   async refreshSettings() {
@@ -566,6 +598,7 @@ export class BrowserSession {
     signal.throwIfAborted();
     this.state.info = info;
     this.state.profileId = info.profileId;
+    this.state.overrideProfileId = info.overrideProfileId;
     this.state.interaction = interaction;
     this.changed();
   }

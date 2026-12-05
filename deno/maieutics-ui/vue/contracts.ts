@@ -10,6 +10,7 @@ export interface ConversationBlockSurface {
 /** Browser-only host capabilities. Credentials and native handles stay outside the component. */
 export interface ConversationHost {
   writeText(text: string): Promise<void>;
+  openBranchActions?(target: import("../../shared/frontendConversation.ts").BranchTarget): void;
   mountBlock?(element: HTMLElement): ConversationBlockSurface;
 }
 /** The draft snapshot remains provisional until the host confirms acceptance. */

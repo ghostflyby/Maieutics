@@ -141,6 +141,11 @@
       {
         "command": "maieutics.reopenInput",
         "title": "Maieutics: Reopen Pending Input"
+      },
+      {
+        "command": "maieutics.selectModel",
+        "title": "Select Model for Next Turn",
+        "category": "Maieutics"
       }
     ],
     "configuration": {

@@ -104,7 +104,8 @@ public sealed class AgentSession : IAgentSession
             sessionId);
         var turns = ImmutableArray.CreateBuilder<AgentTranscriptStateTurn>(transcript.Turns.Length);
         foreach (var turn in transcript.Turns)
-            turns.Add(AgentTranscriptCodec.DetachPrivateTurn(turn.RunId, turn.ModelIdentity, turn.Messages, turn.Truncated));
+            turns.Add(AgentTranscriptCodec.DetachPrivateTurn(turn.RunId, turn.ModelIdentity, turn.Messages,
+                turn.Truncated, turn.AuthoredInput));
 
         restored.InitializeRestoredState(new AgentTranscriptState(sessionId, turns.Count, turns.ToImmutable()));
         return restored;
@@ -153,7 +154,8 @@ public sealed class AgentSession : IAgentSession
         for (var index = 0; index < forkPointSeq; index++)
         {
             var turn = transcript.Turns[index];
-            turns.Add(AgentTranscriptCodec.DetachPrivateTurn(turn.RunId, turn.ModelIdentity, turn.Messages, turn.Truncated));
+            turns.Add(AgentTranscriptCodec.DetachPrivateTurn(turn.RunId, turn.ModelIdentity, turn.Messages,
+                turn.Truncated, turn.AuthoredInput));
         }
 
         forked.InitializeRestoredState(new AgentTranscriptState(forkId, turns.Count, turns.ToImmutable()));
@@ -245,6 +247,7 @@ public sealed class AgentSession : IAgentSession
                 this,
                 AgentRunId.Create(),
                 userMessage,
+                turn.AuthoredInput,
                 profileLease,
                 profile,
                 tools,
@@ -375,9 +378,11 @@ public sealed class AgentSession : IAgentSession
         IReadOnlyList<ChatMessage> turnMessages,
         AgentSessionOptions options,
         AgentModelIdentity? modelIdentity,
-        bool truncated)
+        bool truncated,
+        AgentAuthoredInput? authoredInput)
     {
-        var detachedTurn = AgentTranscriptCodec.DetachPrivateTurn(runId, modelIdentity, turnMessages, truncated);
+        var detachedTurn = AgentTranscriptCodec.DetachPrivateTurn(runId, modelIdentity, turnMessages, truncated,
+            authoredInput);
         AgentTranscriptState committed;
         lock (_transcriptGate)
         {
@@ -386,18 +391,21 @@ public sealed class AgentSession : IAgentSession
             if (_transcriptStore is not null)
                 _transcriptStore.AppendTurn(
                     Id,
-                    new AgentTranscriptTurn(runId, detachedTurn.Messages, modelIdentity, truncated),
+                    new AgentTranscriptTurn(runId, detachedTurn.Messages, modelIdentity, truncated)
+                    {
+                        AuthoredInput = authoredInput
+                    },
                     AgentTranscriptCodec.CollectObjectReferences(detachedTurn.Messages));
 
             var builder = _canonicalState.Turns.ToBuilder();
             builder.Add(detachedTurn);
             long historyBytes = 0;
-            foreach (var turn in builder) historyBytes += turn.MessageByteCount;
+            foreach (var turn in builder) historyBytes += turn.RetainedByteCount;
             var evictedTurns = 0;
             while (builder.Count - evictedTurns > options.MaxRetainedTurns ||
                    historyBytes > options.MaxHistoryBytes)
             {
-                historyBytes -= builder[evictedTurns].MessageByteCount;
+                historyBytes -= builder[evictedTurns].RetainedByteCount;
                 evictedTurns++;
             }
             if (evictedTurns > 0) builder.RemoveRange(0, evictedTurns);
@@ -422,7 +430,8 @@ public sealed class AgentSession : IAgentSession
             prepared.TurnMessages,
             run.Profile.Options,
             modelIdentity,
-            prepared.Truncated);
+            prepared.Truncated,
+            run.AuthoredInput);
         return new AgentRunResult(
             run.Id,
             userMessage,
@@ -1332,6 +1341,7 @@ public sealed class AgentSession : IAgentSession
         AgentSession owner,
         AgentRunId id,
         ChatMessage userMessage,
+        AgentAuthoredInput? authoredInput,
         IAgentRunProfileLease profileLease,
         AgentRunProfile profile,
         ImmutableDictionary<string, AIFunction> tools,
@@ -1378,6 +1388,7 @@ public sealed class AgentSession : IAgentSession
         private readonly SemaphoreSlim _writeGate = new(1, 1);
 
         internal ChatMessage UserMessage { get; } = userMessage;
+        internal AgentAuthoredInput? AuthoredInput { get; } = authoredInput;
 
         internal IReadOnlyList<ChatMessage> InterruptedTurnMessages { get; set; } = [userMessage];
 
@@ -1524,7 +1535,7 @@ public sealed class AgentSession : IAgentSession
                     try
                     {
                         owner.CommitTurn(Id, InterruptedTurnMessages, Profile.Options, Profile.ModelIdentity,
-                            truncated: true);
+                            truncated: true, AuthoredInput);
                     }
                     catch (Exception exception)
                     {

@@ -27,6 +27,7 @@ import { ConversationRuntime, ConversationViewState, isActivity } from "../core/
 import { FrozenScrollLayout } from "../core/scroll_layout.ts";
 import {
   type ConversationEntry,
+  ConversationError,
   type ConversationRow,
   type PageLoadProgress,
   type TextContent,
@@ -180,12 +181,22 @@ const OutputBlockHost = defineComponent({
         "data-entry-id": current.id,
         "data-revision": current.contentRevision,
         "data-ordinal": current.ordinal,
+        tabindex: -1,
       }, [
         !props.joinsPreviousTool || activity || writing
           ? h("header", { class: "mui-block-heading" }, [
             props.joinsPreviousTool
               ? null
               : h("h3", { class: "mui-role" }, props.localize(labels[current.kind])),
+            current.branch && props.host.openBranchActions
+              ? h("button", {
+                type: "button",
+                class: "mui-button mui-history-actions",
+                onClick: () => {
+                  if (current.branch) props.host.openBranchActions?.(current.branch);
+                },
+              }, props.localize(messages.turnActions))
+              : null,
             activity
               ? h("button", {
                 class: "mui-button mui-expand",
@@ -264,6 +275,8 @@ export const ConversationHistory = defineComponent({
         initialSelection ? [initialSelection.anchor.ordinal, initialSelection.focus.ordinal] : [],
       );
       const focused = ref<number>();
+      const reveal = shallowRef(view.revealTarget);
+      const revealFocus = ref<string>();
       const loadErrors = new Map<string, { offset: number; message: string }>();
       const loadVersion = ref(0);
       let viewportReady = false;
@@ -322,6 +335,7 @@ export const ConversationHistory = defineComponent({
         }
       });
       const stopView = signal.aborted ? () => {} : view.subscribe(() => {
+        if (view.revealTarget !== reveal.value) reveal.value = view.revealTarget;
         const selection = view.selection;
         const next = selection ? [selection.anchor.ordinal, selection.focus.ordinal] : [];
         if (
@@ -392,6 +406,47 @@ export const ConversationHistory = defineComponent({
       }));
       const items = computed(() => virtual.value.getVirtualItems());
       const size = computed(() => frozenLayout.value?.extent ?? virtual.value.getTotalSize());
+      watch(reveal, (target, _prior, cleanup) => {
+        if (
+          !target?.available || target.epoch !== runtime.projection.epoch ||
+          target.ordinal === undefined || !target.entryId
+        ) return;
+        const { ordinal, entryId } = target;
+        const owner = new AbortController();
+        cleanup(() => owner.abort());
+        const caller = AbortSignal.any([signal, owner.signal]);
+        void (async () => {
+          if (!runtime.projection.find(entryId)) await runtime.loadPage(ordinal, caller);
+          caller.throwIfAborted();
+          const entry = runtime.projection.find(entryId);
+          if (!entry || entry.ordinal !== ordinal) {
+            throw new ConversationError("history_location_unavailable");
+          }
+          navigation++;
+          geometryGeneration++;
+          following.value = false;
+          frozenLayout.value = undefined;
+          focused.value = ordinal;
+          await nextTick();
+          caller.throwIfAborted();
+          const index = rows.value.findIndex((row) => row.type === "entry" && row.key === entryId);
+          if (index < 0) throw new ConversationError("history_location_unavailable");
+          const position = virtual.value.getOffsetForIndex(index, "center");
+          if (position) virtual.value.scrollToOffset(position[0]);
+          revealFocus.value = entryId;
+        })().catch((error) => {
+          if (!caller.aborted) status.value = messages[historyErrorMessageKey(error)];
+        });
+      }, { immediate: true });
+      watch([revealFocus, items], () => {
+        if (!revealFocus.value || signal.aborted) return;
+        const node = root.value?.querySelector<HTMLElement>(
+          `[data-entry-id="${CSS.escape(revealFocus.value)}"]`,
+        );
+        if (!node) return;
+        node.focus({ preventScroll: true });
+        revealFocus.value = undefined;
+      }, { flush: "post" });
       const beginScrollGesture = () => {
         if (frozenLayout.value || signal.aborted || !viewportReady) return;
         navigation++;

@@ -48,5 +48,6 @@
   "searchContext": "Search context",
   "selectFile": "Select a file…",
   "queue": "Queue",
-  "pendingInput": "Pending input"
+  "pendingInput": "Pending input",
+  "turnActions": "Turn actions"
 }

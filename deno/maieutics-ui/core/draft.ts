@@ -49,6 +49,18 @@ export function readDraftSnapshot(value: unknown): DraftSnapshot {
   };
 }
 
+export function snapshotFromInput(input: StructuredInput): DraftSnapshot {
+  return {
+    text: input.text,
+    items: (input.context ?? []).map((context) => ({
+      id: crypto.randomUUID(),
+      label: context.name,
+      state: "ready",
+      context,
+    })),
+  };
+}
+
 /** One view owns its draft revision and all uploads. Completion is fenced by item and attempt. */
 export class ConversationDraft {
   text = "";

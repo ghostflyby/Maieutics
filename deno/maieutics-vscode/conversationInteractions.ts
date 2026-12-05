@@ -13,6 +13,7 @@ import { QueueDraftRecovery } from "../maieutics-ui/core/draft.ts";
 interface SessionView {
   visible(): boolean;
   title(value: string): void;
+  profilesChanged?(client: FrontendClient): void;
 }
 
 /** Owns the native stream across webview generations and a detached active run. */
@@ -146,7 +147,11 @@ export class ConversationInteractions {
         })
       ) {
         if (signal.aborted) break;
-        if (frame.type === "hello") ready();
+        if (frame.type === "hello") {
+          ready();
+          this.view?.profilesChanged?.(client);
+        }
+        if (frame.type === "session.profile_changed") this.view?.profilesChanged?.(client);
         if (frame.type === "queue.updated" && frame.queue) {
           for (const outcome of frame.queue.outcomes ?? []) {
             if (outcome.runId || outcome.state === "cancelled") {

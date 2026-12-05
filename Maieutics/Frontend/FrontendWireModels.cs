@@ -28,7 +28,13 @@ internal sealed record FrontendCapabilities(
     FrontendConversationCapability? ConversationView = null,
     FrontendInputRequestsCapability? InputRequests = null,
     FrontendOutputMediaCapability? OutputMedia = null,
-    FrontendStructuredInputCapability? StructuredInput = null);
+    FrontendStructuredInputCapability? StructuredInput = null,
+    FrontendSessionProfileCapability? SessionProfile = null,
+    FrontendHistoryCapability? History = null);
+
+internal sealed record FrontendHistoryCapability(int Version);
+
+internal sealed record FrontendSessionProfileCapability(int Version);
 
 /// <summary>The explicit context submission contract, shared by turns and queue items.</summary>
 internal sealed record FrontendStructuredInputCapability(int Version, int MaxContextItems);
@@ -41,7 +47,17 @@ internal sealed record FrontendOutputMediaCapability(int Version, string[] Media
 
 /// <summary>A bounded, independently addressable conversation output block.</summary>
 internal sealed record FrontendViewEntry(string Id, int Ordinal, string InteractionId, string Kind,
-    string ContentRevision, string Preview, string State);
+    string ContentRevision, string Preview, string State, FrontendBranchTarget? Branch = null);
+
+internal sealed record FrontendBranchTarget(string RunId, int KeepCount, bool HasAuthoredInput);
+internal sealed record FrontendCommittedInput(FrontendBranchTarget Target, FrontendStructuredInput? Input);
+internal sealed record FrontendHistoryPage(string Coverage, long Total, long Offset, FrontendTranscriptTurn[] Turns, string? Cursor);
+internal sealed record FrontendHistoryHit(string RunId, int MessageIndex, string Role, string Excerpt);
+internal sealed record FrontendHistorySearchPage(string Coverage, FrontendHistoryHit[] Hits, string? Cursor);
+internal sealed record FrontendHistoryCursor(string SessionId, string? Query, int Limit, long Offset, int MessageIndex,
+    long Total, long Version, bool Durable, long Expires);
+internal sealed record FrontendHistoryLocation(bool Available, string? Epoch = null, string? EntryId = null,
+    int? Ordinal = null, string? Revision = null);
 
 /// <summary>An atomic index page; revision belongs to the projection, not an Agent run.</summary>
 internal sealed record FrontendViewPage(string SessionId, string Epoch, string Revision, int Total,
@@ -123,7 +139,14 @@ internal sealed record FrontendSessionInfo(
     [property: JsonPropertyName("titleMode")] string TitleMode = "manual",
     [property: JsonPropertyName("titleLocked")] bool TitleLocked = false,
     [property: JsonPropertyName("titleSource")] string TitleSource = "preview",
-    [property: JsonPropertyName("profileId")] string? ProfileId = null);
+    [property: JsonPropertyName("profileId")] string? ProfileId = null,
+    string? OverrideProfileId = null,
+    string? EffectiveProfileId = null);
+
+internal sealed record FrontendSessionProfileRequest([property: JsonRequired] string? ProfileId);
+internal sealed record FrontendSessionProfile(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? OverrideProfileId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? EffectiveProfileId);
 
 /// <summary>Describes one stored (persisted) session.</summary>
 internal sealed record FrontendStoredSession(
@@ -405,7 +428,8 @@ internal sealed record FrontendTranscriptTurn(
     bool Truncated,
     [property: JsonPropertyName("model")] FrontendModelIdentity? Model,
     [property: JsonPropertyName("messages")]
-    IReadOnlyList<FrontendMessage> Messages);
+    IReadOnlyList<FrontendMessage> Messages,
+    FrontendStructuredInput? AuthoredInput = null);
 
 /// <summary>The authoritative committed history of one session.</summary>
 internal sealed record FrontendTranscript(
@@ -546,6 +570,14 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendSkillList))]
 [JsonSerializable(typeof(FrontendPromptList))]
 [JsonSerializable(typeof(FrontendSessionInfo))]
+[JsonSerializable(typeof(FrontendSessionProfileRequest))]
+[JsonSerializable(typeof(FrontendSessionProfile))]
+[JsonSerializable(typeof(FrontendCommittedInput))]
+[JsonSerializable(typeof(FrontendHistoryPage))]
+[JsonSerializable(typeof(FrontendHistorySearchPage))]
+[JsonSerializable(typeof(FrontendHistoryCursor))]
+[JsonSerializable(typeof(FrontendHistoryLocation))]
+[JsonSerializable(typeof(FrontendTranscriptTurn))]
 [JsonSerializable(typeof(FrontendStoredSession))]
 [JsonSerializable(typeof(FrontendSessionInfo[]))]
 [JsonSerializable(typeof(FrontendTurnRequest))]

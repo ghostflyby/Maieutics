@@ -37,6 +37,16 @@ import {
 } from "./mod.ts";
 import { focusBoundary } from "./components/focus.ts";
 import type { Artifact, ArtifactPreviewModel } from "./contracts.ts";
+import { modelSelection } from "./components/settings.ts";
+import type { BranchTarget, CommittedInput } from "../shared/frontendConversation.ts";
+import type { HistoryHit, HistorySearchPage } from "../shared/frontendConversation.ts";
+import type { StructuredInput } from "../shared/frontendInput.ts";
+import {
+  exportHistory,
+  type HistoryReader,
+  locateHit,
+  readSearch,
+} from "../shared/frontendHistory.ts";
 
 /** The application owns adapters and routes; independent view components receive plain bindings. */
 export class BrowserApplication {
@@ -44,6 +54,22 @@ export class BrowserApplication {
   private readonly tasks = new Set<Promise<unknown>>();
   private readonly sessions = new Map<string, BrowserSession>();
   private readonly recovery = new QueueDraftRecovery();
+  private readonly branchDrafts = new Map<string, StructuredInput>();
+  private branchAction?: {
+    session: BrowserSession;
+    view: ConversationViewState;
+    target: BranchTarget;
+  };
+  private historyPanel?: {
+    session: BrowserSession;
+    query: string;
+    capturedQuery?: string;
+    results?: HistorySearchPage;
+    start: string;
+    count: string;
+    notice?: string;
+    request?: AbortController;
+  };
   private contextPicker: {
     session: BrowserSession;
     view: ConversationViewState;
@@ -163,6 +189,8 @@ export class BrowserApplication {
   }
   private async route() {
     this.contextPicker?.finish();
+    this.branchAction = undefined;
+    this.closeHistory();
     this.owner.signal.throwIfAborted();
     const generation = ++this.navGeneration;
     if (location.pathname.startsWith("/ui/snapshots/")) {
@@ -208,6 +236,9 @@ export class BrowserApplication {
         this.recovery,
       );
       session.structured = this.capabilities?.structuredInput?.version === 1;
+      session.typedProfile = this.capabilities?.sessionProfile?.version === 1;
+      session.initialDraft = this.branchDrafts.get(id);
+      this.branchDrafts.delete(id);
       this.sessions.set(id, session);
       await session.connect();
     }
@@ -267,6 +298,86 @@ export class BrowserApplication {
       this.creating = false;
       this.changed();
     }
+  }
+  private async fork(
+    action: NonNullable<BrowserApplication["branchAction"]>,
+    mode: "after" | "edit",
+    profileId?: string,
+  ) {
+    const connection = this.connection, generation = this.navGeneration;
+    if (
+      !connection || this.creating || this.creationUnknown || this.current() !== action.session ||
+      action.session.state.view !== action.view || action.view.signal.aborted
+    ) return;
+    if (this.sessions.size >= 8) throw new BrowserError("view_capacity", "会话观察器已达到上限。");
+    const path = `/v1/agent/sessions/${action.session.state.info.id}`;
+    let input: StructuredInput | undefined;
+    if (mode === "edit") {
+      const source = await connection.request<CommittedInput>(
+        `${path}/turns/${action.target.runId}/input`,
+        action.view.signal,
+      );
+      if (!source.input) {
+        throw new BrowserError("authored_input_unavailable", "这个回合没有可编辑的原始输入。", 404);
+      }
+      input = source.input;
+    }
+    if (
+      generation !== this.navGeneration || this.creating || this.creationUnknown ||
+      action.view.signal.aborted
+    ) return;
+    this.creating = true;
+    this.branchAction = undefined;
+    this.changed();
+    let acknowledged = false;
+    try {
+      const created = await connection.request<{ id: string; title?: string }>(
+        `${path}/fork`,
+        this.owner.signal,
+        "POST",
+        mode === "after"
+          ? { seq: action.target.keepCount }
+          : { runId: action.target.runId, profileId },
+      );
+      acknowledged = true;
+      if (input) {
+        this.branchDrafts.set(created.id, input);
+        while (this.branchDrafts.size > 8) {
+          this.branchDrafts.delete(this.branchDrafts.keys().next().value ?? "");
+        }
+      }
+      this.catalog = [{
+        ...created,
+        turns: action.target.keepCount - (mode === "edit" ? 1 : 0),
+        persistenceEnabled: true,
+      }, ...this.catalog];
+      if (
+        generation === this.navGeneration && action.session.state.view === action.view &&
+        !action.view.signal.aborted
+      ) {
+        await this.navigate(`/ui/sessions/${created.id}`);
+      }
+    } catch (error) {
+      if (acknowledged) throw error;
+      if (error instanceof BrowserError && error.status >= 400 && error.status < 500) throw error;
+      this.creationUnknown = true;
+      this.message = "创建分支的结果未确认。请核对会话列表后再决定是否重试。";
+      await this.refreshSessionCatalog().catch(() => {});
+    } finally {
+      this.creating = false;
+      this.changed();
+    }
+  }
+  private async refreshSessionCatalog() {
+    const result = await this.connection?.request<SessionInfo[]>(
+      "/v1/agent/sessions",
+      this.owner.signal,
+    );
+    if (!result || result.length > 2000) {
+      throw new BrowserError("catalog_capacity", "会话列表不可用或超过容量。");
+    }
+    this.catalog = result;
+    this.changed();
   }
   private setTheme = (theme: string) => {
     this.theme = theme === "dark" ? "dark" : "light";
@@ -679,10 +790,12 @@ export class BrowserApplication {
                   interaction: state.interaction,
                   disabled,
                   profileId: state.profileId,
+                  overrideProfileId: state.overrideProfileId,
+                  typedProfile: current?.typedProfile,
                   profiles: this.profiles,
                   onChange: (value: Partial<typeof state.interaction>) =>
                     this.act(() => current?.settings(value) ?? Promise.resolve()),
-                  onProfile: (id: string) =>
+                  onProfile: (id: string | null) =>
                     this.act(() => {
                       this.message = "";
                       return current?.profile(id) ?? Promise.resolve();
@@ -723,7 +836,15 @@ export class BrowserApplication {
           ? h(ConversationHistory, {
             inert,
             view: state.view,
-            host: state.host,
+            host: {
+              ...state.host,
+              openBranchActions: (target: BranchTarget) => {
+                if (current && state.view && !disabled) {
+                  this.branchAction = { session: current, view: state.view, target };
+                  this.changed();
+                }
+              },
+            },
             localize: this.localize,
             title: this.localize("对话历史"),
           })
@@ -796,6 +917,39 @@ export class BrowserApplication {
                 onQueue: () => this.openDetails("queue"),
               },
             }),
+            current.typedProfile
+              ? modelSelection({
+                profileId: state.profileId,
+                overrideProfileId: state.overrideProfileId,
+                typedProfile: true,
+                profiles: this.profiles,
+                disabled,
+                onProfile: (id) => this.act(() => current.profile(id)),
+              }, this.localize)
+              : null,
+            this.branchAction?.session === current
+              ? this.renderBranchActions(this.branchAction)
+              : null,
+            this.capabilities?.history?.version === 1
+              ? action("Search or export history", () => {
+                this.historyPanel = { session: current, query: "", start: "", count: "" };
+                this.changed();
+              }, disabled)
+              : null,
+            this.historyPanel?.session === current
+              ? this.renderHistoryPanel(this.historyPanel)
+              : null,
+            this.creationUnknown
+              ? action("Refresh sessions and allow a new branch", () =>
+                this.act(async () => {
+                  await this.refreshSessionCatalog();
+                  if (
+                    confirm(
+                      "I inspected session history. Allow a new branch even if the previous request succeeded?",
+                    )
+                  ) this.creationUnknown = false;
+                }))
+              : null,
             current.savedDrafts.length
               ? action(this.localize("恢复保留的较新草稿"), () => current.restoreSaved())
               : null,
@@ -887,6 +1041,204 @@ export class BrowserApplication {
           : null,
     });
   }
+  private renderBranchActions(selection: NonNullable<BrowserApplication["branchAction"]>) {
+    return h("section", {
+      role: "dialog",
+      class: "mweb-branch-actions",
+      "aria-label": "Turn actions",
+    }, [
+      action(
+        "Branch after this turn",
+        () => this.act(() => this.fork(selection, "after")),
+        this.creating || this.creationUnknown,
+      ),
+      selection.target.hasAuthoredInput
+        ? action(
+          "Edit in a new branch",
+          () => this.act(() => this.fork(selection, "edit")),
+          this.creating || this.creationUnknown,
+        )
+        : null,
+      selection.target.hasAuthoredInput
+        ? h("label", [
+          "Try another model",
+          h("select", {
+            disabled: this.creating || this.creationUnknown,
+            value: "",
+            onChange: (event: Event) => {
+              const id = (event.target as HTMLSelectElement).value;
+              if (id) this.act(() => this.fork(selection, "edit", id));
+            },
+          }, [
+            h("option", { value: "" }, "Select a model"),
+            ...this.profiles.map((profile) => h("option", { value: profile.id }, profile.id)),
+          ]),
+        ])
+        : null,
+      action("Close", () => {
+        this.branchAction = undefined;
+        this.changed();
+      }),
+    ]);
+  }
+  private closeHistory() {
+    this.historyPanel?.request?.abort();
+    this.historyPanel = undefined;
+  }
+
+  private historyRequest(
+    panel: NonNullable<BrowserApplication["historyPanel"]>,
+    operation: (read: HistoryReader, signal: AbortSignal) => Promise<void>,
+  ) {
+    const connection = this.connection;
+    if (!connection) return;
+    panel.request?.abort();
+    const owner = new AbortController();
+    panel.request = owner;
+    panel.notice = undefined;
+    const signal = AbortSignal.any([this.owner.signal, owner.signal]);
+    this.changed();
+    this.act(async () => {
+      try {
+        await operation((path, caller) => connection.request(path, caller), signal);
+      } catch (error) {
+        if (!signal.aborted) panel.notice = safeError(error);
+      } finally {
+        if (panel.request === owner) panel.request = undefined;
+      }
+    });
+  }
+
+  private renderHistoryPanel(panel: NonNullable<BrowserApplication["historyPanel"]>) {
+    const sessionId = panel.session.state.info.id;
+    const search = (cursor?: string) =>
+      this.historyRequest(panel, async (read, signal) => {
+        const query = cursor ? panel.capturedQuery ?? panel.query : panel.query;
+        if (!cursor) panel.results = undefined;
+        const page = await readSearch(read, sessionId, query, signal, cursor);
+        signal.throwIfAborted();
+        panel.capturedQuery = query;
+        panel.results = {
+          ...page,
+          hits: cursor ? [...(panel.results?.hits ?? []), ...page.hits].slice(-128) : page.hits,
+        };
+      });
+    const reveal = (hit: HistoryHit) =>
+      this.historyRequest(panel, async (read, signal) => {
+        for (var attempt = 0; attempt < 2; attempt++) {
+          const view = panel.session.state.view;
+          const target = await locateHit(read, sessionId, hit, signal);
+          signal.throwIfAborted();
+          if (!target.available) break;
+          if (
+            view && view === panel.session.state.view &&
+            target.epoch === view.runtime.projection.epoch
+          ) {
+            view.reveal(target);
+            return;
+          }
+        }
+        panel.notice =
+          "The message is outside the current view. Its excerpt is still available here.";
+      });
+    const download = () =>
+      this.historyRequest(panel, async (read, signal) => {
+        const range = panel.count || panel.start
+          ? { start: Number(panel.start || "1") - 1, count: Number(panel.count) }
+          : undefined;
+        const result = await exportHistory(read, sessionId, signal, range);
+        signal.throwIfAborted();
+        const url = URL.createObjectURL(
+          new Blob([result.bytes as Uint8Array<ArrayBuffer>], { type: "application/json" }),
+        );
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${sessionId}.maieuticsnb`;
+        link.click();
+        queueMicrotask(() => URL.revokeObjectURL(url));
+        const { turns, coverage, omittedObjects } = result.summary;
+        panel.notice =
+          `Exported ${turns} ${coverage} turns. ${omittedObjects} object payloads and live-only output were omitted.`;
+      });
+    return h("section", {
+      class: "mweb-history-actions",
+      role: "dialog",
+      "aria-label": "Committed history",
+    }, [
+      action("Close", () => {
+        this.closeHistory();
+        this.changed();
+      }),
+      h("form", {
+        onSubmit: (event: SubmitEvent) => {
+          event.preventDefault();
+          search();
+        },
+      }, [
+        h("label", [
+          "Search committed history",
+          h("input", {
+            type: "search",
+            required: true,
+            maxlength: 256,
+            value: panel.query,
+            onInput: (event: Event) => {
+              panel.query = (event.target as HTMLInputElement).value;
+            },
+          }),
+        ]),
+        h("button", { type: "submit", disabled: !!panel.request }, "Search"),
+      ]),
+      panel.results
+        ? h("p", panel.results.coverage === "durable" ? "Stored history" : "Retained history")
+        : null,
+      h(
+        "ul",
+        (panel.results?.hits ?? []).map((hit) =>
+          h(
+            "li",
+            { key: `${hit.runId}:${hit.messageIndex}` },
+            action(`${hit.role} · ${hit.excerpt}`, () => reveal(hit), !!panel.request),
+          )
+        ),
+      ),
+      panel.results?.cursor
+        ? action("More results", () => search(panel.results?.cursor), !!panel.request)
+        : null,
+      h("form", {
+        onSubmit: (event: SubmitEvent) => {
+          event.preventDefault();
+          download();
+        },
+      }, [
+        h("label", [
+          "First turn (optional)",
+          h("input", {
+            type: "number",
+            min: 1,
+            value: panel.start,
+            onInput: (event: Event) => {
+              panel.start = (event.target as HTMLInputElement).value;
+            },
+          }),
+        ]),
+        h("label", [
+          "Number of turns (optional)",
+          h("input", {
+            type: "number",
+            min: 1,
+            max: 10000,
+            value: panel.count,
+            onInput: (event: Event) => {
+              panel.count = (event.target as HTMLInputElement).value;
+            },
+          }),
+        ]),
+        h("button", { type: "submit", disabled: !!panel.request }, "Download .maieuticsnb"),
+      ]),
+      panel.notice ? h("p", { role: "status" }, panel.notice) : null,
+    ]);
+  }
   get hasDrafts() {
     return [...this.sessions.values()].some((session) =>
       session.state.view && !session.state.view.input.empty
@@ -896,6 +1248,7 @@ export class BrowserApplication {
     return this.disposed ??= this.close();
   }
   private async close() {
+    this.closeHistory();
     this.contextPicker?.finish();
     this.owner.abort();
     removeEventListener("popstate", this.popstate);

@@ -56,21 +56,39 @@ export const SessionSettings = boundComponent<SettingsModel>(
           }),
         ])
       ),
-      h("label", [
-        t("模型配置"),
-        h("select", {
-          value: m.profileId ?? "",
-          disabled: m.disabled,
-          onChange: (e: Event) => m.onProfile((e.target as HTMLSelectElement).value),
-        }, [
-          h("option", { value: "", disabled: true }, t("选择下一轮模型配置")),
-          ...m.profiles.map((p) =>
-            h("option", { value: p.id }, `${p.id} · ${p.provider}/${p.model}`)
-          ),
-        ]),
-      ]),
+      modelSelection(m, t),
     ]),
 );
+
+export function modelSelection(
+  m: Pick<
+    SettingsModel,
+    "profileId" | "overrideProfileId" | "typedProfile" | "profiles" | "disabled" | "onProfile"
+  >,
+  t: import("../localize.ts").Localizer,
+) {
+  const value = m.typedProfile ? m.overrideProfileId ?? "" : m.profileId ?? "";
+  return h("label", { class: "mweb-profile" }, [
+    t("模型配置"),
+    h("select", {
+      value,
+      disabled: m.disabled,
+      onChange: (event: Event) => m.onProfile((event.target as HTMLSelectElement).value || null),
+    }, [
+      h(
+        "option",
+        { value: "", disabled: !m.typedProfile },
+        m.profileId ? `Default · ${m.profileId}` : t("选择下一轮模型配置"),
+      ),
+      ...(value && !m.profiles.some((profile) => profile.id === value)
+        ? [h("option", { value }, `${value} → ${m.profileId ?? "Default"}`)]
+        : []),
+      ...m.profiles.map((profile) =>
+        h("option", { value: profile.id }, `${profile.id} · ${profile.provider}/${profile.model}`)
+      ),
+    ]),
+  ]);
+}
 export const ConnectionInfo = boundComponent<{ workspace: string; origin: string }>(
   "ConnectionInfo",
   (m, t) =>

@@ -35,7 +35,7 @@ internal sealed class FrontendConversationView(string sessionId)
     internal void Reserve() { lock (_gate) _reservations++; }
     internal void Release() { lock (_gate) _reservations--; }
 
-    internal void Seed(FrontendTranscript transcript)
+    internal void Seed(FrontendTranscript transcript, IReadOnlyDictionary<string, FrontendBranchTarget>? targets = null)
     {
         lock (_gate)
         {
@@ -43,12 +43,15 @@ internal sealed class FrontendConversationView(string sessionId)
                 for (var index = 0; index < turn.Messages.Count; index++)
                 {
                     var message = turn.Messages[index];
-                    var text = string.Join("\n", message.Parts.Where(part => part.Kind == "text").Select(part => part.Text));
+                    var authored = index == 0 ? turn.AuthoredInput : null;
+                    var text = authored?.Text ??
+                        string.Join("\n", message.Parts.Where(part => part.Kind == "text").Select(part => part.Text));
                     if (text.Length > 0 || message.Parts.All(part => part.Kind is not ("tool_call" or "tool_result")))
                         PutLocked($"{turn.RunId}:stored:{index}", turn.RunId,
-                            message.Role == "user" ? "input" : "message", text.Length > 0 ? text : Render(message), "sealed", [],
+                            message.Role == "user" ? "input" : "message", authored is not null || text.Length > 0 ? text : Render(message), "sealed", [],
                             message.Role == "assistant" ? new FrontendViewPresentation(1, turn.Truncated ? "markdown" : "assistant") :
-                            message.Role == "user" ? null : new FrontendViewPresentation(1, "markdown"));
+                            message.Role == "user" ? null : new FrontendViewPresentation(1, "markdown"),
+                            index == 0 ? targets?.GetValueOrDefault(turn.RunId) : null);
                     foreach (var part in message.Parts)
                     {
                         var id = $"{turn.RunId}:tool:{part.CallId}";
@@ -73,7 +76,9 @@ internal sealed class FrontendConversationView(string sessionId)
         }
     }
 
-    internal void Publish(FrontendEventFrame frame)
+    internal void Publish(FrontendEventFrame frame) => Publish(frame, null);
+
+    internal void Publish(FrontendEventFrame frame, FrontendBranchTarget? target)
     {
         lock (_gate)
         {
@@ -118,6 +123,11 @@ internal sealed class FrontendConversationView(string sessionId)
                     PutLocked($"{run}:failure", run, "diagnostic", $"{frame.Code}: {frame.Message}", "sealed", operations);
                     goto case "run.completed";
                 case "run.completed":
+                    if (target is not null && _byId.TryGetValue($"{run}:input", out var input) && input.Entry.Kind == "input")
+                    {
+                        input.Entry = input.Entry with { Branch = target };
+                        operations.Add(new FrontendViewOperation("upsert", input.Entry));
+                    }
                     foreach (var row in _rows.Where(row => row.Entry.InteractionId == run &&
                         (row.Entry.State == "open" ||
                          frame.Type == "run.completed" && frame.Truncated is not true && row.Entry.Kind == "message" && !row.Truncated)).ToArray())
@@ -180,6 +190,17 @@ internal sealed class FrontendConversationView(string sessionId)
         }
     }
 
+    internal FrontendHistoryLocation Locate(string runId, int messageIndex)
+    {
+        lock (_gate)
+        {
+            var row = _byId.GetValueOrDefault($"{runId}:stored:{messageIndex}") ??
+                (messageIndex == 0 ? _byId.GetValueOrDefault($"{runId}:input") : null);
+            if (row is null || row.Entry.Kind is "unavailable") return new(false);
+            return new(true, _epoch, row.Entry.Id, row.Entry.Ordinal, row.Entry.ContentRevision);
+        }
+    }
+
     internal (FrontendViewFrame Snapshot, Channel<FrontendViewFrame> Channel) Subscribe()
     {
         lock (_gate)
@@ -207,7 +228,7 @@ internal sealed class FrontendConversationView(string sessionId)
     private FrontendViewPage PageLocked(int offset, int limit) => new(sessionId, _epoch, Revision(_revision),
         _rows.Count, _rows.Skip(offset).Take(limit).Select(row => row.Entry).ToArray());
 
-    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null)
+    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null)
     {
         var row = _byId.GetValueOrDefault(id);
         if (row is null && _rows.Count >= MaximumEntries - 1)
@@ -231,7 +252,8 @@ internal sealed class FrontendConversationView(string sessionId)
         { text = ""; kind = "unavailable"; truncated = true; presentation = null; presentationSize = 0; }
         var contentRevision = Revision(++_revision);
         var entry = new FrontendViewEntry(id, row?.Entry.Ordinal ?? _rows.Count, run, kind,
-            contentRevision, kind == "unavailable" && text.Length == 0 ? "正文超出视图缓存容量。" : text[..Math.Min(text.Length, 240)], state);
+            contentRevision, kind == "unavailable" && text.Length == 0 ? "正文超出视图缓存容量。" : text[..Math.Min(text.Length, 240)], state,
+            kind == "input" ? branch : null);
         _retainedCharacters += text.Length + presentationSize - (row?.Size ?? 0);
         if (row is null) { row = new Row(entry, text, truncated, presentation, text.Length + presentationSize); _rows.Add(row); _byId.Add(id, row); }
         else { row.Entry = entry; row.Text = text; row.Truncated = truncated; row.Presentation = presentation; row.Size = text.Length + presentationSize; }

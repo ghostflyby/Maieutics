@@ -1,3 +1,4 @@
+import type { HistoryLocation } from "../../shared/frontendConversation.ts";
 import { contentKey, TextCache } from "./cache.ts";
 import { changeSize, ConversationProjection } from "./projection.ts";
 import { OwnedTasks } from "./tasks.ts";
@@ -390,6 +391,7 @@ export class ConversationViewState {
   #visible: readonly number[] = [];
   readonly input = new ConversationDraft(this.signal, () => this.#changed());
   #selection: ConversationSelection | undefined;
+  #reveal: HistoryLocation | undefined;
   readonly #release: () => void;
   constructor(readonly id: string, readonly runtime: ConversationRuntime, release: () => void) {
     this.#release = release;
@@ -402,6 +404,14 @@ export class ConversationViewState {
   }
   get selection(): ConversationSelection | undefined {
     return this.#selection;
+  }
+  get revealTarget(): HistoryLocation | undefined {
+    return this.#reveal;
+  }
+  reveal(target: HistoryLocation): void {
+    this.signal.throwIfAborted();
+    this.#reveal = target;
+    this.#changed();
   }
   get pins(): ReadonlySet<number> {
     const points = this.#selection

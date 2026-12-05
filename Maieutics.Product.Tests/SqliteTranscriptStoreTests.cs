@@ -145,7 +145,7 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         check.Open();
         using var version = check.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(6, Convert.ToInt32(version.ExecuteScalar()));
+        Assert.Equal(7, Convert.ToInt32(version.ExecuteScalar()));
     }
 
     [Fact]
@@ -445,6 +445,46 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Equal(["Question a", "Question b", "Question d"], loaded.Select(turn => turn.Messages[0].Text));
         Assert.Equal(forkA, store.ListSessions().Single(session => session.Id == forkB)
             .ParentSessionId);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void NestedForkPreservesTheSamePrefixAndAuthoredInputAfterReopen(int keepCount)
+    {
+        var root = AgentSessionId.Create();
+        var parent = AgentSessionId.Create();
+        var child = AgentSessionId.Create();
+        var first = Turn("a", null, false, ("user", "expanded A"), ("assistant", "answer")) with
+        {
+            AuthoredInput = new AgentAuthoredInput("A [example](skill://literal)",
+                [new AgentAuthoredSkill("chosen")])
+        };
+        string[] expected = keepCount == 1 ? ["expanded A"] : ["expanded A", "B", "D"];
+        using (var store = new SqliteTranscriptStore(_databasePath))
+        {
+            store.AppendTurn(root, first, []);
+            store.AppendTurn(root, Turn("b", null, false, ("user", "B"), ("assistant", "answer")), []);
+            store.AppendTurn(root, Turn("c", null, false, ("user", "C"), ("assistant", "answer")), []);
+            store.CreateForkSession(parent, root, 2, null);
+            store.AppendTurn(parent, Turn("d", null, false, ("user", "D"), ("assistant", "answer")), []);
+            store.AppendTurn(parent, Turn("e", null, false, ("user", "E"), ("assistant", "answer")), []);
+            var livePrefix = Assert.IsType<AgentTranscript>(store.LoadTranscript(parent)).Turns.Take(keepCount);
+            Assert.Equal(expected, livePrefix.Select(turn => turn.Messages[0].Text));
+            store.CreateForkSession(child, parent, keepCount, null);
+        }
+
+        using var reopened = new SqliteTranscriptStore(_databasePath);
+        var loaded = Assert.IsType<AgentTranscript>(reopened.LoadTranscript(child));
+        Assert.Equal(expected, loaded.Turns.Select(turn => turn.Messages[0].Text));
+        var page = reopened.ReadHistory(child, 0, 1, null);
+        Assert.True(page.HasValue);
+        Assert.Equal(keepCount, page.Value.Count);
+        var authored = Assert.IsType<AgentAuthoredInput>(Assert.Single(page.Value.Turns).AuthoredInput);
+        Assert.Equal(first.AuthoredInput?.Text, authored.Text);
+        Assert.Equal(new AgentAuthoredSkill("chosen"), Assert.Single(authored.Context));
+        var target = reopened.FindCommittedTurn(child, first.RunId);
+        Assert.Equal(1, target?.KeepCount);
     }
 
     [Fact]

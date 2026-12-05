@@ -1,3 +1,10 @@
+import {
+  exportHistory,
+  HistoryExportCapacityError,
+  locateHit,
+  readSearch,
+} from "../shared/frontendHistory.ts";
+import type { HistoryHit, HistoryLocation } from "../shared/frontendConversation.ts";
 import messages from "./locales/en.json" with { type: "json" };
 import { conversationChrome, escapeHtml } from "./conversationChrome.ts";
 import * as vscode from "vscode";
@@ -25,8 +32,13 @@ import {
   type DraftSnapshot,
   QueueDraftRecovery,
   readDraftSnapshot,
+  snapshotFromInput,
 } from "../maieutics-ui/core/draft.ts";
-import { type InputContext, readStructuredInput } from "../shared/frontendInput.ts";
+import {
+  type InputContext,
+  readStructuredInput,
+  type StructuredInput,
+} from "../shared/frontendInput.ts";
 
 const PanelType = "maieutics.conversation";
 export const SnapshotEditorType = "maieutics.snapshot";
@@ -100,6 +112,11 @@ export class ConversationPanels implements vscode.Disposable {
     return [...this.panels].find((view) => view.isLive && view.panel.active)?.sessionId;
   }
 
+  async selectModel(): Promise<void> {
+    const id = this.activeSessionId;
+    if (id) await this.find(id)?.selectModel();
+  }
+
   reload(): void {
     for (const view of this.panels) {
       if (view.isLive) view.resume();
@@ -114,7 +131,7 @@ export class ConversationPanels implements vscode.Disposable {
     this.openLive(sessionId);
   }
 
-  private openLive(sessionId: string, offered?: vscode.WebviewPanel): void {
+  private openLive(sessionId: string, offered?: vscode.WebviewPanel, draft?: DraftSnapshot): void {
     if (this.closed) return;
     if (!/^[a-f0-9]{32}$/.test(sessionId)) throw new Error(vscode.l10n.t(messages.invalidSession));
     const existing = this.find(sessionId);
@@ -129,7 +146,7 @@ export class ConversationPanels implements vscode.Disposable {
       vscode.ViewColumn.Active,
       { enableScripts: true },
     );
-    this.attach(panel, sessionId);
+    this.attach(panel, sessionId, undefined, draft);
   }
 
   async resetInteractions(): Promise<void> {
@@ -174,6 +191,7 @@ export class ConversationPanels implements vscode.Disposable {
     panel: vscode.WebviewPanel,
     sessionId: string,
     snapshot?: SnapshotConversation,
+    draft?: DraftSnapshot,
   ): void {
     if (this.closed) {
       panel.dispose();
@@ -189,6 +207,8 @@ export class ConversationPanels implements vscode.Disposable {
       undefined,
       snapshot,
       snapshot ? undefined : this.nativeSession(sessionId),
+      (id, input) => this.openLive(id, undefined, input ? snapshotFromInput(input) : undefined),
+      draft,
     );
     this.panels.add(view);
     panel.onDidDispose(() => {
@@ -235,6 +255,10 @@ export class ConversationPanel {
   private readonly admissionRequests = new Set<number>();
   private readonly files = new Map<string, vscode.Uri>();
   private readonly savedDrafts: DraftSnapshot[] = [];
+  private profileRead = 0;
+  private typedProfile = false;
+  private branchUnknown = false;
+  private branching = false;
   private presentation: ConversationPresentation | undefined;
   private ready = false;
   private suspended = false;
@@ -252,7 +276,10 @@ export class ConversationPanel {
     private readonly decorateHtml: (html: string) => string = (html) => html,
     private readonly snapshot?: SnapshotConversation,
     native?: ConversationInteractions,
+    private readonly openBranch?: (id: string, input?: StructuredInput) => void,
+    draft?: DraftSnapshot,
   ) {
+    if (draft) this.draft = draft;
     this.address = this.newAddress();
     if (!snapshot) {
       this.native = native ?? new ConversationInteractions(
@@ -264,7 +291,15 @@ export class ConversationPanel {
           if (this.native) this.closing(this.native.stop());
         },
       );
-      this.native.attach({ visible: () => panel.visible, title: (value) => panel.title = value });
+      this.native.attach({
+        visible: () => panel.visible,
+        title: (value) => panel.title = value,
+        profilesChanged: (client) => {
+          if (this.typedProfile && !this.owner.signal.aborted) {
+            this.track(this.refreshProfile(client, this.address, this.owner.signal), this.address);
+          }
+        },
+      });
     }
     panel.webview.options = {
       enableScripts: true,
@@ -432,6 +467,7 @@ export class ConversationPanel {
       const client = await waitForStartup(this.clientOf(), signal);
       const capabilities = await client.capabilities(signal);
       this.structured = capabilities.structuredInput?.version === 1;
+      this.typedProfile = capabilities.sessionProfile?.version === 1;
       if (capabilities.conversationView?.version !== 1) {
         throw new FrontendError(
           "conversation_view_unsupported",
@@ -442,11 +478,15 @@ export class ConversationPanel {
       const session = await client.sessionInfo(this.sessionId, signal);
       signal.throwIfAborted();
       this.panel.title = session.title || "Maieutics";
+      if (this.typedProfile) await this.postProfile(session, this.address);
       await this.post({ ...this.address, event: "draft", value: this.draft });
       // The native stream announces IDE capability before the browser can submit.
       await this.native?.ready(client, signal);
       this.track(this.pump(client, signal), this.address);
-      return { admissionUnknown: this.admissionUnknown };
+      return {
+        admissionUnknown: this.admissionUnknown,
+        history: capabilities.history?.version === 1,
+      };
     }
     if (!this.epoch) {
       throw new FrontendError("view_not_ready", 0, vscode.l10n.t(messages.interrupted));
@@ -537,7 +577,266 @@ export class ConversationPanel {
       }
     }
     if (request.method === "queue") return await this.showQueue(client, signal);
+    if (request.method === "branch") {
+      return await this.branch(client, text(params.runId, 32), signal);
+    }
+    if (request.method === "profile") return await this.pickProfile(client, signal);
+    if (request.method === "search") return await this.searchHistory(client, signal);
+    if (request.method === "exportHistory") return await this.saveHistory(client, signal);
     throw new Error(vscode.l10n.t(messages.unsupported));
+  }
+
+  private async searchHistory(
+    client: FrontendClient,
+    signal: AbortSignal,
+  ): Promise<HistoryLocation | undefined> {
+    const ui = this.native?.quickInputs;
+    if (!ui) return;
+    const query = await ui.input(
+      {
+        title: "Search committed history",
+        validateInput: (value) =>
+          !value.trim() || value.length > 256 ? "Enter 1–256 characters." : undefined,
+      },
+      undefined,
+      { signal },
+    );
+    if (!query) return;
+    let cursor: string | undefined;
+    do {
+      const page = await readSearch(
+        (path, caller) => client.get(path, caller),
+        this.sessionId,
+        query,
+        signal,
+        cursor,
+      );
+      cursor = page.cursor;
+      const rows: { label: string; description?: string; hit?: HistoryHit; more?: boolean }[] = page
+        .hits.map((hit) => ({
+          label: hit.excerpt.replaceAll("$(", "\u0024("),
+          description: hit.role,
+          hit,
+        }));
+      if (cursor) rows.push({ label: "More results", more: true });
+      if (!rows.length) {
+        await vscode.window.showInformationMessage("No matching committed messages.");
+        return;
+      }
+      const selected = await ui.pick(
+        rows,
+        {
+          title: page.coverage === "durable" ? "Search stored history" : "Search retained history",
+        },
+        undefined,
+        { signal },
+      );
+      if (selected?.hit) {
+        const hit = selected.hit;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const location = await locateHit(
+            (path, caller) => client.get(path, caller),
+            this.sessionId,
+            hit,
+            signal,
+          );
+          if (!location.available) break;
+          if (location.epoch === this.epoch) return location;
+        }
+        await vscode.window.showInformationMessage("This message is outside the current view.", {
+          detail: hit.excerpt,
+          modal: true,
+        });
+        return;
+      }
+      if (!selected?.more) return;
+    } while (cursor);
+  }
+
+  private async saveHistory(client: FrontendClient, signal: AbortSignal): Promise<void> {
+    const ui = this.native?.quickInputs;
+    if (!ui) return;
+    const read = <T>(path: string, caller: AbortSignal) => client.get<T>(path, caller);
+    let result;
+    try {
+      result = await exportHistory(read, this.sessionId, signal);
+    } catch (error) {
+      if (
+        !(error instanceof HistoryExportCapacityError) &&
+        !(error instanceof FrontendError && error.code === "history_turn_too_large")
+      ) throw error;
+      const range = await ui.input(
+        {
+          title: "Export a smaller range",
+          prompt: "First turn and turn count, separated by a comma",
+          value: "1,100",
+          validateInput: (value) =>
+            /^([1-9][0-9]*),([1-9][0-9]{0,3}|10000)$/.test(value.trim())
+              ? undefined
+              : "Use start,count with a count of 1–10,000.",
+        },
+        undefined,
+        { signal },
+      );
+      if (!range) return;
+      const [start, count] = range.split(",").map(Number);
+      result = await exportHistory(read, this.sessionId, signal, { start: start - 1, count });
+    }
+    signal.throwIfAborted();
+    const destination = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(`${this.sessionId}.maieuticsnb`),
+      filters: { "Maieutics snapshot": ["maieuticsnb"] },
+      title: "Export committed history",
+    });
+    signal.throwIfAborted();
+    if (!destination) return;
+    await vscode.workspace.fs.writeFile(destination, result.bytes);
+    const { turns, coverage, omittedObjects } = result.summary;
+    void vscode.window.showInformationMessage(
+      `Exported ${turns} ${coverage} turns. ${omittedObjects} object payloads and live-only output were omitted.`,
+    );
+  }
+
+  private async refreshProfile(
+    client: FrontendClient,
+    address: ViewAddress,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const stamp = ++this.profileRead;
+    const session = await client.sessionInfo(this.sessionId, signal);
+    if (stamp === this.profileRead && !signal.aborted) await this.postProfile(session, address);
+  }
+
+  private async postProfile(
+    profile: import("../shared/frontendProtocol.ts").SessionProfile,
+    address: ViewAddress,
+  ): Promise<void> {
+    await this.post({
+      ...address,
+      event: "profile",
+      value: {
+        overrideProfileId: profile.overrideProfileId,
+        effectiveProfileId: profile.effectiveProfileId,
+      },
+    });
+  }
+
+  async selectModel(): Promise<void> {
+    const signal = this.owner.signal;
+    await this.pickProfile(await waitForStartup(this.clientOf(), signal), signal);
+  }
+
+  private async pickProfile(client: FrontendClient, signal: AbortSignal): Promise<void> {
+    if (!this.native || !this.typedProfile) {
+      throw new FrontendError(
+        "profile_unavailable",
+        400,
+        "Update the executable to use the model picker.",
+      );
+    }
+    const [profiles, current] = await Promise.all([
+      client.profiles(signal),
+      client.sessionInfo(this.sessionId, signal),
+    ]);
+    const selected = await this.native.quickInputs.pick(
+      [
+        { label: `Follow default · ${current.effectiveProfileId ?? ""}`, profileId: null },
+        ...profiles.map((profile) => ({
+          label: profile.id,
+          description: `${profile.provider}/${profile.model}`,
+          profileId: profile.id,
+        })),
+      ],
+      { title: "Model for the next turn" },
+      undefined,
+      { signal },
+    );
+    if (!selected) return;
+    await client.selectProfile(this.sessionId, selected.profileId, signal);
+    await this.refreshProfile(client, this.address, signal);
+  }
+
+  private async branch(client: FrontendClient, runId: string, signal: AbortSignal): Promise<void> {
+    if (!this.native || !this.openBranch || this.branching || !/^[a-f0-9]{32}$/.test(runId)) return;
+    const ui = this.native.quickInputs;
+    if (this.branchUnknown) {
+      const sessions = await client.listSessions(signal);
+      const choice = await ui.pick(
+        [
+          { label: "I verified the sessions below. Allow another branch", allow: true },
+          ...sessions.slice(0, 100).map((session) => ({
+            label: session.title ?? session.id,
+            description: session.id,
+            allow: false,
+          })),
+        ],
+        { title: "Previous branch outcome unknown. Inspect sessions before retrying." },
+        undefined,
+        { signal },
+      );
+      if (choice?.allow) this.branchUnknown = false;
+      return;
+    }
+    this.branching = true;
+    try {
+      const source = await client.committedInput(this.sessionId, runId, signal);
+      const choice = await ui.pick(
+        [
+          { label: "Branch after this turn", action: "after" },
+          ...(source.input
+            ? [{ label: "Edit in a new branch", action: "edit" }, {
+              label: "Try another model",
+              action: "model",
+            }]
+            : []),
+        ],
+        { title: "Turn actions" },
+        undefined,
+        { signal },
+      );
+      if (!choice) return;
+      let profileId: string | undefined;
+      if (choice.action === "model") {
+        const profiles = await client.profiles(signal);
+        const profile = await ui.pick(
+          profiles.map((item) => ({
+            label: item.id,
+            description: item.model,
+            id: item.id,
+          })),
+          { title: "Model for the new branch" },
+          undefined,
+          { signal },
+        );
+        if (!profile) return;
+        profileId = profile.id;
+      }
+      signal.throwIfAborted();
+      let created: { id: string };
+      try {
+        created = await client.fork(
+          this.sessionId,
+          choice.action === "after" ? { seq: source.target.keepCount } : { runId, profileId },
+          signal,
+        );
+      } catch (error) {
+        if (!(error instanceof FrontendError) || !error.status || error.status >= 500) {
+          this.branchUnknown = true;
+          if (!signal.aborted) await client.listSessions(signal).catch(() => []);
+          throw new FrontendError(
+            "branch_outcome_unknown",
+            503,
+            "Branch creation outcome unknown. Inspect sessions before retrying.",
+          );
+        }
+        throw error;
+      }
+      if (!signal.aborted) {
+        this.openBranch(created.id, choice.action === "after" ? undefined : source.input);
+      }
+    } finally {
+      this.branching = false;
+    }
   }
 
   private async pickContext(

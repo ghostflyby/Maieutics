@@ -45,7 +45,10 @@ export function activate(context: vscode.ExtensionContext): void {
     (message) => output?.appendLine(message),
     quickInputs,
   );
-  context.subscriptions.push(conversations);
+  context.subscriptions.push(
+    conversations,
+    vscode.commands.registerCommand("maieutics.selectModel", () => conversations?.selectModel()),
+  );
 
   const fs = new MaieuticsFileSystemProvider({
     listSessions: () => clientOf().then((client) => client.listSessions()),

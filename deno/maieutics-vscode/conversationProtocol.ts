@@ -28,6 +28,10 @@ export interface ViewRequest extends ViewAddress {
     | "complete"
     | "queue"
     | "reopenInput"
+    | "branch"
+    | "profile"
+    | "search"
+    | "exportHistory"
     | "abort"
     | "reload";
   params?: Record<string, unknown>;
@@ -38,7 +42,7 @@ export interface ViewResponse extends ViewAddress {
   error?: { code: string; message: string; status?: number };
 }
 export interface ViewEvent extends ViewAddress {
-  event: "frame" | "draft" | "failure" | "presentation";
+  event: "frame" | "draft" | "failure" | "presentation" | "profile";
   value: unknown;
 }
 
@@ -64,6 +68,10 @@ export function readViewRequest(value: unknown, address: ViewAddress): ViewReque
       "complete",
       "queue",
       "reopenInput",
+      "branch",
+      "profile",
+      "search",
+      "exportHistory",
       "abort",
       "reload",
     ].includes(

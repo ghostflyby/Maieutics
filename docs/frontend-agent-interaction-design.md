@@ -2,7 +2,8 @@
 
 **Status** — In progress. Version-one structured input, view-owned context drafts, cancellable uploads,
 command completion, native Quick Input coordination, and queue recovery are implemented in both hosts.
-Historical branches, profile invalidation, bounded history/search/export, and management remain in progress.
+Both hosts support historical branches, authored input restoration, addressed profile selection,
+bounded history search, and portable export. Management and tracked file review are in progress.
 This document describes changes
 to the browser application and the VS Code conversation editor.
 [Web frontend protocol](web-frontend-protocol.md) specifies the current wire contract.

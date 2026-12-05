@@ -890,6 +890,11 @@ capabilities; opaque comm targets do not themselves grant component execution.
 | POST | `/v1/agent/sessions/{sid}/objects` | Ingest one binary object into the session's object library |
 | POST | `/v1/agent/sessions/{sid}/turns` | Submit one Agent turn → `202 {runId}` |
 | GET | `/v1/agent/sessions/{sid}/transcript` | Authoritative history snapshot |
+| GET, PUT | `/v1/agent/sessions/{sid}/profile` | Read or select the addressed session's next model profile |
+| GET | `/v1/agent/sessions/{sid}/turns/{runId}/input` | Committed branch boundary and optional authored input |
+| GET | `/v1/agent/sessions/{sid}/history` | Page through committed history |
+| GET | `/v1/agent/sessions/{sid}/search` | Search committed history |
+| GET | `/v1/agent/sessions/{sid}/view/locate` | Resolve a committed message in the retained conversation projection |
 | POST | `/v1/agent/runs/{runId}/cancel` | Cooperative cancel; waits for termination. A runId matching a live subagent child run of the session cancels that child |
 | POST | `/v1/agent/ide/{requestId}` | Answer an `ide.request` payload (ADR 0042) → `200 {}` (`400` invalid body, `404` no pending request) |
 | POST | `/v1/agent/commands` | Execute a `%`-command cell → `{markdown}` |
@@ -972,8 +977,10 @@ authored text, objects, distinct Skills, then distinct MCP prompt selections, sh
 reference budgets and typed resolution errors. Queued references resolve when the item starts,
 so catalog changes can yield failed admission outcomes such as `skill_unknown`. Queue GET
 returns the captured `input` for structured waiting items, with legacy `text` absent or null;
-queue event frames continue carrying identities only. Expanded committed content follows the
-existing transcript format; this addition does not persist original draft references separately.
+queue event frames continue carrying identities only. Expanded committed content remains in the
+canonical transcript. Persistence schema 7 adds an optional authored input and reference descriptor
+column in the same transaction as each committed turn. Schema 6 turns remain readable with authored
+input absent. The same retention and deletion rules apply to both.
 Unknown fields remain tolerated. Existing marker-bearing `text` requests retain their parser.
 
 Session `title` can be manual or automatic. `titleMode` is `auto`, `initial`, or `manual`;
@@ -997,6 +1004,28 @@ complete `session` metadata on the general session socket, including while idle;
 of answer content and reject older revisions. Intermediate full-state notifications may
 coalesce. Reconnect `hello.session` and `GET /v1/agent/sessions/{sid}` recover current metadata;
 run-only subscribers use these reads. Manual and automatic changes use the same path.
+
+`sessionProfile: {version: 1}` advertises the profile route. PUT requires `{"profileId":"…"}`
+or `{"profileId":null}` to clear the override. GET and PUT return `overrideProfileId` and
+`effectiveProfileId`; the addressed session metadata exposes the same values. If the override
+cannot resolve after reload, the effective profile reflects the fallback. The general session
+socket sends `session.profile_changed` for addressed readback. Reconnect reads the profile again.
+Each run keeps the profile it acquired when starting.
+
+A committed user projection entry may include `branchTarget: {runId, keepCount, hasAuthoredInput}`.
+The authenticated input route returns `{target, input?}`. `keepCount` is the number of committed
+turns retained by a fork after that turn. A fork by `runId` excludes the selected turn. A fork
+with a profile prepares the override before publishing the branch.
+
+`history: {version: 1}` advertises the committed history routes. History accepts `start` as
+the zero-based initial turn offset, `limit`, and opaque `cursor`. It returns
+`{coverage, total, offset, turns, cursor?}` with `durable` lineage or `retained` memory coverage.
+Search accepts `q`, `limit`, and `cursor`; it returns `{coverage, hits, cursor?}`.
+Each hit identifies a committed `runId` and zero-based `messageIndex` and includes a role and
+bounded excerpt. A search page may contain zero hits and a continuation cursor. Cursors bind the
+address, query, and page size to a bounded snapshot. Restart a read after `history_snapshot_expired`.
+`view/locate?runId=…&messageIndex=…` returns `{available:false}` when the retained projection has
+no corresponding entry; otherwise it supplies the view epoch, entry ID, ordinal, and content revision.
 
 `GET /v1/agent/sessions/{sid}/transcript` returns the committed public
 transcript rendered provider-neutrally:

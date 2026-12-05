@@ -194,6 +194,8 @@ public sealed record AgentTurn
     /// <summary>Gets the ordered input content.</summary>
     public ImmutableArray<AIContent> Contents { get; }
 
+    internal AgentAuthoredInput? AuthoredInput { get; init; }
+
     /// <summary>Creates a text-only turn.</summary>
     public static AgentTurn FromText(string text)
     {
@@ -272,6 +274,8 @@ public sealed record AgentTranscriptTurn
 
     /// <summary>Gets whether the turn was interrupted or exhausted its budget before a validated final answer.</summary>
     public bool Truncated { get; }
+
+    internal AgentAuthoredInput? AuthoredInput { get; init; }
 }
 
 /// <summary>Represents the successful terminal result of one Agent run.</summary>

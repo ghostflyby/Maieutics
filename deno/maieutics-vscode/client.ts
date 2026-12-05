@@ -1,3 +1,4 @@
+import type { CommittedInput } from "../shared/frontendConversation.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
 import { readRenderedMarkdown } from "../maieutics-output-client/renderProtocol.ts";
 import { readRenderDiagnostics } from "./protocol.ts";
@@ -31,6 +32,7 @@ import type {
   PluginsResponse,
   QueueState,
   SessionInfo,
+  SessionProfile,
   StoredSession,
   TaskListEntry,
   TaskSnapshot,
@@ -422,6 +424,38 @@ export class FrontendClient {
     throw await this.errorOf(response);
   }
 
+  async profiles(signal?: AbortSignal): Promise<{ id: string; provider: string; model: string }[]> {
+    return await this.get("/v1/model/profiles", signal);
+  }
+  async selectProfile(
+    sessionId: string,
+    profileId: string | null,
+    signal?: AbortSignal,
+  ): Promise<SessionProfile> {
+    const response = await this.fetchJson("PUT", `/v1/agent/sessions/${sessionId}/profile`, {
+      profileId,
+    }, signal);
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async committedInput(
+    sessionId: string,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<CommittedInput> {
+    return await this.get(
+      `/v1/agent/sessions/${sessionId}/turns/${encodeURIComponent(runId)}/input`,
+      signal,
+    );
+  }
+  async fork(
+    sessionId: string,
+    boundary: { seq: number } | { runId: string; profileId?: string },
+    signal?: AbortSignal,
+  ): Promise<{ id: string; title?: string }> {
+    return await this.post(`/v1/agent/sessions/${sessionId}/fork`, boundary, signal);
+  }
+
   async skills(signal?: AbortSignal): Promise<{ skills: SkillChoice[] }> {
     return await this.get("/v1/skills", signal);
   }
@@ -730,7 +764,7 @@ export class FrontendClient {
     return { socket, opened, messages };
   }
 
-  private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  async get<T>(path: string, signal?: AbortSignal): Promise<T> {
     const response = await this.fetchJson("GET", path, undefined, signal);
     if (!response.ok) throw await this.errorOf(response);
     return await response.json() as T;
@@ -756,7 +790,7 @@ export class FrontendClient {
   }
 
   private fetchJson(
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
     body: unknown,
     signal?: AbortSignal,

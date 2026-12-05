@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json;
 using Maieutics.Agent;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.AI;
@@ -17,7 +18,7 @@ namespace Maieutics.Persistence;
 /// </summary>
 internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
 {
-    private const int CurrentSchemaVersion = 6;
+    private const int CurrentSchemaVersion = 7;
 
     /// <summary>Bounded display metadata: the preview (first user text) and the title cap at
     /// this many characters.</summary>
@@ -83,6 +84,9 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
         ArgumentNullException.ThrowIfNull(objectReferences);
         var now = DateTimeOffset.UtcNow.ToString("O");
         var messages = AgentTranscriptEncoding.Encode(turn.Messages);
+        var authoredInput = turn.AuthoredInput is { } input
+            ? JsonSerializer.SerializeToUtf8Bytes(input, AuthoredInputJsonContext.Default.AgentAuthoredInput)
+            : null;
         var familyId = sessionId.Value.ToString("N");
         lock (_gate)
         {
@@ -107,7 +111,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             append.Transaction = transaction;
             append.CommandText = """
                 INSERT INTO turns(session_id, seq, run_id, truncated, profile_id, model_provider,
-                                  model_name, messages, byte_count, created_at)
+                                  model_name, messages, byte_count, created_at, authored_input)
                 VALUES(
                     $id,
                     (SELECT COALESCE(MAX(seq), -1) + 1 FROM turns WHERE session_id = $id),
@@ -118,7 +122,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     $modelName,
                     $messages,
                     $byteCount,
-                    $now);
+                    $now,
+                    $authoredInput);
                 UPDATE sessions
                 SET last_activity_at = $now, turn_count = turn_count + 1
                 WHERE id = $id;
@@ -132,6 +137,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             append.Parameters.AddWithValue("$messages", messages);
             append.Parameters.AddWithValue("$byteCount", messages.LongLength);
             append.Parameters.AddWithValue("$now", now);
+            append.Parameters.AddWithValue("$authoredInput", (object?)authoredInput ?? DBNull.Value);
             append.ExecuteNonQuery();
 
             if (objectReferences.Count > 0)
@@ -264,7 +270,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
         AgentSessionId forkId,
         AgentSessionId parentSessionId,
         int forkPointSeq,
-        string? title, bool manualTitle = false)
+        string? title, bool manualTitle = false, string? titleMode = null)
     {
         if (forkPointSeq < 0)
             throw new ArgumentOutOfRangeException(nameof(forkPointSeq), forkPointSeq,
@@ -287,8 +293,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             command.CommandText = """
                 INSERT INTO sessions(
                     id, created_at, last_activity_at, turn_count, title, preview, workspace_root,
-                    parent_session_id, fork_point_seq, title_manual, title_source, title_initial)
-                VALUES($id, $now, $now, 0, $title, NULL, $workspace, $parent, $forkPoint, $manual,
+                    parent_session_id, fork_point_seq, title_manual, title_mode, title_source, title_initial)
+                VALUES($id, $now, $now, 0, $title, NULL, $workspace, $parent, $forkPoint, $manual, $mode,
                     CASE WHEN $manual = 1 THEN 'manual' ELSE 'derived' END,
                     CASE WHEN $manual = 1 THEN 'settled' ELSE 'eligible' END);
                 """;
@@ -299,6 +305,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
             command.Parameters.AddWithValue("$parent", parentSessionId.Value.ToString("N"));
             command.Parameters.AddWithValue("$forkPoint", forkPointSeq);
+            command.Parameters.AddWithValue("$mode", (object?)titleMode ?? DBNull.Value);
             command.ExecuteNonQuery();
             transaction.Commit();
         }
@@ -315,42 +322,93 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
         var id = sessionId.Value.ToString("N");
         lock (_gate)
         {
-            // Resolve the parent chain from the target back to its root before reading any
-            // turns, so a broken link fails loudly instead of silently truncating history.
-            var chain = new List<(string Id, long? ForkPoint)>();
-            var cursor = id;
-            while (true)
-            {
-                var row = ReadSessionRow(cursor);
-                if (row is null)
-                {
-                    if (chain.Count == 0) return null;
-                    throw new InvalidOperationException(
-                        $"The fork parent '{cursor}' of '{chain[^1].Id}' has no session row in this family database.");
-                }
-
-                chain.Add((cursor, row.Value.ForkPoint));
-                if (row.Value.Parent is null) break;
-
-                if (chain.Count >= MaxForkChainDepth)
-                {
-                    throw new InvalidOperationException(
-                        $"The fork chain of session '{id}' exceeds {MaxForkChainDepth} links; the parent links are corrupt.");
-                }
-
-                cursor = row.Value.Parent;
-            }
-
+            if (ReadLineage(id) is not { } segments) return null;
             var builder = ImmutableArray.CreateBuilder<AgentTranscriptTurn>();
-            // Walk root → target: an ancestor contributes the turns its child forked at.
-            for (var index = chain.Count - 1; index >= 0; index--)
-            {
-                var limit = index > 0 ? chain[index - 1].ForkPoint : null;
-                AppendTurns(chain[index].Id, limit, builder);
-            }
-
+            foreach (var segment in segments)
+                AppendTurns(segment.Id, 0, segment.Count, builder);
             return new AgentTranscript(sessionId, builder.Count, builder.ToImmutable());
         }
+    }
+
+    internal (long Count, ImmutableArray<AgentTranscriptTurn> Turns)? ReadHistory(
+        AgentSessionId sessionId, long offset, int count, long? capturedCount)
+    {
+        lock (_gate)
+        {
+            if (ReadLineage(sessionId.ToString()) is not { } segments) return null;
+            var total = segments.Sum(static segment => segment.Count);
+            var upper = Math.Min(total, capturedCount ?? total);
+            var end = Math.Min(upper, offset + count);
+            var builder = ImmutableArray.CreateBuilder<AgentTranscriptTurn>();
+            var segmentStart = 0L;
+            foreach (var segment in segments)
+            {
+                var segmentEnd = segmentStart + segment.Count;
+                var from = Math.Max(offset, segmentStart);
+                var to = Math.Min(end, segmentEnd);
+                if (from < to) AppendTurns(segment.Id, from - segmentStart, to - segmentStart, builder);
+                segmentStart = segmentEnd;
+            }
+            return (total, builder.ToImmutable());
+        }
+    }
+
+    internal (int KeepCount, AgentAuthoredInput? Input)? FindCommittedTurn(AgentSessionId sessionId, AgentRunId runId)
+    {
+        lock (_gate)
+        {
+            if (ReadLineage(sessionId.ToString()) is not { } segments) return null;
+            var offset = 0L;
+            foreach (var segment in segments)
+            {
+                using var command = _connection.CreateCommand();
+                command.CommandText = """
+                    SELECT seq, authored_input FROM turns
+                    WHERE session_id = $id AND run_id = $run AND seq < $end;
+                    """;
+                command.Parameters.AddWithValue("$id", segment.Id);
+                command.Parameters.AddWithValue("$run", runId.ToString());
+                command.Parameters.AddWithValue("$end", segment.Count);
+                using var reader = command.ExecuteReader();
+                if (reader.Read())
+                    return (checked((int)(offset + reader.GetInt64(0) + 1)), ReadAuthoredInput(reader, 1));
+                offset += segment.Count;
+            }
+            return null;
+        }
+    }
+
+    private List<(string Id, long Count)>? ReadLineage(string id)
+    {
+        var chain = new List<(string Id, long? ForkPoint, long OwnCount)>();
+        var cursor = id;
+        while (true)
+        {
+            var row = ReadSessionRow(cursor);
+            if (row is null)
+            {
+                if (chain.Count == 0) return null;
+                throw new InvalidOperationException($"The fork parent '{cursor}' has no session row.");
+            }
+            chain.Add((cursor, row.Value.ForkPoint, row.Value.OwnCount));
+            if (row.Value.Parent is not { } parent) break;
+            if (chain.Count >= MaxForkChainDepth)
+                throw new InvalidOperationException($"The fork chain of '{id}' exceeds {MaxForkChainDepth} links.");
+            cursor = parent;
+        }
+
+        // Each boundary counts visible history, including the parent's inherited prefix.
+        long? visible = null;
+        var segments = new List<(string Id, long Count)>(chain.Count);
+        foreach (var (owner, forkPoint, ownCount) in chain)
+        {
+            var prefix = forkPoint ?? 0;
+            var kept = Math.Min(ownCount, Math.Max(0, (visible ?? (prefix + ownCount)) - prefix));
+            segments.Add((owner, kept));
+            visible = Math.Min(prefix, visible ?? prefix);
+        }
+        segments.Reverse();
+        return segments;
     }
 
     /// <summary>Checks stored membership without decoding any transcript messages.</summary>
@@ -364,32 +422,33 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
 
     /// <summary>Reads one session row's lineage link, or <see langword="null" /> when the row
     /// is absent.</summary>
-    private (string? Parent, long? ForkPoint)? ReadSessionRow(string id)
+    private (string? Parent, long? ForkPoint, long OwnCount)? ReadSessionRow(string id)
     {
         using var query = _connection.CreateCommand();
-        query.CommandText = "SELECT parent_session_id, fork_point_seq FROM sessions WHERE id = $id;";
+        query.CommandText = "SELECT parent_session_id, fork_point_seq, turn_count FROM sessions WHERE id = $id;";
         query.Parameters.AddWithValue("$id", id);
         using var reader = query.ExecuteReader();
         if (!reader.Read()) return null;
 
         return (
             reader.IsDBNull(0) ? null : reader.GetString(0),
-            reader.IsDBNull(1) ? null : reader.GetInt64(1));
+            reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.GetInt64(2));
     }
 
     /// <summary>Appends one session's stored turns, optionally bounded to
     /// <c>seq &lt; limit</c>, in commit order.</summary>
-    private void AppendTurns(string id, long? limit, ImmutableArray<AgentTranscriptTurn>.Builder builder)
+    private void AppendTurns(string id, long start, long end, ImmutableArray<AgentTranscriptTurn>.Builder builder)
     {
         using var turns = _connection.CreateCommand();
         turns.CommandText = """
-            SELECT seq, run_id, truncated, profile_id, model_provider, model_name, messages
+            SELECT seq, run_id, truncated, profile_id, model_provider, model_name, messages, authored_input
             FROM turns
-            WHERE session_id = $id AND ($limit IS NULL OR seq < $limit)
+            WHERE session_id = $id AND seq >= $start AND seq < $end
             ORDER BY seq;
             """;
         turns.Parameters.AddWithValue("$id", id);
-        turns.Parameters.AddWithValue("$limit", (object?)limit ?? DBNull.Value);
+        turns.Parameters.AddWithValue("$start", start);
+        turns.Parameters.AddWithValue("$end", end);
         using var reader = turns.ExecuteReader();
         while (reader.Read())
         {
@@ -402,9 +461,14 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     new AgentModelProfileId(reader.GetString(3)),
                     reader.GetString(4),
                     reader.GetString(5));
-            builder.Add(new AgentTranscriptTurn(runId, messages, identity, truncated));
+            var authoredInput = ReadAuthoredInput(reader, 7);
+            builder.Add(new AgentTranscriptTurn(runId, messages, identity, truncated) { AuthoredInput = authoredInput });
         }
     }
+
+    private static AgentAuthoredInput? ReadAuthoredInput(SqliteDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : JsonSerializer.Deserialize((byte[])reader.GetValue(ordinal),
+            AuthoredInputJsonContext.Default.AgentAuthoredInput);
 
     public IReadOnlyList<AgentSessionDescriptor> ListSessions()
     {
@@ -569,9 +633,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     """;
             }
 
-            // The guards above returned a current database and rejected a newer one, so
-            // every database that reaches this point still needs the version-6 columns.
-            script += """
+            if (current < 6) script += """
                 ALTER TABLE sessions ADD COLUMN title_mode TEXT;
                 ALTER TABLE sessions ADD COLUMN title_control INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE sessions ADD COLUMN title_initial TEXT NOT NULL DEFAULT 'eligible';
@@ -579,6 +641,11 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                 UPDATE sessions SET title_initial = 'settled',
                     title_source = CASE WHEN title_manual = 1 THEN 'manual' ELSE 'initial' END
                     WHERE title IS NOT NULL;
+                """;
+
+            if (current < 7) script += """
+                ALTER TABLE turns ADD COLUMN authored_input BLOB;
+                CREATE INDEX turns_by_run ON turns(session_id, run_id);
                 """;
 
             script += $"PRAGMA user_version={CurrentSchemaVersion};";

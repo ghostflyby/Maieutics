@@ -137,6 +137,40 @@ public sealed class FrontendStructuredInputTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task CommittedBranchTargetReturnsOriginalInputAndCanBeLocated()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        await using var harness = await StartHostAsync(budget.Token);
+        var sessionId = await harness.GetSessionIdAsync(budget.Token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        using var response = await harness.Client.PostAsJsonAsync($"{path}/turns",
+            new { input = new { text = "find authored", context = new[] { new { kind = "skill", name = "alpha" } } } }, budget.Token);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var accepted = await response.Content.ReadFromJsonAsync<JsonElement>(budget.Token);
+        var runId = Assert.IsType<string>(accepted.GetProperty("runId").GetString());
+        await harness.WaitForTurnCommittedAsync(sessionId, budget.Token, runId);
+
+        var view = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/view/entries", budget.Token);
+        var row = Assert.Single(view.GetProperty("entries").EnumerateArray(), entry => entry.GetProperty("kind").GetString() == "input");
+        var target = row.GetProperty("branch");
+        Assert.Equal(1, target.GetProperty("keepCount").GetInt32());
+        Assert.True(target.GetProperty("hasAuthoredInput").GetBoolean());
+        var source = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/turns/{runId}/input", budget.Token);
+        Assert.Equal("find authored", source.GetProperty("input").GetProperty("text").GetString());
+        Assert.Equal("alpha", source.GetProperty("input").GetProperty("context")[0].GetProperty("name").GetString());
+        var search = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/search?q=authored", budget.Token);
+        Assert.Equal("durable", search.GetProperty("coverage").GetString());
+        var hit = Assert.Single(search.GetProperty("hits").EnumerateArray());
+        Assert.Equal(runId, hit.GetProperty("runId").GetString());
+        var location = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/view/locate?runId={runId}&messageIndex=0", budget.Token);
+        Assert.Equal(row.GetProperty("id").GetString(), location.GetProperty("entryId").GetString());
+        var history = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/history?limit=1", budget.Token);
+        Assert.Equal("find authored", history.GetProperty("turns")[0].GetProperty("authoredInput").GetProperty("text").GetString());
+        Assert.Contains("Alpha selected body", history.GetProperty("turns")[0].GetProperty("messages").GetRawText());
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task QueueReadbackKeepsSelectionsAndResolvesTheirCurrentCatalogAtAdmission()
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

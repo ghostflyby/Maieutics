@@ -66,6 +66,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
     private long _reloadRequest;
     private Task _reloadLoop = Task.CompletedTask;
     private TaskCompletionSource _reloadCompletionSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _profileChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private IDisposable? _reloadSubscription;
     private ProfileOverride? _sessionOverride;
 
@@ -466,6 +467,30 @@ internal sealed class MaieuticsRuntimeConfiguration :
         }
     }
 
+    public string ResolveEffectiveProfileId(string? overrideProfileId)
+    {
+        lock (_gate)
+        {
+            var snapshot = GetCurrent();
+            if (overrideProfileId is { } id &&
+                (snapshot.Profiles.ContainsKey(id) || SelectRegisteredAutomaticProfileLocked(snapshot, id) is not null))
+                return id;
+            return CreateModelProfileSelectionLocked(snapshot).SelectedProfileId;
+        }
+    }
+
+    public Task ObserveProfileChanges()
+    {
+        lock (_gate) return _profileChanged.Task;
+    }
+
+    private void NotifyProfileChangeLocked()
+    {
+        var changed = _profileChanged;
+        _profileChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        changed.TrySetResult();
+    }
+
     public IReadOnlyList<MaieuticsModelProfileInfo> GetCachedAutomaticModelProfiles()
     {
         lock (_gate)
@@ -557,6 +582,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
                 var previous = _sessionOverride as AutomaticProfileOverride;
                 _sessionOverride = replacement;
+                NotifyProfileChangeLocked();
                 committed = true;
                 if (previous is not null) TrackRetirementLocked(previous.Generation);
             }
@@ -577,6 +603,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             if (_sessionOverride is AutomaticProfileOverride automatic) TrackRetirementLocked(automatic.Generation);
 
             _sessionOverride = null;
+            NotifyProfileChangeLocked();
         }
 
         ObserveCompletedRetirements();
@@ -953,6 +980,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         if (_sessionOverride is AutomaticProfileOverride automatic) TrackRetirementLocked(automatic.Generation);
 
         _sessionOverride = new ConfiguredProfileOverride(profileId);
+        NotifyProfileChangeLocked();
     }
 
     private void TrackRetirementLocked(ProfileGeneration generation)
@@ -1199,6 +1227,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                 previous = GetCurrent();
                 _current = replacement;
+                NotifyProfileChangeLocked();
                 committed = true;
                 switch (_sessionOverride)
                 {

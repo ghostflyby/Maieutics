@@ -64,6 +64,7 @@ const element = (id: string) => document.getElementById(id)!;
 const status = element("status");
 const notice = element("notice");
 const cancel = document.querySelector<HTMLButtonElement>("#cancel");
+const profileButton = document.querySelector<HTMLButtonElement>("#profile");
 let runtime: ConversationRuntime | undefined;
 let view: ConversationViewState | undefined;
 let draft: DraftSnapshot = { text: "", items: [] };
@@ -138,7 +139,13 @@ async function apply(frame: ViewFrame): Promise<void> {
     history = mountConversationHistory(element("history"), {
       view,
       localize,
-      host: { writeText: (text) => request("copy", { text }), mountBlock: surfaces.mountBlock },
+      host: {
+        writeText: (text) => request("copy", { text }), mountBlock: surfaces.mountBlock,
+        openBranchActions: config.readonly ? undefined : (target) => {
+          const signal = view?.signal;
+          if (signal) void request("branch", { runId: target.runId }, signal).catch(fail);
+        },
+      },
     });
     if (!config.readonly) {
       view.input.restore(draft);
@@ -213,6 +220,12 @@ globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewE
     requests.receive(message);
   } else if (message.event === "presentation") {
     void surfaces.receive(message.value).catch(fail);
+  } else if (message.event === "profile" && profileButton) {
+    const profile = message.value as import("../../shared/frontendProtocol.ts").SessionProfile;
+    const effective = profile.effectiveProfileId ?? "Default";
+    profileButton.hidden = false;
+    profileButton.textContent = profile.overrideProfileId && profile.overrideProfileId !== effective
+      ? `${profile.overrideProfileId} → ${effective}` : effective;
   } else if (message.event === "draft") {
     draft = typeof message.value === "string" ? { text: message.value, items: [] } : readDraftSnapshot(message.value);
     view?.input.restore(draft);
@@ -235,11 +248,26 @@ globalThis.addEventListener("pagehide", () => {
   void surfaces.dispose().catch(fail);
   owner.abort();
 }, { once: true });
-void request<{ admissionUnknown?: boolean } | null>("ready").then((state) => {
+void request<{ admissionUnknown?: boolean; history?: boolean } | null>("ready").then((state) => {
   admissionUnknown = state?.admissionUnknown === true;
+  for (const id of ["search-history", "export-history"]) {
+    const control = document.getElementById(id);
+    if (control) control.hidden = state?.history !== true;
+  }
   if (view) composer?.update(composerBinding(view));
 }).catch((error) => {
   if (owner.signal.aborted) return;
   status.textContent = localize(messages.interrupted);
   fail(error);
 });
+
+profileButton?.addEventListener("click", () => void request("profile").catch(fail), { signal: owner.signal });
+
+document.getElementById("search-history")?.addEventListener("click", () => {
+  const current = view;
+  if (!current) return;
+  void request<import("../../shared/frontendConversation.ts").HistoryLocation | undefined>("search", undefined, current.signal).then((target) => {
+    if (target?.available && view === current && !current.signal.aborted) current.reveal(target);
+  }).catch(fail);
+}, { signal: owner.signal });
+document.getElementById("export-history")?.addEventListener("click", () => void request("exportHistory").catch(fail), { signal: owner.signal });

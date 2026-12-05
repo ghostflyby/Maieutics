@@ -1,16 +1,16 @@
 /** Browser-only dependency graph; no Vue code enters the Node extension-host bundle. */
 import { fileURLToPath } from "node:url";
 const root = new URL("./", import.meta.url);
-await Deno.mkdir(new URL("dist/", root), { recursive: true });
+await Deno.mkdir(new URL("dist/webview/", root), { recursive: true });
 const result = await new Deno.Command(Deno.execPath(), {
-  args: ["bundle", "--frozen", "--platform", "browser", "--minify", "-o", fileURLToPath(new URL("dist/conversation.js", root)), new URL("webview/conversation.ts", root).href],
+  args: ["bundle", "--frozen", "--platform", "browser", "--minify", "-o", fileURLToPath(new URL("dist/webview/conversation.js", root)), new URL("webview/conversation.ts", root).href],
   stdout: "inherit",
   stderr: "inherit",
 }).output();
 if (!result.success) throw new Error("Conversation browser bundle failed");
-await Deno.copyFile(new URL("../maieutics-ui/styles.css", root), new URL("dist/conversation.css", root));
-await Deno.copyFile(new URL("webview/theme.css", root), new URL("dist/conversationTheme.css", root));
-await Deno.copyFile(new URL("webview/output.css", root), new URL("dist/conversationOutput.css", root));
+await Deno.copyFile(new URL("../maieutics-ui/styles.css", root), new URL("dist/webview/conversation.css", root));
+await Deno.copyFile(new URL("webview/theme.css", root), new URL("dist/webview/conversationTheme.css", root));
+await Deno.copyFile(new URL("webview/output.css", root), new URL("dist/webview/conversationOutput.css", root));
 
 // Convert the owning modules' message catalogs to VS Code's source-string bundles.
 const bundles = new Map<string, Map<string, string>>();

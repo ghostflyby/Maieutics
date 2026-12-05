@@ -50,8 +50,15 @@ and renderer-only edits do not invalidate browser/client/UI builds.
 All generated artifacts stay under module `dist/`. Incremental file lists live in ignored
 `build/dist/<project-name>/`: input membership catches additions/removals, and automatically scanned
 output lists detect missing files. Rebuilding removes only the owning module's `dist/`, preventing
-retired outputs from surviving. There are no output-filename tables or rebuilt-artifact comparisons.
+retired outputs from surviving. MSBuild keeps no output-filename tables or rebuilt-artifact
+comparisons; release verification separately declares the extension package's required entry points.
 Executable clean visits only its two resource dependencies; aggregate clean visits every project.
+
+IDE fast up-to-date checks can decide not to invoke MSBuild at all. Deno inputs are collected when
+these targets execute and are not registered with an IDE's evaluation-time fast check. After editing
+only TypeScript/CSS, use the IDE's **Rebuild** action, or run the module/native or command-line
+MSBuild build directly. The command-line incremental behavior is validated; IDE fast-check behavior
+has not been tested. Plain `Build` inside an IDE is not an acceptance path for frontend changes.
 
 `BuildFrontend` controls generation and packaging:
 

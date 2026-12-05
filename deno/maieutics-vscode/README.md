@@ -59,9 +59,9 @@ connection. Saved forms display frozen state.
 ### Display language
 
 Live conversations and saved files follow the VS Code display language. `build:conversation`
-combines the host, conversation component, and output client catalogs into the extension's `l10n/`
-bundles. English supplies untranslated strings. The build validates each catalog's keys and
-placeholders.
+combines the host, conversation component, and output client catalogs into the extension's
+`dist/l10n/` bundles. English supplies untranslated strings. The build validates each catalog's keys
+and placeholders.
 
 CI repeats the display-language cases in an isolated Simplified Chinese editor profile. To set a
 local test language, pass `MAIEUTICS_VSCODE_TEST_LOCALE` and set
@@ -82,11 +82,13 @@ started with (`maieutics --frontend-discovery <path>`).
 
 The conversation bundle compiles [`maieutics-output-client`](../maieutics-output-client/README.md)
 and the history/composer components with one Vue runtime. Native Deno tasks build browser sources,
-styles, message catalogs and licenses into ignored `dist/` before the extension entry. `build`,
-`package` and editor tests use those tasks; `build:media` is an optional targeted entry. MSBuild
-invokes the same tasks when building the frontend graph from .NET. CI checks behavior and the
-browser dependency graph. The real-editor suite covers saved files, addressed paging, submission,
-SSR, live forms, and native IDE interactions.
+styles, message catalogs and licenses into ignored `dist/` before the extension entry. Browser
+JavaScript and the three stylesheets live in `dist/webview/`; only that directory is allowed as a
+webview resource root. Extension-host code, test bundles, licenses, localization and VSIX packages
+stay outside that root. `build`, `package` and editor tests use those tasks; `build:media` is an
+optional targeted entry. MSBuild invokes the same tasks when building the frontend graph from .NET.
+CI checks behavior and the browser dependency graph. The real-editor suite covers saved files,
+addressed paging, submission, SSR, live forms, and native IDE interactions.
 
 The extension build requires Deno. Dependencies live in `deno.json` (`package.json` is only the
 extension manifest), and `@vscode/vsce` runs directly under `deno run npm:@vscode/vsce` (the old

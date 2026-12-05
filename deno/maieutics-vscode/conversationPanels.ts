@@ -252,7 +252,7 @@ export class ConversationPanel {
     }
     panel.webview.options = {
       enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(root, "dist")],
+      localResourceRoots: [vscode.Uri.joinPath(root, "dist", "webview")],
     };
     this.listeners.push(panel.webview.onDidReceiveMessage((value) => {
       const request = readViewRequest(value, this.address);
@@ -526,7 +526,7 @@ export class ConversationPanel {
   private renderDocument(connectionSource: string): void {
     const webview = this.panel.webview;
     const uri = (name: string) =>
-      webview.asWebviewUri(vscode.Uri.joinPath(this.root, "dist", name)).toString();
+      webview.asWebviewUri(vscode.Uri.joinPath(this.root, "dist", "webview", name)).toString();
     const nonce = randomUUID();
     const config = JSON.stringify(
       this.snapshot ? { ...this.address, readonly: true } : this.address,

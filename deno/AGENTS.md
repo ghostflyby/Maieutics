@@ -27,8 +27,8 @@
   `docs/web-frontend-protocol.md`). Owns the `.maieuticsnb` snapshot codec and readonly editor, and
   launches or attaches to the kernel through the discovery file. The extension host bundles for Node
   and must stay self-contained. The conversation webview compiles the shared output client and
-  conversation components into `dist/conversation.js` with one Vue runtime. `package.json` is the
-  extension manifest. Dependencies live in `deno.json`.
+  conversation components into `dist/webview/conversation.js` with one Vue runtime. `package.json`
+  is the extension manifest. Dependencies live in `deno.json`.
 - `maieutics-output-client/` — standalone browser ESM output renderer. Owns timeline DOM, SSR
   snapshot application, progressive Vue hydration/state, built-in data-only Vue forms and disposal.
   Hosts supply message delivery, optional Markdown and action handling. The standalone build emits

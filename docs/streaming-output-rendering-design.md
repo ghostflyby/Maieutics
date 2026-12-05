@@ -905,9 +905,10 @@ avoiding unnecessary reparsing or animation restarts. The external-link icon sta
 Baseline and authored component CSS each retain a 48,000-character budget; the combined receiver
 budget grows to 96,000. Older 64k clients handle normal content but may fall back on unusually large
 component styles. No wire shape, notebook version, execution provenance or lifecycle changes.
-CI now rebuilds and checks styles.css together with the committed SSR bundle; focused tests verify
-source hashes, complete content variables, scoping, freshness and bounds. Browser coverage checks
-actual heading/container geometry, theme switching across a shadow boundary, line-number/diff
+CI builds ignored `dist/runtime/styles.css` and the SSR bundle from their source inputs, then runs
+offline behavior checks. Focused tests verify complete content variables, scoping, self-containment
+and bounds; no committed-artifact comparison or source-hash freshness check remains. Browser coverage
+checks actual heading/container geometry, theme switching across a shadow boundary, line-number/diff
 coexistence, native code controls, authored-style precedence and a combined CSS response above 64k.
 
 ## Client-only component regions and target constants (implemented 2026-11-11)

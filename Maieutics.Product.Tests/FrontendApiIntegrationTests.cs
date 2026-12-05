@@ -1196,6 +1196,25 @@ public sealed class FrontendApiIntegrationTests
         Assert.True(after.EnumerateArray()
             .Single(profile => profile.GetProperty("id").GetString() == "openai-profile")
             .GetProperty("selected").GetBoolean());
+
+        var token = TestContext.Current.CancellationToken;
+        await using var observer = await harness.OpenEventsAsync(forkId, token);
+        var hello = await observer.ReceiveFrameAsync(token);
+        Assert.Equal("claude-profile", hello.GetProperty("session").GetProperty("overrideProfileId").GetString());
+        using var reset = await client.PutAsJsonAsync($"/v1/agent/sessions/{forkId}/profile",
+            new { profileId = (string?)null }, token);
+        Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
+        var resetProfile = await reset.Content.ReadFromJsonAsync<JsonElement>(token);
+        Assert.Equal(JsonValueKind.Null, resetProfile.GetProperty("overrideProfileId").ValueKind);
+        Assert.Equal("openai-profile", resetProfile.GetProperty("effectiveProfileId").GetString());
+        await observer.CollectUntilAsync(frame => frame.GetProperty("type").GetString() == "session.profile_changed", token);
+        var management = await client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{forkId}/management", token);
+        Assert.True(management.GetProperty("configurationVersion").GetInt64() > 0);
+        Assert.Equal("openai-profile", management.GetProperty("profile").GetProperty("effectiveProfileId").GetString());
+        Assert.Contains(management.GetProperty("permissions").EnumerateArray(),
+            permission => permission.GetProperty("kind").GetString() == "write");
+        var changes = await client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{forkId}/changes", token);
+        Assert.Empty(changes.EnumerateArray());
     }
 
     [Fact(Timeout = 60_000)]

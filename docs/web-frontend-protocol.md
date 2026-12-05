@@ -890,7 +890,7 @@ capabilities; opaque comm targets do not themselves grant component execution.
 | POST | `/v1/agent/sessions/{sid}/objects` | Ingest one binary object into the session's object library |
 | POST | `/v1/agent/sessions/{sid}/turns` | Submit one Agent turn → `202 {runId}` |
 | GET | `/v1/agent/sessions/{sid}/transcript` | Authoritative history snapshot |
-| GET, PUT | `/v1/agent/sessions/{sid}/profile` | Read or select the addressed session's next model profile |
+| PUT | `/v1/agent/sessions/{sid}/profile` | Select or reset the addressed session's next model profile |
 | GET | `/v1/agent/sessions/{sid}/turns/{runId}/input` | Committed branch boundary and optional authored input |
 | GET | `/v1/agent/sessions/{sid}/history` | Page through committed history |
 | GET | `/v1/agent/sessions/{sid}/search` | Search committed history |
@@ -1012,8 +1012,8 @@ coalesce. Reconnect `hello.session` and `GET /v1/agent/sessions/{sid}` recover c
 run-only subscribers use these reads. Manual and automatic changes use the same path.
 
 `sessionProfile: {version: 1}` advertises the profile route. PUT requires `{"profileId":"…"}`
-or `{"profileId":null}` to clear the override. GET and PUT return `overrideProfileId` and
-`effectiveProfileId`; the addressed session metadata exposes the same values. If the override
+or `{"profileId":null}` to clear the override. PUT returns `overrideProfileId` and
+`effectiveProfileId`; `GET /v1/agent/sessions/{sid}` exposes the same values. If the override
 cannot resolve after reload, the effective profile reflects the fallback. The general session
 socket sends `session.profile_changed` for addressed readback. Reconnect reads the profile again.
 Each run keeps the profile it acquired when starting.

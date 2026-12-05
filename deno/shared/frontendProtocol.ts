@@ -42,16 +42,18 @@ export interface Capabilities {
 }
 
 export interface SessionProfile {
-  overrideProfileId?: string;
-  effectiveProfileId?: string;
+  overrideProfileId: string | null;
+  effectiveProfileId: string | null;
 }
 
-export interface SessionInfo extends SessionProfile {
+export interface SessionInfo {
   id: string;
   turns: number;
   persistenceEnabled: boolean;
   /** Configured selection for subsequent turns; run.model identifies the actual acquired model. */
   profileId?: string;
+  overrideProfileId?: string;
+  effectiveProfileId?: string;
   /** The manual or automatically generated title; absent before naming. */
   title?: string;
   /** Monotonic title revision; lets replay ignore superseded metadata. */

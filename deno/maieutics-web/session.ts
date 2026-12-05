@@ -240,18 +240,14 @@ export class BrowserSession {
           this.state.info = frame.session;
           this.state.profileId = frame.session.profileId ?? this.state.profileId;
         }
-        const [queue, interaction] = await Promise.all([
-          this.connection.request<QueueState>(
-            `/v1/agent/sessions/${this.state.info.id}/queue`,
-            signal,
-          ),
+        const [, interaction] = await Promise.all([
+          this.refreshQueue(signal),
           this.connection.request<SessionView["interaction"]>(
             `/v1/agent/sessions/${this.state.info.id}/interaction`,
             signal,
           ),
         ]);
         signal.throwIfAborted();
-        this.state.queue = queue;
         this.state.interaction = interaction;
         if (this.typedProfile) await this.refreshProfile(signal);
         this.readyEvents = true;
@@ -405,13 +401,16 @@ export class BrowserSession {
       this.changed();
     }
   }
-  async refreshQueue() {
+  async refreshQueue(signal = this.owner.signal) {
     const read = ++this.queueRead;
     const queue = await this.connection.request<QueueState>(
       `/v1/agent/sessions/${this.state.info.id}/queue`,
-      this.owner.signal,
+      signal,
     );
-    if (read !== this.queueRead || (queue.version ?? 0) < (this.state.queue?.version ?? 0)) return;
+    if (
+      signal.aborted || read !== this.queueRead ||
+      (queue.version ?? 0) < (this.state.queue?.version ?? 0)
+    ) return;
     this.state.queue = queue;
     for (const outcome of queue.outcomes ?? []) {
       if (outcome.runId || outcome.state === "cancelled") this.recovery.release(outcome.itemId);
@@ -588,6 +587,7 @@ export class BrowserSession {
   }
   async refreshSettings() {
     const signal = this.owner.signal;
+    const revision = ++this.profileRead;
     const [info, interaction] = await Promise.all([
       this.connection.request<SessionInfo>(`/v1/agent/sessions/${this.state.info.id}`, signal),
       this.connection.request<SessionView["interaction"]>(
@@ -597,8 +597,10 @@ export class BrowserSession {
     ]);
     signal.throwIfAborted();
     this.state.info = info;
-    this.state.profileId = info.profileId;
-    this.state.overrideProfileId = info.overrideProfileId;
+    if (revision === this.profileRead) {
+      this.state.profileId = info.effectiveProfileId ?? info.profileId;
+      this.state.overrideProfileId = info.overrideProfileId;
+    }
     this.state.interaction = interaction;
     this.changed();
   }

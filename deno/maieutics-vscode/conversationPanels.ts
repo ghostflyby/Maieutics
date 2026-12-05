@@ -771,7 +771,10 @@ export class ConversationPanel {
   }
 
   private async postProfile(
-    profile: import("../shared/frontendProtocol.ts").SessionProfile,
+    profile: Pick<
+      import("../shared/frontendProtocol.ts").SessionInfo,
+      "overrideProfileId" | "effectiveProfileId"
+    >,
     address: ViewAddress,
   ): Promise<void> {
     await this.post({

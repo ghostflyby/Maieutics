@@ -14,6 +14,7 @@ using Maieutics.Frontend;
 using Maieutics.Persistence;
 using Maieutics.Processes;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -25,6 +26,96 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendApiIntegrationTests
 {
     private const string Answer = "streamed answer";
+
+    [Fact(Timeout = 60_000)]
+    public async Task ManagementMutationsKeepBodyRejectionsAndApplyOnlyReviewedRevisions()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var plugins = new ReviewedPlugin();
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false, configureBuilder: builder =>
+        {
+            builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 256);
+            builder.Services.Replace(ServiceDescriptor.Singleton<IFrontendPluginManagement>(plugins));
+        });
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var id = new AgentSessionId(Guid.ParseExact(sessionId, "N"));
+        var runId = AgentRunId.Create();
+        var changeName = $"review-{Guid.NewGuid():N}.txt";
+        var root = Assert.IsType<string>(harness.SessionService.WorkspaceRoot);
+        var local = Path.Combine(root, changeName);
+        var arguments = new AIFunctionArguments
+        {
+            Context = new Dictionary<object, object?>
+            {
+                [typeof(AgentToolContext)] = new AgentToolContext(id, runId, AgentToolCallId.Create(), static (_, _) => ValueTask.CompletedTask)
+            }
+        };
+        const string approval = "/v1/plugins/test/approval";
+        var changes = $"/v1/agent/sessions/{sessionId}/changes";
+        await harness.WorkspaceEdits.ApplyComputedContentAsync($"workspace://local/{changeName}", "created content", arguments, token);
+        try
+        {
+            var change = Assert.Single(await harness.Client.GetFromJsonAsync<FrontendFileChange[]>(
+                $"{changes}?runId={runId}", FrontendJsonContext.Default.FrontendFileChangeArray, token) ?? []);
+            var revert = $"{changes}/{change.Id}/revert";
+            foreach (var path in new[] { approval, revert })
+            {
+                foreach (var malformed in new[] { "", "{", "null", "{}" })
+                {
+                    using var response = await harness.Client.PostAsync(path,
+                        new StringContent(malformed, Encoding.UTF8, "application/json"), token);
+                    Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+                    var problem = await response.Content.ReadFromJsonAsync<JsonElement>(token);
+                    Assert.Equal("invalid_request", problem.GetProperty("code").GetString());
+                }
+                using var oversized = await harness.Client.PostAsync(path,
+                    new StringContent(new string(' ', 1024), Encoding.UTF8, "application/json"), token);
+                Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversized.StatusCode);
+            }
+            Assert.False(plugins.Approved);
+            Assert.Equal("created content", await File.ReadAllTextAsync(local, token));
+
+            var review = await harness.Client.GetFromJsonAsync<FrontendPluginDeclaration>("/v1/plugins/test/declaration",
+                FrontendJsonContext.Default.FrontendPluginDeclaration, token);
+            Assert.NotNull(review);
+            using var stale = await harness.Client.PostAsJsonAsync(approval, new { fingerprint = new string('A', 64) }, token);
+            Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+            using var approve = await harness.Client.PostAsJsonAsync(approval, new { fingerprint = review.Fingerprint }, token);
+            Assert.Equal(HttpStatusCode.OK, approve.StatusCode);
+            Assert.True(plugins.Approved);
+
+            await File.WriteAllTextAsync(local, "user edit", token);
+            using var conflict = await harness.Client.PostAsJsonAsync(revert, new { expectedRevision = change.AfterRevision }, token);
+            Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+            Assert.Equal("user edit", await File.ReadAllTextAsync(local, token));
+            await File.WriteAllTextAsync(local, "created content", token);
+            using var restored = await harness.Client.PostAsJsonAsync(revert, new { expectedRevision = change.AfterRevision }, token);
+            Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
+            Assert.False(File.Exists(local));
+        }
+        finally { File.Delete(local); }
+    }
+
+    private sealed class ReviewedPlugin : IFrontendPluginManagement
+    {
+        private static readonly string Fingerprint = new('B', 64);
+        public bool Approved { get; private set; }
+        public FrontendPluginStatus[] GetStatus() => [];
+        public FrontendPluginDeclaration? Review(string id) => id == "test"
+            ? new(id, "Test", Approved ? "Approved" : "PendingApproval", Fingerprint,
+                Approved ? Fingerprint : null, [], Approved ? [] : null)
+            : null;
+        public Task ApproveAsync(string id, string fingerprint, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (fingerprint != Fingerprint) throw new FrontendFailureException("plugin_declaration_changed", "Stale review.");
+            Approved = true;
+            return Task.CompletedTask;
+        }
+    }
 
     [Fact(Timeout = 45_000)]
     public async Task ScopedInputRecoversAcrossReconnectAndOnlyTheAddressedSessionCanAnswer()
@@ -2197,6 +2288,8 @@ public sealed class FrontendApiIntegrationTests
         /// that need precise control over inputs such as cancellation tokens.</summary>
         public FrontendSessionService SessionService =>
             _host.Services.GetRequiredService<FrontendSessionService>();
+
+        internal WorkspaceEditFunctions WorkspaceEdits => _host.Services.GetRequiredService<WorkspaceEditFunctions>();
 
         internal AgentRequestRegistry InputRequests => _host.Services.GetRequiredService<AgentRequestRegistry>();
 

@@ -189,14 +189,18 @@ public sealed class PluginApprovalTests
 
         var grants = new PluginPermissionGrants(
             new PluginPermissionGrant(false, ["A"]),
+            new PluginPermissionGrant(false, ["example.org:443", "ftp://user:net-secret@example.org/path"]),
             PluginPermissionGrant.None,
             PluginPermissionGrant.None,
             PluginPermissionGrant.None,
             PluginPermissionGrant.None,
             PluginPermissionGrant.None,
-            PluginPermissionGrant.None,
-            PluginPermissionGrant.None);
-        store.Set("probe", new PluginApprovalRecord("F1", "probe", DateTimeOffset.UtcNow, grants));
+            new PluginPermissionGrant(false, ["custom://user:import-secret@example.org/mod?token=query-secret"]));
+        var proposed = PluginDeclarationFingerprint.DescribeGrants(grants);
+        Assert.DoesNotContain(proposed, item => item.Value?.Contains("secret", StringComparison.Ordinal) == true);
+        store.Set("probe", new PluginApprovalRecord("F1", "probe", DateTimeOffset.UtcNow, grants,
+            [new PluginDeclarationReviewItem("permission", "net", grants.Net.Values[1])]));
+        Assert.DoesNotContain("secret", File.ReadAllText(path), StringComparison.Ordinal);
         Assert.False(store.Remove("missing"));
 
         // A fresh load of the same file observes the persisted record — the in-memory
@@ -207,6 +211,8 @@ public sealed class PluginApprovalTests
         var persisted = record ?? throw new InvalidOperationException("The record is missing.");
         Assert.Equal("F1", persisted.Fingerprint);
         Assert.Equal(["A"], persisted.Grants.Env.Values);
+        Assert.Equal(["example.org:443", "ftp://example.org/path"], persisted.Grants.Net.Values);
+        Assert.Equal(["custom://example.org/mod"], persisted.Grants.Import.Values);
 
         Assert.True(store.Remove("probe"));
         Assert.False(PluginApprovalStore.Load(path, out _).TryGet("probe", out _));

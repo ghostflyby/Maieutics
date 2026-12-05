@@ -1165,7 +1165,7 @@ export class BrowserApplication {
       });
     const reveal = (hit: HistoryHit) =>
       this.historyRequest(panel, async (read, signal) => {
-        for (var attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 2; attempt++) {
           const view = panel.session.state.view;
           const target = await locateHit(read, sessionId, hit, signal);
           signal.throwIfAborted();

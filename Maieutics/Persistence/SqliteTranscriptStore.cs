@@ -378,6 +378,51 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
         }
     }
 
+    internal Dictionary<AgentRunId, int> FindCommittedTurnBoundaries(
+        AgentSessionId sessionId, IReadOnlyCollection<AgentRunId> runIds)
+    {
+        Dictionary<AgentRunId, int> boundaries = [];
+        if (runIds.Count == 0) return boundaries;
+        lock (_gate)
+        {
+            if (ReadLineage(sessionId.ToString()) is not { } segments) return boundaries;
+            var remaining = runIds.ToHashSet();
+            var offset = 0L;
+            foreach (var segment in segments)
+            {
+                if (segment.Count == 0) continue;
+                foreach (var batch in remaining.Chunk(256).ToArray())
+                {
+                    using var command = _connection.CreateCommand();
+                    command.Parameters.AddWithValue("$id", segment.Id);
+                    command.Parameters.AddWithValue("$end", segment.Count);
+                    var names = new string[batch.Length];
+                    for (var index = 0; index < batch.Length; index++)
+                    {
+                        var name = $"$run{index}";
+                        names[index] = name;
+                        command.Parameters.AddWithValue(name, batch[index].ToString());
+                    }
+                    command.CommandText = $"""
+                        SELECT run_id, seq FROM turns
+                        WHERE session_id = $id AND seq < $end AND run_id IN ({string.Join(", ", names)})
+                        ORDER BY seq;
+                        """;
+                    using var reader = command.ExecuteReader();
+                    while (reader.Read())
+                    {
+                        var runId = new AgentRunId(Guid.ParseExact(reader.GetString(0), "N"));
+                        if (remaining.Remove(runId))
+                            boundaries.Add(runId, checked((int)(offset + reader.GetInt64(1) + 1)));
+                    }
+                }
+                if (remaining.Count == 0) break;
+                offset += segment.Count;
+            }
+            return boundaries;
+        }
+    }
+
     private List<(string Id, long Count)>? ReadLineage(string id)
     {
         var chain = new List<(string Id, long? ForkPoint, long OwnCount)>();
@@ -466,9 +511,34 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
         }
     }
 
-    private static AgentAuthoredInput? ReadAuthoredInput(SqliteDataReader reader, int ordinal) =>
-        reader.IsDBNull(ordinal) ? null : JsonSerializer.Deserialize((byte[])reader.GetValue(ordinal),
-            AuthoredInputJsonContext.Default.AgentAuthoredInput);
+    private static AgentAuthoredInput? ReadAuthoredInput(SqliteDataReader reader, int ordinal)
+    {
+        if (reader.GetValue(ordinal) is not byte[] bytes) return null;
+        try
+        {
+            var input = JsonSerializer.Deserialize(bytes, AuthoredInputJsonContext.Default.AgentAuthoredInput);
+            if (input is not { Text: not null } || input.Context.IsDefault) return null;
+            foreach (var item in input.Context)
+            {
+                if (item switch
+                    {
+                        AgentAuthoredSkill skill => skill.Name is not null,
+                        AgentAuthoredPrompt prompt => prompt.ServerId is not null && prompt.Name is not null &&
+                            prompt.Arguments is not null && prompt.Arguments.Values.All(static value => value is not null),
+                        AgentAuthoredObject itemObject => itemObject.Sha256 is not null &&
+                            itemObject.MediaType is not null && itemObject.Name is not null,
+                        _ => false
+                    }) continue;
+                return null;
+            }
+            return input;
+        }
+        catch (JsonException)
+        {
+            // Authored metadata is optional. The canonical messages still carry the committed turn.
+            return null;
+        }
+    }
 
     public IReadOnlyList<AgentSessionDescriptor> ListSessions()
     {

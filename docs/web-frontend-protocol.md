@@ -987,6 +987,8 @@ queue event frames continue carrying identities only. Expanded committed content
 canonical transcript. Persistence schema 7 adds an optional authored input and reference descriptor
 column in the same transaction as each committed turn. Schema 6 turns remain readable with authored
 input absent. The same retention and deletion rules apply to both.
+Unreadable or unrecognized authored metadata is treated as unavailable. The canonical messages
+and committed branch boundary remain readable.
 Unknown fields remain tolerated. Existing marker-bearing `text` requests retain their parser.
 
 Session `title` can be manual or automatic. `titleMode` is `auto`, `initial`, or `manual`;
@@ -1042,7 +1044,8 @@ Plugin review includes `fingerprint`, `proposed`, and optional `approvedFingerpr
 Approval requires `{"fingerprint":"…"}` from that review. The existing persisted approval authority
 compares it with the current declaration under reconciliation; an outdated review returns
 `409 plugin_declaration_changed`. Version-one approval records accept the optional persisted review
-summary. Opaque or potentially secret-bearing values are represented by digests.
+summary. Address summaries omit credentials, queries, and fragments. Credential-like opaque
+values are represented by digests. The fingerprint still covers the original full declaration.
 
 The file journal retains up to 256 records and 16 MiB per process. Each file record has `id`, `runId`,
 `path`, `beforeRevision`, `afterRevision`, `canRevert`, and `reverted`. Revisions are SHA-256 over file
@@ -1051,7 +1054,8 @@ Revert requires `{"expectedRevision":"…"}`. The kernel checks the addressed re
 and permissions, and actual after revision; conflicting files or dirty editor buffers yield
 `409 workspace_write_conflict`. An attached editor handles this as the independent
 `maieutics/fs/local/restore` method with physical URI, expected revision and optional before text.
-Without that method, a covered file's restore fails closed.
+Without that method, a covered file's restore returns `409 workspace_review_unavailable`.
+Other file operations can continue using that editor.
 
 `GET /v1/agent/sessions/{sid}/transcript` returns the committed public
 transcript rendered provider-neutrally:

@@ -56,8 +56,8 @@
   Authored browser logic runs only through the owned network-denied component worker (ADR 0059),
   never in the credential-bearing page; snapshots remain passive. Preserve direct termination and
   bounds. One inherited `--mui-*` theme styles every region; do not add binding wrappers or private
-  themes. MSBuild generates the allowlisted `dist/` resource set before embedding it.
-  Keep generated files out of Git. Real browser tests must cover isolated mounts and composed addressed
+  themes. MSBuild generates the allowlisted `dist/` resource set before embedding it. Keep generated
+  files out of Git. Real browser tests must cover isolated mounts and composed addressed
   interactions.
 - `shared/` — Control channel contracts and binary comm codec. The control bus serves the REPL
   client and plugin host; the comm codec also serves the output client and VS Code frontend.

@@ -243,8 +243,15 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
             var parameters = JsonSerializer.SerializeToElement(
                 new FsLocalRestoreParams(PhysicalUri(owner._workspace, segments), content, expectedRevision),
                 BridgeJsonContext.Default.FsLocalRestoreParams);
-            await owner.SendAsync(authority, "maieutics/fs/local/restore", parameters, cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                await owner.SendAsync(authority, "maieutics/fs/local/restore", parameters, cancellationToken,
+                    tolerateUnsupported: true).ConfigureAwait(false);
+            }
+            catch (IdeMethodUnsupportedException)
+            {
+                throw new WorkspaceException("workspace_review_unavailable", "The attached editor cannot restore tracked edits.");
+            }
         }
 
         public override async Task<WorkspaceBridgeSearch?> SearchAsync(

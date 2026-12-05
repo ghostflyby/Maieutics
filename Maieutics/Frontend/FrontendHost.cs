@@ -138,6 +138,7 @@ internal sealed class FrontendHost : IAsyncDisposable
             {
                 await next(context).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
             catch (Exception exception)
             {
                 _logger.LogError(
@@ -261,13 +262,14 @@ internal sealed class FrontendHost : IAsyncDisposable
                 (HttpContext context, string pluginId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.Review(pluginId), FrontendJsonContext.Default.FrontendPluginDeclaration))));
             frontend.MapPost("/v1/plugins/{pluginId}/approval",
-                (HttpContext context, string pluginId) => GuardAsync(context, async () =>
+                async (HttpContext context, string pluginId) =>
                 {
-                    var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPluginApprovalRequest)
-                        ?? throw new FrontendFailureException(FrontendErrors.InvalidRequest, "An approval request is required.");
-                    return Results.Json(await management.ApproveAsync(pluginId, request.Fingerprint, context.RequestAborted),
-                        FrontendJsonContext.Default.FrontendPluginDeclaration);
-                }));
+                    var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPluginApprovalRequest);
+                    if (request is null) return;
+                    await GuardAsync(context, async () =>
+                        Results.Json(await management.ApproveAsync(pluginId, request.Fingerprint, context.RequestAborted),
+                            FrontendJsonContext.Default.FrontendPluginDeclaration));
+                });
             frontend.MapGet("/v1/agent/sessions/{sessionId}/changes",
                 (HttpContext context, string sessionId, string? runId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.ReadChanges(sessionId, runId), FrontendJsonContext.Default.FrontendFileChangeArray))));
@@ -275,13 +277,14 @@ internal sealed class FrontendHost : IAsyncDisposable
                 (HttpContext context, string sessionId, Guid fileId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.ReviewChange(sessionId, fileId), FrontendJsonContext.Default.FrontendFileReview))));
             frontend.MapPost("/v1/agent/sessions/{sessionId}/changes/{fileId:guid}/revert",
-                (HttpContext context, string sessionId, Guid fileId) => GuardAsync(context, async () =>
+                async (HttpContext context, string sessionId, Guid fileId) =>
                 {
-                    var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendFileRevertRequest)
-                        ?? throw new FrontendFailureException(FrontendErrors.InvalidRequest, "A restore request is required.");
-                    return Results.Json(await management.RevertChangeAsync(sessionId, fileId, request.ExpectedRevision,
-                        context.RequestAborted), FrontendJsonContext.Default.FrontendFileChange);
-                }));
+                    var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendFileRevertRequest);
+                    if (request is null) return;
+                    await GuardAsync(context, async () =>
+                        Results.Json(await management.RevertChangeAsync(sessionId, fileId, request.ExpectedRevision,
+                            context.RequestAborted), FrontendJsonContext.Default.FrontendFileChange));
+                });
         }
         frontend.MapGet("/v1/plugins", HandlePlugins);
         frontend.MapPost("/v1/plugins/{pluginId}/form", HandlePublishPluginForm);

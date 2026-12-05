@@ -101,6 +101,32 @@ export async function testDocumentEditing(): Promise<void> {
     new TextDecoder().decode(await vscode.workspace.fs.readFile(first)) === disk,
     "document editing never saves the file",
   );
+  const diskRevision = await sha256Hex(disk);
+  await rejected(
+    () =>
+      executeIdeMethod("maieutics/fs/local/restore", {
+        uri: first.toString(),
+        content: "stale restore",
+        expectedRevision: diskRevision,
+      }),
+    "fs_conflict",
+  );
+  assert(document.getText() === dirty, "a matching disk revision cannot overwrite a dirty buffer");
+  const tracked = vscode.Uri.joinPath(root, "tracked-restore.ts");
+  await vscode.workspace.fs.writeFile(tracked, new TextEncoder().encode(disk));
+  try {
+    await executeIdeMethod("maieutics/fs/local/restore", {
+      uri: tracked.toString(),
+      content: "restored",
+      expectedRevision: diskRevision,
+    });
+    assert(
+      new TextDecoder().decode(await vscode.workspace.fs.readFile(tracked)) === "restored",
+      "a matching revision restores the reviewed text",
+    );
+  } finally {
+    await vscode.workspace.fs.delete(tracked);
+  }
   await editorCommand(document, "undo", disk);
   assert(document.getText() === disk, "editor undo reverts the document transaction");
   await editorCommand(document, "redo", dirty);

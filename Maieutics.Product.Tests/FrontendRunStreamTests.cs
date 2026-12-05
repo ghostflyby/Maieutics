@@ -281,6 +281,35 @@ public sealed class FrontendRunStreamTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task CompletedReplayReleasesAllViewCallbacks()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var run = ScriptedRun.Deltas(1);
+        await using var stream = FrontendRunStream.Create(
+            AgentSessionId.Create(), run, presentationRouter: null, NullLogger<FrontendRunStream>.Instance);
+        FrontendBranchTarget? observed = null;
+        var target = new FrontendBranchTarget(run.Id.ToString(), 1, true);
+        stream.AttachViewPublisher(static _ => { });
+        stream.AttachCommittedTarget(() => target, (_, branch) => observed = branch);
+        stream.Start(null);
+        await stream.Settled.WaitAsync(deadline.Token);
+        Assert.Equal(target, observed);
+        Assert.Null(ViewPublisher(stream));
+        Assert.Null(TerminalViewPublisher(stream));
+        Assert.Null(CommittedTarget(stream));
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_viewPublisher")]
+    private static extern ref Action<FrontendEventFrame>? ViewPublisher(FrontendRunStream stream);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_terminalViewPublisher")]
+    private static extern ref Action<FrontendEventFrame, FrontendBranchTarget?>? TerminalViewPublisher(FrontendRunStream stream);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_committedTarget")]
+    private static extern ref Func<FrontendBranchTarget?>? CommittedTarget(FrontendRunStream stream);
+
+    [Fact(Timeout = 30_000)]
     public async Task ResumeBehindRetentionYieldsMissingFrameAndTheRetainedTail()
     {
         // After retention evicts the front of the buffer, a resuming client whose next

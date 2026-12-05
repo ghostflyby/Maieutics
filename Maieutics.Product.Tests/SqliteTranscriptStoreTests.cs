@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using System.Text;
 using Maieutics.Agent;
 using Maieutics.Persistence;
 using Microsoft.Data.Sqlite;
@@ -458,7 +460,8 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         var first = Turn("a", null, false, ("user", "expanded A"), ("assistant", "answer")) with
         {
             AuthoredInput = new AgentAuthoredInput("A [example](skill://literal)",
-                [new AgentAuthoredSkill("chosen")])
+                [new AgentAuthoredSkill("chosen"), new AgentAuthoredPrompt("test", "brief",
+                    ImmutableDictionary<string, string>.Empty.Add("subject", "测试"))])
         };
         string[] expected = keepCount == 1 ? ["expanded A"] : ["expanded A", "B", "D"];
         using (var store = new SqliteTranscriptStore(_databasePath))
@@ -482,9 +485,49 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Equal(keepCount, page.Value.Count);
         var authored = Assert.IsType<AgentAuthoredInput>(Assert.Single(page.Value.Turns).AuthoredInput);
         Assert.Equal(first.AuthoredInput?.Text, authored.Text);
-        Assert.Equal(new AgentAuthoredSkill("chosen"), Assert.Single(authored.Context));
+        Assert.Equal(new AgentAuthoredSkill("chosen"), authored.Context[0]);
+        var prompt = Assert.IsType<AgentAuthoredPrompt>(authored.Context[1]);
+        Assert.Equal("test", prompt.ServerId);
+        Assert.Equal("brief", prompt.Name);
+        Assert.Equal("测试", prompt.Arguments["subject"]);
         var target = reopened.FindCommittedTurn(child, first.RunId);
         Assert.Equal(1, target?.KeepCount);
+        Assert.IsType<AgentAuthoredPrompt>(target?.Input?.Context[1]);
+        var parentHistory = Assert.IsType<AgentTranscript>(reopened.LoadTranscript(parent));
+        var boundaries = reopened.FindCommittedTurnBoundaries(child,
+            [.. parentHistory.Turns.Select(static turn => turn.RunId), AgentRunId.Create()]);
+        Assert.Equal(keepCount, boundaries.Count);
+        Assert.Equal(Enumerable.Range(1, keepCount), loaded.Turns.Select(turn => boundaries[turn.RunId]));
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("""{"text":"draft","context":[{"kind":"future-kind"}]}""")]
+    [InlineData("""{"text":"draft","context":[{"kind":"prompt","serverId":"s","name":"p"}]}""")]
+    public void UnreadableAuthoredMetadataLeavesTheCommittedTurnAndBranchBoundaryAvailable(string metadata)
+    {
+        var session = AgentSessionId.Create();
+        var turn = Turn("a", null, false, ("user", "canonical user"), ("assistant", "canonical assistant"));
+        using (var store = new SqliteTranscriptStore(_databasePath))
+            store.AppendTurn(session, turn, []);
+        using (var raw = new SqliteConnection($"Data Source={_databasePath};Pooling=False"))
+        {
+            raw.Open();
+            using var command = raw.CreateCommand();
+            command.CommandText = "UPDATE turns SET authored_input = $metadata;";
+            command.Parameters.AddWithValue("$metadata", Encoding.UTF8.GetBytes(metadata));
+            command.ExecuteNonQuery();
+        }
+
+        using var reopened = new SqliteTranscriptStore(_databasePath);
+        var stored = Assert.Single(Assert.IsType<AgentTranscript>(reopened.LoadTranscript(session)).Turns);
+        Assert.Equal("canonical user", stored.Messages[0].Text);
+        Assert.Equal("canonical assistant", stored.Messages[1].Text);
+        Assert.Null(stored.AuthoredInput);
+        var target = reopened.FindCommittedTurn(session, turn.RunId);
+        Assert.Equal(1, target?.KeepCount);
+        Assert.Null(target?.Input);
+        Assert.Equal(1, reopened.FindCommittedTurnBoundaries(session, [turn.RunId])[turn.RunId]);
     }
 
     [Fact]

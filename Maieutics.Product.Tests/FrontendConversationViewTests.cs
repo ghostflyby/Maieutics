@@ -11,7 +11,7 @@ public sealed class FrontendConversationViewTests
         using var stream = typeof(FrontendConversationViewTests).Assembly.GetManifestResourceStream(
             "Maieutics.Product.Tests.Fixtures.conversation-view-v1.json") ?? throw new InvalidOperationException("Missing view wire fixture");
         using var fixture = JsonDocument.Parse(stream);
-        foreach (var name in new[] { "snapshot", "change" })
+        foreach (var name in new[] { "snapshot", "change", "committedChange" })
         {
             var expected = fixture.RootElement.GetProperty(name);
             var extended = expected.GetRawText().Replace("\"type\":", "\"futureField\":true,\"type\":", StringComparison.Ordinal);

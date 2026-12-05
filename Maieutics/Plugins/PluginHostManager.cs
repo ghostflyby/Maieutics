@@ -2987,7 +2987,7 @@ internal sealed partial class PluginHostManager(
                     state,
                     requested ?? string.Empty,
                     record?.Fingerprint,
-                    descriptor.Permissions,
+                    PluginDeclarationFingerprint.RedactAddressGrants(descriptor.Permissions),
                     record?.Grants,
                     descriptor.Workers.Count));
             }

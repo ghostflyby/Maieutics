@@ -68,11 +68,24 @@ internal static class PluginDeclarationFingerprint
 
     private static string Digest(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
+    internal static PluginPermissionGrants RedactAddressGrants(PluginPermissionGrants grants) => grants with
+    {
+        Net = grants.Net with { Values = grants.Net.Values.Select(SafeAddress).ToArray() },
+        Import = grants.Import with { Values = grants.Import.Values.Select(SafeAddress).ToArray() }
+    };
+
+    internal static PluginDeclarationReviewItem RedactReviewItem(PluginDeclarationReviewItem item) =>
+        item.Value is { } value && (item.Kind == "entrypoint" || item is { Kind: "permission", Name: "net" or "import" })
+            ? item with { Value = SafeAddress(value) }
+            : item;
+
     private static string SafeAddress(string value)
     {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
-            return value;
-        return new UriBuilder(uri) { UserName = "", Password = "", Query = "", Fragment = "" }.Uri.AbsoluteUri;
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Host.Length != 0)
+            return uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped);
+        // Permission arrays also admit opaque specifiers and invalid URI strings. A grant
+        // that resembles a credential-bearing address must be safe even before Deno sees it.
+        return value.AsSpan().ContainsAny('@', '?', '#') ? $"sha256 {Digest(value)}" : value;
     }
 
     /// <summary>Computes the SHA-256 fingerprint (uppercase hex) of the descriptor's

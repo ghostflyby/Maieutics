@@ -75,8 +75,8 @@ internal sealed class PluginApprovalStore
                         pair.Value.Fingerprint,
                         pair.Value.Name,
                         pair.Value.ApprovedAt,
-                        FromFileGrants(pair.Value.Grants),
-                        pair.Value.Declaration),
+                        PluginDeclarationFingerprint.RedactAddressGrants(FromFileGrants(pair.Value.Grants)),
+                        pair.Value.Declaration?.Select(PluginDeclarationFingerprint.RedactReviewItem).ToArray()),
                     StringComparer.Ordinal);
             return store;
         }
@@ -123,7 +123,11 @@ internal sealed class PluginApprovalStore
                     "it is read-only until inspected or removed.");
             var next = new Dictionary<string, PluginApprovalRecord>(_approvals, StringComparer.Ordinal)
             {
-                [pluginId] = record
+                [pluginId] = record with
+                {
+                    Grants = PluginDeclarationFingerprint.RedactAddressGrants(record.Grants),
+                    Declaration = record.Declaration?.Select(PluginDeclarationFingerprint.RedactReviewItem).ToArray()
+                }
             };
             Persist(next);
             _approvals = next;

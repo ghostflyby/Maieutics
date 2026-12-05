@@ -497,6 +497,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     internal (int KeepCount, AgentAuthoredInput? Input)? FindCommittedTurn(AgentSessionId sessionId, AgentRunId runId) =>
         ResolveFamily(sessionId) is { } family ? RequiredStore(family).FindCommittedTurn(sessionId, runId) : null;
 
+    internal Dictionary<AgentRunId, int> FindCommittedTurnBoundaries(
+        AgentSessionId sessionId, IReadOnlyCollection<AgentRunId> runIds) =>
+        runIds.Count > 0 && ResolveFamily(sessionId) is { } family
+            ? RequiredStore(family).FindCommittedTurnBoundaries(sessionId, runIds)
+            : [];
+
     internal (long Count, System.Collections.Immutable.ImmutableArray<AgentTranscriptTurn> Turns)? ReadStoredHistory(
         AgentSessionId sessionId, long offset, int count, long? capturedCount) =>
         ResolveFamily(sessionId) is { } family

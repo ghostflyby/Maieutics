@@ -10,6 +10,15 @@ const CONNECT_TIMEOUT_MS = 5_000;
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 const PENDING_MESSAGE_CAPACITY = 64;
 
+// The workspace also checks browser packages, which can supply the DOM-only
+// constructor type. The IPC transport runs on Deno and uses its native overload.
+const NativeWebSocket = WebSocket as typeof WebSocket & {
+  new (
+    url: string | URL,
+    options: { headers?: HeadersInit; client?: ReturnType<typeof Deno.createHttpClient> },
+  ): WebSocket;
+};
+
 export interface ConnectIpcWebSocketOptions {
   /**
    * Per-connection message size guard, applied to send validation. Defaults
@@ -141,7 +150,7 @@ class NativeTcpWebSocket implements IpcWebSocket {
     const headers = credential === undefined
       ? undefined
       : { Authorization: `Bearer ${credential}` };
-    const socket = new WebSocket(`ws://${address}${path}`, { headers });
+    const socket = new NativeWebSocket(`ws://${address}${path}`, { headers });
     await waitForNativeOpen(socket);
     return new NativeTcpWebSocket(socket, maxMessageBytesOf(options));
   }
@@ -256,7 +265,7 @@ class NativeUnixWebSocket implements IpcWebSocket {
     const http = Deno.createHttpClient({
       proxy: { transport: "unix", path: address },
     });
-    const socket = new WebSocket(`ws://localhost${path}`, { client: http });
+    const socket = new NativeWebSocket(`ws://localhost${path}`, { client: http });
     const owner = new NativeUnixWebSocket(http, socket, maxMessageBytesOf(options));
     try {
       await waitForNativeOpen(socket);

@@ -624,6 +624,8 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
             _completed = true;
             // Retained replay streams and session hubs must not retain an evicted view's bodies.
             _viewPublisher = null;
+            _terminalViewPublisher = null;
+            _committedTarget = null;
             // Belt and braces for every pump exit path: the terminal pair is the last frame
             // pair, so nothing may be appended after the stream stopped draining its run.
             _publishClosed = true;
@@ -665,8 +667,14 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
     /// duplicate pair behind the first.</summary>
     private void PublishTerminalPair(FrontendEventFrame terminalFrame)
     {
+        Func<FrontendBranchTarget?>? resolve;
+        lock (_gate)
+        {
+            if (_publishClosed) return;
+            resolve = _committedTarget;
+        }
         FrontendBranchTarget? target = null;
-        if (_committedTarget is { } resolve &&
+        if (resolve is not null &&
             (terminalFrame.Type == "run.completed" || terminalFrame.Code == RunFailedCodes.Cancelled))
         {
             try { target = resolve(); }

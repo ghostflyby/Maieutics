@@ -66,7 +66,8 @@ Deno build must invalidate the consuming assembly even when its source-to-bundle
 With `BuildFrontend=false` or auto detection finding no Deno, only those existing resources are
 registered; unavailable generation does not force a perpetual rebuild. Collection starts no compiler
 and writes no manifests or outputs. The design-time hooks and item contracts are tested through
-MSBuild on CI; the Visual Studio/Rider GUI behavior is not tested on this macOS host.
+MSBuild on CI. These checks verify metadata declarations and read-only collection, not the IDE's
+timestamp decisions or build scheduling. The Visual Studio/Rider GUI is not tested on this macOS host.
 
 `BuildFrontend` controls generation and packaging:
 

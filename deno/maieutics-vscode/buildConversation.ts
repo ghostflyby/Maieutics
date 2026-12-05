@@ -1,6 +1,21 @@
 /** Browser-only dependency graph; no Vue code enters the Node extension-host bundle. */
 import { fileURLToPath } from "node:url";
 const root = new URL("./", import.meta.url);
+// Retire the former layout when updating a checkout built by the native tasks.
+for (
+  const name of [
+    "conversation.js",
+    "conversation.css",
+    "conversationTheme.css",
+    "conversationOutput.css",
+  ]
+) {
+  try {
+    await Deno.remove(new URL(`dist/${name}`, root));
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+  }
+}
 await Deno.mkdir(new URL("dist/webview/", root), { recursive: true });
 const result = await new Deno.Command(Deno.execPath(), {
   args: ["bundle", "--frozen", "--platform", "browser", "--minify", "-o", fileURLToPath(new URL("dist/webview/conversation.js", root)), new URL("webview/conversation.ts", root).href],

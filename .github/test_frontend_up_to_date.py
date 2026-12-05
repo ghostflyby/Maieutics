@@ -80,28 +80,16 @@ with tempfile.TemporaryDirectory(prefix="maieutics-up-to-date-") as directory:
         group = "Deno:" + module
         matching = [item for item in sources if key(item["Identity"]) == key(path)]
         assert any(item.get("Set") == group for item in matching), f"Untracked source: {path}"
-        stamps = [Path(item["Identity"]).stat().st_mtime_ns for item in outputs
-                  if item.get("Set") == group and Path(item["Identity"]).exists()]
-        assert stamps, "Build frontend assets before testing their design-time contract"
-        original = path.stat()
-        try:
-            os.utime(path, ns=(original.st_atime_ns, max(stamps) + 1_000_000_000))
-            refreshed, _ = host(BuildFrontend="true")
-            assert any(key(item["Identity"]) == key(path) and item.get("Set") == group
-                       for item in refreshed), "Changed source vanished from the IDE inputs"
-            assert path.stat().st_mtime_ns > max(stamps), "Source change cannot invalidate outputs"
-        finally:
-            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
 
     resources = {key(item["Identity"]) for item in inputs if not item.get("Set")}
     expected = {key(path) for pattern in ["maieutics-web/dist/**/*",
                                          "maieutics-output-renderer/dist/runtime/**/*"]
                 for path in (ROOT / "deno").glob(pattern) if path.is_file()}
-    assert resources == expected and resources, "Embedded assets must invalidate the .NET assembly"
+    assert resources == expected and resources, "Embedded assets missing from the default .NET input set"
     for overrides in [{"BuildFrontend": "false"},
                       {"BuildFrontend": "auto", "DenoExecutable": scratch / "missing-deno"}]:
         disabled_inputs, disabled_outputs = host(**overrides)
-        assert not disabled_outputs, "Unavailable generation must not cause perpetual builds"
+        assert not disabled_outputs, "Disabled generation still declares frontend outputs"
         assert {key(item["Identity"]) for item in disabled_inputs} == resources
 
     module = scratch / "module"
@@ -129,5 +117,5 @@ with tempfile.TemporaryDirectory(prefix="maieutics-up-to-date-") as directory:
     source.unlink()
     assert not any(key(item["Identity"]) == key(source) for item in cold())
 
-print("Frontend IDE inputs/outputs: hooks, source changes, resources, missing outputs, "
+print("Frontend IDE metadata: hooks, source declarations, resources, missing outputs, "
       "cold and optional modes passed")

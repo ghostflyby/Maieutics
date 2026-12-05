@@ -1,6 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Maieutics.Commands;
 using Maieutics.Control;
 using Maieutics.DenoRepl;
+using Maieutics.Frontend;
 using Maieutics.Plugins;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -219,6 +222,76 @@ public sealed class PluginApprovalTests
     }
 
     [Fact]
+    public void DeclarationsKeepPackageSpecifiersReadable()
+    {
+        var packages = new[] { "npm:@scope/pkg", "jsr:@scope/pkg@1", "npm:pkg@1.2.0", "@scope/pkg", "pkg?mode#part" };
+        var descriptor = LoadManifest(
+            """{"permissions":{"default":{"import":["npm:@scope/pkg","jsr:@scope/pkg@1","npm:pkg@1.2.0","@scope/pkg","pkg?mode#part"]}}}""",
+            "{}");
+        Assert.Equal(packages, PluginDeclarationFingerprint.DescribeGrants(descriptor.Permissions)
+            .Where(item => item.Name == "import").Select(item => item.Value));
+        Assert.Equal(packages, PluginDeclarationFingerprint.RedactAddressGrants(descriptor.Permissions).Import.Values);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LegacyApprovalScrubsTheFileWhenWritableAndPreservesTheDecision(bool readOnly)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"approvals-legacy-{Guid.NewGuid():N}.json");
+        const string legacy = """
+            {
+              "version": 1,
+              "approvals": {
+                "test": {
+                  "name": "Test", "fingerprint": "legacy-fingerprint", "approvedAt": "2025-11-01T00:00:00+00:00",
+                  "grants": {"net": ["ftp://user:legacy-secret@example.org/path"], "import": ["npm:@scope/pkg"], "futureGrant": true},
+                  "declaration": [{"kind": "entrypoint", "name": "worker", "value": "custom://user:worker-secret@example.org/mod?token=query-secret", "futureItem": 42}]
+                }
+              },
+              "futureField": "preserved"
+            }
+            """;
+        File.WriteAllText(path, legacy);
+        try
+        {
+            if (readOnly) File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
+            var store = PluginApprovalStore.Load(path, out var error);
+            Assert.True(store.TryGet("test", out var record));
+            Assert.NotNull(record);
+            Assert.Equal("legacy-fingerprint", record.Fingerprint);
+            Assert.Equal(["ftp://example.org/path"], record.Grants.Net.Values);
+            Assert.Equal(["npm:@scope/pkg"], record.Grants.Import.Values);
+            Assert.Equal("custom://example.org/mod", Assert.Single(record.Declaration ?? []).Value);
+            var disk = File.ReadAllText(path);
+            if (readOnly)
+            {
+                Assert.Contains("read-only", error);
+                Assert.Equal(legacy, disk);
+                return;
+            }
+            Assert.Null(error);
+            Assert.DoesNotContain("secret", disk, StringComparison.Ordinal);
+            using var result = JsonDocument.Parse(disk);
+            Assert.Equal("preserved", result.RootElement.GetProperty("futureField").GetString());
+            var approval = result.RootElement.GetProperty("approvals").GetProperty("test");
+            Assert.True(approval.GetProperty("grants").GetProperty("futureGrant").GetBoolean());
+            Assert.Equal(42, approval.GetProperty("declaration")[0].GetProperty("futureItem").GetInt32());
+            _ = PluginApprovalStore.Load(path, out error);
+            Assert.Null(error);
+            Assert.Equal(disk, File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.SetAttributes(path, File.GetAttributes(path) & ~FileAttributes.ReadOnly);
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
     public void ApprovalStoreFailsClosedOnUnusableFiles()
     {
         var invalid = Path.Combine(Path.GetTempPath(), $"approvals-{Guid.NewGuid():N}.json");
@@ -274,9 +347,24 @@ public sealed class PluginApprovalTests
             Assert.Null(review.Approved);
             await Assert.ThrowsAsync<PluginDeclarationChangedException>(() =>
                 manager.ApproveAsync(pluginId, TestContext.Current.CancellationToken, new string('0', 64)));
+            var adapter = new FrontendPluginSurfaceAdapter(manager);
+            var gate = ReconcileGate(manager);
+            await gate.WaitAsync(TestContext.Current.CancellationToken);
+            try
+            {
+                using var cancellation = new CancellationTokenSource();
+                var pending = adapter.ApproveAsync(pluginId, review.Fingerprint, cancellation.Token);
+                Assert.False(pending.IsCompleted, "The real adapter must wait on plugin reconciliation.");
+                await cancellation.CancelAsync();
+                var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+                Assert.Equal(cancellation.Token, canceled.CancellationToken);
+            }
+            finally { gate.Release(); }
+            var stale = await Assert.ThrowsAsync<FrontendFailureException>(() =>
+                adapter.ApproveAsync(pluginId, new string('0', 64), TestContext.Current.CancellationToken));
+            Assert.Equal("plugin_declaration_changed", stale.Code);
             Assert.False(File.Exists(approvalsPath));
-            Assert.Contains("Approved", await manager.ApproveAsync(
-                pluginId, TestContext.Current.CancellationToken, review.Fingerprint));
+            await adapter.ApproveAsync(pluginId, review.Fingerprint, TestContext.Current.CancellationToken);
             var saved = PluginApprovalStore.Load(approvalsPath, out var loadError);
             Assert.Null(loadError);
             Assert.True(saved.TryGet(pluginId, out var record));
@@ -692,4 +780,7 @@ public sealed class PluginApprovalTests
     {
         TempArea.DeleteTree(root);
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_reconcile")]
+    private static extern ref readonly SemaphoreSlim ReconcileGate(PluginHostManager manager);
 }

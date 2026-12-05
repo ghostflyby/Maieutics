@@ -2504,8 +2504,8 @@ internal sealed partial class PluginHostManager(
     // —— Plugin declaration approval (ADR 0037) ——
 
     /// <summary>Loads the approval store once, lazily (constructors stay side-effect
-    /// free). A load error leaves the empty fail-closed store and surfaces visibly; the
-    /// file is not watched, so a mid-run corruption cannot silently approve anything.</summary>
+    /// free). An unusable file leaves the empty fail-closed store. A failed rewrite of
+    /// a readable legacy file keeps the redacted approvals and reports a warning.</summary>
     private void EnsureApprovalStoreLoaded()
     {
         if (_approvalStoreLoaded) return;
@@ -2513,7 +2513,9 @@ internal sealed partial class PluginHostManager(
         {
             if (_approvalStoreLoaded) return;
             _approvalStore = PluginApprovalStore.Load(_approvalsPath, out var error);
-            if (error is { } loadError)
+            if (error is { } rewriteError && _approvalStore.IsUsable)
+                _logger.LogWarning("Plugin approvals loaded with a scrub warning: {Error}", rewriteError);
+            else if (error is { } loadError)
                 _logger.LogError("Plugin approvals are unavailable: {Error}.", loadError);
             _approvalStoreLoaded = true;
         }
@@ -3006,8 +3008,8 @@ internal sealed partial class PluginHostManager(
                 return null;
             _approvalStore.TryGet(pluginId, out var approval);
             var proposed = PluginDeclarationFingerprint.Describe(descriptor);
-            var approved = approval?.Declaration ?? (approval is null ? null : approval.Fingerprint == fingerprint
-                ? proposed : PluginDeclarationFingerprint.DescribeGrants(approval.Grants));
+            var approved = approval is null ? null : approval.Fingerprint == fingerprint
+                ? proposed : approval.Declaration ?? PluginDeclarationFingerprint.DescribeGrants(approval.Grants);
             return new(pluginId, descriptor.Name, _approvalStates.GetValueOrDefault(pluginId),
                 fingerprint, approval?.Fingerprint, proposed, approved);
         }

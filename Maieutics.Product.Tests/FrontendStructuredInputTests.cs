@@ -176,6 +176,10 @@ public sealed class FrontendStructuredInputTests
         var assistantRow = Assert.Single(view.GetProperty("entries").EnumerateArray(),
             entry => entry.GetProperty("kind").GetString() == "message");
         Assert.Equal(assistantRow.GetProperty("id").GetString(), assistantLocation.GetProperty("entryId").GetString());
+        var unavailable = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/view/locate?runId={runId}&messageIndex=99", budget.Token);
+        Assert.False(unavailable.GetProperty("available").GetBoolean());
+        Assert.False(unavailable.TryGetProperty("entryId", out _));
     }
 
     [Fact(Timeout = 60_000)]

@@ -114,6 +114,7 @@ export async function testDocumentEditing(): Promise<void> {
   assert(document.getText() === dirty, "a matching disk revision cannot overwrite a dirty buffer");
   const tracked = vscode.Uri.joinPath(root, "tracked-restore.ts");
   await vscode.workspace.fs.writeFile(tracked, new TextEncoder().encode(disk));
+  let removed = false;
   try {
     await executeIdeMethod("maieutics/fs/local/restore", {
       uri: tracked.toString(),
@@ -124,8 +125,15 @@ export async function testDocumentEditing(): Promise<void> {
       new TextDecoder().decode(await vscode.workspace.fs.readFile(tracked)) === "restored",
       "a matching revision restores the reviewed text",
     );
+    await executeIdeMethod("maieutics/fs/local/restore", {
+      uri: tracked.toString(),
+      content: null,
+      expectedRevision: await sha256Hex("restored"),
+    });
+    await rejected(() => Promise.resolve(vscode.workspace.fs.stat(tracked)), "FileNotFound");
+    removed = true;
   } finally {
-    await vscode.workspace.fs.delete(tracked);
+    if (!removed) await vscode.workspace.fs.delete(tracked);
   }
   await editorCommand(document, "undo", disk);
   assert(document.getText() === disk, "editor undo reverts the document transaction");

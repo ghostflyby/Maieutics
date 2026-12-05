@@ -11,6 +11,7 @@ using Maieutics.Configuration;
 using Maieutics.Control;
 using Maieutics.Execution;
 using Maieutics.Frontend;
+using Maieutics.Permissions;
 using Maieutics.Persistence;
 using Maieutics.Processes;
 using Microsoft.AspNetCore.Builder;
@@ -19,6 +20,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Product.Tests;
 
@@ -60,6 +62,18 @@ public sealed class FrontendApiIntegrationTests
         {
             var change = Assert.Single(await harness.Client.GetFromJsonAsync<FrontendFileChange[]>(
                 $"{changes}?runId={runId}", FrontendJsonContext.Default.FrontendFileChangeArray, token) ?? []);
+            harness.PermissionOverrides.Set(id, new PermissionLayer
+            {
+                Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+                {
+                    [PermissionKind.Read] = new() { DenyAll = true }
+                }
+            });
+            using var forbidden = await harness.Client.GetAsync($"{changes}/{change.Id}", token);
+            Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+            Assert.Equal("workspace_read_forbidden",
+                (await forbidden.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
+            harness.PermissionOverrides.Clear(id);
             var revert = $"{changes}/{change.Id}/revert";
             foreach (var path in new[] { approval, revert })
             {
@@ -97,6 +111,136 @@ public sealed class FrontendApiIntegrationTests
             Assert.False(File.Exists(local));
         }
         finally { File.Delete(local); }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task AViewlessRunAdmissionRejectsANewViewUntilItsCommittedSnapshotCanBeSeeded()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false, configureBuilder: builder =>
+        {
+            RegisterVolatileManager(builder, inner => new PausedProfileProvider(inner, entered, release.Task));
+        });
+        var sessionId = harness.SessionManager.Id.ToString();
+        var pinned = new List<FrontendSessionService.ConversationReservation>();
+        Task<FrontendTurnAccepted>? starting = null;
+        try
+        {
+            for (var index = 0; index < 16; index++)
+            {
+                var other = harness.SessionManager.StartNew();
+                pinned.Add(harness.SessionService.OpenConversation(other.ToString()));
+            }
+            starting = harness.SessionService.StartTurnAsync(sessionId, "viewless run", token);
+            var admission = await Task.WhenAny(entered.Task, starting).WaitAsync(token);
+            Assert.Same(entered.Task, admission);
+            pinned[0].Dispose();
+            var viewPath = $"/v1/agent/sessions/{sessionId}/view/entries";
+            using var unavailable = await harness.Client.GetAsync(viewPath, token);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+            Assert.Equal("view_unavailable",
+                (await unavailable.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
+            release.TrySetResult();
+            var accepted = await starting;
+            await harness.WaitForTurnCommittedAsync(sessionId, token, accepted.RunId);
+            var page = await harness.Client.GetFromJsonAsync<JsonElement>(viewPath, token);
+            Assert.Contains(page.GetProperty("entries").EnumerateArray(),
+                entry => entry.GetProperty("preview").GetString() == "viewless run");
+        }
+        finally
+        {
+            foreach (var reservation in pinned) reservation.Dispose();
+            release.TrySetResult();
+            if (starting is not null) await starting.WaitAsync(token);
+        }
+    }
+
+    private static void RegisterVolatileManager(WebApplicationBuilder builder,
+        Func<IAgentRunProfileProvider, IAgentRunProfileProvider>? decorate = null) =>
+        builder.Services.Replace(ServiceDescriptor.Singleton(services =>
+        {
+            var provider = services.GetRequiredService<IAgentRunProfileProvider>();
+            return new MaieuticsAgentSessionManager(decorate?.Invoke(provider) ?? provider,
+                familiesRoot: null, storeFactory: null,
+                services.GetRequiredService<ILogger<MaieuticsAgentSessionManager>>());
+        }));
+
+    private sealed class PausedProfileProvider(
+        IAgentRunProfileProvider inner, TaskCompletionSource entered, Task release) : IAgentRunProfileProvider
+    {
+        public async Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)
+        {
+            entered.TrySetResult();
+            await release.WaitAsync(cancellationToken);
+            return await inner.AcquireAsync(cancellationToken);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task RetainedHistoryRejectsTamperedAndSupersededCursors()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+            answer: Answer, requestCount: 3);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false,
+            configureBuilder: builder => RegisterVolatileManager(builder));
+        var sessionId = harness.SessionManager.Id.ToString();
+        var path = $"/v1/agent/sessions/{sessionId}/history?limit=1";
+        foreach (var text in new[] { "first", "second" })
+        {
+            var run = await harness.SubmitTurnAsync(sessionId, text, token);
+            await harness.WaitForTurnCommittedAsync(sessionId, token, run);
+        }
+        var first = await harness.Client.GetFromJsonAsync<JsonElement>(path, token);
+        Assert.Equal("retained", first.GetProperty("coverage").GetString());
+        var cursor = Assert.IsType<string>(first.GetProperty("cursor").GetString());
+        var next = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}&cursor={cursor}", token);
+        Assert.Equal(1, next.GetProperty("offset").GetInt32());
+        var tampered = $"{(cursor[0] == 'A' ? 'B' : 'A')}{cursor[1..]}";
+
+        async Task AssertExpiredAsync(string value)
+        {
+            using var response = await harness.Client.GetAsync($"{path}&cursor={value}", token);
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            Assert.Equal("history_snapshot_expired",
+                (await response.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
+        }
+
+        await AssertExpiredAsync(tampered);
+        var last = await harness.SubmitTurnAsync(sessionId, "third", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, last);
+        await AssertExpiredAsync(cursor);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task DurableHistoryReturnsTypedFailureWhenOneTurnExceedsThePageBudget()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false,
+            transformConfiguration: body => body.Replace("\"Maieutics\": {",
+                "\"Maieutics\": { \"Agent\": { \"Persistence\": { \"Enabled\": true } },", StringComparison.Ordinal));
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var id = new AgentSessionId(Guid.ParseExact(sessionId, "N"));
+        using (var store = new SqliteTranscriptStore(SqliteTranscriptStore.FamilyDatabasePath(harness.FamiliesRoot, id)))
+        {
+            var message = new ChatMessage(ChatRole.User, new string('界', 1_100_000));
+            store.AppendTurn(id, new AgentTranscriptTurn(AgentRunId.Create(),
+                [message, new ChatMessage(ChatRole.Assistant, "answer")], truncated: false), []);
+        }
+        using var response = await harness.Client.GetAsync($"/v1/agent/sessions/{sessionId}/history?limit=1", token);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        Assert.Equal("history_turn_too_large",
+            (await response.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
     }
 
     private sealed class ReviewedPlugin : IFrontendPluginManagement
@@ -2290,6 +2434,8 @@ public sealed class FrontendApiIntegrationTests
             _host.Services.GetRequiredService<FrontendSessionService>();
 
         internal WorkspaceEditFunctions WorkspaceEdits => _host.Services.GetRequiredService<WorkspaceEditFunctions>();
+        internal PermissionOverrideRegistry PermissionOverrides => _host.Services.GetRequiredService<PermissionOverrideRegistry>();
+        internal string FamiliesRoot => _host.Services.GetRequiredService<ApplicationPaths>().AgentFamiliesRoot;
 
         internal AgentRequestRegistry InputRequests => _host.Services.GetRequiredService<AgentRequestRegistry>();
 

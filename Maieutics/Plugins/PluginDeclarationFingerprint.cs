@@ -75,17 +75,31 @@ internal static class PluginDeclarationFingerprint
     };
 
     internal static PluginDeclarationReviewItem RedactReviewItem(PluginDeclarationReviewItem item) =>
-        item.Value is { } value && (item.Kind == "entrypoint" || item is { Kind: "permission", Name: "net" or "import" })
+        item.Value is { } value && IsAddressReviewItem(item.Kind, item.Name)
             ? item with { Value = SafeAddress(value) }
             : item;
 
-    private static string SafeAddress(string value)
+    internal static bool IsAddressReviewItem(string? kind, string? name) =>
+        kind == "entrypoint" || (kind == "permission" && name is "net" or "import");
+
+    internal static string SafeAddress(string value)
     {
+        var delimiter = value.IndexOf("://", StringComparison.Ordinal);
+        if (delimiter <= 0 || !Uri.CheckSchemeName(value[..delimiter])) return value;
+
+        var address = value.AsSpan(delimiter + 3);
+        if (!address.ContainsAny('@', '?', '#')) return value;
         if (Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Host.Length != 0)
-            return uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped);
-        // Permission arrays also admit opaque specifiers and invalid URI strings. A grant
-        // that resembles a credential-bearing address must be safe even before Deno sees it.
-        return value.AsSpan().ContainsAny('@', '?', '#') ? $"sha256 {Digest(value)}" : value;
+            return uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
+                ? value
+                : uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped);
+
+        // An invalid URL with an apparent userinfo section is still sensitive.
+        var end = address.IndexOfAny('/', '?', '#');
+        var authority = end < 0 ? address : address[..end];
+        if (authority.Contains('@')) return $"sha256 {Digest(value)}";
+        var suffix = value.IndexOfAny(['?', '#'], delimiter + 3);
+        return suffix < 0 ? value : value[..suffix];
     }
 
     /// <summary>Computes the SHA-256 fingerprint (uppercase hex) of the descriptor's

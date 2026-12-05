@@ -11,6 +11,28 @@ namespace Maieutics.Product.Tests;
 [Collection(ProductIntegrationCollection.Name)]
 public sealed class WorkspaceEditToolTests
 {
+    [Theory]
+    [InlineData(260, 10, 256)]
+    [InlineData(10, 2 * 1024 * 1024, 7)]
+    public void JournalEvictsOldestChangesAtTheCountAndByteLimits(int submitted, int bytes, int retained)
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var snapshot = Workspace.Create(workspace.Path, workspace.Path).Capture();
+        var session = AgentSessionId.Create();
+        var journal = new WorkspaceChangeJournal();
+        for (var index = 0; index < submitted; index++)
+        {
+            var name = $"file-{index:D3}.txt";
+            journal.Record(ContextArguments(session), snapshot, $"workspace://local/{name}", name, [name],
+                new byte[bytes], [42], diff: null);
+        }
+        var changes = journal.Read(session, runId: null);
+        Assert.Equal(retained, changes.Length);
+        Assert.Equal($"file-{submitted - 1:D3}.txt", changes[0].Path);
+        Assert.Equal($"file-{submitted - retained:D3}.txt", changes[^1].Path);
+        Assert.True(changes.Sum(change => change.RetainedBytes) <= 16 * 1024 * 1024);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task TrackedEditsUseRunIdentityAndRefuseToRevertOverExternalChanges()
     {

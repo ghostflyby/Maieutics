@@ -1044,8 +1044,9 @@ Plugin review includes `fingerprint`, `proposed`, and optional `approvedFingerpr
 Approval requires `{"fingerprint":"…"}` from that review. The existing persisted approval authority
 compares it with the current declaration under reconciliation; an outdated review returns
 `409 plugin_declaration_changed`. Version-one approval records accept the optional persisted review
-summary. Address summaries omit credentials, queries, and fragments. Credential-like opaque
-values are represented by digests. The fingerprint still covers the original full declaration.
+summary. URL summaries omit credentials, queries, and fragments. Package specifiers remain readable.
+Loading a writable legacy approval file scrubs credential-bearing summaries in place while keeping
+its fingerprint and any additional fields. The fingerprint still covers the original full declaration.
 
 The file journal retains up to 256 records and 16 MiB per process. Each file record has `id`, `runId`,
 `path`, `beforeRevision`, `afterRevision`, `canRevert`, and `reverted`. Revisions are SHA-256 over file

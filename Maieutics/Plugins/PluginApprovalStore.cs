@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Maieutics.Plugins;
@@ -28,6 +29,7 @@ internal sealed class PluginApprovalStore
     private readonly Lock _gate = new();
     private Dictionary<string, PluginApprovalRecord> _approvals = new(StringComparer.Ordinal);
     private bool _writable = true;
+    internal bool IsUsable => _writable;
 
     private PluginApprovalStore(string path)
     {
@@ -46,7 +48,9 @@ internal sealed class PluginApprovalStore
     /// plus a visible error — nothing stays approved on a corrupt file, and a
     /// version-rejected file stays read-only so a later approval cannot destroy records
     /// this version cannot parse. The in-memory snapshot then persists for the process
-    /// lifetime; the file is not watched.</summary>
+    /// lifetime; the file is not watched. Legacy credential-bearing summaries are scrubbed
+    /// on load. A failed scrub leaves the file intact and reports a warning with the store's
+    /// redacted in-memory state still usable.</summary>
     public static PluginApprovalStore Load(string path, out string? error)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -56,9 +60,9 @@ internal sealed class PluginApprovalStore
 
         try
         {
-            var file = JsonSerializer.Deserialize(
-                File.ReadAllText(path),
-                PluginApprovalsJsonContext.Default.PluginApprovalsFile);
+            var original = File.ReadAllText(path);
+            var document = JsonNode.Parse(original);
+            var file = document.Deserialize(PluginApprovalsJsonContext.Default.PluginApprovalsFile);
             if (file is null || file.Version != CurrentVersion)
             {
                 store._writable = false;
@@ -76,8 +80,11 @@ internal sealed class PluginApprovalStore
                         pair.Value.Name,
                         pair.Value.ApprovedAt,
                         PluginDeclarationFingerprint.RedactAddressGrants(FromFileGrants(pair.Value.Grants)),
-                        pair.Value.Declaration?.Select(PluginDeclarationFingerprint.RedactReviewItem).ToArray()),
+                        pair.Value.Declaration?.OfType<PluginDeclarationReviewItem>()
+                            .Select(PluginDeclarationFingerprint.RedactReviewItem).ToArray()),
                     StringComparer.Ordinal);
+            if (document is JsonObject root && RedactDocument(root))
+                error = store.TryRewriteRedacted(root, original);
             return store;
         }
         catch (Exception exception) when (
@@ -87,6 +94,60 @@ internal sealed class PluginApprovalStore
             store._writable = false;
             error = $"The plugin approvals file '{path}' could not be read: {exception.Message}";
             return store;
+        }
+    }
+
+    private static bool RedactDocument(JsonObject root)
+    {
+        if (root["approvals"] is not JsonObject approvals) return false;
+        var changed = false;
+        foreach (var approval in approvals.Select(static entry => entry.Value).OfType<JsonObject>())
+        {
+            if (approval["grants"] is JsonObject grants)
+            {
+                foreach (var kind in new[] { "net", "import" })
+                {
+                    if (grants[kind] is not JsonArray values) continue;
+                    for (var index = 0; index < values.Count; index++)
+                    {
+                        if (RedactedAddress(values[index]) is not { } replacement) continue;
+                        values[index] = replacement;
+                        changed = true;
+                    }
+                }
+            }
+            if (approval["declaration"] is not JsonArray items) continue;
+            foreach (var item in items.OfType<JsonObject>())
+            {
+                if (!PluginDeclarationFingerprint.IsAddressReviewItem(
+                        item["kind"]?.GetValue<string>(), item["name"]?.GetValue<string>()) ||
+                    RedactedAddress(item["value"]) is not { } replacement) continue;
+                item["value"] = replacement;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static string? RedactedAddress(JsonNode? node)
+    {
+        if (node is not JsonValue value || !value.TryGetValue<string>(out var address)) return null;
+        var safe = PluginDeclarationFingerprint.SafeAddress(address);
+        return string.Equals(address, safe, StringComparison.Ordinal) ? null : safe;
+    }
+
+    private string? TryRewriteRedacted(JsonObject document, string original)
+    {
+        try
+        {
+            if ((File.GetAttributes(_path) & FileAttributes.ReadOnly) != 0)
+                return $"The plugin approvals file '{_path}' is read-only; credential-bearing summaries could not be scrubbed.";
+            PersistJson(document.ToJsonString(PluginApprovalsJsonContext.Default.Options), original);
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return $"Credential-bearing summaries in the plugin approvals file '{_path}' could not be scrubbed ({exception.GetType().Name}).";
         }
     }
 
@@ -176,12 +237,22 @@ internal sealed class PluginApprovalStore
                     ToFileGrants(pair.Value.Grants),
                     pair.Value.Declaration),
                 StringComparer.Ordinal));
-        var json = JsonSerializer.Serialize(file, PluginApprovalsJsonContext.Default.PluginApprovalsFile);
+        PersistJson(JsonSerializer.Serialize(file, PluginApprovalsJsonContext.Default.PluginApprovalsFile));
+    }
+
+    private void PersistJson(string json, string? original = null)
+    {
         var directory = Path.GetDirectoryName(_path);
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-        var temporary = _path + ".tmp";
-        File.WriteAllText(temporary, json);
-        File.Move(temporary, _path, overwrite: true);
+        var temporary = $"{_path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporary, json);
+            if (original is not null && !string.Equals(original, File.ReadAllText(_path), StringComparison.Ordinal))
+                throw new IOException("The approval file changed during redaction.");
+            File.Move(temporary, _path, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
     }
 
     /// <summary>Grant summaries persist in the manifest wire shape (a kind appears only

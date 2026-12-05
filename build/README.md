@@ -54,11 +54,19 @@ retired outputs from surviving. MSBuild keeps no output-filename tables or rebui
 comparisons; release verification separately declares the extension package's required entry points.
 Executable clean visits only its two resource dependencies; aggregate clean visits every project.
 
-IDE fast up-to-date checks can decide not to invoke MSBuild at all. Deno inputs are collected when
-these targets execute and are not registered with an IDE's evaluation-time fast check. After editing
-only TypeScript/CSS, use the IDE's **Rebuild** action, or run the module/native or command-line
-MSBuild build directly. The command-line incremental behavior is validated; IDE fast-check behavior
-has not been tested. Plain `Build` inside an IDE is not an acceptance path for frontend changes.
+`Frontend.targets` supplies `UpToDateCheckInput` and `UpToDateCheckOutput` through Visual Studio's
+`CollectUpToDateCheckInputDesignTime` / `CollectUpToDateCheckOutputDesignTime` hooks. Each module's
+read-only `GetUpToDateCheckItems` reuses the normal source declarations and recorded output list,
+including missing outputs. The output-list file itself is required, so a clean checkout also needs
+a build. Inputs and outputs use a separate `Set` per module, avoiding comparisons with unrelated
+modules' older outputs. Generated-file references export their dependency checks recursively.
+
+Existing embedded resources additionally enter the .NET project's default input set: a standalone
+Deno build must invalidate the consuming assembly even when its source-to-bundle checks pass.
+With `BuildFrontend=false` or auto detection finding no Deno, only those existing resources are
+registered; unavailable generation does not force a perpetual rebuild. Collection starts no compiler
+and writes no manifests or outputs. The design-time hooks and item contracts are tested through
+MSBuild on CI; the Visual Studio/Rider GUI behavior is not tested on this macOS host.
 
 `BuildFrontend` controls generation and packaging:
 

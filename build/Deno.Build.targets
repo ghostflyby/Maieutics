@@ -22,20 +22,44 @@
       <Output TaskParameter="TargetOutputs" ItemName="_DenoReferencedOutput" />
     </MSBuild>
   </Target>
-  <Target Name="_PrepareDenoInputs">
+  <Target Name="_CollectDenoInputs">
     <PropertyGroup>
       <_DenoSourceGlobs>@(DenoSourceDirectory->'%(FullPath)/**/*')</_DenoSourceGlobs>
     </PropertyGroup>
     <ItemGroup>
       <_DenoInput Include="$(_DenoSourceGlobs)" Exclude="$(_DenoInputExcludes);@(DenoInputExclude)" />
-      <_DenoInput Include="@(DenoInput);@(_DenoReferencedOutput)" />
+      <_DenoInput Include="@(DenoInput)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="_ReadDenoOutputs">
+    <ReadLinesFromFile File="$(_DenoOutputsFile)" Condition="Exists('$(_DenoOutputsFile)')">
+      <Output TaskParameter="Lines" ItemName="_DenoPreviousOutput" />
+    </ReadLinesFromFile>
+  </Target>
+  <Target Name="_PrepareDenoInputs" DependsOnTargets="_CollectDenoInputs;_ReadDenoOutputs">
+    <ItemGroup>
+      <_DenoInput Include="@(_DenoReferencedOutput)" />
     </ItemGroup>
     <MakeDir Directories="$(DenoIntermediateDirectory)" />
     <!-- Source membership detects additions and deletions without artifact hashes. -->
     <WriteLinesToFile File="$(_DenoInputsFile)" Lines="@(_DenoInput->'%(FullPath)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
-    <ReadLinesFromFile File="$(_DenoOutputsFile)" Condition="Exists('$(_DenoOutputsFile)')">
-      <Output TaskParameter="Lines" ItemName="_DenoPreviousOutput" />
-    </ReadLinesFromFile>
+  </Target>
+  <!-- Read-only design-time contract: no tool launch, output creation or missing-file filtering. -->
+  <Target Name="GetUpToDateCheckItems" DependsOnTargets="_CollectDenoInputs;_ReadDenoOutputs" Returns="@(_DenoUpToDateCheckItem)" KeepDuplicateOutputs="true">
+    <MSBuild Projects="@(ProjectReference)" Targets="GetUpToDateCheckItems" Condition="'@(ProjectReference)' != ''"
+             BuildInParallel="false" RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained">
+      <Output TaskParameter="TargetOutputs" ItemName="_DenoReferenceUpToDateCheckItem" />
+    </MSBuild>
+    <ItemGroup>
+      <_DenoUpToDateCheckItem Include="@(_DenoReferenceUpToDateCheckItem)" />
+      <_DenoUpToDateCheckItem Include="@(_DenoInput->'%(FullPath)');@(_DenoReferenceUpToDateCheckItem->WithMetadataValue('DenoBuildOutput', 'true'))"
+                              DenoCheckType="Input" Set="Deno:$(MSBuildProjectName)" />
+      <_DenoUpToDateCheckItem Include="@(_DenoPreviousOutput)" DenoCheckType="Output" Set="Deno:$(MSBuildProjectName)" DenoBuildOutput="true" />
+      <!-- This fixed output also makes a clean checkout or a removed manifest out-of-date. -->
+      <_DenoUpToDateCheckItem Include="$(_DenoOutputsFile)" DenoCheckType="Output" Set="Deno:$(MSBuildProjectName)" />
+      <!-- Resource changes must also invalidate the consuming .NET assembly's default set. -->
+      <_DenoUpToDateCheckItem Include="$(MSBuildProjectDirectory)/$(DenoResourceDirectory)/**/*" Condition="'$(DenoResourceDirectory)' != ''" DenoCheckType="Resource" />
+    </ItemGroup>
   </Target>
   <Target Name="_BuildDeno" DependsOnTargets="_PrepareDenoInputs" Condition="'$(_BuildFrontend)' == 'true'"
           Inputs="$(_DenoInputsFile);@(_DenoInput)" Outputs="$(_DenoOutputsFile);@(_DenoPreviousOutput)" Returns="@(_DenoGeneratedOutput)">

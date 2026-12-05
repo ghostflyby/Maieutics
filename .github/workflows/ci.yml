@@ -236,6 +236,9 @@ jobs:
       - name: Build
         run: dotnet build Maieutics.slnx --configuration Release --no-restore -warnaserror
 
+      - name: Test frontend IDE up-to-date metadata
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/test_frontend_up_to_date.py
+
       - name: Test process supervisor
         run: dotnet run --file .github/run_test_process.cs -- --self-test
 

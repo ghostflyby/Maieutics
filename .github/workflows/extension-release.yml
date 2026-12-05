@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          submodules: true
 
       - name: Set up Deno
         uses: denoland/setup-deno@v2
@@ -75,7 +77,7 @@ jobs:
       - name: Verify packaged extension entry points and assets
         working-directory: deno/maieutics-vscode
         run: |
-          python3 - "maieutics-vscode-${EXTENSION_VERSION}.vsix" <<'PY'
+          python3 - "dist/maieutics-vscode-${EXTENSION_VERSION}.vsix" <<'PY'
           import json
           import sys
           from pathlib import Path
@@ -84,16 +86,25 @@ jobs:
           with ZipFile(sys.argv[1]) as archive:
               manifest = json.loads(archive.read("extension/package.json"))
               required = {
-                  manifest["main"],
-                  "media/conversation.js",
-                  "media/conversation.css",
-                  "media/conversationTheme.css",
-                  "media/conversationOutput.css",
-                  "runtime/formActorHost.js",
+                  "dist/webview/conversation.js",
+                  "dist/webview/conversation.css",
+                  "dist/webview/conversationTheme.css",
+                  "dist/webview/conversationOutput.css",
+                  "dist/licenses/actor-runtime.LICENSE",
+                  "dist/licenses/actor-runtime.NOTICE",
               }
-              catalogs = Path(manifest["l10n"])
-              required.add(str(catalogs / "bundle.l10n.json"))
-              required.update(str(path) for path in catalogs.glob("bundle.l10n.*.json"))
+              required.update(
+                  "dist/licenses/" + path.name for path in Path("licenses").iterdir()
+                  if path.is_file()
+              )
+              required.update(
+                  path.as_posix() for path in Path("dist").rglob("*")
+                  if path.is_file() and "test" not in path.relative_to("dist").parts
+                  and path.suffix != ".vsix"
+              )
+              required.add(manifest["main"])
+              required.add(str(Path(manifest["l10n"]) / "bundle.l10n.json"))
+              required.add(manifest["license"].removeprefix("SEE LICENSE IN "))
               packaged = {entry.filename for entry in archive.infolist() if entry.file_size}
               missing = sorted(name for name in required if "extension/" + name.removeprefix("./") not in packaged)
               if missing:
@@ -109,7 +120,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          vsix="deno/maieutics-vscode/maieutics-vscode-${EXTENSION_VERSION}.vsix"
+          vsix="deno/maieutics-vscode/dist/maieutics-vscode-${EXTENSION_VERSION}.vsix"
           gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 ||
             gh release create "${GITHUB_REF_NAME}" --title "Maieutics VSCode extension ${EXTENSION_VERSION}" --generate-notes
           gh release upload "${GITHUB_REF_NAME}" "${vsix}" --clobber

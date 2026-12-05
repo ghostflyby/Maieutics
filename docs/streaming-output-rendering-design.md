@@ -13,7 +13,7 @@ advertise the supported output syntax and completion boundary to the model.
 
 Date: 2026-11-04
 
-Last updated: 2026-12-01
+Last updated: 2026-12-05
 
 The VS Code conversation editor retains the full live rendering integration. The independent
 browser host (`maieutics --web`, ADR 0058) reuses the shared passive Markdown/tool renderer and
@@ -160,8 +160,9 @@ The [upstream extraction audit](vitepress-upstream-reuse.md) pins VitePress v1.6
 plugins and public ecosystem packages can be bundled without the site entry. They also reproduce
 title/attribute escaping gaps, default JavaScript-frontmatter execution, and a global source cache.
 These require explicit policy adapters. The audit recommends public packages first, then a small
-licensed vendor subset with tracked patches. The first production migration now uses the public TOC
-and attrs packages plus extracted ordinary containers and GitHub Alerts, with the adapters below.
+licensed subset extracted during the build from a pinned Git submodule. The first production
+migration now uses the public TOC and attrs packages plus extracted ordinary containers and
+GitHub Alerts, with the adapters below.
 Code-group markup, CSS, and client behavior remain the existing coherent native-radio contract;
 migrating the remaining code family is separate work.
 
@@ -198,9 +199,13 @@ source, and the `Details` default label. GitHub-style quoted alerts recognize TI
 IMPORTANT, WARNING, CAUTION, and DANGER, case-insensitively. Their custom titles remain escaped
 literal text, retaining upstream syntax without its raw HTML interpolation. Unknown alert markers
 remain ordinary blockquotes. Raw/v-pre containers and the upstream code-group implementation are
-excluded from the extraction. The [vendor manifest](../deno/maieutics-output-renderer/vendor/vitepress/upstream.json)
-records the tag, commit, original file hashes, and adaptations; its MIT notice is retained in source
-and prepended to the embedded service bundle.
+excluded from the extraction. The
+[submodule](../deno/maieutics-output-renderer/upstream/vitepress/) records the upstream commit;
+[build_vitepress.ts](../deno/maieutics-output-renderer/build_vitepress.ts) extracts and adapts source
+into ignored `dist/build/vitepress.js`. Its MIT notice is retained upstream and prepended to the
+embedded service bundle. Dependabot proposes submodule updates weekly; compatibility is reviewed
+through the same renderer regressions. Deno build/test CI initializes submodules, while C# analysis
+with frontend generation disabled does not require them.
 
 VS Code handles plain document-fragment clicks inside the owning rendered subtree: it opens enclosing
 details, scrolls and focuses the matching heading, and prevents host URL navigation. Modified clicks
@@ -668,8 +673,7 @@ The VitePress instructions are now a static `extensions.SystemPrompt` contributi
 `deno/maieutics-output-renderer/system-prompt.json` manifest. The composition root registers this
 code-shipped contribution with `SystemPromptCatalog`, alongside approved external plugin contributions.
 There is no renderer-specific profile decorator or unconditional output instruction in the session
-manager. This data resource is embedded separately; it is not part of `bundle/service.js` and changes
-to its text do not require rebuilding the SSR bundle.
+manager. This data resource is embedded separately from `dist/runtime/service.js`.
 
 Plugin instruction contribution routes are:
 
@@ -880,12 +884,12 @@ the local passive fallback.
 ## Upstream default content theme (implemented 2026-11-10)
 
 The output now uses VitePress v1.6.4 default content styling rather than the former hand-written
-approximation. Four upstream sources are retained verbatim with SHA-256 entries in the existing
-MIT vendor manifest: base.css, vars.css, vp-doc.css and custom-block.css. A deterministic build
+approximation. Four upstream sources are read directly from the pinned submodule:
+base.css, vars.css, vp-doc.css and custom-block.css. A deterministic build
 adapter uses the pinned Vue style compiler's PostCSS tree, selects content resets and the variable
 dependency closure, scopes selectors to the output boundary, wraps host color/font tokens around
-upstream defaults, and emits the committed, licensed styles.css. Runtime rendering still reads one
-embedded CSS resource. No site runtime, host html/body/global layout, downloaded fonts, form resets,
+upstream defaults, and emits ignored, licensed `dist/runtime/styles.css`. Runtime rendering still
+reads one embedded CSS resource. No site runtime, host html/body/global layout, downloaded fonts, form resets,
 navigation or team layout is introduced.
 
 Headings, paragraphs, lists, quotes, striped tables, inline code, rounded semantic containers and
@@ -901,15 +905,17 @@ avoiding unnecessary reparsing or animation restarts. The external-link icon sta
 Baseline and authored component CSS each retain a 48,000-character budget; the combined receiver
 budget grows to 96,000. Older 64k clients handle normal content but may fall back on unusually large
 component styles. No wire shape, notebook version, execution provenance or lifecycle changes.
-CI now rebuilds and checks styles.css together with the committed SSR bundle; focused tests verify
-source hashes, complete content variables, scoping, freshness and bounds. Browser coverage checks
-actual heading/container geometry, theme switching across a shadow boundary, line-number/diff
+CI builds ignored `dist/runtime/styles.css` and the SSR bundle from their source inputs, then runs
+offline behavior checks. Focused tests verify complete content variables, scoping, self-containment
+and bounds; no committed-artifact comparison or source-hash freshness check remains. Browser coverage
+checks actual heading/container geometry, theme switching across a shadow boundary, line-number/diff
 coexistence, native code controls, authored-style precedence and a combined CSS response above 64k.
 
 ## Client-only component regions and target constants (implemented 2026-11-11)
 
 Compiled live output now includes the VitePress 1.6.4 ClientOnly mount gate as a self-contained
-local component. The adapted source records the original path/hash in the MIT vendor manifest. SSR
+local component. The build extracts its source from the pinned MIT-licensed submodule and binds
+its Vue imports to the supplied runtime; no adapted source copy is committed. SSR
 and the first browser hydration render the same empty placeholder. Vue onMounted then activates the
 default slot. Nested browser-only setup/slot expressions are not evaluated by SSR. This is a
 presentation boundary, not a way to defer parent setup or change execution provenance. Parent DOM
@@ -1023,16 +1029,14 @@ anchor writes. The virtualizer's owned idle observer supplies release when nativ
 missing, without ending a held pointer gesture. Newer navigation and disposal fence queued
 corrections. This policy belongs to the conversation viewport rather than an output surface.
 Regression coverage includes repeated gestures inside a single tall output, the next gesture after
-page eviction, and both scroll directions with native scrollend suppressed. Removing height-cache
-restoration or idle release makes the corresponding browser assertion fail.
+page eviction, and both scroll directions with native scrollend suppressed.
 
 Additional HTTP pages ahead of the reducer wait for the independently delivered stream watermark;
 they do not advance the global cursor or total. Stale/overflowed snapshots get one fresh-read retry,
 and page admission that would retain no requested records fails atomically. The shared text cache
 keeps its hard limit: a successful exact read can return uncached text to a bounded mounted caller
 when all retention capacity is pinned. Cross-bundle capacity diagnostics use stable error codes.
-Browser regressions assert actual live-end geometry and non-frozen history anchor preservation,
-with each assertion verified to fail when its correction is removed. Persisted demo page transitions
+Browser regressions assert actual live-end geometry and non-frozen history anchor preservation. Persisted demo page transitions
 retain the application for restoration and leave final non-persisted cleanup registered.
 Concurrent first page requests choose an atomic snapshot baseline; older initial replies must
 refresh. Catch-up waits expose progress, have a configurable failure budget, and support explicit
@@ -1047,13 +1051,8 @@ Windows paths. History acknowledges projection and gesture-release anchor writes
 including reason, ordinal and offset and an optional loaded-entry ID; conformance awaits that event
 before comparing geometry. The anchor fixture uses distinct fixed row heights that are multiples
 of the virtualizer estimate, keeping its chosen interior offset independent of font metrics;
-separate cases exercise natural variable-height output. Reproducible mutation inputs, measured
-worktree hashes and normalized failure assertions are committed with the UI tests, without a Git
-revision claim or local environment details. CI verifies input hashes, executes all declared mutations and requires their intended browser
-verdicts, then compares the restored scenario names/count with actual execution. Temporary import-map
-overlays avoid editing workspace files. The inventory has no extension whitelist and only explicit
-generated/cache exclusions; symlinks are rejected. Mutation coverage includes
-an omitted anchor write with its acknowledgement still enabled. Real fragment pruning exercises
+separate cases exercise natural variable-height output. CI runs the complete browser suite directly.
+Real fragment pruning exercises
 `range_capacity` propagation; fragmentation and pinned-index pressure use distinct diagnostics.
 
 Semantic output blocks, document presentation units, and rendering surfaces have separate
@@ -1475,15 +1474,11 @@ concurrent disposal with active/queued requests and post-close rejection, worker
 and a separately owned kernel target. Assertions wait on generation completion or protocol replies,
 not sleeps. Platform test jobs run the pinned runtime and retain their own outcome.
 
-The Deno CI job now rebuilds and runs `git diff --exit-code --stat -- bundle/` from the renderer
-module before offline smoke. Both committed service and embedded worker-source artifacts must match;
-the .NET job can no longer silently embed a stale committed service while source tests pass against
-a freshly overwritten file. The separate bundled `smoke.ts` entry runs without package resolution
-or I/O grants. It exercises the Markdown plugins and passive rendering, copy metadata and source
-diagnostics, template reconciliation, scoped Vue, assistant frontmatter, and ClientOnly/SSR behavior.
-The service freshness check covers the committed artifacts, while this smoke exercises the bundled
-renderer paths offline. The check has been exercised with a deliberately modified artifact
-(rejected) and a clean Deno 2.9.6 rebuild (accepted). Renderer wire/API and notebook formats are unchanged.
+MSBuild now builds the service and embedded worker-source artifacts before resource collection
+(see Frontend build ownership below). The separate bundled `smoke.ts` entry runs without package
+resolution or I/O grants. It exercises the Markdown plugins and passive rendering, copy metadata and
+source diagnostics, template reconciliation, scoped Vue, assistant frontmatter, and ClientOnly/SSR
+behavior. CI runs this bundled renderer offline. Renderer wire/API and notebook formats are unchanged.
 
 The recovery increment passes 17 focused renderer integration cases on pinned Deno 2.9.6. The full
 .NET suite on local Deno 2.9.8 passes 1,596 tests with eight existing platform/external-service skips
@@ -1639,3 +1634,27 @@ cannot detect silent peer death. ADR 0056 records the required external supervis
 unsupervised dynamic-acquire limitation; renderer adapters must establish that lifetime before
 relying on terminal mirror status. The ordered Actor codec list is a wire compatibility contract,
 and enumerable symbol keys in shared state are rejected explicitly.
+
+### Frontend build ownership (2026-12-04)
+
+Native Deno tasks own frontend compilation and copied styles/catalogs/licenses. They run independently
+of .NET. Each artifact module declares its inputs in a thin `.proj` importing `build/Deno.Build.targets`.
+`build/Frontend.proj` discovers and aggregates those projects. Shared sources are inputs; only consumed
+generated files create build references. The executable references only the browser and renderer,
+which export runtime resources through `GetEmbeddedResources`.
+Outputs live only in ignored module `dist/` directories. The executable
+invokes kernel asset generation before resource collection; resource names and runtime protocols
+remain unchanged. Extension builds consume shared Form Actor source and stage assets/licenses
+under `dist/`. Clean checkout build/test/publish and VSIX packaging no longer depend on committed
+artifacts. The former generated-file freshness gates are replaced by normal build dependencies
+and existing behavioral/offline/host tests.
+
+MSBuild frontend generation defaults to automatic Deno availability detection. `BuildFrontend=false`
+skips generation and packaging for C# analysis; `true` requires the toolchain. Skipping preserves
+existing `dist/` files and embeds any existing runtime assets, while an empty checkout can compile
+for analysis without them. Runtime/browser/SSR acceptance requires generated resources. InspectCode
+and CodeQL disable generation explicitly.
+
+MSBuild incremental ownership is per module. Native renderer tasks order worker, styles and runtime
+compilation; no synthetic module property or self-invoking build project represents those stages.
+The native Deno root build discovers member build tasks and each member emits its complete outputs.

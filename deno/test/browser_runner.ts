@@ -1,10 +1,6 @@
 /// <reference lib="deno.window" />
 /// <reference lib="es2024.promise" />
 
-export class BrowserScenarioFailure extends Error {
-  override name = "BrowserScenarioFailure";
-}
-
 interface BrowserFixture {
   code: Uint8Array<ArrayBuffer>;
   head?: string;
@@ -135,7 +131,7 @@ export async function runInBrowser(options: {
           result.passed.every((name: unknown) => typeof name === "string")
         ) verdict.resolve(result.passed);
         else if (result.ok === false && typeof result.error === "string") {
-          verdict.reject(new BrowserScenarioFailure(result.error));
+          verdict.reject(new Error(result.error));
         } else verdict.reject(new Error("Invalid browser test verdict"));
         return new Response("received");
       }
@@ -220,9 +216,7 @@ export async function runInBrowser(options: {
     const details = `${
       error instanceof Error ? error.stack : error
     }\nBrowser diagnostics:\n${diagnostics}`;
-    failure = error instanceof BrowserScenarioFailure
-      ? new BrowserScenarioFailure(details)
-      : new Error(details);
+    failure = new Error(details);
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", cancelled);
@@ -245,7 +239,6 @@ export async function bundleBrowserEntry(
   entry: URL,
   output: string,
   signal: AbortSignal,
-  options: string[] = [],
 ): Promise<Uint8Array<ArrayBuffer>> {
   const result = await new Deno.Command(Deno.execPath(), {
     args: [
@@ -254,7 +247,6 @@ export async function bundleBrowserEntry(
       "--format=esm",
       "--minify",
       "--frozen-lockfile",
-      ...options,
       "-o",
       output,
       entry.href,

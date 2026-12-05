@@ -1,0 +1,11 @@
+<Project DefaultTargets="Build">
+  <PropertyGroup>
+    <DenoPackageTask>package:raw</DenoPackageTask>
+    <DenoBuildTestsTask>build:test</DenoBuildTestsTask>
+  </PropertyGroup>
+  <ItemGroup>
+    <DenoSourceDirectory Include="../maieutics-ui;../maieutics-output-client;../maieutics-plugin-sdk/actor-runtime;../shared" />
+    <DenoInput Include="../../LICENSE" />
+  </ItemGroup>
+  <Import Project="../../build/Deno.Build.targets" />
+</Project>

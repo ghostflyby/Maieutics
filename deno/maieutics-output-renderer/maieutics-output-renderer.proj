@@ -1,0 +1,11 @@
+<Project DefaultTargets="Build">
+  <PropertyGroup>
+    <DenoResourceDirectory>dist/runtime</DenoResourceDirectory>
+    <DenoResourcePrefix>Deno/maieutics-output-renderer/</DenoResourcePrefix>
+  </PropertyGroup>
+  <ItemGroup>
+    <DenoInputExclude Include="$(MSBuildProjectDirectory)/upstream/**/*" />
+    <DenoInput Include="$(MSBuildProjectDirectory)/upstream/vitepress/LICENSE;$(MSBuildProjectDirectory)/upstream/vitepress/src/node/markdown/plugins/*.ts;$(MSBuildProjectDirectory)/upstream/vitepress/src/client/app/components/*.ts;$(MSBuildProjectDirectory)/upstream/vitepress/src/client/theme-default/styles/**/*.css" />
+  </ItemGroup>
+  <Import Project="../../build/Deno.Build.targets" />
+</Project>

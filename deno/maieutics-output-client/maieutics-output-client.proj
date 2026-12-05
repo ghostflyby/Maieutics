@@ -1,0 +1,6 @@
+<Project DefaultTargets="Build">
+  <ItemGroup>
+    <DenoSourceDirectory Include="../maieutics-plugin-sdk/actor-runtime" />
+  </ItemGroup>
+  <Import Project="../../build/Deno.Build.targets" />
+</Project>

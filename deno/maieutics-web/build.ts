@@ -1,4 +1,4 @@
-await Deno.mkdir(new URL("bundle/", import.meta.url), { recursive: true });
+await Deno.mkdir(new URL("dist/", import.meta.url), { recursive: true });
 for (
   const [source, target] of [
     ["index.html", "index.html"],
@@ -9,6 +9,6 @@ for (
 ) {
   await Deno.copyFile(
     new URL(source, import.meta.url),
-    new URL(`bundle/${target}`, import.meta.url),
+    new URL(`dist/${target}`, import.meta.url),
   );
 }

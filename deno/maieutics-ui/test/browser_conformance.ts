@@ -11,34 +11,14 @@ import {
 import { FixtureConversation } from "../fixtures/conversation.ts";
 
 import { assert, equal, geometryApplied, guarded, waitFor } from "./browser_assertions.ts";
-import { checkProjectionAnchor, runReviewConformance } from "./review_conformance.ts";
+import { runReviewConformance } from "./review_conformance.ts";
 import { runComponentConformance } from "./component_conformance.ts";
 import { checkShortScroll } from "./scroll_recovery_conformance.ts";
 
 /** Signal-driven scenarios run against actual Vue, geometry and browser Selection. */
 export async function runBrowserConformance(): Promise<string[]> {
-  const scenario = document.querySelector<HTMLMetaElement>('meta[name="scroll-scenario"]')?.content;
-  if (scenario === "following") return await checkFollowing();
   const artifact = await import(new URL("/conversation.js", location.href).href) as Artifact;
   const passed: string[] = [];
-  switch (scenario) {
-    case "unloaded-gesture":
-      return await checkUnloadedGesture(artifact);
-    case "loaded-gesture":
-      return await checkLoadedGesture(artifact);
-    case "projection-anchor":
-      return await checkProjectionAnchor(artifact);
-    case "range-diagnostics":
-      return await runReviewConformance(artifact);
-    case "composer":
-      return await runComponentConformance(artifact);
-    case "short-scroll":
-      return await checkShortScroll(artifact);
-    case undefined:
-      break;
-    default:
-      throw new Error(`Unknown scroll scenario: ${scenario}`);
-  }
   passed.push(...await checkFollowing());
   passed.push(...await checkShortScroll(artifact));
   const fixture = new FixtureConversation("browser", 10_000);

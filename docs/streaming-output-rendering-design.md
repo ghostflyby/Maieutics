@@ -1655,6 +1655,11 @@ existing `dist/` files and embeds any existing runtime assets, while an empty ch
 for analysis without them. Runtime/browser/SSR acceptance requires generated resources. InspectCode
 and CodeQL disable generation explicitly.
 
+Dependabot follows the VitePress `v1` maintenance branch declared in `.gitmodules`; the gitlink
+remains the exact source authority. The proposed 2.0 alpha update removes `createContainer`, which
+the fail-closed extraction adapter requires. VitePress 2.x therefore needs a separate adapter and
+renderer compatibility migration before changing the tracked branch.
+
 MSBuild incremental ownership is per module. Native renderer tasks order worker, styles and runtime
 compilation; no synthetic module property or self-invoking build project represents those stages.
 The native Deno root build discovers member build tasks and each member emits its complete outputs.

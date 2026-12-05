@@ -380,9 +380,11 @@ alone. Generated resources are never committed; runtime grants and offline execu
 
 The repository gitlink is the version authority; the initial pin is v1.6.4, commit
 `1fc537b78cda287fa23c1129a815ad9455fd8106`. Dependabot checks `gitsubmodule` weekly and proposes
-commit updates. Updates still require review of upstream changes and the renderer regressions; there
-is no automatic merge. CI jobs that build or test Deno initialize submodules. C#-only analysis with
-`BuildFrontend=false` does not need them.
+commit updates from the upstream `v1` maintenance branch declared in `.gitmodules`. The renderer
+extracts VitePress 1.x internals; moving to 2.x requires a separate adapter migration rather than an
+automatic submodule bump. Updates still require review of upstream changes and the renderer
+regressions; there is no automatic merge. CI jobs that build or test Deno initialize submodules.
+C#-only analysis with `BuildFrontend=false` does not need them.
 
 `build_vitepress.ts` extracts ordinary `createContainer` registrations, their rendering helper, the
 GitHub Alert parser, and the ClientOnly mount gate. It carries document/template identity into

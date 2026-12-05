@@ -1,4 +1,4 @@
-import { clientOnlyFactory } from "./vendor/vitepress/clientOnly.ts";
+import { clientOnlyFactory } from "./dist/build/vitepress.js";
 import type { RenderDiagnostic } from "./diagnostics.ts";
 // @deno-types="npm:@vue/compiler-sfc@3.5.13/dist/compiler-sfc.d.ts"
 import { compileScript, compileStyle, compileTemplate, parse as parseSfc } from "@vue/compiler-sfc";

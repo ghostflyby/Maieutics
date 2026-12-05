@@ -1,7 +1,8 @@
 {
   "publish": false,
   "exclude": [
-    "dist/"
+    "dist/",
+    "upstream/"
   ],
   "imports": {
     "beautiful-mermaid": "npm:beautiful-mermaid@1.1.3",
@@ -62,12 +63,14 @@
     "@shikijs/langs/kotlin": "npm:@shikijs/langs@2.5.0/kotlin"
   },
   "tasks": {
-    "check": "deno task build:worker && deno check --frozen .",
-    "test": "deno task build:worker && deno test --allow-read=vendor/vitepress,styles.host.css --allow-env=NODE_ENV,VSCODE_TEXTMATE_DEBUG --unstable-worker-options",
+    "check": "deno task prepare && deno check --frozen .",
+    "test": "deno task prepare && deno test --allow-read=upstream/vitepress,styles.host.css --allow-env=NODE_ENV,VSCODE_TEXTMATE_DEBUG --unstable-worker-options",
     "build": "deno task build:dist",
     "smoke:offline": "deno run --unstable-worker-options --no-config --no-npm --no-remote --cached-only --deny-net --deny-run --deny-read --deny-write --allow-env=VSCODE_TEXTMATE_DEBUG dist/test/smoke.js",
-    "build:styles": "deno run --frozen --allow-read=vendor/vitepress,styles.host.css --allow-write=dist build_styles.ts",
-    "build:dist": "deno task build:worker && deno task build:styles && deno bundle --frozen --minify -o dist/test/smoke.js smoke.ts && deno bundle --frozen --minify -o dist/runtime/service.js service_main.ts && deno run --frozen --allow-read=dist/runtime/service.js,vendor/ --allow-write=dist/runtime/service.js bundle_output.ts",
-    "build:worker": "deno bundle --frozen --platform=browser --config deno.worker.json --minify -o dist/build/vue_worker.js vue_worker.ts && deno run --frozen --allow-read=dist/build/vue_worker.js --allow-write=dist/build/vue_worker_source.js build_vue_worker.ts"
+    "build:styles": "deno run --frozen --allow-read=upstream/vitepress,styles.host.css --allow-write=dist build_styles.ts",
+    "build:dist": "deno task prepare && deno task build:styles && deno bundle --frozen --minify -o dist/test/smoke.js smoke.ts && deno bundle --frozen --minify -o dist/runtime/service.js service_main.ts && deno run --frozen --allow-read=dist/runtime/service.js,vendor/,upstream/vitepress/LICENSE --allow-write=dist/runtime/service.js bundle_output.ts",
+    "build:worker": "deno bundle --frozen --platform=browser --config deno.worker.json --minify -o dist/build/vue_worker.js vue_worker.ts && deno run --frozen --allow-read=dist/build/vue_worker.js --allow-write=dist/build/vue_worker_source.js build_vue_worker.ts",
+    "prepare": "deno task build:vitepress && deno task build:worker",
+    "build:vitepress": "deno run --frozen --allow-read=upstream/vitepress/src --allow-write=dist/build build_vitepress.ts"
   }
 }

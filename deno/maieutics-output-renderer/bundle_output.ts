@@ -1,9 +1,9 @@
 if (import.meta.main) {
   const path = "dist/runtime/service.js";
-  const license = await Deno.readTextFile("vendor/vitepress/LICENSE");
+  const license = await Deno.readTextFile("upstream/vitepress/LICENSE");
   await Deno.writeTextFile(
     path,
-    `/*! VitePress v1.6.4 extracted content plugins\n${license}*/\n` +
+    `/*! VitePress submodule content plugins\n${license}*/\n` +
       `/*! markdown-it-mathjax3 4.3.2 delimiter rules\n${await Deno.readTextFile(
         "vendor/markdown-it-mathjax3/LICENSE",
       )}*/\n` +

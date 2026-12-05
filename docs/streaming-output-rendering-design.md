@@ -160,8 +160,9 @@ The [upstream extraction audit](vitepress-upstream-reuse.md) pins VitePress v1.6
 plugins and public ecosystem packages can be bundled without the site entry. They also reproduce
 title/attribute escaping gaps, default JavaScript-frontmatter execution, and a global source cache.
 These require explicit policy adapters. The audit recommends public packages first, then a small
-licensed vendor subset with tracked patches. The first production migration now uses the public TOC
-and attrs packages plus extracted ordinary containers and GitHub Alerts, with the adapters below.
+licensed subset extracted during the build from a pinned Git submodule. The first production
+migration now uses the public TOC and attrs packages plus extracted ordinary containers and
+GitHub Alerts, with the adapters below.
 Code-group markup, CSS, and client behavior remain the existing coherent native-radio contract;
 migrating the remaining code family is separate work.
 
@@ -198,9 +199,13 @@ source, and the `Details` default label. GitHub-style quoted alerts recognize TI
 IMPORTANT, WARNING, CAUTION, and DANGER, case-insensitively. Their custom titles remain escaped
 literal text, retaining upstream syntax without its raw HTML interpolation. Unknown alert markers
 remain ordinary blockquotes. Raw/v-pre containers and the upstream code-group implementation are
-excluded from the extraction. The [vendor manifest](../deno/maieutics-output-renderer/vendor/vitepress/upstream.json)
-records the tag, commit, original file hashes, and adaptations; its MIT notice is retained in source
-and prepended to the embedded service bundle.
+excluded from the extraction. The
+[submodule](../deno/maieutics-output-renderer/upstream/vitepress/) records the upstream commit;
+[build_vitepress.ts](../deno/maieutics-output-renderer/build_vitepress.ts) extracts and adapts source
+into ignored `dist/build/vitepress.js`. Its MIT notice is retained upstream and prepended to the
+embedded service bundle. Dependabot proposes submodule updates weekly; compatibility is reviewed
+through the same renderer regressions. Deno build/test CI initializes submodules, while C# analysis
+with frontend generation disabled does not require them.
 
 VS Code handles plain document-fragment clicks inside the owning rendered subtree: it opens enclosing
 details, scrolls and focuses the matching heading, and prevents host URL navigation. Modified clicks
@@ -879,12 +884,12 @@ the local passive fallback.
 ## Upstream default content theme (implemented 2026-11-10)
 
 The output now uses VitePress v1.6.4 default content styling rather than the former hand-written
-approximation. Four upstream sources are retained verbatim with SHA-256 entries in the existing
-MIT vendor manifest: base.css, vars.css, vp-doc.css and custom-block.css. A deterministic build
+approximation. Four upstream sources are read directly from the pinned submodule:
+base.css, vars.css, vp-doc.css and custom-block.css. A deterministic build
 adapter uses the pinned Vue style compiler's PostCSS tree, selects content resets and the variable
 dependency closure, scopes selectors to the output boundary, wraps host color/font tokens around
-upstream defaults, and emits the committed, licensed styles.css. Runtime rendering still reads one
-embedded CSS resource. No site runtime, host html/body/global layout, downloaded fonts, form resets,
+upstream defaults, and emits ignored, licensed `dist/runtime/styles.css`. Runtime rendering still
+reads one embedded CSS resource. No site runtime, host html/body/global layout, downloaded fonts, form resets,
 navigation or team layout is introduced.
 
 Headings, paragraphs, lists, quotes, striped tables, inline code, rounded semantic containers and
@@ -908,7 +913,8 @@ coexistence, native code controls, authored-style precedence and a combined CSS 
 ## Client-only component regions and target constants (implemented 2026-11-11)
 
 Compiled live output now includes the VitePress 1.6.4 ClientOnly mount gate as a self-contained
-local component. The adapted source records the original path/hash in the MIT vendor manifest. SSR
+local component. The build extracts its source from the pinned MIT-licensed submodule and binds
+its Vue imports to the supplied runtime; no adapted source copy is committed. SSR
 and the first browser hydration render the same empty placeholder. Vue onMounted then activates the
 default slot. Nested browser-only setup/slot expressions are not evaluated by SSR. This is a
 presentation boundary, not a way to defer parent setup or change execution provenance. Parent DOM

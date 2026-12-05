@@ -34,6 +34,7 @@ Project declarations use:
 | Setting                                       | Responsibility                                                                                                                |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `DenoSourceDirectory`                         | Shared source directories in addition to the owning module.                                                                   |
+| `DenoInputExclude`                            | Exclusions from source-directory globs; explicit `DenoInput` entries can select the required upstream files.                  |
 | `DenoInput`                                   | Additional input files, such as the repository license.                                                                       |
 | `ProjectReference`                            | Dependencies whose generated outputs must be built and tracked as inputs. Direct source consumption needs no build reference. |
 | `DenoBuildTask`                               | Native task to build; defaults to `build:dist`.                                                                               |
@@ -87,3 +88,14 @@ The existing root NuGet entry in [Dependabot configuration](../.github/dependabo
 central catalog and solution projects; CPM needs no additional ecosystem or directory entry. The
 .NET CI cache keys include both project files and `Directory.Packages.props` so version changes
 invalidate the cache.
+
+## Upstream source submodules
+
+Initialize dependencies after cloning with `git submodule update --init` (or clone with
+`--recurse-submodules`). The output renderer uses VitePress from a pinned submodule, extracts its
+selected TypeScript into `dist/build/`, and reads upstream CSS directly. Its module project excludes
+the upstream tree from default source globs and selects the upstream inputs needed for builds,
+without tracking Git metadata, docs or upstream tests. Dependabot checks submodule updates weekly.
+Deno excludes upstream trees from local formatting, linting, type discovery and tests; updates are
+validated through the product's renderer tests and offline bundles. C# analysis that sets
+`BuildFrontend=false` needs no submodule checkout.

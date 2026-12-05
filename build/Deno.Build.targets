@@ -27,7 +27,7 @@
       <_DenoSourceGlobs>@(DenoSourceDirectory->'%(FullPath)/**/*')</_DenoSourceGlobs>
     </PropertyGroup>
     <ItemGroup>
-      <_DenoInput Include="$(_DenoSourceGlobs)" Exclude="$(_DenoInputExcludes)" />
+      <_DenoInput Include="$(_DenoSourceGlobs)" Exclude="$(_DenoInputExcludes);@(DenoInputExclude)" />
       <_DenoInput Include="@(DenoInput);@(_DenoReferencedOutput)" />
     </ItemGroup>
     <MakeDir Directories="$(DenoIntermediateDirectory)" />

@@ -40,10 +40,12 @@ Ordinary containers and GitHub Alerts reuse extracted VitePress v1.6.4 source. C
 support inline Markdown, local links, and reference definitions, and details defaults to `Details`.
 Quoted `[!TIP]`, `[!NOTE]`, `[!INFO]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`, and `[!DANGER]`
 markers use upstream recognition with escaped literal titles. Unknown markers remain blockquotes.
-The [vendor manifest](vendor/vitepress/upstream.json) pins original file hashes and adaptation
-notes; the MIT license is retained in source and the shipped bundle. Raw/v-pre containers are
-excluded. VS Code handles local-fragment scrolling/focus inside the output's shadow root and removes
-these handlers on replacement/disposal; other Shadow DOM hosts need an equivalent frontend adapter.
+The [VitePress submodule](upstream/vitepress/) pins the upstream commit.
+[build_vitepress.ts](build_vitepress.ts) extracts and adapts these features into ignored
+`dist/build/vitepress.js`; the MIT license is retained upstream and in the shipped bundle. Raw/v-pre
+containers are excluded. VS Code handles local-fragment scrolling/focus inside the output's shadow
+root and removes these handlers on replacement/disposal; other Shadow DOM hosts need an equivalent
+frontend adapter.
 
 TypeScript, JavaScript, JSON, Python, Bash, C#, C/C++, Java, Go, Rust, SQL, YAML, TOML, HTML, CSS,
 Markdown, diff, Dockerfile, XML, PowerShell, Ruby, Swift and Kotlin grammars and both GitHub light
@@ -193,7 +195,8 @@ system-instruction contribution pipeline. It is embedded separately from `dist/r
 the prompt remains separate from the compiled rendering implementation. External plugins can provide
 the same contribution under declaration approval (ADR 0049).
 
-Run from this directory after installing the workspace's locked dependencies:
+Initialize the submodule from the repository root (`git submodule update --init`), then run from
+this directory after installing the workspace's locked dependencies:
 
 ```sh
 deno task check
@@ -202,17 +205,18 @@ deno task build
 deno task smoke:offline
 ```
 
-The build produces an ignored `dist/test/smoke.js` bundle containing the rendering engine, bundled
-grammars, and a representative fixture. The smoke command disables npm and remote-module resolution
-and denies network, child-process, filesystem read, and filesystem write access. It validates SSR,
-containers, TOC/custom anchors, alerts, highlighting, reference links, and inert document code. The
-generated bundle is an integration probe, not a shipped executable resource. The build also first
-builds a browser-ESM worker using the separate `deno.worker.json`/`deno.worker.lock`, embeds its
-JavaScript source into generated `dist/build/vue_worker_source.js`, and regenerates the generated
-`dist/runtime/service.js` embedded by the executable. The separate worker lock prevents its
-standalone bundle graph from pruning workspace dependencies. Offline smoke also executes real Vue
-SSR. MSBuild regenerates these ignored outputs when source or dependencies change; CI runs the
-offline behavior checks using Deno 2.9.6.
+The build first extracts the selected upstream TypeScript directly from the checked-out VitePress
+submodule. It then produces an ignored `dist/test/smoke.js` bundle containing the rendering engine,
+bundled grammars, and a representative fixture. The smoke command disables npm and remote-module
+resolution and denies network, child-process, filesystem read, and filesystem write access. It
+validates SSR, containers, TOC/custom anchors, alerts, highlighting, reference links, and inert
+document code. The generated bundle is an integration probe, not a shipped executable resource. The
+build also first builds a browser-ESM worker using the separate
+`deno.worker.json`/`deno.worker.lock`, embeds its JavaScript source into generated
+`dist/build/vue_worker_source.js`, and regenerates the generated `dist/runtime/service.js` embedded
+by the executable. The separate worker lock prevents its standalone bundle graph from pruning
+workspace dependencies. Offline smoke also executes real Vue SSR. MSBuild regenerates these ignored
+outputs when source or dependencies change; CI runs the offline behavior checks using Deno 2.9.6.
 
 ## Deno permissions
 
@@ -226,8 +230,9 @@ deterministic termination on cancellation/disposal. The trusted prebundled worke
 JavaScript module data URL, not a filesystem module or remote import. Browser execution follows ADR
 0038/0047 live-output trust; the worker restriction is not a browser sandbox. Dependency
 installation and bundling require package-cache access and, on a cold cache, registry access; the
-build reads the vendored license to add the distribution notice and writes only its output
-directories.
+build reads upstream TypeScript, CSS and its license under `upstream/vitepress/` and writes only
+`dist/`. Source tests additionally read the upstream CSS/license and `styles.host.css`; these are
+build/test grants, not renderer runtime grants.
 
 The supervised service additionally reads `MAIEUTICS_RENDERER_CALLBACK`, `MAIEUTICS_RENDERER_TOKEN`,
 and `MAIEUTICS_RENDERER_NONCE`. Its built-in policy permits listening on `127.0.0.1:0` and calling
@@ -309,10 +314,11 @@ component failures. Older clients ignore it. No extra Deno permissions are neede
 
 ## Upstream default content theme
 
-`vendor/vitepress/styles/` retains verbatim v1.6.4 `base.css`, `vars.css`, `vp-doc.css`, and
-`custom-block.css`, with original hashes in the upstream manifest. `build_styles.ts` reuses Vue's
-public style compiler/PostCSS tree to select content resets, collect the transitively required
-variables, scope every selector to `.maieutics-output`, and produce the generated
+`build_styles.ts` reads `base.css`, `vars.css`, `components/vp-doc.css`, and
+`components/custom-block.css` directly from the pinned submodule's
+`src/client/theme-default/styles/`. There is no second committed CSS copy or file-hash manifest. It
+reuses Vue's public style compiler/PostCSS tree to select content resets, collect the transitively
+required variables, scope every selector to `.maieutics-output`, and produce the generated
 `dist/runtime/styles.css`. The MIT notice ships in that artifact. No VitePress site app, global
 html/body rules, navigation, font downloads, form-control resets or team layout is imported.
 Heading/list/paragraph/quote/table, inline code, rounded custom blocks and code presentation use
@@ -363,9 +369,26 @@ the SSR flag does not automatically transfer arbitrary state between processes. 
 fenced examples do not gain execution authority. Dynamic imports, defineClientComponent and external
 resources still await the authorized resource/module design. No producers are started.
 
-Native Deno build/check/test tasks prepare their worker and stylesheet dependencies directly.
-`maieutics-output-renderer.proj` imports the common `build/Deno.Build.targets` and tracks module
-inputs for .NET builds; the executable embeds the resulting service and CSS automatically. MSBuild
-defaults to generation when Deno is available; `BuildFrontend=false` skips it for C# analysis, and
-`true` requires Deno. Deno tasks require Deno alone. Generated resources are never committed;
-runtime grants and offline execution are unchanged.
+Native Deno build/check/test tasks prepare their upstream extraction and worker dependencies
+directly; full builds also produce the stylesheet. `maieutics-output-renderer.proj` imports the
+common `build/Deno.Build.targets` and tracks module inputs for .NET builds; the executable embeds
+the resulting service and CSS automatically. MSBuild defaults to generation when Deno is available;
+`BuildFrontend=false` skips it for C# analysis, and `true` requires Deno. Deno tasks require Deno
+alone. Generated resources are never committed; runtime grants and offline execution are unchanged.
+
+## Updating VitePress
+
+The repository gitlink is the version authority; the initial pin is v1.6.4, commit
+`1fc537b78cda287fa23c1129a815ad9455fd8106`. Dependabot checks `gitsubmodule` weekly and proposes
+commit updates. Updates still require review of upstream changes and the renderer regressions; there
+is no automatic merge. CI jobs that build or test Deno initialize submodules. C#-only analysis with
+`BuildFrontend=false` does not need them.
+
+`build_vitepress.ts` extracts ordinary `createContainer` registrations, their rendering helper, the
+GitHub Alert parser, and the ClientOnly mount gate. It carries document/template identity into
+inline titles and preserves existing class order. `contentPlugins.ts` escapes Alert titles;
+`build_styles.ts` owns CSS selection/scoping and host theme mapping. Raw/v-pre containers and
+upstream code groups remain excluded. The ClientOnly factory binds upstream Vue imports to the
+supplied runtime instead of importing a second Vue instance. Extraction fails if required upstream
+symbols or the title adaptation point disappear, so an upstream change cannot silently leave an old
+copied implementation in use. Generated JavaScript stays in `dist/` and is never committed.

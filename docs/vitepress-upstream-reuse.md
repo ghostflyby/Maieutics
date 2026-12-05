@@ -26,10 +26,11 @@ anchor/header plugins. A heading-only ID policy limits attributes and normalizes
 code-control collisions before the anchor plugin; one subsequent scoping rule keeps heading HTML,
 metadata, local links, and TOC targets aligned. Streamed TOCs update through complete-source reparsing.
 
-[Extracted source](../deno/maieutics-output-renderer/vendor/vitepress/) contains ordinary container
-registration/`createContainer` and the GitHub Alert parser. The manifest records original hashes and
-local adaptations. Container titles use upstream inline Markdown with the current reference map and
-document scope. Alert titles use a local escaped-text renderer. `Details` now uses upstream's default
+[Pinned upstream source](../deno/maieutics-output-renderer/upstream/vitepress/) is a Git submodule.
+[The build adapter](../deno/maieutics-output-renderer/build_vitepress.ts) extracts ordinary container
+registration/`createContainer`, the GitHub Alert parser, and ClientOnly into ignored `dist/` output.
+The gitlink records the upstream revision; the adapter carries the local changes. Container titles
+use upstream inline Markdown with the current reference map and document scope. Alert titles use a local escaped-text renderer. `Details` now uses upstream's default
 capitalization. MIT attribution ships in the embedded service bundle as well as the source tree.
 
 The existing code groups retain native radios, local choice retention, and their working styles.
@@ -202,11 +203,11 @@ outside the production Deno workspace and leave its dependency lock unchanged.
 
 For extracted source, retain the upstream
 [MIT license](https://github.com/vuejs/vitepress/blob/v1.6.4/LICENSE) and copyright notice in source
-and distributed artifacts, record tag/commit and file hashes in a vendor manifest, and maintain a
-short patch list explaining escaping, identity, bounds, ownership, and host changes. Keep extracted
-files recognizable; apply product behavior through wrappers where feasible. Review upstream diffs
-against both its fixtures and Maieutics regressions before updating the manifest. No production
-vendor tree has been introduced by this research change.
+and distributed artifacts. The production integration now pins upstream with a Git submodule,
+reads its CSS directly, and performs source extraction/adaptation during the build. Dependabot
+tracks the submodule weekly. Review upstream diffs against Maieutics regressions before accepting
+an update; update the adapter when upstream shapes change. No copied VitePress source or generated
+output is committed alongside the submodule.
 
 ## Frontmatter extraction integration (2026-11-06)
 

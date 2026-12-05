@@ -235,6 +235,7 @@ ordinary assistant output and saved files gain no authority automatically.
 Approved reusable plugin component delivery and automatic context assignment in the conversation
 remain subsequent work; this change supplies the public transport and low-level mounting primitives.
 
-Build entry points run directly with Deno; MSBuild invokes the same compiler tasks. Standalone
-generated files stay in ignored `dist/`; the extension host bundles the shared TS source directly.
-License copies are staged under the extension's `dist/licenses/`.
+Build entry points run directly with Deno; `build` emits both browser and Form Actor host entries.
+The module's `.proj` imports common MSBuild targets and declares its shared Actor source inputs.
+Standalone generated files stay in ignored `dist/`; the extension host bundles the shared TS source
+directly. License copies are staged under the extension's `dist/licenses/`.

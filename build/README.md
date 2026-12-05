@@ -1,61 +1,74 @@
-# Frontend builds
+# Deno builds in MSBuild
 
-`Frontend.proj` integrates frontend dependencies and incremental compilation with .NET builds. All
-generated files live in ignored module `dist/` directories. Dependency direction is one-way:
-MSBuild invokes native Deno tasks. Deno build/check/test/package entry points use Deno directly and
-require no .NET SDK.
+Each Deno module that generates artifacts has a small `.proj` beside its `deno.json`. The project
+imports `Deno.Build.targets` and declares its inputs and optional packaging/resource settings.
+Native Deno tasks own the compiler commands and stage ordering; they remain independent of .NET.
+
+`Frontend.proj` discovers these projects with `../deno/*/*.proj` and only aggregates Build, Package
+and Clean. The executable's `Frontend.targets` references the browser and renderer projects, asks
+for their embedded resources before resource-path assignment, and preserves the existing resource
+names. Building the executable does not build the extension, standalone client or UI demo.
+Design-time builds do not start compilers. Configuration/framework/RID properties are removed from
+build-only references because Deno outputs are independent of those properties.
 
 ```sh
-dotnet msbuild build/Frontend.proj                  # all frontend artifacts
-dotnet msbuild build/Frontend.proj -t:BuildKernel   # embedded browser and SSR assets
-dotnet msbuild build/Frontend.proj -t:BuildExtension
-dotnet msbuild build/Frontend.proj -t:PackageExtension
-dotnet msbuild build/Frontend.proj -t:Clean
+dotnet msbuild build/Frontend.proj                         # all artifact projects
+dotnet msbuild deno/maieutics-web/maieutics-web.proj        # one module
+dotnet msbuild deno/maieutics-vscode/maieutics-vscode.proj -t:Package
+dotnet msbuild build/Frontend.proj -t:Clean                # all artifact projects
+cd deno && deno task build                                # native workspace build
 ```
 
-`Maieutics.csproj` imports `Frontend.targets`, builds kernel assets before resource-path assignment,
-and registers their unchanged manifest names. `dotnet build`, `test` and `publish` therefore work
-without a manual frontend build. Design-time builds do not start compilers. The shared frontend
-project removes configuration/framework/RID properties when called by the executable because its
-outputs are independent of those properties. Normal MSBuild graph scheduling shares that project
-between configurations.
+The native workspace build uses `--members --if-present build:dist`. Only artifact members declare
+`build:dist`; the root does not, preventing missing member tasks from falling back recursively to
+the root build. Member `build` remains a standalone alias for its complete artifact set. Actual
+compiler commands live in `build:dist` or named worker/style/media phases; there is no generic
+`compile` forwarding layer. MSBuild calls `build:dist` directly. The renderer orders worker,
+stylesheet and runtime compilation in its own task; the output client builds both its browser and
+Form Actor entries. Test bundling and VSIX packaging are separate operations.
+
+Project declarations use:
+
+| Setting                                       | Responsibility                                                                                                                |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `DenoSourceDirectory`                         | Shared source directories in addition to the owning module.                                                                   |
+| `DenoInput`                                   | Additional input files, such as the repository license.                                                                       |
+| `ProjectReference`                            | Dependencies whose generated outputs must be built and tracked as inputs. Direct source consumption needs no build reference. |
+| `DenoBuildTask`                               | Native task to build; defaults to `build:dist`.                                                                               |
+| `DenoPackageTask`, `DenoBuildTestsTask`       | Optional native packaging and test-bundling tasks.                                                                            |
+| `DenoResourceDirectory`, `DenoResourcePrefix` | Runtime resources the module exports for executable embedding.                                                                |
+
+The common targets include the module's own files, project/build definitions, workspace import map
+and lockfile. Source globs exclude generated outputs, dependency caches and tests. Shared source
+inputs are conservative directory scopes, not a compiler import graph. Explicit `DenoInput` and
+referenced outputs are retained even inside an otherwise excluded directory. New unrelated modules
+and renderer-only edits do not invalidate browser/client/UI builds.
+
+All generated artifacts stay under module `dist/`. Incremental file lists live in ignored
+`build/dist/<project-name>/`: input membership catches additions/removals, and automatically scanned
+output lists detect missing files. Rebuilding removes only the owning module's `dist/`, preventing
+retired outputs from surviving. There are no output-filename tables or rebuilt-artifact comparisons.
+Executable clean visits only its two resource dependencies; aggregate clean visits every project.
 
 `BuildFrontend` controls generation and packaging:
 
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Build when `DenoExecutable` is found on PATH or at its configured path; otherwise leave all frontend outputs untouched. |
-| `false` | Skip frontend generation and packaging without probing or starting Deno. |
-| `true` | Require Deno and fail if it cannot be found. Use this for builds that must produce complete runtime resources. |
+| Value            | Behavior                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------ |
+| `auto` (default) | Build when Deno is found on PATH or at `DenoExecutable`; otherwise preserve outputs. |
+| `false`          | Skip generation and packaging without probing or starting Deno.                      |
+| `true`           | Require Deno and fail if it cannot be found.                                         |
 
 ```sh
-dotnet build Maieutics.slnx -p:BuildFrontend=false   # C# analysis without Deno
+dotnet build Maieutics.slnx -p:BuildFrontend=false
 dotnet publish Maieutics/Maieutics.csproj -p:BuildFrontend=true
 ```
 
-Detection only checks files; it does not run a version probe. A present Deno whose compilation fails
-still fails the build. Existing `dist/` files are collected for embedding even when generation is
-skipped. An empty checkout can compile for C# analysis without those resources; browser UI and SSR
-runtime validation require generated resources. InspectCode and CodeQL explicitly disable frontend
-generation and install no Deno. Explicit `Clean` still removes generated directories.
+Detection checks files without running a version probe. A present Deno whose compilation fails still
+fails the build. Resource collection runs after the module build and also returns existing runtime
+resources when generation is skipped. Empty checkouts can compile for C# analysis without those
+assets; browser/SSR runtime acceptance requires generated resources. InspectCode and CodeQL
+explicitly disable generation and install no Deno. Explicit Clean still removes outputs.
 
-Targets declare compiler stages and owned directories. After each successful compilation, MSBuild
-scans those directories and writes an output file list under ignored `build/dist/`. Subsequent builds
-read that generated list as incremental outputs: deleting any recorded file rebuilds its stage.
-There is no maintained output-filename table or rebuilt-artifact comparison. Input globs include all
-source file types; a membership list also invalidates compilation after source addition or removal.
-Rebuilding first removes the stage's owned directories so retired outputs cannot survive. `Clean`
-removes generated directories; it does not remove authored CSS, icons, catalogs or license sources.
-
-Deno owns its compiler diagnostic format and exit codes. MSBuild preserves external output verbatim
-instead of reinterpreting dependency bundler warnings as C# diagnostics; any nonzero compiler exit
-still fails the target. C# and NativeAOT warning policies remain unchanged.
-
-The renderer separates intermediate worker modules (`dist/build/`), embedded resources
-(`dist/runtime/`) and offline smoke bundles (`dist/test/`). Resource globs run after compilation and
-collect only runtime assets. The Deno check/test entry points prepare the generated Vue worker
-before reading it. Extension host code imports the shared Form Actor source directly; page CSS,
-translated catalogs and license copies are staged by native Deno tasks under the extension's
-`dist/` before build/test/package. Deno-only CI jobs install Deno; .NET jobs also install the .NET
-SDK and invoke the same compiler tasks through MSBuild when frontend generation is enabled. Runtime packages remain offline and
-self-contained. `deno task clean` removes module outputs without invoking MSBuild.
+The renderer exports only `dist/runtime/`; intermediate workers and smoke bundles remain separate.
+The common targets preserve Deno diagnostics verbatim and fail on a nonzero compiler exit. C# and
+NativeAOT warning policies are unchanged. Runtime packages remain offline and self-contained.

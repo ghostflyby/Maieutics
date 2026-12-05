@@ -13,7 +13,7 @@ advertise the supported output syntax and completion boundary to the model.
 
 Date: 2026-11-04
 
-Last updated: 2026-12-04
+Last updated: 2026-12-05
 
 The VS Code conversation editor retains the full live rendering integration. The independent
 browser host (`maieutics --web`, ADR 0058) reuses the shared passive Markdown/tool renderer and
@@ -1631,7 +1631,10 @@ and enumerable symbol keys in shared state are rejected explicitly.
 ### Frontend build ownership (2026-12-04)
 
 Native Deno tasks own frontend compilation and copied styles/catalogs/licenses. They run independently
-of .NET. `build/Frontend.proj` invokes these tasks and tracks incremental dependencies for .NET builds.
+of .NET. Each artifact module declares its inputs in a thin `.proj` importing `build/Deno.Build.targets`.
+`build/Frontend.proj` discovers and aggregates those projects. Shared sources are inputs; only consumed
+generated files create build references. The executable references only the browser and renderer,
+which export runtime resources through `GetEmbeddedResources`.
 Outputs live only in ignored module `dist/` directories. The executable
 invokes kernel asset generation before resource collection; resource names and runtime protocols
 remain unchanged. Extension builds consume shared Form Actor source and stage assets/licenses
@@ -1644,3 +1647,7 @@ skips generation and packaging for C# analysis; `true` requires the toolchain. S
 existing `dist/` files and embeds any existing runtime assets, while an empty checkout can compile
 for analysis without them. Runtime/browser/SSR acceptance requires generated resources. InspectCode
 and CodeQL disable generation explicitly.
+
+MSBuild incremental ownership is per module. Native renderer tasks order worker, styles and runtime
+compilation; no synthetic module property or self-invoking build project represents those stages.
+The native Deno root build discovers member build tasks and each member emits its complete outputs.

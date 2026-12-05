@@ -18,8 +18,8 @@
   "tasks": {
     "check": "deno check --frozen .",
     "test": "deno test --frozen --allow-env=NODE_ENV --allow-net=127.0.0.1 test/",
-    "build": "deno task compile",
+    "build": "deno task build:dist",
     "test:browser": "deno run --allow-read --allow-write --allow-run --allow-env --allow-net=127.0.0.1 test/browser_runner.ts",
-    "compile": "deno bundle --frozen --platform=browser --format esm --minify -o dist/app.js main.ts && deno bundle --frozen --platform=browser --format esm --minify -o dist/components.js mod.ts && deno run --frozen --allow-read=.,../maieutics-ui/styles.css --allow-write=dist build.ts"
+    "build:dist": "deno bundle --frozen --platform=browser --format esm --minify -o dist/app.js main.ts && deno bundle --frozen --platform=browser --format esm --minify -o dist/components.js mod.ts && deno run --frozen --allow-read=.,../maieutics-ui/styles.css --allow-write=dist build.ts"
   }
 }

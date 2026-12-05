@@ -75,11 +75,11 @@ deno task build
 ```
 
 Native Deno build tasks generate ignored `dist/` assets and work with Deno alone. `dotnet build` and
-`dotnet publish` invoke those tasks through `build/Frontend.proj` before embedding resources; no
-manual frontend build is required. From the Deno workspace, `deno task clean` removes generated
-module assets. Dependencies reuse the workspace's pinned versions. Tests use local fake services and
-real Chromium, not external models. Shared component edits require shared UI/VS Code regression
-checks; host edits require executable tests, NativeAOT publish and smoke.
+`dotnet publish` invoke this module's `maieutics-web.proj` before embedding resources; no manual
+frontend build is required. From the Deno workspace, `deno task clean` removes generated module
+assets. Dependencies reuse the workspace's pinned versions. Tests use local fake services and real
+Chromium, not external models. Shared component edits require shared UI/VS Code regression checks;
+host edits require executable tests, NativeAOT publish and smoke.
 
 ### Deno permissions
 

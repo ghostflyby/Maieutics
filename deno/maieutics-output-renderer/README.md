@@ -364,8 +364,8 @@ fenced examples do not gain execution authority. Dynamic imports, defineClientCo
 resources still await the authorized resource/module design. No producers are started.
 
 Native Deno build/check/test tasks prepare their worker and stylesheet dependencies directly.
-`build/Frontend.proj` invokes the same compiler tasks and tracks incremental outputs for .NET
-builds; the executable embeds the resulting service and CSS automatically. MSBuild defaults to
-generation when Deno is available; `BuildFrontend=false` skips it for C# analysis, and `true`
-requires Deno. Deno tasks require Deno alone. Generated resources are never committed; runtime
-grants and offline execution are unchanged.
+`maieutics-output-renderer.proj` imports the common `build/Deno.Build.targets` and tracks module
+inputs for .NET builds; the executable embeds the resulting service and CSS automatically. MSBuild
+defaults to generation when Deno is available; `BuildFrontend=false` skips it for C# analysis, and
+`true` requires Deno. Deno tasks require Deno alone. Generated resources are never committed;
+runtime grants and offline execution are unchanged.

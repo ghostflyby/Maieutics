@@ -1,0 +1,7 @@
+<Project DefaultTargets="Build">
+  <PropertyGroup>
+    <DenoResourceDirectory>dist/runtime</DenoResourceDirectory>
+    <DenoResourcePrefix>Deno/maieutics-output-renderer/</DenoResourcePrefix>
+  </PropertyGroup>
+  <Import Project="../../build/Deno.Build.targets" />
+</Project>

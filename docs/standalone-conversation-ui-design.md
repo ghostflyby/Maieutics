@@ -957,6 +957,7 @@ document reconciliation algorithm, and desktop/native toolkit. Those choices mus
 declared contracts without moving provider or host-specific types into Agent contracts.
 
 Native Deno tasks build browser modules, copied styles/catalogs and package licenses into ignored
-`dist/` outputs. They run independently of .NET. `build/Frontend.proj` invokes those tasks and tracks
-incremental dependencies before the executable consumes artifacts. Manual regeneration and committed
+`dist/` outputs. They run independently of .NET. Each artifact module declares inputs in a thin `.proj`
+that imports `build/Deno.Build.targets`; `build/Frontend.proj` aggregates discovered projects. The
+executable references only the browser and renderer projects before consuming their resource results. Manual regeneration and committed
 asset freshness checks are no longer part of the workflow.

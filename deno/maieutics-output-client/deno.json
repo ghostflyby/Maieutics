@@ -20,11 +20,10 @@
   "tasks": {
     "check": "deno check mod.ts formActorHost.ts mod_test.ts turnMarkup_test.ts formActor_test.ts test/",
     "test": "deno test --allow-env=NODE_ENV",
-    "test:browser": "deno task build && deno run --frozen --allow-run --allow-read --allow-write --allow-env --allow-net=127.0.0.1 test/browser_runner.ts",
-    "build": "deno task compile",
-    "build:host": "deno task compile:host",
+    "test:browser": "deno task build:dist && deno run --frozen --allow-run --allow-read --allow-write --allow-env --allow-net=127.0.0.1 test/browser_runner.ts",
+    "build": "deno task build:dist",
+    "build:host": "deno bundle --frozen --platform=browser --format esm --minify -o dist/formActorHost.js formActorHost.ts && deno task build:metadata",
     "build:metadata": "deno run --frozen --allow-read=types.d.ts,formActorHost.d.ts,../maieutics-plugin-sdk/actor-runtime/LICENSE,../maieutics-plugin-sdk/actor-runtime/NOTICE --allow-write=dist build_types.ts",
-    "compile": "deno bundle --frozen --platform=browser --format esm --minify -o dist/outputClient.js mod.ts && deno task build:metadata",
-    "compile:host": "deno bundle --frozen --platform=browser --format esm --minify -o dist/formActorHost.js formActorHost.ts && deno task build:metadata"
+    "build:dist": "deno bundle --frozen --platform=browser --format esm --minify -o dist/outputClient.js mod.ts && deno task build:host"
   }
 }

@@ -908,7 +908,8 @@ Baseline and authored component CSS each retain a 48,000-character budget; the c
 budget grows to 96,000. Older 64k clients handle normal content but may fall back on unusually large
 component styles. No wire shape, notebook version, execution provenance or lifecycle changes.
 CI builds ignored `dist/runtime/styles.css` and the SSR bundle from their source inputs, then runs
-offline behavior checks. Focused tests verify complete content variables, scoping, self-containment
+offline behavior checks. The standalone browser presentation fixture uses the same stylesheet
+generator in memory. Focused tests verify complete content variables, scoping, self-containment
 and bounds; no committed-artifact comparison or source-hash freshness check remains. Browser coverage
 checks actual heading/container geometry, theme switching across a shadow boundary, line-number/diff
 coexistence, native code controls, authored-style precedence and a combined CSS response above 64k.

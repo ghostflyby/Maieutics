@@ -1,12 +1,11 @@
 /// <reference lib="deno.unstable" />
 import { bundleBrowserEntry, runInBrowser } from "../../test/browser_runner.ts";
+import { readStyles } from "../../maieutics-output-renderer/build_styles.ts";
 import { createOutputRenderer } from "../../maieutics-output-renderer/renderer.ts";
 import { decodeCommEnvelope, encodeCommEnvelope } from "../../shared/comm_codec.ts";
 
+const css = await readStyles();
 const renderer = await createOutputRenderer();
-const css = await Deno.readTextFile(
-  new URL("../../maieutics-output-renderer/styles.css", import.meta.url),
-);
 const token = "a".repeat(64);
 let canary = 0;
 let failedOnce = false;

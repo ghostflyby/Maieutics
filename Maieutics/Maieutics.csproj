@@ -29,26 +29,23 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Ghostflyby.Pty" Version="1.0.1"/>
+    <PackageReference Include="Ghostflyby.Pty"/>
     <!-- Core variant: no default SQLite engine dependency. The engine comes from the
          SqliteProviderMode-selected SQLitePCLRaw provider below (see the mode notes at
          the top of this file). -->
-    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.14"/>
+    <PackageReference Include="Microsoft.Data.Sqlite.Core"/>
     <!-- Direct reference overrides the vulnerable 2.1.11 transitive (GHSA-2m69-gcr7-jv3q). -->
-    <PackageReference Include="SQLitePCLRaw.core" Version="3.0.5"/>
+    <PackageReference Include="SQLitePCLRaw.core"/>
     <PackageReference Include="SQLitePCLRaw.provider.sqlite3"
-                      Version="3.0.5"
                       Condition="'$(SqliteProviderMode)' == 'System' and $([MSBuild]::IsOSPlatform('OSX'))"/>
     <PackageReference Include="SQLitePCLRaw.provider.winsqlite3"
-                      Version="3.0.5"
                       Condition="'$(SqliteProviderMode)' == 'System' and $([MSBuild]::IsOSPlatform('Windows'))"/>
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3"
-                      Version="3.0.5"
                       Condition="'$(SqliteProviderMode)' == 'Bundled'"/>
-    <PackageReference Include="Microsoft.Extensions.AI" Version="10.11.0"/>
-    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.0"/>
-    <PackageReference Include="ModelContextProtocol.Core" Version="2.3.0"/>
-    <PackageReference Include="XTerm.NET" Version="3.0.0"/>
+    <PackageReference Include="Microsoft.Extensions.AI"/>
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI"/>
+    <PackageReference Include="ModelContextProtocol.Core"/>
+    <PackageReference Include="XTerm.NET"/>
   </ItemGroup>
 
   <ItemGroup>

@@ -1,4 +1,6 @@
-# Deno builds in MSBuild
+# Build configuration
+
+## Deno builds in MSBuild
 
 Each Deno module that generates artifacts has a small `.proj` beside its `deno.json`. The project
 imports `Deno.Build.targets` and declares its inputs and optional packaging/resource settings.
@@ -72,3 +74,16 @@ explicitly disable generation and install no Deno. Explicit Clean still removes 
 The renderer exports only `dist/runtime/`; intermediate workers and smoke bundles remain separate.
 The common targets preserve Deno diagnostics verbatim and fail on a nonzero compiler exit. C# and
 NativeAOT warning policies are unchanged. Runtime packages remain offline and self-contained.
+
+## .NET package versions
+
+[`Directory.Packages.props`](../Directory.Packages.props) is the repository's NuGet Central Package
+Management catalog. Declare package versions there, and keep each project's `PackageReference`
+without a version. Conditions, asset metadata and the decision to reference a package belong in the
+owning project. The catalog does not add references to other projects or enable transitive pinning.
+The SDK version remains in `global.json`; this catalog manages NuGet package references.
+
+The existing root NuGet entry in [Dependabot configuration](../.github/dependabot.yml) covers the
+central catalog and solution projects; CPM needs no additional ecosystem or directory entry. The
+.NET CI cache keys include both project files and `Directory.Packages.props` so version changes
+invalidate the cache.

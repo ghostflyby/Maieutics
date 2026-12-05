@@ -6,6 +6,16 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    groups:
+      microsoft-extensions:
+        patterns:
+          - "Microsoft.Extensions.*"
+      xunit:
+        patterns:
+          - "xunit*"
+      sqlite-pcl-raw:
+        patterns:
+          - "SQLitePCLRaw.*"
 
   - package-ecosystem: github-actions
     directory: /

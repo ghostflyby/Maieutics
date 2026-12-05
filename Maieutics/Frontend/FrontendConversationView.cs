@@ -104,7 +104,10 @@ internal sealed class FrontendConversationView(string sessionId)
                     // them as an empty assistant message on completion.
                     var text = string.Join("\n", message.Parts.Where(part => part.Kind == "text").Select(part => part.Text));
                     if (text.Length > 0 || _byId.ContainsKey(messageId))
+                    {
                         PutLocked(messageId, run, "message", text, "sealed", operations, new FrontendViewPresentation(1, "markdown"));
+                        if (_byId.TryGetValue(messageId, out var completed)) completed.TranscriptIndex = frame.TranscriptIndex;
+                    }
                     break;
                 case "tool.started":
                     PutToolLocked(toolId, run, new FrontendViewTool(frame.CallId ?? "", frame.Tool ?? "tool", "running", frame.Arguments), operations);
@@ -195,7 +198,8 @@ internal sealed class FrontendConversationView(string sessionId)
         lock (_gate)
         {
             var row = _byId.GetValueOrDefault($"{runId}:stored:{messageIndex}") ??
-                (messageIndex == 0 ? _byId.GetValueOrDefault($"{runId}:input") : null);
+                (messageIndex == 0 ? _byId.GetValueOrDefault($"{runId}:input") :
+                    _rows.FirstOrDefault(item => item.Entry.InteractionId == runId && item.TranscriptIndex == messageIndex));
             if (row is null || row.Entry.Kind is "unavailable") return new(false);
             return new(true, _epoch, row.Entry.Id, row.Entry.Ordinal, row.Entry.ContentRevision);
         }
@@ -333,5 +337,6 @@ internal sealed class FrontendConversationView(string sessionId)
         internal bool Truncated = truncated;
         internal FrontendViewPresentation? Presentation = presentation;
         internal int Size = size;
+        internal int? TranscriptIndex;
     }
 }

@@ -16,6 +16,7 @@ export const ProtocolVersion = 1;
 export interface Capabilities {
   sessionProfile?: { version: number };
   history?: { version: number };
+  management?: { version: number };
   structuredInput?: { version: number; maxContextItems: number };
   protocolVersion: number;
   serverVersion: string;

@@ -30,7 +30,26 @@ internal sealed record FrontendCapabilities(
     FrontendOutputMediaCapability? OutputMedia = null,
     FrontendStructuredInputCapability? StructuredInput = null,
     FrontendSessionProfileCapability? SessionProfile = null,
-    FrontendHistoryCapability? History = null);
+    FrontendHistoryCapability? History = null,
+    FrontendManagementCapability? Management = null);
+
+internal sealed record FrontendManagementCapability(int Version);
+internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, string ReloadOutcome, long ReloadAttempt,
+    FrontendSessionProfile Profile, string WorkspaceRoot, FrontendProject[] Projects, FrontendMcpStatus[] Mcp,
+    FrontendPermissionStatus[] Permissions, string PluginHostState, FrontendPluginStatus[] Plugins);
+internal sealed record FrontendProject(string Name, string Path, string State);
+internal sealed record FrontendMcpStatus(string Id, string Transport, string State, int AvailableTools, int TotalTools);
+internal sealed record FrontendPermissionStatus(string Kind, bool AllowAll, bool DenyAll, int Allows, int Denies);
+internal sealed record FrontendPluginStatus(string Id, string Name, string State, int Workers);
+internal sealed record FrontendDeclarationItem(string Kind, string Name, string? Value);
+internal sealed record FrontendPluginDeclaration(string Id, string Name, string State, string Fingerprint,
+    string? ApprovedFingerprint, FrontendDeclarationItem[] Proposed, FrontendDeclarationItem[]? Approved);
+internal sealed record FrontendPluginApprovalRequest([property: JsonRequired] string Fingerprint);
+internal sealed record FrontendFileChange(string Id, string RunId, string Path, string BeforeRevision,
+    string AfterRevision, bool CanRevert, bool Reverted);
+internal sealed record FrontendFileReview(FrontendFileChange File, string? Diff, bool DiffTruncated,
+    string BeforePreview, string AfterPreview, bool PreviewTruncated);
+internal sealed record FrontendFileRevertRequest([property: JsonRequired] string ExpectedRevision);
 
 internal sealed record FrontendHistoryCapability(int Version);
 
@@ -505,6 +524,7 @@ internal sealed record FrontendEventFrame(
     FrontendImageAttachment[]? Images = null)
 {
     internal bool SupportsImageDelivery { get; init; }
+    internal int? TranscriptIndex { get; init; }
 }
 
 internal sealed record FrontendImageAttachment(string Sha256, long Size, string MediaType, string Href, string? Uri);
@@ -577,6 +597,12 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendHistorySearchPage))]
 [JsonSerializable(typeof(FrontendHistoryCursor))]
 [JsonSerializable(typeof(FrontendHistoryLocation))]
+[JsonSerializable(typeof(FrontendManagementSnapshot))]
+[JsonSerializable(typeof(FrontendPluginDeclaration))]
+[JsonSerializable(typeof(FrontendPluginApprovalRequest))]
+[JsonSerializable(typeof(FrontendFileChange[]))]
+[JsonSerializable(typeof(FrontendFileReview))]
+[JsonSerializable(typeof(FrontendFileRevertRequest))]
 [JsonSerializable(typeof(FrontendTranscriptTurn))]
 [JsonSerializable(typeof(FrontendStoredSession))]
 [JsonSerializable(typeof(FrontendSessionInfo[]))]

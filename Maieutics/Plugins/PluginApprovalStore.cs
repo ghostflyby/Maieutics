@@ -9,7 +9,8 @@ internal sealed record PluginApprovalRecord(
     string Fingerprint,
     string? Name,
     DateTimeOffset ApprovedAt,
-    PluginPermissionGrants Grants);
+    PluginPermissionGrants Grants,
+    PluginDeclarationReviewItem[]? Declaration = null);
 
 /// <summary>
 ///     The persisted plugin approval registry (ADR 0037): <c>&lt;DataRoot&gt;/plugin-approvals.json</c>.
@@ -74,7 +75,8 @@ internal sealed class PluginApprovalStore
                         pair.Value.Fingerprint,
                         pair.Value.Name,
                         pair.Value.ApprovedAt,
-                        FromFileGrants(pair.Value.Grants)),
+                        FromFileGrants(pair.Value.Grants),
+                        pair.Value.Declaration),
                     StringComparer.Ordinal);
             return store;
         }
@@ -167,7 +169,8 @@ internal sealed class PluginApprovalStore
                     pair.Value.Fingerprint,
                     pair.Value.Name,
                     pair.Value.ApprovedAt,
-                    ToFileGrants(pair.Value.Grants)),
+                    ToFileGrants(pair.Value.Grants),
+                    pair.Value.Declaration),
                 StringComparer.Ordinal));
         var json = JsonSerializer.Serialize(file, PluginApprovalsJsonContext.Default.PluginApprovalsFile);
         var directory = Path.GetDirectoryName(_path);
@@ -219,7 +222,8 @@ internal sealed record PluginApprovalRecordFile(
     string Fingerprint,
     string? Name,
     DateTimeOffset ApprovedAt,
-    PluginManifestPermissionSet? Grants);
+    PluginManifestPermissionSet? Grants,
+    PluginDeclarationReviewItem[]? Declaration = null);
 
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,

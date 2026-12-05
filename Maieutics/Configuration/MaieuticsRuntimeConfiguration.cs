@@ -696,6 +696,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                         (evictedSelectors ??= []).Add(evictedSelector);
                     }
                 }
+                NotifyProfileChangeLocked();
 
                 committed = true;
             }
@@ -764,6 +765,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         _automaticOverrides.Remove(automatic.Selector);
         _automaticOverrideOrder.Remove(automatic.Selector);
         TrackRetirementLocked(automatic.Generation);
+        NotifyProfileChangeLocked();
     }
 
     public async ValueTask<IReadOnlyList<DiscoveredModelGroup>> GetDiscoveredModelsAsync(

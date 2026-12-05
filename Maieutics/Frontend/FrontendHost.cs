@@ -53,6 +53,7 @@ internal sealed class FrontendHost : IAsyncDisposable
     private readonly FrontendIdeSockets? _ideSockets;
     private readonly FrontendOutputRenderer? _outputRenderer;
     private readonly AgentRequestRegistry? _inputRequests;
+    private readonly FrontendManagement? _management;
     private readonly ILogger<FrontendHost> _logger;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly byte[] _expectedToken;
@@ -73,7 +74,8 @@ internal sealed class FrontendHost : IAsyncDisposable
         FrontendIdeSockets? ideSockets = null,
         FrontendToolApprovalPresenter? toolApprovalPresenter = null,
         FrontendOutputRenderer? outputRenderer = null,
-        AgentRequestRegistry? inputRequests = null)
+        AgentRequestRegistry? inputRequests = null,
+        FrontendManagement? management = null)
     {
         _service = service;
         _turnQueue = turnQueue;
@@ -82,6 +84,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         _ideSockets = ideSockets;
         _outputRenderer = outputRenderer;
         _inputRequests = inputRequests;
+        _management = management;
         _elicitationPresenter = elicitationPresenter
                                      ?? new FrontendElicitationPresenter(
                                          NoFramesPublisher.Instance,
@@ -249,6 +252,37 @@ internal sealed class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/agent/commands", HandleCommand);
         frontend.MapPost("/v1/agent/complete", HandleComplete);
         frontend.MapGet("/v1/status", HandleStatus);
+        if (_management is { } management)
+        {
+            frontend.MapGet("/v1/agent/sessions/{sessionId}/management",
+                (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.Capture(sessionId), FrontendJsonContext.Default.FrontendManagementSnapshot))));
+            frontend.MapGet("/v1/plugins/{pluginId}/declaration",
+                (HttpContext context, string pluginId) => GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.Review(pluginId), FrontendJsonContext.Default.FrontendPluginDeclaration))));
+            frontend.MapPost("/v1/plugins/{pluginId}/approval",
+                (HttpContext context, string pluginId) => GuardAsync(context, async () =>
+                {
+                    var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPluginApprovalRequest)
+                        ?? throw new FrontendFailureException(FrontendErrors.InvalidRequest, "An approval request is required.");
+                    return Results.Json(await management.ApproveAsync(pluginId, request.Fingerprint, context.RequestAborted),
+                        FrontendJsonContext.Default.FrontendPluginDeclaration);
+                }));
+            frontend.MapGet("/v1/agent/sessions/{sessionId}/changes",
+                (HttpContext context, string sessionId, string? runId) => GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.ReadChanges(sessionId, runId), FrontendJsonContext.Default.FrontendFileChangeArray))));
+            frontend.MapGet("/v1/agent/sessions/{sessionId}/changes/{fileId:guid}",
+                (HttpContext context, string sessionId, Guid fileId) => GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.ReviewChange(sessionId, fileId), FrontendJsonContext.Default.FrontendFileReview))));
+            frontend.MapPost("/v1/agent/sessions/{sessionId}/changes/{fileId:guid}/revert",
+                (HttpContext context, string sessionId, Guid fileId) => GuardAsync(context, async () =>
+                {
+                    var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendFileRevertRequest)
+                        ?? throw new FrontendFailureException(FrontendErrors.InvalidRequest, "A restore request is required.");
+                    return Results.Json(await management.RevertChangeAsync(sessionId, fileId, request.ExpectedRevision,
+                        context.RequestAborted), FrontendJsonContext.Default.FrontendFileChange);
+                }));
+        }
         frontend.MapGet("/v1/plugins", HandlePlugins);
         frontend.MapPost("/v1/plugins/{pluginId}/form", HandlePublishPluginForm);
         frontend.MapGet("/v1/objects/{objectId}", HandleObject);
@@ -472,7 +506,8 @@ internal sealed class FrontendHost : IAsyncDisposable
             OutputMedia: new FrontendOutputMediaCapability(1, _objectStore is null ? ["text"] : ["text", "image"]),
             StructuredInput: new FrontendStructuredInputCapability(1, FrontendTurnSubmission.MaxContextItems),
             SessionProfile: _service.HasProfileSelection ? new FrontendSessionProfileCapability(1) : null,
-            History: new FrontendHistoryCapability(1)),
+            History: new FrontendHistoryCapability(1),
+            Management: _management is null ? null : new FrontendManagementCapability(1)),
             FrontendJsonContext.Default.FrontendCapabilities);
     }
 
@@ -1971,8 +2006,11 @@ internal sealed class FrontendHost : IAsyncDisposable
             "view_unavailable" => StatusCodes.Status503ServiceUnavailable,
             "render_busy" => StatusCodes.Status429TooManyRequests,
             "view_capacity" => StatusCodes.Status429TooManyRequests,
-            "epoch_changed" or "content_revision_gap" or "history_snapshot_expired" => StatusCodes.Status409Conflict,
-            "history_turn_too_large" => StatusCodes.Status413PayloadTooLarge,
+            "epoch_changed" or "content_revision_gap" or "history_snapshot_expired" or
+                "plugin_declaration_changed" or "plugin_approval_unavailable" or
+                "workspace_write_conflict" or "workspace_review_unavailable" => StatusCodes.Status409Conflict,
+            "workspace_read_forbidden" or "workspace_write_forbidden" or "instructions_write_forbidden" => StatusCodes.Status403Forbidden,
+            "history_turn_too_large" or "plugin_declaration_too_large" => StatusCodes.Status413PayloadTooLarge,
             _ => StatusCodes.Status400BadRequest
         };
         context.Response.ContentType = "application/json";

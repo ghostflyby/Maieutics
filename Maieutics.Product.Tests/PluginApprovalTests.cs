@@ -263,7 +263,18 @@ public sealed class PluginApprovalTests
 
             // Approval persists the fingerprint and activates in-process: the
             // synthetic registration appears without a host restart.
-            Assert.Contains("Approved", await manager.ApproveAsync(pluginId, TestContext.Current.CancellationToken));
+            var review = Assert.IsType<PluginDeclarationReview>(manager.ReviewDeclaration(pluginId));
+            Assert.NotEmpty(review.Proposed);
+            Assert.Null(review.Approved);
+            await Assert.ThrowsAsync<PluginDeclarationChangedException>(() =>
+                manager.ApproveAsync(pluginId, TestContext.Current.CancellationToken, new string('0', 64)));
+            Assert.False(File.Exists(approvalsPath));
+            Assert.Contains("Approved", await manager.ApproveAsync(
+                pluginId, TestContext.Current.CancellationToken, review.Fingerprint));
+            var saved = PluginApprovalStore.Load(approvalsPath, out var loadError);
+            Assert.Null(loadError);
+            Assert.True(saved.TryGet(pluginId, out var record));
+            Assert.Equal(review.Proposed, Assert.IsType<PluginApprovalRecord>(record).Declaration);
             Assert.Equal(pluginId, Assert.Single(manager.GetRegistrations(McpDiscoverContributionKind.ExtensionKind)).PluginId);
             Assert.Equal(0, manager.GetStatus().PendingApprovals);
             Assert.Equal(PluginApprovalState.Approved, Assert.Single(manager.ListPluginApprovals()).State);

@@ -39,6 +39,8 @@ import {
   readStructuredInput,
   type StructuredInput,
 } from "../shared/frontendInput.ts";
+import { FileReviewDocuments } from "./managementViews.ts";
+import type { FileReview } from "../shared/frontendManagement.ts";
 
 const PanelType = "maieutics.conversation";
 export const SnapshotEditorType = "maieutics.snapshot";
@@ -59,7 +61,10 @@ export class ConversationPanels implements vscode.Disposable {
     private readonly log: (message: string) => void,
     readonly quickInputs = new QuickInputCoordinator(),
   ) {
+    const reviews = new FileReviewDocuments();
+    this.showFileDiff = (review) => reviews.show(review);
     this.registrations = [
+      reviews,
       vscode.window.registerWebviewPanelSerializer(PanelType, {
         deserializeWebviewPanel: (panel, state: unknown) => {
           const saved = state as { sessionId?: unknown } | undefined;
@@ -107,6 +112,8 @@ export class ConversationPanels implements vscode.Disposable {
       ),
     ];
   }
+
+  private readonly showFileDiff: (review: FileReview) => Promise<void>;
 
   get activeSessionId(): string | undefined {
     return [...this.panels].find((view) => view.isLive && view.panel.active)?.sessionId;
@@ -209,6 +216,7 @@ export class ConversationPanels implements vscode.Disposable {
       snapshot ? undefined : this.nativeSession(sessionId),
       (id, input) => this.openLive(id, undefined, input ? snapshotFromInput(input) : undefined),
       draft,
+      this.showFileDiff,
     );
     this.panels.add(view);
     panel.onDidDispose(() => {
@@ -257,6 +265,7 @@ export class ConversationPanel {
   private readonly savedDrafts: DraftSnapshot[] = [];
   private profileRead = 0;
   private typedProfile = false;
+  private typedManagement = false;
   private branchUnknown = false;
   private branching = false;
   private presentation: ConversationPresentation | undefined;
@@ -278,6 +287,7 @@ export class ConversationPanel {
     native?: ConversationInteractions,
     private readonly openBranch?: (id: string, input?: StructuredInput) => void,
     draft?: DraftSnapshot,
+    private readonly showFileDiff?: (review: FileReview) => Promise<void>,
   ) {
     if (draft) this.draft = draft;
     this.address = this.newAddress();
@@ -466,8 +476,10 @@ export class ConversationPanel {
       this.ready = true;
       const client = await waitForStartup(this.clientOf(), signal);
       const capabilities = await client.capabilities(signal);
+      signal.throwIfAborted();
       this.structured = capabilities.structuredInput?.version === 1;
       this.typedProfile = capabilities.sessionProfile?.version === 1;
+      this.typedManagement = capabilities.management?.version === 1;
       if (capabilities.conversationView?.version !== 1) {
         throw new FrontendError(
           "conversation_view_unsupported",
@@ -486,6 +498,7 @@ export class ConversationPanel {
       return {
         admissionUnknown: this.admissionUnknown,
         history: capabilities.history?.version === 1,
+        management: this.typedManagement && this.showFileDiff !== undefined,
       };
     }
     if (!this.epoch) {
@@ -583,7 +596,57 @@ export class ConversationPanel {
     if (request.method === "profile") return await this.pickProfile(client, signal);
     if (request.method === "search") return await this.searchHistory(client, signal);
     if (request.method === "exportHistory") return await this.saveHistory(client, signal);
+    if (request.method === "fileChanges") return await this.reviewFiles(client, signal);
     throw new Error(vscode.l10n.t(messages.unsupported));
+  }
+
+  private async reviewFiles(
+    client: FrontendClient,
+    signal: AbortSignal,
+    runId?: string,
+  ): Promise<void> {
+    const ui = this.native?.quickInputs;
+    if (!ui || !this.showFileDiff || !this.typedManagement) return;
+    const management = client.management(this.sessionId, signal);
+    const changes = await management.changes(runId);
+    const selected = await ui.pick(
+      changes.map((file) => ({
+        label: file.path,
+        description: file.reverted ? "Reverted" : `Run ${file.runId.slice(0, 8)}`,
+        id: file.id,
+      })),
+      {
+        title: "Tracked file changes",
+        placeHolder: changes.length ? "Select a file to review" : "No tracked edits are retained",
+      },
+      undefined,
+      { signal },
+    );
+    if (!selected) return;
+    const review = await management.review(selected.id);
+    signal.throwIfAborted();
+    const decision = await ui.pick(
+      [
+        { label: "Open diff", action: "diff" },
+        ...(review.file.canRevert ? [{ label: "Revert this change", action: "revert" }] : []),
+      ],
+      { title: `${review.file.path} · ${review.file.afterRevision.slice(0, 12)}` },
+      undefined,
+      { signal },
+    );
+    if (decision?.action === "diff") {
+      await this.showFileDiff(review);
+    } else if (decision?.action === "revert") {
+      const confirm = await vscode.window.showWarningMessage(
+        `Restore the reviewed change to ${review.file.path}?`,
+        { modal: true },
+        "Revert",
+      );
+      if (confirm !== "Revert") return;
+      signal.throwIfAborted();
+      await management.revert(review.file);
+      void vscode.window.showInformationMessage(`Restored ${review.file.path}.`);
+    }
   }
 
   private async searchHistory(
@@ -783,6 +846,9 @@ export class ConversationPanel {
       const choice = await ui.pick(
         [
           { label: "Branch after this turn", action: "after" },
+          ...(this.showFileDiff && this.typedManagement
+            ? [{ label: "Review this run’s files", action: "files" }]
+            : []),
           ...(source.input
             ? [{ label: "Edit in a new branch", action: "edit" }, {
               label: "Try another model",
@@ -795,6 +861,7 @@ export class ConversationPanel {
         { signal },
       );
       if (!choice) return;
+      if (choice.action === "files") return await this.reviewFiles(client, signal, runId);
       let profileId: string | undefined;
       if (choice.action === "model") {
         const profiles = await client.profiles(signal);

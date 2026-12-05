@@ -19,7 +19,8 @@ export function conversationChrome(labels: {
       escapeHtml(labels.pendingInput ?? "Pending input")
     }</button><button id="profile" type="button" hidden>Model</button>
     <button id="search-history" type="button" hidden>Search history</button>
-    <button id="export-history" type="button" hidden>Export history</button></div>`
+    <button id="export-history" type="button" hidden>Export history</button>
+    <button id="file-changes" type="button" hidden>Review file changes</button></div>`
     : "";
   const composer = labels.reload ? '<div id="composer"></div>' : "";
   return `<main id="app" aria-label="${

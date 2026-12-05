@@ -283,3 +283,10 @@ internal interface IFrontendPluginSurface
     /// <summary>Publishes the plugin's declarative form into the live session's comm plane.</summary>
     ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken);
 }
+
+internal interface IFrontendPluginManagement
+{
+    FrontendPluginStatus[] GetStatus();
+    FrontendPluginDeclaration? Review(string pluginId);
+    Task ApproveAsync(string pluginId, string fingerprint, CancellationToken cancellationToken);
+}

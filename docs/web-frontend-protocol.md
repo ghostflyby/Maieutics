@@ -901,6 +901,12 @@ capabilities; opaque comm targets do not themselves grant component execution.
 | POST | `/v1/agent/complete` | Command completion for the current cell text |
 | GET | `/v1/model/profiles` | Selectable model profiles (id, provider, model, selected) |
 | GET | `/v1/status` | Status snapshot as markdown |
+| GET | `/v1/agent/sessions/{sid}/management` | Structured, addressed management snapshot |
+| GET | `/v1/plugins/{pluginId}/declaration` | Proposed and approved plugin declaration review |
+| POST | `/v1/plugins/{pluginId}/approval` | Approve the reviewed declaration fingerprint |
+| GET | `/v1/agent/sessions/{sid}/changes` | Retained file changes, optionally filtered by `runId` |
+| GET | `/v1/agent/sessions/{sid}/changes/{fileId}` | Bounded file review |
+| POST | `/v1/agent/sessions/{sid}/changes/{fileId}/revert` | Restore a tracked file change |
 | GET | `/v1/objects/{sha256}` | Immutable binary object stream (content-addressed) |
 
 The comms channel above is the one full-duplex WebSocket; the REST table
@@ -1012,7 +1018,7 @@ cannot resolve after reload, the effective profile reflects the fallback. The ge
 socket sends `session.profile_changed` for addressed readback. Reconnect reads the profile again.
 Each run keeps the profile it acquired when starting.
 
-A committed user projection entry may include `branchTarget: {runId, keepCount, hasAuthoredInput}`.
+A committed user projection entry may include `branch: {runId, keepCount, hasAuthoredInput}`.
 The authenticated input route returns `{target, input?}`. `keepCount` is the number of committed
 turns retained by a fork after that turn. A fork by `runId` excludes the selected turn. A fork
 with a profile prepares the override before publishing the branch.
@@ -1026,6 +1032,26 @@ bounded excerpt. A search page may contain zero hits and a continuation cursor. 
 address, query, and page size to a bounded snapshot. Restart a read after `history_snapshot_expired`.
 `view/locate?runId=…&messageIndex=…` returns `{available:false}` when the retained projection has
 no corresponding entry; otherwise it supplies the view epoch, entry ID, ordinal, and content revision.
+
+`management: {version: 1}` advertises the management and tracked file routes. The addressed
+management response includes the active configuration revision, reload outcome and attempt, next
+profile, workspace, project health, MCP connection and tool counts, workspace-tool permission
+summaries, and plugin state. The Markdown status route remains available.
+
+Plugin review includes `fingerprint`, `proposed`, and optional `approvedFingerprint` and `approved`.
+Approval requires `{"fingerprint":"…"}` from that review. The existing persisted approval authority
+compares it with the current declaration under reconciliation; an outdated review returns
+`409 plugin_declaration_changed`. Version-one approval records accept the optional persisted review
+summary. Opaque or potentially secret-bearing values are represented by digests.
+
+The file journal retains up to 256 records and 16 MiB per process. Each file record has `id`, `runId`,
+`path`, `beforeRevision`, `afterRevision`, `canRevert`, and `reverted`. Revisions are SHA-256 over file
+bytes or `missing` for absence. A review includes bounded unified diff and native diff previews.
+Revert requires `{"expectedRevision":"…"}`. The kernel checks the addressed record, current workspace
+and permissions, and actual after revision; conflicting files or dirty editor buffers yield
+`409 workspace_write_conflict`. An attached editor handles this as the independent
+`maieutics/fs/local/restore` method with physical URI, expected revision and optional before text.
+Without that method, a covered file's restore fails closed.
 
 `GET /v1/agent/sessions/{sid}/transcript` returns the committed public
 transcript rendered provider-neutrally:

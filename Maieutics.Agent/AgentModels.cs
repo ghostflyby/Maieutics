@@ -422,6 +422,8 @@ public sealed record AgentMessageCompleted : AgentEvent
 
     /// <summary>Gets the assembled assistant message.</summary>
     public ChatMessage Message { get; }
+
+    internal int? TranscriptIndex { get; init; }
 }
 
 /// <summary>Indicates that a turn ended because it exhausted its configured budget.</summary>

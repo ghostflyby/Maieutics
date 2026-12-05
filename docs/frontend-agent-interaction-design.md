@@ -3,7 +3,7 @@
 **Status** — In progress. Version-one structured input, view-owned context drafts, cancellable uploads,
 command completion, native Quick Input coordination, and queue recovery are implemented in both hosts.
 Both hosts support historical branches, authored input restoration, addressed profile selection,
-bounded history search, and portable export. Management and tracked file review are in progress.
+bounded history search, portable export, structured management, and tracked file review.
 This document describes changes
 to the browser application and the VS Code conversation editor.
 [Web frontend protocol](web-frontend-protocol.md) specifies the current wire contract.
@@ -190,6 +190,18 @@ last reload result. For plugin approval, display the proposed declaration and co
 record. Bind the decision to the declaration reviewed by the user. A stale declaration requires refreshing the
 review. For file review, first track edits made through participating tools. Check the current disk or editor
 revision before reverting a file. Distinct paths for terminal and external effects require their own tracking.
+
+The management snapshot reports the addressed profile, active configuration revision and reload outcome,
+managed projects, MCP connections, workspace-tool permission summaries, and discovered plugin state. The
+plugin review shows proposed and approved declarations and their fingerprints. Payloads that can carry
+credentials are summarized by digest. New approvals also retain this review summary; older approval records
+keep their original fingerprint and grant summary.
+
+The file journal is bounded and lives for the kernel process. It tracks text writes, replacements, and patch
+creates and updates made by a run. Each record names the session, run, file change, and before/after revision.
+Reviews present bounded previews and an explicit per-change revert. Revert checks the workspace identity,
+current permissions, and after revision. A covering VS Code editor also checks for unsaved changes. Full
+workspace rollback and undoing patch deletes or moves require additional filesystem metadata and ownership.
 
 ## Implementation order and verification
 

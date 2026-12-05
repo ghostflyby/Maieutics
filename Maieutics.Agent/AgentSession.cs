@@ -1098,16 +1098,18 @@ public sealed class AgentSession : IAgentSession
             foreach (var responseMessage in recorded.ResponseMessages) ValidateAssistantResponse(responseMessage);
 
             // Stage the whole iteration before any cancellable event write.
+            var transcriptIndex = _intermediateMessages.Count + 1;
             _intermediateMessages.AddRange(recorded.ResponseMessages.Select(static message => message.Clone()));
             foreach (var responseMessage in recorded.ResponseMessages)
             {
                 var messageId = GetMessageId(iteration, responseMessage.MessageId);
+                var index = transcriptIndex++;
                 await run.WriteEventAsync(
                     sequence => new AgentMessageCompleted(
                         run.Id,
                         sequence,
                         messageId,
-                        AgentTranscriptCodec.CreatePublicMessage(responseMessage)),
+                        AgentTranscriptCodec.CreatePublicMessage(responseMessage)) { TranscriptIndex = index },
                     cancellationToken).ConfigureAwait(false);
             }
         }

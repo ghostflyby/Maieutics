@@ -168,6 +168,14 @@ public sealed class FrontendStructuredInputTests
         var history = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/history?limit=1", budget.Token);
         Assert.Equal("find authored", history.GetProperty("turns")[0].GetProperty("authoredInput").GetProperty("text").GetString());
         Assert.Contains("Alpha selected body", history.GetProperty("turns")[0].GetProperty("messages").GetRawText());
+        var assistantSearch = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/search?q=seen", budget.Token);
+        var assistantHit = Assert.Single(assistantSearch.GetProperty("hits").EnumerateArray());
+        var assistantIndex = assistantHit.GetProperty("messageIndex").GetInt32();
+        var assistantLocation = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/view/locate?runId={runId}&messageIndex={assistantIndex}", budget.Token);
+        var assistantRow = Assert.Single(view.GetProperty("entries").EnumerateArray(),
+            entry => entry.GetProperty("kind").GetString() == "message");
+        Assert.Equal(assistantRow.GetProperty("id").GetString(), assistantLocation.GetProperty("entryId").GetString());
     }
 
     [Fact(Timeout = 60_000)]

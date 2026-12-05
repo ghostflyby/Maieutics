@@ -185,7 +185,12 @@ export async function runBrowserConformance(): Promise<string[]> {
       this.dispatchEvent(new Event("change"));
     };
     try {
-      button(root, "上传附件").click();
+      button(root, "添加上下文").click();
+      await waitFor(
+        () => !!root.querySelector(".mui-context-picker"),
+        "context picker did not open for the file attachment",
+      );
+      button(root, "选择文件…").click();
       await waitFor(
         () => root.textContent?.includes("内容超过浏览器读取上限") === true,
         "oversized upload descriptor bypassed bounded JSON reading",

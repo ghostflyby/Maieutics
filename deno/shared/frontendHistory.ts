@@ -11,6 +11,10 @@ import {
   serializeNotebook,
 } from "../maieutics-vscode/notebookFormat.ts";
 import { transcriptOutput } from "../maieutics-vscode/transcriptView.ts";
+import {
+  MaximumSnapshotEntries,
+  SnapshotConversation,
+} from "../maieutics-vscode/snapshotConversation.ts";
 import type { TranscriptTurn } from "./frontendProtocol.ts";
 
 export const MaximumPortableHistoryBytes = 8 * 1024 * 1024;
@@ -110,6 +114,9 @@ export async function exportHistory(
   }
   const reopened = parseNotebook(bytes);
   if (reopened.cells.length !== notebook.cells.length) throw new Error("invalid_export");
+  if (new SnapshotConversation(sessionId, reopened).page(0, 1).total > MaximumSnapshotEntries) {
+    throw new HistoryExportCapacityError();
+  }
   return {
     bytes,
     summary: {

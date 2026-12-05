@@ -1,4 +1,5 @@
 import type { CommittedInput } from "../shared/frontendConversation.ts";
+import { managementClient } from "../shared/frontendManagement.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
 import { readRenderedMarkdown } from "../maieutics-output-client/renderProtocol.ts";
 import { readRenderDiagnostics } from "./protocol.ts";
@@ -768,6 +769,15 @@ export class FrontendClient {
     const response = await this.fetchJson("GET", path, undefined, signal);
     if (!response.ok) throw await this.errorOf(response);
     return await response.json() as T;
+  }
+
+  management(sessionId: string, signal: AbortSignal) {
+    return managementClient(
+      <T>(path: string, owner: AbortSignal, method?: "POST", body?: unknown) =>
+        method === "POST" ? this.post<T>(path, body, owner) : this.get<T>(path, owner),
+      sessionId,
+      signal,
+    );
   }
 
   /** POSTs without a body and unwraps the `{markdown}` answer the gc/repair

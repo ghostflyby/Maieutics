@@ -13,7 +13,10 @@ import {
 import { createLocalizer } from "./localize.ts";
 import type { Capabilities, SessionInfo } from "../shared/frontendProtocol.ts";
 import { parseNotebook } from "../maieutics-vscode/notebookFormat.ts";
-import { SnapshotConversation } from "../maieutics-vscode/snapshotConversation.ts";
+import {
+  MaximumSnapshotEntries,
+  SnapshotConversation,
+} from "../maieutics-vscode/snapshotConversation.ts";
 import { boundedBytes, boundedJson, BrowserConnection, BrowserError } from "./transport.ts";
 import { BrowserSession, safeError } from "./session.ts";
 import { passiveHost } from "./presentation.ts";
@@ -38,6 +41,8 @@ import {
 import { focusBoundary } from "./components/focus.ts";
 import type { Artifact, ArtifactPreviewModel } from "./contracts.ts";
 import { modelSelection } from "./components/settings.ts";
+import { ManagementPanel } from "./components/management.ts";
+import type { ManagementRequest } from "../shared/frontendManagement.ts";
 import type { BranchTarget, CommittedInput } from "../shared/frontendConversation.ts";
 import type { HistoryHit, HistorySearchPage } from "../shared/frontendConversation.ts";
 import type { StructuredInput } from "../shared/frontendInput.ts";
@@ -60,6 +65,10 @@ export class BrowserApplication {
     view: ConversationViewState;
     target: BranchTarget;
   };
+  private fileReview?: { session: BrowserSession; runId?: string };
+  private readonly managementRequest: ManagementRequest = (path, signal, method, body) =>
+    this.connection?.request(path, signal, method, body) ??
+      Promise.reject(new Error("Disconnected"));
   private historyPanel?: {
     session: BrowserSession;
     query: string;
@@ -191,6 +200,7 @@ export class BrowserApplication {
     this.contextPicker?.finish();
     this.branchAction = undefined;
     this.closeHistory();
+    this.fileReview = undefined;
     this.owner.signal.throwIfAborted();
     const generation = ++this.navGeneration;
     if (location.pathname.startsWith("/ui/snapshots/")) {
@@ -544,7 +554,7 @@ export class BrowserApplication {
     }
     const id = `snapshot-${++this.snapshotSequence}`;
     const source = new SnapshotConversation(id, notebook);
-    if (source.page(0, 1).total > 100000) {
+    if (source.page(0, 1).total > MaximumSnapshotEntries) {
       throw new BrowserError("snapshot_capacity", "快照展示项超过容量。");
     }
     const runtime = new ConversationRuntime(id, {
@@ -810,6 +820,14 @@ export class BrowserApplication {
                 origin: location.origin,
               },
             }),
+            current && this.capabilities?.management?.version === 1
+              ? h(ManagementPanel, {
+                key: current.state.info.id,
+                sessionId: current.state.info.id,
+                request: this.managementRequest,
+                mode: "status",
+              })
+              : null,
             this.selected
               ? action(
                 this.localize("返回对话"),
@@ -907,13 +925,7 @@ export class BrowserApplication {
             h(ComposerActions, {
               localize: this.localize,
               model: {
-                uploading: state.uploading > 0,
-                uploadDisabled: disabled || !this.capabilities?.outputMedia,
                 queueCount: state.queue?.items.length ?? 0,
-                onUpload: () => {
-                  const view = state.view;
-                  this.filePicker("", (file) => this.upload(file, current, view));
-                },
                 onQueue: () => this.openDetails("queue"),
               },
             }),
@@ -938,6 +950,27 @@ export class BrowserApplication {
               : null,
             this.historyPanel?.session === current
               ? this.renderHistoryPanel(this.historyPanel)
+              : null,
+            this.capabilities?.management?.version === 1
+              ? action("Review file changes", () => {
+                this.fileReview = { session: current };
+                this.changed();
+              }, disabled)
+              : null,
+            this.fileReview?.session === current
+              ? h("section", { class: "mweb-file-review" }, [
+                action("Close file review", () => {
+                  this.fileReview = undefined;
+                  this.changed();
+                }),
+                h(ManagementPanel, {
+                  key: this.fileReview.runId ?? "all",
+                  sessionId: current.state.info.id,
+                  request: this.managementRequest,
+                  mode: "changes",
+                  runId: this.fileReview.runId,
+                }),
+              ])
               : null,
             this.creationUnknown
               ? action("Refresh sessions and allow a new branch", () =>
@@ -1074,6 +1107,13 @@ export class BrowserApplication {
             ...this.profiles.map((profile) => h("option", { value: profile.id }, profile.id)),
           ]),
         ])
+        : null,
+      this.capabilities?.management?.version === 1
+        ? action("Review this run’s files", () => {
+          this.fileReview = { session: selection.session, runId: selection.target.runId };
+          this.branchAction = undefined;
+          this.changed();
+        })
         : null,
       action("Close", () => {
         this.branchAction = undefined;

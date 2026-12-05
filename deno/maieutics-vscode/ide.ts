@@ -148,6 +148,7 @@ const ideSpecialMethods: ReadonlySet<string> = new Set([
   "maieutics/fs/local/search",
   "maieutics/fs/local/write",
   "maieutics/fs/local/delete",
+  "maieutics/fs/local/restore",
 ]);
 
 /** One typed answer sent to the kernel's IDE request endpoint. */

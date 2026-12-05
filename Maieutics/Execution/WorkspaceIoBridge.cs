@@ -72,6 +72,10 @@ internal abstract class WorkspaceBridgeChannel
     /// deletable through this surface.</summary>
     public abstract Task DeleteAsync(IReadOnlyList<string> segments, CancellationToken cancellationToken);
 
+    internal virtual Task RestoreAsync(IReadOnlyList<string> segments, string? content,
+        string expectedRevision, CancellationToken cancellationToken) =>
+        Task.FromException(new WorkspaceException("workspace_review_unavailable", "The attached editor cannot restore tracked edits."));
+
     /// <summary>Decision 7's dirty gate over the bridge: fails
     /// <c>ide_document_dirty</c> when any named file has unsaved changes in the
     /// serving frontend, so a write computed against the answered state cannot land

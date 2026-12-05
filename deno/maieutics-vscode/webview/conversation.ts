@@ -248,12 +248,14 @@ globalThis.addEventListener("pagehide", () => {
   void surfaces.dispose().catch(fail);
   owner.abort();
 }, { once: true });
-void request<{ admissionUnknown?: boolean; history?: boolean } | null>("ready").then((state) => {
+void request<{ admissionUnknown?: boolean; history?: boolean; management?: boolean } | null>("ready").then((state) => {
   admissionUnknown = state?.admissionUnknown === true;
   for (const id of ["search-history", "export-history"]) {
     const control = document.getElementById(id);
     if (control) control.hidden = state?.history !== true;
   }
+  const files = document.getElementById("file-changes");
+  if (files) files.hidden = state?.management !== true;
   if (view) composer?.update(composerBinding(view));
 }).catch((error) => {
   if (owner.signal.aborted) return;
@@ -271,3 +273,4 @@ document.getElementById("search-history")?.addEventListener("click", () => {
   }).catch(fail);
 }, { signal: owner.signal });
 document.getElementById("export-history")?.addEventListener("click", () => void request("exportHistory").catch(fail), { signal: owner.signal });
+document.getElementById("file-changes")?.addEventListener("click", () => void request("fileChanges").catch(fail), { signal: owner.signal });

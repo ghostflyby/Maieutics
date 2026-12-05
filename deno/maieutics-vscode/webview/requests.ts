@@ -68,7 +68,7 @@ export class ViewRequests {
         resolve: (value) => finish(value),
         reject: (error) => finish(undefined, error),
       });
-      if (!["ready", "context", "queue", "branch", "profile", "search", "exportHistory"].includes(method)) {
+      if (!["ready", "context", "queue", "branch", "profile", "search", "exportHistory", "fileChanges"].includes(method)) {
         cancelTimer = this.schedule(() =>
           stop(failure(
             "request_timeout",

@@ -32,6 +32,7 @@ export interface ViewRequest extends ViewAddress {
     | "profile"
     | "search"
     | "exportHistory"
+    | "fileChanges"
     | "abort"
     | "reload";
   params?: Record<string, unknown>;
@@ -72,6 +73,7 @@ export function readViewRequest(value: unknown, address: ViewAddress): ViewReque
       "profile",
       "search",
       "exportHistory",
+      "fileChanges",
       "abort",
       "reload",
     ].includes(

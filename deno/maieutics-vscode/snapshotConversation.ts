@@ -2,6 +2,8 @@ import type { ViewContent, ViewEntry, ViewPage } from "./conversationProtocol.ts
 import { type MaieuticsNotebook, type OutputSnapshot } from "./notebookFormat.ts";
 import { timelineOutputSnapshots } from "./timelineOutputs.ts";
 
+export const MaximumSnapshotEntries = 100_000;
+
 /** A fixed, local catalog. It never resolves file-authored ids against the kernel. */
 export class SnapshotConversation {
   private readonly entries: ViewEntry[] = [];

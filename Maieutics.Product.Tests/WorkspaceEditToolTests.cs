@@ -12,6 +12,36 @@ namespace Maieutics.Product.Tests;
 public sealed class WorkspaceEditToolTests
 {
     [Fact(Timeout = 30_000)]
+    public async Task TrackedEditsUseRunIdentityAndRefuseToRevertOverExternalChanges()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        var edits = CreateFunctions(workspace.Path);
+        var sessionId = AgentSessionId.Create();
+        var path = Path.Combine(workspace.Path, "a.txt");
+        await File.WriteAllTextAsync(path, "original\n", token);
+        var arguments = Arguments("""{"uri":"workspace://local/a.txt","content":"updated\n"}""");
+        var call = new AIFunctionArguments(arguments) { Context = ContextArguments(sessionId).Context };
+        await Function(edits.Functions, "write_text").InvokeAsync(call, token);
+
+        var run = AgentToolContext.GetRequired(call).RunId;
+        var change = Assert.Single(edits.Changes.Read(sessionId, run));
+        Assert.Empty(edits.Changes.Read(AgentSessionId.Create(), run));
+        Assert.Equal("original\n", change.BeforePreview);
+        Assert.Equal("updated\n", change.AfterPreview);
+        Assert.NotEqual(change.BeforeRevision, change.AfterRevision);
+        await File.WriteAllTextAsync(path, "manual edit", token);
+        var conflict = await Assert.ThrowsAsync<WorkspaceException>(() =>
+            edits.RevertAsync(sessionId, change.Id, change.AfterRevision, token));
+        Assert.Equal("workspace_write_conflict", conflict.Code);
+        Assert.Equal("manual edit", await File.ReadAllTextAsync(path, token));
+        await File.WriteAllTextAsync(path, "updated\n", token);
+        Assert.True((await edits.RevertAsync(sessionId, change.Id, change.AfterRevision, token)).Reverted);
+        Assert.Equal("original\n", await File.ReadAllTextAsync(path, token));
+        await Assert.ThrowsAsync<WorkspaceException>(() => edits.RevertAsync(sessionId, change.Id, change.AfterRevision, token));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task EditFunctionsExposeSeparateStrictSchemasAndTypedResults()
     {
         using var workspace = TemporaryWorkspace.Create();

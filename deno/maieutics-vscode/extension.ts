@@ -13,6 +13,7 @@ import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPi
 import { pluginPageUrl, type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
 import { emptyNotebook } from "./notebookFormat.ts";
 import { MaieuticsFileSystemProvider, type SessionLens, VfsScheme } from "./vfs.ts";
+import { declarationSummary, managementSummary } from "./managementViews.ts";
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
@@ -149,9 +150,52 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("maieutics.showStatus", async () => {
       const client = await clientOf();
-      const markdown = await client.statusMarkdown();
-      output?.appendLine(markdown);
-      output?.show();
+      const capabilities =
+        await (connection?.client === client ? connection.capabilities() : client.capabilities());
+      if (capabilities.management?.version !== 1) {
+        output?.appendLine(await client.statusMarkdown());
+        output?.show();
+        return;
+      }
+      const owner = new AbortController();
+      const management = client.management(
+        conversations?.activeSessionId ?? (await client.session(owner.signal)).id,
+        owner.signal,
+      );
+      try {
+        const state = await management.status();
+        output?.appendLine(managementSummary(state));
+        output?.show();
+        if (!state.plugins.length) return;
+        const plugin = await quickInputs.pick(
+          state.plugins.map((item) => ({
+            label: item.name,
+            description: item.state,
+            id: item.id,
+          })),
+          { title: "Review plugin declarations" },
+          undefined,
+          { signal: owner.signal },
+        );
+        if (!plugin) return;
+        const declaration = await management.declaration(plugin.id);
+        output?.appendLine(declarationSummary(declaration));
+        output?.show();
+        if (declaration.state !== "PendingApproval") return;
+        const approve = await vscode.window.showWarningMessage(
+          `Approve the reviewed declaration for ${declaration.name}?`,
+          { modal: true },
+          "Approve",
+        );
+        if (approve === "Approve") {
+          const updated = await management.approve(declaration);
+          output?.appendLine(`${updated.name} · ${updated.state}`);
+        }
+      } catch (error) {
+        void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
+      } finally {
+        owner.abort();
+      }
     }),
     vscode.commands.registerCommand("maieutics.listSessions", async () => {
       const client = await clientOf();

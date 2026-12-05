@@ -36,6 +36,10 @@ internal sealed class WorkspaceEditFunctions
     private readonly int _maximumDiffBytes;
     private readonly int _maximumDiffLines;
     private readonly IWorkspaceIoBridge? _bridge;
+    private readonly SemaphoreSlim[] _diskEdits = Enumerable.Range(0, 32)
+        .Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
+    internal WorkspaceChangeJournal Changes { get; } = new();
 
     internal WorkspaceEditFunctions(
         Workspace workspace,
@@ -231,6 +235,7 @@ internal sealed class WorkspaceEditFunctions
                         uri,
                         content,
                         bytes,
+                        arguments,
                         cancellationToken).ConfigureAwait(false);
                 }
                 catch (WorkspaceBridgeCoverageException)
@@ -240,6 +245,22 @@ internal sealed class WorkspaceEditFunctions
                 }
             }
 
+            return await WriteLocalContentAsync(snapshot, uri, content, arguments, bytes, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (IsRecoverable(exception))
+        {
+            throw ToAgentToolException(exception);
+        }
+    }
+
+    private async ValueTask<WriteTextResult> WriteLocalContentAsync(WorkspaceSnapshot snapshot, string uri,
+        string content, AIFunctionArguments arguments, byte[] bytes, CancellationToken cancellationToken)
+    {
+        var gate = DiskGate(snapshot.ToPhysicalPath(snapshot.ResolveLogical(uri, allowRoot: false).Segments));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
             var target = snapshot.ResolveWriteTarget(uri);
             byte[]? beforeRaw = null;
             string? beforeText = null;
@@ -272,6 +293,8 @@ internal sealed class WorkspaceEditFunctions
             var diff = target.Exists && beforeText is null
                 ? null
                 : UnifiedDiff.Create(beforeText, content, target.DisplayPath, _maximumDiffBytes, _maximumDiffLines);
+            Changes.Record(arguments, snapshot, target.Uri, target.DisplayPath, target.Segments,
+                beforeText is null ? null : beforeRaw, bytes, diff, reversible: !target.Exists || beforeText is not null);
             return new WriteTextResult(
                 target.Uri,
                 target.Exists ? "updated" : "created",
@@ -279,10 +302,7 @@ internal sealed class WorkspaceEditFunctions
                 bytes.Length,
                 diff);
         }
-        catch (Exception exception) when (IsRecoverable(exception))
-        {
-            throw ToAgentToolException(exception);
-        }
+        finally { gate.Release(); }
     }
 
     /// <summary>The bridged write core (ADR 0042 decision 12): the before side is read
@@ -298,6 +318,7 @@ internal sealed class WorkspaceEditFunctions
         string uri,
         string content,
         byte[] bytes,
+        AIFunctionArguments arguments,
         CancellationToken cancellationToken)
     {
         var logical = snapshot.ResolveLogical(uri, allowRoot: false);
@@ -332,18 +353,21 @@ internal sealed class WorkspaceEditFunctions
                 logical.Segments,
                 content,
                 answeredText is null ? null : WorkspaceBridgeChannel.ContentHash(answeredText),
-                createExclusive: false,
+                createExclusive: !exists,
                 cancellationToken)
             .ConfigureAwait(false);
 
+        var diff = exists && answeredText is null
+            ? null
+            : UnifiedDiff.Create(answeredText, content, logical.DisplayPath, _maximumDiffBytes, _maximumDiffLines);
+        Changes.Record(arguments, snapshot, logical.Uri, logical.DisplayPath, logical.Segments,
+            beforeBytes, bytes, diff, bridged: true, reversible: !exists || answeredText is not null);
         return new WriteTextResult(
             logical.Uri,
             exists ? "updated" : "created",
             beforeSize,
             bytes.Length,
-            answeredText is null
-                ? null
-                : UnifiedDiff.Create(answeredText, content, logical.DisplayPath, _maximumDiffBytes, _maximumDiffLines));
+            diff);
     }
 
     /// <summary>The bridged edit_text flow, extracted so the uncovered fallback can
@@ -356,6 +380,7 @@ internal sealed class WorkspaceEditFunctions
         string oldText,
         string newText,
         bool? replaceAll,
+        AIFunctionArguments arguments,
         CancellationToken cancellationToken)
     {
         var logical = snapshot.ResolveLogical(uri, allowRoot: false);
@@ -410,12 +435,15 @@ internal sealed class WorkspaceEditFunctions
             logical.DisplayPath,
             _maximumDiffBytes,
             _maximumDiffLines);
+        var writtenBytes = EncodeUtf8(bridgeWritten);
+        Changes.Record(arguments, snapshot, logical.Uri, logical.DisplayPath, logical.Segments,
+            bridgeBeforeBytes, writtenBytes, bridgeDiff, bridged: true);
         return new EditTextResult(
             logical.Uri,
             bridgeOccurrences,
             bridgeBeforeBytes.Length,
-            EncodeUtf8(bridgeWritten).Length,
-            bridgeDiff!);
+            writtenBytes.Length,
+            bridgeDiff ?? throw new InvalidOperationException("An exact text replacement must produce a diff."));
     }
 
     [Description("Replaces exact text inside one workspace UTF-8 text file.")]
@@ -454,7 +482,7 @@ internal sealed class WorkspaceEditFunctions
             {
                 try
                 {
-                    return await EditBridgedAsync(snapshot, channel, uri, oldText, newText, replaceAll, cancellationToken)
+                    return await EditBridgedAsync(snapshot, channel, uri, oldText, newText, replaceAll, arguments, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (WorkspaceBridgeCoverageException)
@@ -462,7 +490,22 @@ internal sealed class WorkspaceEditFunctions
                     // Uncovered: the local channel serves the edit; nothing mutated.
                 }
             }
+            return await EditLocalAsync(snapshot, uri, oldText, newText, replaceAll, arguments, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (IsRecoverable(exception))
+        {
+            throw ToAgentToolException(exception);
+        }
+    }
 
+    private async ValueTask<EditTextResult> EditLocalAsync(WorkspaceSnapshot snapshot, string uri, string oldText,
+        string newText, bool? replaceAll, AIFunctionArguments arguments, CancellationToken cancellationToken)
+    {
+        var gate = DiskGate(snapshot.ToPhysicalPath(snapshot.ResolveLogical(uri, allowRoot: false).Segments));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
             var file = snapshot.Resolve(uri, false);
             if (!file.IsRegularFile)
                 throw new WorkspaceException(
@@ -513,13 +556,83 @@ internal sealed class WorkspaceEditFunctions
                 WorkspaceSnapshot.ToDisplayPath(file.Segments),
                 _maximumDiffBytes,
                 _maximumDiffLines);
-            return new EditTextResult(file.Uri, occurrences, bounded.Bytes.Length, bytes.Length, diff!);
+            Changes.Record(arguments, snapshot, file.Uri, WorkspaceSnapshot.ToDisplayPath(file.Segments),
+                file.Segments, bounded.Bytes, bytes, diff);
+            return new EditTextResult(file.Uri, occurrences, bounded.Bytes.Length, bytes.Length,
+                diff ?? throw new InvalidOperationException("An exact text replacement must produce a diff."));
         }
-        catch (Exception exception) when (IsRecoverable(exception))
-        {
-            throw ToAgentToolException(exception);
-        }
+        finally { gate.Release(); }
     }
+
+    private SemaphoreSlim DiskGate(string physicalPath) =>
+        _diskEdits[(StringComparer.OrdinalIgnoreCase.GetHashCode(physicalPath) & int.MaxValue) % _diskEdits.Length];
+
+    internal async Task<WorkspaceChange> RevertAsync(AgentSessionId sessionId, Guid id, string expectedRevision,
+        CancellationToken cancellationToken)
+    {
+        var change = Changes.Find(sessionId, id) ??
+            throw new WorkspaceException("workspace_change_not_found", "This file change is no longer retained.");
+        if (!change.CanRevert || change.Reverted || change.AfterRevision != expectedRevision)
+            throw ReviewConflict();
+        var snapshot = _workspace.Capture();
+        var path = snapshot.ResolveLogical(change.Uri, allowRoot: false);
+        if (snapshot.Version != change.WorkspaceVersion || snapshot.ToPhysicalPath(path.Segments) != change.PhysicalPath)
+            throw ReviewConflict();
+        _ = snapshot.ResolveWriteTarget(change.Uri);
+        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, WorkspaceRelativePath(change.Uri) ?? "", sessionId);
+        WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Write,
+            change.PhysicalPath, change.Path, sessionId);
+        WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Read,
+            change.PhysicalPath, change.Path, sessionId);
+
+        if (_bridge?.Acquire(sessionId.Value.ToString("N")) is { } channel)
+        {
+            try
+            {
+                await channel.RestoreAsync(path.Segments, change.Before is { } before ? StrictUtf8.GetString(before) : null,
+                    change.AfterRevision, cancellationToken).ConfigureAwait(false);
+                Changes.MarkReverted(change);
+                return change with { Reverted = true };
+            }
+            catch (WorkspaceBridgeCoverageException) { }
+        }
+        if (change.Bridged)
+            throw new WorkspaceException("workspace_review_unavailable", "Reconnect the covering editor to restore this edit.");
+
+        var gate = DiskGate(change.PhysicalPath);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (Changes.Find(sessionId, id) != change) throw ReviewConflict();
+            var target = snapshot.ResolveWriteTarget(change.Uri);
+            byte[]? current = null;
+            if (target.Exists)
+            {
+                var read = await snapshot.ReadAsync(target.FullPath, target.Segments,
+                    Math.Max(_maximumEditedFileBytes, _maximumWriteBytes), cancellationToken).ConfigureAwait(false);
+                if (read.ExceededLimit) throw ReviewConflict();
+                current = read.Bytes;
+            }
+            if (WorkspaceChangeJournal.Revision(current) != change.AfterRevision) throw ReviewConflict();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (change.Before is { } original)
+            {
+                if (!target.Exists) WorkspaceSnapshot.EnsureParentDirectories(target);
+                await WriteFileAsync(snapshot, target, original, create: !target.Exists, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                snapshot.DeleteFile(target);
+            }
+            Changes.MarkReverted(change);
+            return change with { Reverted = true };
+        }
+        finally { gate.Release(); }
+    }
+
+    private static WorkspaceException ReviewConflict() =>
+        new("workspace_write_conflict", "The file or tracked revision changed. Refresh the review before restoring it.");
 
     [Description("Applies an OpenAI apply_patch V4A patch document to workspace files.")]
     private async ValueTask<ApplyPatchResult> ApplyPatchAsync(
@@ -541,7 +654,7 @@ internal sealed class WorkspaceEditFunctions
             foreach (var change in document.Files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                files.Add(await ApplyOnePatchFileAsync(snapshot, channel, change, cancellationToken).ConfigureAwait(false));
+                files.Add(await ApplyOnePatchFileAsync(snapshot, channel, change, arguments, cancellationToken).ConfigureAwait(false));
             }
 
             return new ApplyPatchResult(files.ToImmutable());
@@ -558,6 +671,7 @@ internal sealed class WorkspaceEditFunctions
     private async ValueTask<ApplyPatchFileResult> ApplyFileChangeAsync(
         WorkspaceSnapshot snapshot,
         ApplyPatchFileChange change,
+        AIFunctionArguments arguments,
         CancellationToken cancellationToken)
     {
         switch (change.Kind)
@@ -574,11 +688,13 @@ internal sealed class WorkspaceEditFunctions
                 var bytes = EncodeUtf8(change.Diff ?? "");
                 await WriteFileAsync(snapshot, target, bytes, create: true, cancellationToken)
                     .ConfigureAwait(false);
+                var diff = UnifiedDiff.Create(null, change.Diff ?? "", target.DisplayPath, _maximumDiffBytes, _maximumDiffLines);
+                Changes.Record(arguments, snapshot, target.Uri, target.DisplayPath, target.Segments, null, bytes, diff);
                 return new ApplyPatchFileResult(
                     target.DisplayPath,
                     "created",
                     null,
-                    UnifiedDiff.Create(null, change.Diff ?? "", target.DisplayPath, _maximumDiffBytes, _maximumDiffLines));
+                    diff);
             }
             case "update_file":
             {
@@ -636,11 +752,14 @@ internal sealed class WorkspaceEditFunctions
 
                 await WriteFileAsync(snapshot, file.AsWriteTarget(), bytes, create: false, cancellationToken)
                     .ConfigureAwait(false);
+                var path = WorkspaceSnapshot.ToDisplayPath(file.Segments);
+                var diff = UnifiedDiff.Create(before, after, path, _maximumDiffBytes, _maximumDiffLines);
+                Changes.Record(arguments, snapshot, file.Uri, path, file.Segments, bounded.Bytes, bytes, diff);
                 return new ApplyPatchFileResult(
-                    WorkspaceSnapshot.ToDisplayPath(file.Segments),
+                    path,
                     "updated",
                     null,
-                    UnifiedDiff.Create(before, after, WorkspaceSnapshot.ToDisplayPath(file.Segments), _maximumDiffBytes, _maximumDiffLines));
+                    diff);
             }
             case "delete_file":
             {
@@ -673,13 +792,14 @@ internal sealed class WorkspaceEditFunctions
         WorkspaceSnapshot snapshot,
         WorkspaceBridgeChannel? channel,
         ApplyPatchFileChange change,
+        AIFunctionArguments arguments,
         CancellationToken cancellationToken)
     {
         if (channel is { } bridged)
         {
             try
             {
-                return await ApplyBridgedFileChangeAsync(snapshot, bridged, change, cancellationToken)
+                return await ApplyBridgedFileChangeAsync(snapshot, bridged, change, arguments, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (WorkspaceBridgeCoverageException)
@@ -687,7 +807,26 @@ internal sealed class WorkspaceEditFunctions
             }
         }
 
-        return await ApplyFileChangeAsync(snapshot, change, cancellationToken).ConfigureAwait(false);
+        var logical = snapshot.ResolveLogical(ToWorkspaceUri(change.Path), allowRoot: false);
+        var sourceGate = DiskGate(snapshot.ToPhysicalPath(logical.Segments));
+        var destinationGate = sourceGate;
+        if (change.MoveToPath is { } destination)
+        {
+            var destinationPath = snapshot.ResolveLogical(ToWorkspaceUri(destination), allowRoot: false);
+            destinationGate = DiskGate(snapshot.ToPhysicalPath(destinationPath.Segments));
+        }
+        if (Array.IndexOf(_diskEdits, sourceGate) > Array.IndexOf(_diskEdits, destinationGate))
+            (sourceGate, destinationGate) = (destinationGate, sourceGate);
+        await sourceGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (destinationGate == sourceGate)
+                return await ApplyFileChangeAsync(snapshot, change, arguments, cancellationToken).ConfigureAwait(false);
+            await destinationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try { return await ApplyFileChangeAsync(snapshot, change, arguments, cancellationToken).ConfigureAwait(false); }
+            finally { destinationGate.Release(); }
+        }
+        finally { sourceGate.Release(); }
     }
 
     /// <summary>Applies one parsed file operation through the IDE bridge (ADR 0042
@@ -700,6 +839,7 @@ internal sealed class WorkspaceEditFunctions
         WorkspaceSnapshot snapshot,
         WorkspaceBridgeChannel channel,
         ApplyPatchFileChange change,
+        AIFunctionArguments arguments,
         CancellationToken cancellationToken)
     {
         switch (change.Kind)
@@ -710,11 +850,14 @@ internal sealed class WorkspaceEditFunctions
                 await channel
                     .WriteAsync(logical.Segments, change.Diff ?? "", null, createExclusive: true, cancellationToken)
                     .ConfigureAwait(false);
+                var diff = UnifiedDiff.Create(null, change.Diff ?? "", logical.DisplayPath, _maximumDiffBytes, _maximumDiffLines);
+                Changes.Record(arguments, snapshot, logical.Uri, logical.DisplayPath, logical.Segments,
+                    null, EncodeUtf8(change.Diff ?? ""), diff, bridged: true);
                 return new ApplyPatchFileResult(
                     logical.DisplayPath,
                     "created",
                     null,
-                    UnifiedDiff.Create(null, change.Diff ?? "", logical.DisplayPath, _maximumDiffBytes, _maximumDiffLines));
+                    diff);
             }
             case "update_file":
             {
@@ -772,11 +915,14 @@ internal sealed class WorkspaceEditFunctions
                         createExclusive: false,
                         cancellationToken)
                     .ConfigureAwait(false);
+                var diff = UnifiedDiff.Create(before, after, logical.DisplayPath, _maximumDiffBytes, _maximumDiffLines);
+                Changes.Record(arguments, snapshot, logical.Uri, logical.DisplayPath, logical.Segments,
+                    EncodeUtf8(answered), EncodeUtf8(written), diff, bridged: true);
                 return new ApplyPatchFileResult(
                     logical.DisplayPath,
                     "updated",
                     null,
-                    UnifiedDiff.Create(before, after, logical.DisplayPath, _maximumDiffBytes, _maximumDiffLines));
+                    diff);
             }
             case "delete_file":
             {

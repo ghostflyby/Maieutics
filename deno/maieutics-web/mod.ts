@@ -15,6 +15,12 @@ export { AppearanceSettings, ConnectionInfo, SessionSettings } from "./component
 export { SnapshotReader } from "./components/snapshotReader.ts";
 export { mountComponent } from "./components/binding.ts";
 export {
+  createLocalizer,
+  createSharedLocalizer,
+  type Localizer,
+  type MessageKey,
+} from "./localize.ts";
+export {
   ConversationComposer,
   ConversationHistory,
   mountConversationComposer,

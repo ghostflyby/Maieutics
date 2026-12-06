@@ -9,6 +9,6 @@ export const ComposerActions = boundComponent<ComposerActionsModel>(
   "ComposerActions",
   (m, t) =>
     h("footer", { class: "mweb-composer-actions" }, [
-      action(t("队列 {0}", m.queueCount), m.onQueue),
+      action(t("queueCount", m.queueCount), m.onQueue),
     ]),
 );

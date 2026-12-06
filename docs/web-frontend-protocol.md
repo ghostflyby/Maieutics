@@ -294,8 +294,8 @@ once after the hello to rebuild its view.
 
 ## Display objects (binary rich values)
 
-Binary mime values in `repl.display` bundles are stored as immutable,
-content-addressed objects. The bundle carries a structured reference —
+When the kernel's Agent persistence is enabled, binary mime values in `repl.display`
+bundles are stored as immutable, content-addressed objects. The bundle carries a structured reference —
 never base64 (invariant 26):
 
 ```json
@@ -309,7 +309,8 @@ natively in the HTTP body. Because the URL is content-addressed (same bytes
 cached entries across displays, runs, and notebooks. Binary mime values are
 always object references — never base64, regardless of payload size
 (invariant 26); a value under a binary mime that is not a reference carries
-no renderable data and clients fall back to the bundle's other mimes.
+no renderable data and clients fall back to the bundle's other mimes. Without object storage,
+the kernel omits the binary entries and retains the other mimes.
 
 ## Attachments (object references inside turn text)
 
@@ -833,9 +834,13 @@ query parameter like the events endpoint; an unknown session is
 ```
 
 `live` is the registry of currently open comms (identities survive replay
-eviction); `replayed` is true when a non-zero `sinceSeq` was requested (the
-replayed set may still be empty); `truncated` reports that the client's `sinceSeq` precedes
-the retained buffer, so state must be treated as unknown-until-refresh.
+eviction). `replayed` is true when a non-zero `sinceSeq` was requested. `truncated`
+reports that the cursor is older than the retained window or ahead of the latest
+published sequence. A cursor at the latest sequence has an empty replay without a gap.
+An explicit resume with a gap cannot establish current state. A fresh attachment
+(`sinceSeq=0`) still receives the retained tail after eviction. A form can become
+interactive once its own `open` frame supplies a baseline. The live registry and
+partial `update` frames alone leave it read-only.
 
 After the hello, every application frame is **binary**:
 `[sequence:8 big-endian][comm frame]` where the comm frame is the fixed binary

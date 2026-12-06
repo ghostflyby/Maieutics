@@ -17,6 +17,29 @@ namespace Maieutics.Product.Tests;
 [Collection(ProductIntegrationCollection.Name)]
 public sealed class FrontendCommIntegrationTests
 {
+    [Fact]
+    public void ReplayEvictionOnlyReportsGapsForCursorsOutsideTheRetainedWindow()
+    {
+        var plane = new FrontendCommStream();
+        var frame = new ReplCommMessage(ReplCommKind.Message, "model", null, null, null, []);
+        for (var sequence = 1; sequence <= 4098; sequence++) plane.Publish(frame);
+
+        foreach (var (cursor, truncated) in new[] { (0L, true), (1L, true), (2L, false), (4098L, false), (4099L, true) })
+        {
+            var subscription = plane.Subscribe(cursor);
+            try
+            {
+                Assert.Equal(truncated, subscription.Truncated);
+                if (cursor == 2) Assert.Equal(3, subscription.Initial[0].Sequence);
+                if (cursor == 4098) Assert.Empty(subscription.Initial);
+            }
+            finally
+            {
+                plane.Unsubscribe(subscription.Channel);
+            }
+        }
+    }
+
     [Fact(Timeout = 60_000)]
     public async Task CapabilitiesAdvertiseTheCommPlane()
     {

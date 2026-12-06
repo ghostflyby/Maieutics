@@ -4,9 +4,9 @@ import type { QueueModel } from "../contracts.ts";
 export const QueuePanel = boundComponent<QueueModel>(
   "QueuePanel",
   (m, t) =>
-    h("section", { class: "mweb-queue", "aria-label": t("会话队列") }, [
-      h("h2", t("等待队列")),
-      !m.queue?.items.length ? h("p", t("暂无等待项。")) : null,
+    h("section", { class: "mweb-queue", "aria-label": t("sessionQueue") }, [
+      h("h2", t("queuedTurns")),
+      !m.queue?.items.length ? h("p", t("queueEmpty")) : null,
       h(
         "ol",
         (m.queue?.items ?? []).map((item) =>
@@ -17,11 +17,11 @@ export const QueuePanel = boundComponent<QueueModel>(
                 selection.name
               ).join(", ") || item.text || item.id,
             ),
-            action(t("移除等待项"), () => m.onRemove(item.id), m.disabled),
+            action(t("removeQueuedItem"), () => m.onRemove(item.id), m.disabled),
           ])
         ),
       ),
-      m.queue?.items.length ? action(t("清空等待项"), m.onClear, m.disabled) : null,
+      m.queue?.items.length ? action(t("clearQueue"), m.onClear, m.disabled) : null,
       h(
         "ul",
         (m.queue?.outcomes ?? []).filter((outcome) => outcome.state === "failed" && !outcome.runId)
@@ -36,10 +36,10 @@ export const QueuePanel = boundComponent<QueueModel>(
               ),
               m.recoveries?.some((item) => item.itemId === outcome.itemId)
                 ? [
-                  action(t("恢复草稿"), () => m.onRestore?.(outcome.itemId), m.disabled),
-                  action(t("忽略恢复"), () => m.onDismiss?.(outcome.itemId), m.disabled),
+                  action(t("restoreDraft"), () => m.onRestore?.(outcome.itemId), m.disabled),
+                  action(t("dismissRecovery"), () => m.onDismiss?.(outcome.itemId), m.disabled),
                 ]
-                : h("p", t("原草稿属于其他主机或已过期。")),
+                : h("p", t("draftRecoveryUnavailable")),
             ])
           ),
       ),
@@ -47,7 +47,7 @@ export const QueuePanel = boundComponent<QueueModel>(
         ? h(
           "p",
           { role: "status" },
-          t("queue_recovery_unavailable：当前内核不提供队列结果关联，请升级后核对历史。"),
+          t("queueRecoveryUnavailable"),
         )
         : m.recoveries?.some((item) =>
             !m.queue?.outcomes?.some((outcome) => outcome.itemId === item.itemId)
@@ -55,7 +55,7 @@ export const QueuePanel = boundComponent<QueueModel>(
         ? h(
           "p",
           { role: "status" },
-          t("queue_item_expired：队列关联已过期，请核对历史后再决定是否重新发送。"),
+          t("queueRecoveryExpired"),
         )
         : null,
     ]),

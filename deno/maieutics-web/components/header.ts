@@ -8,8 +8,8 @@ export const ConversationHeader = boundComponent<HeaderModel>(
   (m, t) =>
     h("header", { class: "mweb-header" }, [
       h("h1", m.title),
-      m.readonly ? null : action(t("重命名"), m.onRename),
+      m.readonly ? null : action(t("renameSession"), m.onRename),
       m.readonly ? null : h(RunControls, { model: m, localize: t }),
-      m.readonly ? null : action(t("详情"), m.onDetails),
+      m.readonly ? null : action(t("details"), m.onDetails),
     ]),
 );

@@ -1,10 +1,14 @@
-import { identity, type Localizer } from "./localize.ts";
+import { type BrowserMessage, defaultLocalizer, type Localizer } from "./localize.ts";
 import { createConversationSurfaces } from "../maieutics-output-client/conversation.ts";
 import { OutputRenderingBridge } from "../maieutics-output-client/bridge.ts";
 import { createFormRenderer } from "../maieutics-output-client/mod.ts";
 import { UiBridge } from "../maieutics-output-client/formBridge.ts";
 import type { Capabilities } from "../shared/frontendProtocol.ts";
-import type { ConversationHost } from "../maieutics-ui/mod.ts";
+import {
+  type ConversationHost,
+  type ConversationLocalizer,
+  formatConversationMessage,
+} from "../maieutics-ui/mod.ts";
 import { BrowserConnection } from "./transport.ts";
 import { ProtectedComponents } from "./protectedComponent.ts";
 import { PresentationResources } from "../maieutics-output-client/resources.ts";
@@ -24,18 +28,19 @@ export class BrowserPresentation {
   constructor(
     connection: BrowserConnection,
     sessionId: string,
-    report: (message: string) => void,
-    localize: Localizer = identity,
+    report: (message: BrowserMessage) => void,
+    localize: Localizer = defaultLocalizer,
+    localizeShared: ConversationLocalizer = formatConversationMessage,
   ) {
     this.components = new ProtectedComponents(localize);
     this.resources = new PresentationResources(async (hash, signal) => {
       const response = await connection.fetch(`/v1/objects/${hash}`, signal);
       if (!response.body) throw new Error("object_unavailable");
       return response.body;
-    }, localize);
+    }, localizeShared);
     const track = (operation: Promise<unknown>) => {
       const task = operation.then(() => {}, () => {
-        if (!this.lifetime.signal.aborted) report("输出交互未完成，请重试当前输出。");
+        if (!this.lifetime.signal.aborted) report({ key: "outputInteractionIncomplete" });
       }).finally(() => this.tasks.delete(task));
       this.tasks.add(task);
     };
@@ -70,27 +75,26 @@ export class BrowserPresentation {
       },
       post: (message) => this.surfaces.receive(message),
       log: () => {
-        if (!this.lifetime.signal.aborted) report("输出编译或交互不可用，已保留可读正文及诊断。");
+        if (!this.lifetime.signal.aborted) report({ key: "outputRenderingUnavailable" });
       },
     });
     this.forms = new UiBridge({
-      connect: (signal) =>
-        connection.commSocket(sessionId, AbortSignal.any([signal, this.lifetime.signal])),
+      connect: (signal) => connection.commSocket(sessionId, signal),
       post: (message) => {
         track(formRenderer.receive(message));
       },
       log: () => {
-        if (!this.lifetime.signal.aborted) report("表单连接已结束，请重新打开该输出。");
+        if (!this.lifetime.signal.aborted) report({ key: "formConnectionEnded" });
       },
     });
     const formRenderer = createFormRenderer({
-      localize,
+      localize: localizeShared,
       sendMessage: (message) => track(this.forms.handleRendererMessage(message)),
     });
     this.surfaces = createConversationSurfaces(
       (message) => track(this.bridge.handle(message, { waitForIdle: false })),
       "/ui/output.css",
-      localize,
+      localizeShared,
       false,
       (text) => navigator.clipboard.writeText(text),
       {
@@ -112,7 +116,7 @@ export class BrowserPresentation {
         element.style.setProperty("contain", "layout style paint", "important");
         const surface = this.surfaces.mountBlock(element);
         const lifetime = new AbortController();
-        externalLinks(element, lifetime.signal);
+        externalLinks(element, lifetime.signal, this.resources);
         return {
           render: surface.render,
           dispose() {
@@ -129,15 +133,15 @@ export class BrowserPresentation {
   private async close() {
     this.lifetime.abort();
     this.components.dispose();
-    await this.surfaces.dispose();
+    await Promise.all([this.surfaces.dispose(), this.forms.dispose()]);
     await this.resources.dispose();
-    await Promise.all([this.bridge.dispose(), this.forms.dispose()]);
+    await this.bridge.dispose();
     await Promise.all([...this.tasks]);
   }
 }
 
 /** Offline snapshots use the exact same MIME mapping without opening any live capability. */
-export function passiveHost(localize: Localizer = identity) {
+export function passiveHost(localize: ConversationLocalizer = formatConversationMessage) {
   const surfaces = createConversationSurfaces(
     () => {},
     "/ui/output.css",
@@ -164,10 +168,17 @@ export function passiveHost(localize: Localizer = identity) {
     dispose: () => surfaces.dispose(),
   };
 }
-function externalLinks(element: HTMLElement, signal: AbortSignal) {
+function externalLinks(
+  element: HTMLElement,
+  signal: AbortSignal,
+  resources?: PresentationResources,
+) {
   element.addEventListener("click", (event) => {
     const link = event.composedPath().find((node) => node instanceof HTMLAnchorElement);
-    if (!(link instanceof HTMLAnchorElement) || link.getAttribute("href")?.startsWith("#")) return;
+    if (
+      !(link instanceof HTMLAnchorElement) || link.getAttribute("href")?.startsWith("#") ||
+      resources?.ownsDownload(link)
+    ) return;
     event.preventDefault();
     const url = new URL(link.href, location.href);
     if (url.protocol === "http:" || url.protocol === "https:") {

@@ -26,9 +26,10 @@ page would also let an infinite component handler block Stop.
    transport failures offer local rendering retry without submitting an Agent turn.
 3. Authored browser Vue logic runs in an owned module Worker with a bundled pinned Vue custom
    renderer, never in the page realm. Main-page CSP prohibits eval. The worker asset has a separate
-   CSP permitting its compiled factories but denying all network access and nested workers.
+   CSP permitting its compiled factories and setting `connect-src 'none'` and `worker-src 'none'`.
    Neither credentials nor unrestricted fetch/plugin capabilities enter the worker. Existing
-   compiler provenance and source validation remain necessary.
+   compiler provenance and source validation remain necessary. Other worker APIs, including origin
+   storage and channels, require separate cross-browser verification.
 4. The host applies a positive DOM/attribute/event allowlist to version-one DOM commands. Authored
    HTML is parsed inertly and copied through the same policy. URLs, CSS, node allocation, text,
    messages, event requests and mounting capacity are bounded. Content is clipped and contained
@@ -43,11 +44,13 @@ page would also let an infinite component handler block Stop.
 6. The worker surface supports Vue reactive rendering, events, standard data input models and
    progressive template updates. It does not provide browser DOM objects, layout measurement,
    arbitrary browser libraries, plugin fetch, teleport or native IDE authority. Data-only forms
-   use the shared trusted renderer and addressed comm plane, not authored execution. An incomplete
-   comm replay freezes interaction instead of silently accepting a stale form baseline.
+   use the shared trusted renderer and addressed comm plane. An explicit resume fails on a replay
+   gap. A fresh attachment can restore individual forms with a retained `open` baseline. Forms
+   missing that baseline stay read-only.
 7. Binary objects use authenticated streams and a bounded reference-counted Blob cache. URLs are
    never authenticated remote links or base64 payloads. Row retirement releases its leases;
-   cache eviction/disposal revokes URLs. Unsupported/oversized objects retain metadata.
+   cache eviction/disposal revokes URLs. Native downloads use the cache's own Blob links.
+   Unsupported/oversized objects retain metadata.
 
 ## Verification and consequences
 

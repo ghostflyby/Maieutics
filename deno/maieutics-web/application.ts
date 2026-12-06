@@ -10,7 +10,12 @@ import {
   QueueDraftRecovery,
   type SkillChoice,
 } from "../maieutics-ui/mod.ts";
-import { createLocalizer } from "./localize.ts";
+import {
+  type BrowserMessage,
+  createLocalizer,
+  createSharedLocalizer,
+  formatMessage,
+} from "./localize.ts";
 import type { Capabilities, SessionInfo } from "../shared/frontendProtocol.ts";
 import { parseNotebook } from "../maieutics-vscode/notebookFormat.ts";
 import {
@@ -76,7 +81,7 @@ export class BrowserApplication {
     results?: HistorySearchPage;
     start: string;
     count: string;
-    notice?: string;
+    notice?: BrowserMessage;
     request?: AbortController;
   };
   private contextPicker: {
@@ -100,9 +105,10 @@ export class BrowserApplication {
   private readonly locale = ref("zh-CN");
   private motion = "auto";
   private readonly localize = createLocalizer(() => this.locale.value);
+  private readonly localizeShared = createSharedLocalizer(() => this.locale.value);
   private filter = "";
   private creating = false;
-  private message = "";
+  private message: BrowserMessage = "";
   private navigation = false;
   private authorizationBusy = false;
   private navGeneration = 0;
@@ -175,7 +181,7 @@ export class BrowserApplication {
       this.owner.signal,
     );
     if (capabilities.protocolVersion !== 1 || capabilities.conversationView?.version !== 1) {
-      throw new BrowserError("incompatible", "当前内核不支持会话视图 v1。");
+      throw new BrowserError("incompatible", { key: "viewVersionUnsupported" });
     }
     this.connection = connection;
     this.capabilities = capabilities;
@@ -187,7 +193,7 @@ export class BrowserApplication {
       ),
     ]);
     if (!Array.isArray(catalog) || catalog.length > 2000) {
-      throw new BrowserError("catalog_capacity", "会话列表超过当前浏览器容量。");
+      throw new BrowserError("catalog_capacity", { key: "sessionCatalogCapacity" });
     }
     this.catalog = catalog;
     this.profiles = profiles;
@@ -206,7 +212,7 @@ export class BrowserApplication {
     if (location.pathname.startsWith("/ui/snapshots/")) {
       this.page = "snapshot";
       if (location.pathname.split("/")[3] !== this.snapshot?.id) {
-        this.message = "此快照不在当前标签页内存中，请重新选择文件。";
+        this.message = { key: "snapshotMissingFromTab" };
       }
       this.changed();
       return;
@@ -223,13 +229,15 @@ export class BrowserApplication {
       : settings
       ? this.selected ?? this.capabilities.session.id
       : this.capabilities.session.id;
-    if (!/^[a-f0-9]{32}$/i.test(id)) throw new BrowserError("not_found", "无效的会话地址。");
+    if (!/^[a-f0-9]{32}$/i.test(id)) {
+      throw new BrowserError("not_found", { key: "invalidSessionAddress" });
+    }
     let session = this.sessions.get(id);
     if (!session) {
       if (this.sessions.size >= 8) {
         throw new BrowserError(
           "view_capacity",
-          "已保留 8 个会话观察器。请刷新页面释放连接；运行仍由内核持有。",
+          { key: "sessionObserversRetained" },
         );
       }
       const info = await this.connection.request<SessionInfo>(
@@ -243,6 +251,7 @@ export class BrowserApplication {
         info,
         this.changed,
         this.localize,
+        this.localizeShared,
         this.recovery,
       );
       session.structured = this.capabilities?.structuredInput?.version === 1;
@@ -259,7 +268,7 @@ export class BrowserApplication {
     this.navigation = false;
     this.inspector = false;
     this.clearPreview();
-    document.title = `${session.state.info.title ?? "新对话"} · Maieutics`;
+    document.title = `${session.state.info.title ?? this.localize("newConversation")} · Maieutics`;
     if (settings) await session.refreshSettings();
     this.changed();
   }
@@ -273,7 +282,9 @@ export class BrowserApplication {
   }
   private async createSession() {
     if (!this.connection || this.creating || this.creationUnknown) return;
-    if (this.sessions.size >= 8) throw new BrowserError("view_capacity", "会话观察器已达到上限。");
+    if (this.sessions.size >= 8) {
+      throw new BrowserError("view_capacity", { key: "sessionObserverCapacity" });
+    }
     this.creating = true;
     let created: SessionInfo | undefined;
     this.changed();
@@ -294,13 +305,13 @@ export class BrowserApplication {
       this.navigate(`/ui/sessions/${info.id}`);
     } catch (error) {
       if (created) {
-        this.message = `会话已创建，初始化输出设置未完成：${safeError(error)}`;
+        this.message = { key: "sessionCreatedOutputSetupIncomplete", args: [safeError(error)] };
         this.navigate(`/ui/sessions/${created.id}`);
         return;
       }
       if (!(error instanceof BrowserError) || !error.status || error.status >= 500) {
         this.creationUnknown = true;
-        this.message = "新建会话的结果未确认。请核对内核会话后重新授权，不能自动再次创建。";
+        this.message = { key: "sessionCreationUnconfirmed" };
         return;
       }
       throw error;
@@ -454,7 +465,7 @@ export class BrowserApplication {
     this.changed();
     try {
       if (!/^[a-f0-9]{64}$/.test(artifact.sha256) || artifact.size > 24 * 1024 * 1024) {
-        throw new BrowserError("object_capacity", "附件超过 24 MiB 预览上限。");
+        throw new BrowserError("object_capacity", { key: "attachmentPreviewTooLarge" });
       }
       const response = await session.object(artifact, owner.signal);
       const bytes = await boundedBytes(response, 24 * 1024 * 1024, owner.signal);
@@ -472,7 +483,7 @@ export class BrowserApplication {
   private async upload(file: File, session = this.current(), view = session?.state.view) {
     if (!session || !this.connection || !view || view.signal.aborted) return;
     if (file.size > 24 * 1024 * 1024) {
-      throw new BrowserError("object_capacity", "上传文件超过 24 MiB。");
+      throw new BrowserError("object_capacity", { key: "uploadTooLarge" });
     }
     const connection = this.connection;
     if (!session.structured) {
@@ -496,7 +507,7 @@ export class BrowserApplication {
         signal,
       );
       if (!/^[a-f0-9]{64}$/.test(object.sha256)) {
-        throw new BrowserError("protocol_error", "对象引用无效。");
+        throw new BrowserError("protocol_error", { key: "invalidObjectReference" });
       }
       return {
         kind: "object",
@@ -545,23 +556,23 @@ export class BrowserApplication {
   }
   private async openSnapshot(file: File) {
     if (file.size > 8 * 1024 * 1024) {
-      throw new BrowserError("snapshot_capacity", "快照超过 8 MiB。");
+      throw new BrowserError("snapshot_capacity", { key: "snapshotFileTooLarge" });
     }
     const notebook = parseNotebook(new Uint8Array(await file.arrayBuffer()));
     this.owner.signal.throwIfAborted();
     if (notebook.cells.length > 10000) {
-      throw new BrowserError("snapshot_capacity", "快照超过 10,000 个交互单元。");
+      throw new BrowserError("snapshot_capacity", { key: "snapshotCellCapacity" });
     }
     const id = `snapshot-${++this.snapshotSequence}`;
     const source = new SnapshotConversation(id, notebook);
     if (source.page(0, 1).total > MaximumSnapshotEntries) {
-      throw new BrowserError("snapshot_capacity", "快照展示项超过容量。");
+      throw new BrowserError("snapshot_capacity", { key: "snapshotEntryCapacity" });
     }
     const runtime = new ConversationRuntime(id, {
       readPage: (query) => Promise.resolve(source.page(query.offset, query.limit)),
       readContent: (id, rev) => {
         const value = source.content(id, rev);
-        if (!value) throw new BrowserError("not_found", "快照内容不可用。");
+        if (!value) throw new BrowserError("not_found", { key: "snapshotContentUnavailable" });
         return Promise.resolve(value);
       },
     });
@@ -573,7 +584,7 @@ export class BrowserApplication {
       throw error;
     }
     const view = runtime.attachView(id);
-    const host = passiveHost(this.localize);
+    const host = passiveHost(this.localizeShared);
     await this.snapshot?.runtime.dispose();
     await this.snapshot?.host.dispose();
     if (this.snapshot) URL.revokeObjectURL(this.snapshot.fileUrl);
@@ -605,17 +616,23 @@ export class BrowserApplication {
     if (!this.connection && this.page === "snapshot") {
       return h("section", { class: "mweb-offline-snapshot" }, [
         h("header", [
-          action(this.localize("返回授权页"), () => {
+          action(this.localize("returnToAuthorization"), () => {
             this.page = "conversation";
             history.pushState(null, "", "/ui/");
             this.changed();
           }),
-          h("h1", this.localize("只读 · {0}", this.snapshot?.name ?? this.localize("请选择快照"))),
+          h(
+            "h1",
+            this.localize(
+              "readOnlySnapshotTitle",
+              this.snapshot?.name ?? this.localize("selectSnapshot"),
+            ),
+          ),
           this.snapshot
             ? h(
               "a",
               { href: this.snapshot.fileUrl, download: this.snapshot.name },
-              this.localize("导出原始快照"),
+              this.localize("exportSnapshot"),
             )
             : null,
         ]),
@@ -623,10 +640,11 @@ export class BrowserApplication {
           ? h(SnapshotReader, {
             view: this.snapshot.view,
             host: this.snapshot.host.host,
-            localize: this.localize,
+            localize: this.localizeShared,
+            title: this.localize("readOnlySnapshot"),
           })
           : action(
-            this.localize("选择本地快照"),
+            this.localize("chooseLocalSnapshot"),
             () => this.filePicker(".maieuticsnb", (file) => this.openSnapshot(file)),
           ),
       ]);
@@ -640,7 +658,7 @@ export class BrowserApplication {
           onDiscovery: () =>
             this.filePicker(".json", async (file) => {
               if (file.size > 4096) {
-                throw new BrowserError("authorization", this.localize("发现文件过大。"));
+                throw new BrowserError("authorization", { key: "discoveryFileTooLarge" });
               }
               await this.connect(
                 BrowserConnection.fromDiscovery(JSON.parse(await file.text()), location.origin),
@@ -652,6 +670,7 @@ export class BrowserApplication {
     }
     const current = this.current();
     const state = current?.state;
+    const notice = this.message || state?.notice;
     const sessions = new Map(this.catalog.map((info) => [info.id, info]));
     if (this.capabilities) {
       sessions.set(
@@ -675,7 +694,7 @@ export class BrowserApplication {
       navigation: () =>
         h("aside", {
           class: "mweb-sidebar",
-          "aria-label": this.localize("会话导航"),
+          "aria-label": this.localize("sessionNavigation"),
           inert: inspectorModal,
           ...focusBoundary(navigationModal, this.closeNavigation),
         }, [
@@ -683,11 +702,11 @@ export class BrowserApplication {
           h(
             "p",
             { class: "mweb-workspace" },
-            this.capabilities?.workspaceRoot ?? this.localize("本机工作区"),
+            this.capabilities?.workspaceRoot ?? this.localize("localWorkspace"),
           ),
-          action(this.localize("收起导航"), this.closeNavigation, false, "mweb-mobile"),
+          action(this.localize("closeNavigation"), this.closeNavigation, false, "mweb-mobile"),
           h("label", [
-            this.localize("查找已加载标题"),
+            this.localize("searchLoadedTitles"),
             h("input", {
               type: "search",
               value: this.filter,
@@ -725,24 +744,24 @@ export class BrowserApplication {
             this.navigation = !this.navigation;
             this.changed();
           },
-        }, this.localize("会话导航")),
+        }, this.localize("sessionNavigation")),
         h(ConversationHeader, {
           localize: this.localize,
           inert,
           model: {
             readonly: this.page === "snapshot",
             title: this.page === "settings"
-              ? this.localize("设置")
+              ? this.localize("settings")
               : this.page === "snapshot"
-              ? this.localize("只读 · {0}", this.snapshot?.name ?? "")
-              : state?.info.title ?? this.localize("新对话"),
+              ? this.localize("readOnlySnapshotTitle", this.snapshot?.name ?? "")
+              : state?.info.title ?? this.localize("newConversation"),
             run: state?.run ?? { state: "idle", tools: [] },
             disabled,
             onStop: () => current && this.act(() => current.stop()),
             onDetails: details,
             onRename: () => {
               if (!current) return;
-              const title = prompt(this.localize("会话标题"), state?.info.title ?? "");
+              const title = prompt(this.localize("sessionTitle"), state?.info.title ?? "");
               if (title !== null) this.act(() => current.rename(title));
             },
           },
@@ -760,13 +779,11 @@ export class BrowserApplication {
               },
             })
             : null,
-          this.message || state?.notice
-            ? h("p", { role: "status" }, this.localize(this.message || state?.notice || ""))
-            : null,
+          notice ? h("p", { role: "status" }, formatMessage(this.localize, notice)) : null,
           state?.admissionUnknown
-            ? action(this.localize("核对后解除提交保护"), () => {
+            ? action(this.localize("allowSubmissionAfterChecking"), () => {
               if (
-                confirm(this.localize("结果仍未确认，重新发送可能产生重复运行。确定允许新的提交？"))
+                confirm(this.localize("confirmUncertainSubmission"))
               ) {
                 state.admissionUnknown = false;
                 state.notice = undefined;
@@ -780,7 +797,7 @@ export class BrowserApplication {
           ? h("section", {
             class: "mweb-settings-page",
             inert,
-            "aria-label": this.localize("设置页面"),
+            "aria-label": this.localize("settingsPage"),
           }, [
             h(AppearanceSettings, {
               localize: this.localize,
@@ -816,7 +833,7 @@ export class BrowserApplication {
             h(ConnectionInfo, {
               localize: this.localize,
               model: {
-                workspace: this.capabilities?.workspaceRoot ?? this.localize("本机"),
+                workspace: this.capabilities?.workspaceRoot ?? this.localize("localMachine"),
                 origin: location.origin,
               },
             }),
@@ -830,7 +847,7 @@ export class BrowserApplication {
               : null,
             this.selected
               ? action(
-                this.localize("返回对话"),
+                this.localize("returnToConversation"),
                 () => this.navigate(`/ui/sessions/${this.selected}`),
               )
               : null,
@@ -841,12 +858,13 @@ export class BrowserApplication {
               inert,
               view: this.snapshot.view,
               host: this.snapshot.host.host,
-              localize: this.localize,
+              localize: this.localizeShared,
+              title: this.localize("readOnlySnapshot"),
             })
             : h("section", { class: "mweb-empty", inert }, [
-              h("p", this.message),
+              h("p", formatMessage(this.localize, this.message)),
               action(
-                this.localize("选择本地快照"),
+                this.localize("chooseLocalSnapshot"),
                 () => this.filePicker(".maieuticsnb", (file) => this.openSnapshot(file)),
               ),
             ])
@@ -863,10 +881,14 @@ export class BrowserApplication {
                 }
               },
             },
-            localize: this.localize,
-            title: this.localize("对话历史"),
+            localize: this.localizeShared,
+            title: this.localize("conversationHistory"),
           })
-          : h("section", { class: "mweb-empty", inert }, this.localize("正在获取会话快照…")),
+          : h(
+            "section",
+            { class: "mweb-empty", inert },
+            this.localize("loadingConversationSnapshot"),
+          ),
       requests: () =>
         this.page === "conversation" && current
           ? h(PendingRequestList, {
@@ -889,7 +911,7 @@ export class BrowserApplication {
           ? h("section", {
             class: "mweb-compose-area",
             inert,
-            "aria-label": this.localize("输入与队列"),
+            "aria-label": this.localize("inputAndQueue"),
           }, [
             h(ConversationComposer, {
               view: state.view,
@@ -903,12 +925,12 @@ export class BrowserApplication {
                     { text, cursor },
                   ) ?? Promise.reject(new Error("disconnected")),
               },
-              localize: this.localize,
+              localize: this.localizeShared,
               disabled: disabled || state.pendingAdmission || state.admissionUnknown ||
                 state.uploading > 0,
               submitLabel: ["running", "waiting", "stopping"].includes(state.run.state)
-                ? this.localize("加入队列")
-                : this.localize("发送"),
+                ? this.localize("queueTurn")
+                : this.localize("send"),
               onSubmit: (submission: Parameters<BrowserSession["submit"]>[0]) =>
                 this.act(async () => {
                   const generation = this.navGeneration;
@@ -984,14 +1006,14 @@ export class BrowserApplication {
                 }))
               : null,
             current.savedDrafts.length
-              ? action(this.localize("恢复保留的较新草稿"), () => current.restoreSaved())
+              ? action(this.localize("restoreSavedDraft"), () => current.restoreSaved())
               : null,
             this.contextPicker && this.contextPicker.session === current &&
               this.contextPicker.view === state.view
               ? h(ConversationContextPicker, {
                 skills: this.contextPicker.skills,
                 prompts: this.contextPicker.prompts,
-                localize: this.localize,
+                localize: this.localizeShared,
                 onClose: () => {
                   this.contextPicker?.finish();
                 },
@@ -1018,16 +1040,20 @@ export class BrowserApplication {
         this.inspector && state && current
           ? h("aside", {
             class: "mweb-inspector",
-            "aria-label": this.localize("会话详情"),
+            "aria-label": this.localize("sessionDetails"),
             ...focusBoundary(inspectorModal, this.closeDetails),
           }, [
-            action(this.localize("关闭详情"), this.closeDetails),
+            action(this.localize("closeDetails"), this.closeDetails),
             h(
               "nav",
-              { "aria-label": this.localize("详情分类") },
+              { "aria-label": this.localize("detailCategories") },
               (["run", "queue", "artifacts"] as const).map((tab, index) =>
                 action(
-                  [this.localize("运行"), this.localize("队列"), this.localize("附件")][index],
+                  [
+                    this.localize("run"),
+                    this.localize("queue"),
+                    this.localize("attachments"),
+                  ][index],
                   () => {
                     this.tab = tab;
                     this.changed();
@@ -1276,7 +1302,7 @@ export class BrowserApplication {
         ]),
         h("button", { type: "submit", disabled: !!panel.request }, "Download .maieuticsnb"),
       ]),
-      panel.notice ? h("p", { role: "status" }, panel.notice) : null,
+      panel.notice ? h("p", { role: "status" }, formatMessage(this.localize, panel.notice)) : null,
     ]);
   }
   get hasDrafts() {

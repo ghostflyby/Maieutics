@@ -4,18 +4,21 @@ import type { AppearanceModel, SettingsModel } from "../contracts.ts";
 export const AppearanceSettings = boundComponent<AppearanceModel>(
   "AppearanceSettings",
   (m, t) =>
-    h("section", { class: "mweb-settings", "aria-label": t("外观设置") }, [
-      h("h2", t("外观")),
+    h("section", { class: "mweb-settings", "aria-label": t("appearanceSettings") }, [
+      h("h2", t("appearance")),
       h("label", [
-        t("主题"),
+        t("theme"),
         h("select", {
           value: m.theme,
           onChange: (e: Event) => m.onTheme((e.target as HTMLSelectElement).value),
-        }, [h("option", { value: "light" }, t("浅色")), h("option", { value: "dark" }, t("深色"))]),
+        }, [
+          h("option", { value: "light" }, t("lightTheme")),
+          h("option", { value: "dark" }, t("darkTheme")),
+        ]),
       ]),
       m.onLocale
         ? h("label", [
-          t("语言"),
+          t("language"),
           h("select", {
             value: m.locale ?? "zh-CN",
             onChange: (e: Event) => m.onLocale?.((e.target as HTMLSelectElement).value),
@@ -27,14 +30,14 @@ export const AppearanceSettings = boundComponent<AppearanceModel>(
         : null,
       m.onMotion
         ? h("label", [
-          t("减少动态效果"),
+          t("reduceMotion"),
           h("select", {
             value: m.motion ?? "auto",
             onChange: (e: Event) => m.onMotion?.((e.target as HTMLSelectElement).value),
           }, [
-            h("option", { value: "auto" }, t("跟随系统")),
-            h("option", { value: "reduce" }, t("始终减少")),
-            h("option", { value: "full" }, t("完整动态效果")),
+            h("option", { value: "auto" }, t("systemMotion")),
+            h("option", { value: "reduce" }, t("alwaysReduceMotion")),
+            h("option", { value: "full" }, t("fullMotion")),
           ]),
         ])
         : null,
@@ -43,11 +46,11 @@ export const AppearanceSettings = boundComponent<AppearanceModel>(
 export const SessionSettings = boundComponent<SettingsModel>(
   "SessionSettings",
   (m, t) =>
-    h("section", { class: "mweb-settings", "aria-label": t("会话设置") }, [
-      h("h2", t("会话设置 · 下一轮生效")),
+    h("section", { class: "mweb-settings", "aria-label": t("sessionSettings") }, [
+      h("h2", t("sessionSettingsNextTurn")),
       ...(["humanRequests", "imageOutput"] as const).map((key) =>
         h("label", [
-          key === "humanRequests" ? t("允许向人类提问") : t("人类输出目标可以读图"),
+          key === "humanRequests" ? t("allowHumanRequests") : t("allowImageOutput"),
           h("input", {
             type: "checkbox",
             checked: m.interaction[key],
@@ -69,7 +72,7 @@ export function modelSelection(
 ) {
   const value = m.typedProfile ? m.overrideProfileId ?? "" : m.profileId ?? "";
   return h("label", { class: "mweb-profile" }, [
-    t("模型配置"),
+    t("modelProfile"),
     h("select", {
       value,
       disabled: m.disabled,
@@ -78,7 +81,7 @@ export function modelSelection(
       h(
         "option",
         { value: "", disabled: !m.typedProfile },
-        m.profileId ? `Default · ${m.profileId}` : t("选择下一轮模型配置"),
+        m.profileId ? `Default · ${m.profileId}` : t("chooseModelProfile"),
       ),
       ...(value && !m.profiles.some((profile) => profile.id === value)
         ? [h("option", { value }, `${value} → ${m.profileId ?? "Default"}`)]
@@ -93,7 +96,7 @@ export const ConnectionInfo = boundComponent<{ workspace: string; origin: string
   "ConnectionInfo",
   (m, t) =>
     h("section", { class: "mweb-settings" }, [
-      h("h2", t("连接信息")),
+      h("h2", t("connectionInfo")),
       h("p", m.workspace),
       h("p", m.origin),
     ]),

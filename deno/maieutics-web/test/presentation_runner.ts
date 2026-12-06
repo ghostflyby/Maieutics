@@ -9,7 +9,7 @@ const renderer = await createOutputRenderer();
 const token = "a".repeat(64);
 let canary = 0;
 let failedOnce = false;
-let image = new Uint8Array(0);
+const objects = new Map<string, { bytes: ArrayBuffer; mediaType: string }>();
 const formState = {
   title: "Connected form",
   fields: [{ name: "name", type: "text", label: "Name" }],
@@ -52,13 +52,16 @@ try {
             return Response.json({ ok: true });
           }
           if (url.pathname === "/canary-count") return Response.json(canary);
-          if (url.pathname === "/fixture/image" && request.method === "POST") {
-            image = new Uint8Array(await request.arrayBuffer());
-            const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", image));
-            return Response.json({
-              sha256: [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join(""),
-              size: image.length,
+          if (url.pathname === "/fixture/object" && request.method === "POST") {
+            const bytes = await request.arrayBuffer();
+            const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+            const hash = [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+            const path = `/v1/objects/${hash}`;
+            objects.set(path, {
+              bytes,
+              mediaType: request.headers.get("content-type") ?? "application/octet-stream",
             });
+            return Response.json({ $object: path, byteLength: bytes.byteLength });
           }
           if (url.pathname.endsWith("/comms")) {
             if (url.searchParams.get("token") !== token) return new Response(null, { status: 401 });
@@ -69,12 +72,12 @@ try {
               socket.send(
                 JSON.stringify({
                   live: [{ commId: "form-1", targetName: "maieutics.form" }],
-                  replayed: true,
-                  truncated: false,
+                  replayed: false,
+                  truncated: true,
                 }),
               );
               socket.send(
-                encodeCommEnvelope(1, {
+                encodeCommEnvelope(4098, {
                   kind: 0,
                   commId: "form-1",
                   targetName: "maieutics.form",
@@ -92,7 +95,7 @@ try {
               };
               if (data.name === "submit") {
                 socket.send(
-                  encodeCommEnvelope(2, {
+                  encodeCommEnvelope(4099, {
                     kind: 1,
                     commId: "form-1",
                     data: {
@@ -110,7 +113,10 @@ try {
             return new Response(null, { status: 401 });
           }
           if (url.pathname.startsWith("/v1/objects/")) {
-            return new Response(image, { headers: { "content-type": "image/png" } });
+            const object = objects.get(url.pathname);
+            return object
+              ? new Response(object.bytes, { headers: { "content-type": object.mediaType } })
+              : new Response(null, { status: 404 });
           }
           if (url.pathname === "/v1/agent/capabilities") {
             return Response.json({

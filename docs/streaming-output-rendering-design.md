@@ -1036,7 +1036,13 @@ page eviction, and both scroll directions with native scrollend suppressed.
 Wheel, touch and keyboard input alone does not leave live following: actual viewport movement does.
 Boundary-input coverage keeps latest-output navigation hidden while attempting to scroll downward
 at the live end, retains following for new output and exposes navigation after actually scrolling up.
-Native offset comparison clamps elastic overscroll to the scrollable extent before detecting movement.
+An upward move beyond one CSS pixel stops following even near the end. Reaching the actual end
+restores following. Scroll events, gesture release, resize and range scans use the same one-pixel
+end tolerance. Native offset comparison clamps elastic overscroll to the scrollable extent before
+detecting movement. An open message keeps its displayed text and that text's revision while a
+replacement read is pending. Retaining its height prevents the viewport from clamping to a shorter
+extent during streaming. Browser tests hold the replacement read open and verify both the text and
+its revision, then verify that the loaded replacement appears.
 
 Additional HTTP pages ahead of the reducer wait for the independently delivered stream watermark;
 they do not advance the global cursor or total. Stale/overflowed snapshots get one fresh-read retry,
@@ -1662,10 +1668,16 @@ multiple blocks remain a visible compiler error, not an alternate scope conventi
 A revision request's cancellation is separate from the mounted region lifetime: appending a compatible
 progressive template keeps its setup and controls. Replacing/recycling the region terminates execution.
 Form surfaces have their own child root, so changing MIME family removes the form's Shadow DOM.
-Incomplete comm replay is a typed failure and freezes the form. Binary resources retain row-owned
-leases across content revisions, with a 16-object/32 MiB cache, 24 MiB per-object limit and at most four
-inline objects per output; eviction and disposal revoke all owned URLs. This is presentation caching,
-not a new persistence format. Native binary frames/streams remain binary throughout.
+An explicit comm resume fails on a sequence gap. A fresh connection can restore forms whose own
+open carries a retained state object. An open without state and subsequent partial updates leave the
+form read-only. Cancelling the owning connection during disposal closes the view quietly.
+
+The browser reads canonical display MIME `{$object, byteLength}` references and image descriptors in
+tool result envelopes. Binary-only bundles render directly through the object presenter. Bundles with
+text also render the text. Binary resources retain row-owned leases across content revisions, with a
+16-object/32 MiB cache, 24 MiB per-object limit and at most four inline objects per output. The browser
+preserves native download actions for the cache's own Blob links, and eviction and disposal revoke
+all owned URLs. Native binary frames and streams remain binary throughout.
 
 `maieutics-web` additionally supplies explicit Chinese/English component localization and nonsensitive
 browser theme/motion preferences. Global style configuration remains the inherited `--mui-*` contract.

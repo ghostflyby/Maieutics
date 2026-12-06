@@ -1,3 +1,5 @@
+import messages from "./locales/en.json" with { type: "json" };
+
 /** A content-addressed reference, never an inline binary string or an arbitrary URL. */
 export interface OutputObject {
   readonly sha256: string;
@@ -25,6 +27,7 @@ export class PresentationResources {
   private readonly items = new Map<string, Item>();
   private readonly scopes = new Map<string, Scope>();
   private readonly reads = new Set<Promise<unknown>>();
+  private readonly downloads = new WeakMap<HTMLAnchorElement, string>();
   private retained = 0;
   private closed = false;
   private closing: Promise<void> | undefined;
@@ -78,10 +81,10 @@ export class PresentationResources {
         if (/^image\/(png|jpeg|webp|gif)$/.test(reference.mediaType)) {
           const image = document.createElement("img");
           image.src = lease.url;
-          image.alt = reference.name?.slice(0, 512) ?? this.localize("Image");
+          image.alt = reference.name?.slice(0, 512) ?? this.localize(messages.image);
           image.addEventListener("error", () => {
             caption.textContent = `${reference.name?.slice(0, 512) ?? reference.mediaType} · ${
-              this.localize("Image unavailable")
+              this.localize(messages.imageUnavailable)
             }`;
           }, { signal: joined, once: true });
           figure.prepend(image);
@@ -89,24 +92,30 @@ export class PresentationResources {
         const download = document.createElement("a");
         download.href = lease.url;
         download.download = reference.name?.slice(0, 512) ?? reference.sha256;
-        download.textContent = this.localize("Download");
+        download.textContent = this.localize(messages.downloadObject);
+        this.downloads.set(download, lease.url);
         figure.append(download);
         joined.addEventListener("abort", lease.release, { once: true });
       } catch {
         if (!joined.aborted) {
           caption.textContent += " · " +
-            this.localize("Unavailable or exceeds the presentation budget");
+            this.localize(messages.objectUnavailable);
         }
       }
     }
     if (references.length > 4 && !joined.aborted) {
       const note = document.createElement("p");
       note.textContent = this.localize(
-        "Only the first four referenced objects are presented in this output.",
+        messages.objectDisplayLimit,
       );
       element.append(note);
       scope.figures.push(note);
     }
+  }
+  /** Keep native downloads for links generated from this cache's owned Blob URLs. */
+  ownsDownload(link: HTMLAnchorElement): boolean {
+    const url = this.downloads.get(link);
+    return url !== undefined && link.hasAttribute("download") && link.href === url;
   }
   release(id: string) {
     const scope = this.scopes.get(id);
@@ -234,13 +243,22 @@ export class PresentationResources {
 export function outputObjects(kind: string | undefined, value: unknown): OutputObject[] {
   const object = (data: unknown): Record<string, unknown> =>
     data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : {};
-  const candidates = kind === "tool"
-    ? object(object(value).result).images
-    : kind === "mime"
-    ? Object.entries(object(value)).filter(([mime]) =>
+  let candidates: unknown;
+  if (kind === "mime") {
+    candidates = Object.entries(object(value)).filter(([mime]) =>
       /^(image\/|audio\/|video\/|application\/pdf$)/.test(mime)
-    ).map(([mediaType, item]) => ({ ...object(item), mediaType }))
-    : [];
+    ).map(([mediaType, item]) => {
+      const ref = object(item);
+      if (typeof ref.$object === "string") {
+        const path = /^\/v1\/objects\/([a-f0-9]{64})$/.exec(ref.$object);
+        return { sha256: path?.[1], size: ref.byteLength, mediaType };
+      }
+      return { ...ref, mediaType };
+    });
+  } else if (kind === "tool") {
+    // The view tool record contains the Agent result envelope as its `result`.
+    candidates = object(object(value).result).images;
+  }
   return (Array.isArray(candidates) ? candidates : []).slice(0, 128).flatMap((item) => {
     const ref = object(item);
     return typeof ref.sha256 === "string" && /^[a-f0-9]{64}$/.test(ref.sha256) &&

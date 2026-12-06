@@ -12,11 +12,17 @@ import type {
   VueRequest,
 } from "../maieutics-output-client/bridge.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
+import { type BrowserMessage, defaultLocalizer, formatMessage } from "./localize.ts";
 
 /** Typed boundary errors never contain credentials or complete request URLs. */
 export class BrowserError extends PresentationError {
-  constructor(code: string, message: string, status = 0, diagnostics?: RenderDiagnostic[]) {
-    super(code, status, message, diagnostics);
+  constructor(
+    code: string,
+    readonly displayMessage: BrowserMessage,
+    status = 0,
+    diagnostics?: RenderDiagnostic[],
+  ) {
+    super(code, status, formatMessage(defaultLocalizer, displayMessage), diagnostics);
     this.name = "BrowserError";
   }
 }
@@ -25,7 +31,7 @@ export class BrowserError extends PresentationError {
 export class BrowserConnection {
   constructor(readonly origin: string, private readonly token: string) {
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f0-9]{64}$/.test(token)) {
-      throw new BrowserError("authorization", "无效的本机连接凭据。");
+      throw new BrowserError("authorization", { key: "invalidLocalCredential" });
     }
   }
   static async authorize(
@@ -46,7 +52,7 @@ export class BrowserConnection {
       await response.body?.cancel();
       throw new BrowserError(
         "authorization",
-        "授权链接已使用或已过期，请重新授权。",
+        { key: "authorizationExpired" },
         response.status,
       );
     }
@@ -55,7 +61,7 @@ export class BrowserConnection {
   static fromDiscovery(value: unknown, origin: string): BrowserConnection {
     const file = value as { version?: number; url?: string; token?: string } | null;
     if (file?.version !== 1 || file.url !== origin || typeof file.token !== "string") {
-      throw new BrowserError("authorization", "发现文件必须属于当前页面连接的本机内核。");
+      throw new BrowserError("authorization", { key: "discoveryWrongKernel" });
     }
     return new BrowserConnection(origin, file.token);
   }
@@ -93,7 +99,7 @@ export class BrowserConnection {
       vue: vue !== undefined,
       assistant,
       progressive: progressive !== undefined,
-    }, () => new BrowserError("protocol_error", "输出编译响应无效。"));
+    }, () => new BrowserError("protocol_error", { key: "invalidCompilerResponse" }));
   }
   async fetch(
     path: string,
@@ -103,11 +109,11 @@ export class BrowserConnection {
     contentType?: string,
   ): Promise<Response> {
     if (!path.startsWith("/v1/") || path.startsWith("//")) {
-      throw new BrowserError("protocol_error", "无效的接口路径。");
+      throw new BrowserError("protocol_error", { key: "invalidApiPath" });
     }
     const url = new URL(path, this.origin);
     if (!url.pathname.startsWith("/v1/") || url.origin !== this.origin) {
-      throw new BrowserError("protocol_error", "接口路径越界。");
+      throw new BrowserError("protocol_error", { key: "apiPathOutOfBounds" });
     }
     const headers = new Headers({ Authorization: `Bearer ${this.token}` });
     if (contentType) headers.set("Content-Type", contentType);
@@ -130,11 +136,17 @@ export class BrowserConnection {
       try {
         diagnostics = readRenderDiagnostics(detail?.diagnostics);
       } catch {
-        throw new BrowserError("protocol_error", "输出诊断响应无效。", response.status);
+        throw new BrowserError(
+          "protocol_error",
+          { key: "invalidDiagnosticResponse" },
+          response.status,
+        );
       }
       throw new BrowserError(
         detail?.code ?? "request_failed",
-        detail?.message ?? `请求失败（${response.status}）。`,
+        typeof detail?.message === "string"
+          ? detail.message
+          : { key: "requestFailedWithStatus", args: [response.status] },
         response.status,
         diagnostics,
       );
@@ -181,7 +193,7 @@ export async function boundedJson<T>(
   try {
     return JSON.parse(new TextDecoder().decode(bytes)) as T;
   } catch {
-    throw new BrowserError("protocol_error", "内核返回了无效的 JSON。");
+    throw new BrowserError("protocol_error", { key: "invalidKernelJson" });
   }
 }
 
@@ -205,7 +217,7 @@ export async function boundedBytes(
       const next = await reader.read();
       if (next.done) break;
       length += next.value.byteLength;
-      if (length > maximum) throw new BrowserError("capacity", "内容超过浏览器读取上限。");
+      if (length > maximum) throw new BrowserError("capacity", { key: "responseTooLarge" });
       chunks.push(next.value);
     }
     signal.throwIfAborted();
@@ -239,17 +251,16 @@ async function* socketFrames<T>(url: URL, signal: AbortSignal): AsyncGenerator<T
   };
   signal.addEventListener("abort", abort, { once: true });
   const timeout = setTimeout(() => {
-    stop(new BrowserError("unreachable", "连接超时，请重新连接。"));
+    stop(new BrowserError("unreachable", { key: "connectionTimedOut" }));
     socket.close();
   }, 15_000);
-  socket.onerror = () => stop(new BrowserError("disconnected", "内核连接中断。"));
-  socket.onclose = () =>
-    stop(new BrowserError("disconnected", "内核连接中断，请重新连接以核对状态。"));
+  socket.onerror = () => stop(new BrowserError("disconnected", { key: "kernelDisconnected" }));
+  socket.onclose = () => stop(new BrowserError("disconnected", { key: "reconnectToCheckState" }));
   socket.onmessage = (event) => {
     if (failure) return;
     try {
       if (typeof event.data !== "string" || event.data.length > 2_000_000 || queue.length >= 256) {
-        throw new BrowserError("stream_capacity", "事件流超过容量，请重新连接获取快照。");
+        throw new BrowserError("stream_capacity", { key: "eventStreamCapacity" });
       }
       const frame = JSON.parse(event.data);
       if (frame?.type === (url.pathname.endsWith("/view/events") ? "view.snapshot" : "hello")) {

@@ -35,7 +35,7 @@ internal static class AgentEventFrameMapper
                 Sequence: started.Sequence,
                 CallId: started.CallId.Value.ToString("N"),
                 Tool: started.ToolName,
-                Arguments: started.Arguments),
+                Arguments: started.Arguments) { TranscriptCallId = started.TranscriptCallId },
             AgentToolProgress progress => new FrontendEventFrame(
                 "tool.progress",
                 RunId: progress.RunId.Value.ToString("N"),

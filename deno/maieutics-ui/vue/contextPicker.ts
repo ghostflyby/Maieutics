@@ -25,6 +25,15 @@ export const ConversationContextPicker = defineComponent({
     const query = ref("");
     const prompt = shallowRef<PromptChoice>();
     const arguments_ = ref<Record<string, string>>({});
+    const notice = ref("");
+    const select = (context: InputContext) => {
+      try {
+        props.onSelect(context);
+        notice.value = "";
+      } catch {
+        notice.value = props.localize(messages.contextSelectionFailed);
+      }
+    };
     return () =>
       h("section", {
         class: "mui-context-picker",
@@ -36,12 +45,13 @@ export const ConversationContextPicker = defineComponent({
           { type: "button", onClick: props.onClose },
           props.localize(messages.closeContext),
         ),
+        notice.value ? h("p", { role: "alert" }, notice.value) : null,
         prompt.value
           ? h("form", {
             onSubmit: (event: SubmitEvent) => {
               event.preventDefault();
               if (prompt.value) {
-                props.onSelect({
+                select({
                   kind: "prompt",
                   serverId: prompt.value.serverId,
                   name: prompt.value.name,
@@ -101,7 +111,7 @@ export const ConversationContextPicker = defineComponent({
                     { key: `skill:${item.name}` },
                     h("button", {
                       type: "button",
-                      onClick: () => props.onSelect({ kind: "skill", name: item.name }),
+                      onClick: () => select({ kind: "skill", name: item.name }),
                     }, [item.name, h("small", item.description)]),
                   )
                 ),

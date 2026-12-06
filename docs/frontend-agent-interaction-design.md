@@ -82,6 +82,7 @@ Keep selected objects, Skill names, and prompt arguments in the view-owned draft
 item labelled by its name. The picker can show descriptions to help discovery. The kernel resolves each name to
 the current Skill body when it prepares the turn, including when a queued item starts. A body edit leaves the
 draft selection intact. If the name stops resolving, keep the draft recoverable and identify the affected item.
+Context picker rejections remain visible in the picker and preserve its arguments for correction and retry.
 
 Give each attachment draft item a stable ID and an upload attempt identity. The host uploads selected bytes to the
 existing binary object endpoint and returns the descriptor or a typed failure. The draft shows pending, ready, or
@@ -176,6 +177,10 @@ Search results use a committed `runId` and message index. Those identities outli
 history view uses the located entry's epoch, ordinal, and ID to load its page, reveal the entry, and move focus.
 Re-resolve if the epoch changes. If the hit has no entry in the retained projection, keep its bounded excerpt
 visible and say the message cannot be revealed in that view.
+
+Locating retained history does not require persistence. Validate the run against committed live history or
+durable storage before revealing it. Tool-only messages resolve to their existing activity row; internal
+correlation preserves the distinction between Agent call IDs and transcript call IDs without adding wire fields.
 
 Export keeps the `.maieuticsnb` version-one format. Share the codec and materialize all representable message
 parts. Preserve authored text separately from expanded context when both are available. Use optional passive

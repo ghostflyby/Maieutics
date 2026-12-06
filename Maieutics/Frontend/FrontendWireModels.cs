@@ -525,6 +525,7 @@ internal sealed record FrontendEventFrame(
 {
     internal bool SupportsImageDelivery { get; init; }
     internal int? TranscriptIndex { get; init; }
+    internal string? TranscriptCallId { get; init; }
 }
 
 internal sealed record FrontendImageAttachment(string Sha256, long Size, string MediaType, string Href, string? Uri);

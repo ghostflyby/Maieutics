@@ -704,7 +704,7 @@ public sealed class AgentSession : IAgentSession
                     sequence,
                     record.CallId,
                     function.Name,
-                    record.Arguments),
+                    record.Arguments) { TranscriptCallId = record.ProviderCallId },
                 cancellationToken).ConfigureAwait(false);
 
             if (_deferredIteration == recordedIteration)

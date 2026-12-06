@@ -148,6 +148,9 @@ public sealed record AgentToolStarted : AgentEvent
 
     /// <summary>Gets detached untrusted model arguments.</summary>
     public JsonElement Arguments { get; }
+
+    // Correlates the live Agent call with its canonical transcript identity.
+    internal string? TranscriptCallId { get; init; }
 }
 
 /// <summary>Reports that a tool call is suspended pending approval. The run waits inside

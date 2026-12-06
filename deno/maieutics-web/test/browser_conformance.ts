@@ -208,6 +208,50 @@ export async function runBrowserConformance(): Promise<string[]> {
       () => !!root.querySelector(".mui-context-picker"),
       "context catalog did not open",
     );
+    button(root, "fixture / ask").click();
+    await waitFor(
+      () => root.querySelectorAll(".mui-context-picker form input").length === 4,
+      "prompt argument form did not open",
+    );
+    const promptForm = root.querySelector<HTMLFormElement>(".mui-context-picker form");
+    const promptInputs = [
+      ...root.querySelectorAll<HTMLInputElement>(".mui-context-picker form input"),
+    ];
+    assert(promptForm, "prompt form is missing");
+    for (const field of promptInputs) {
+      field.value = "x".repeat(16_000);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    promptForm.requestSubmit();
+    await waitFor(
+      () => !!root.querySelector(".mui-context-picker [role=alert]"),
+      "context capacity rejection did not produce a visible error",
+    );
+    equal(editor.value, "retained upload draft", "context rejection changed the authored message");
+    equal(
+      root.querySelectorAll(".mui-context li").length,
+      0,
+      "rejected context was added to the draft",
+    );
+    for (const field of promptInputs) {
+      equal(field.value.length, 16_000, "context rejection erased prompt arguments");
+      field.value = "short";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    promptForm.requestSubmit();
+    await waitFor(
+      () =>
+        !root.querySelector(".mui-context-picker") &&
+        root.querySelectorAll(".mui-context li").length === 1,
+      "corrected prompt could not be added after a capacity rejection",
+    );
+    root.querySelector<HTMLButtonElement>(".mui-context button")?.click();
+    passed.push("context capacity errors stay visible and preserve editable prompt arguments");
+    button(root, "添加上下文").click();
+    await waitFor(
+      () => !!root.querySelector(".mui-context-picker"),
+      "context picker did not reopen",
+    );
     button(root, "alpha").click();
     await waitFor(
       () => root.querySelector(".mui-context")?.textContent?.includes("alpha") === true,

@@ -182,6 +182,40 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task RetainedHistoryLocatesCommittedRowsButNotTheActiveInput()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Gated, answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false,
+            configureBuilder: builder => RegisterVolatileManager(builder));
+        var sessionId = harness.SessionManager.Id.ToString();
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var run = await harness.SubmitTurnAsync(sessionId, "retained needle", token);
+        await provider.WaitForParkedAsync(token);
+        var active = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/view/entries", token);
+        Assert.Contains(active.GetProperty("entries").EnumerateArray(), entry => entry.GetProperty("kind").GetString() == "input");
+        var uncommitted = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/view/locate?runId={run}&messageIndex=0", token);
+        Assert.False(uncommitted.GetProperty("available").GetBoolean());
+
+        provider.ReleaseNext();
+        await harness.WaitForTurnCommittedAsync(sessionId, token, run);
+        var page = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/view/entries", token);
+        foreach (var (query, kind) in new[] { ("needle", "input"), (Answer, "message") })
+        {
+            var search = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/search?q={Uri.EscapeDataString(query)}", token);
+            Assert.Equal("retained", search.GetProperty("coverage").GetString());
+            var hit = Assert.Single(search.GetProperty("hits").EnumerateArray());
+            var index = hit.GetProperty("messageIndex").GetInt32();
+            var location = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/view/locate?runId={run}&messageIndex={index}", token);
+            Assert.True(location.GetProperty("available").GetBoolean(), "Committed retained history must locate its visible projection row without SQLite.");
+            var row = Assert.Single(page.GetProperty("entries").EnumerateArray(), entry => entry.GetProperty("kind").GetString() == kind);
+            Assert.Equal(row.GetProperty("id").GetString(), location.GetProperty("entryId").GetString());
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task RetainedHistoryRejectsTamperedAndSupersededCursors()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -1010,6 +1044,22 @@ public sealed class FrontendApiIntegrationTests
                 $"/v1/agent/sessions/{sessionId}/transcript",
                 TestContext.Current.CancellationToken);
             Assert.Equal(1, transcript.GetProperty("turns").GetArrayLength());
+            var path = $"/v1/agent/sessions/{sessionId}";
+            var page = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/view/entries", TestContext.Current.CancellationToken);
+            var toolRow = Assert.Single(page.GetProperty("entries").EnumerateArray(), entry => entry.GetProperty("kind").GetString() == "tool");
+            var search = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/search?q=hello", TestContext.Current.CancellationToken);
+            var hits = search.GetProperty("hits").EnumerateArray().ToArray();
+            Assert.Equal(2, hits.Length);
+            Assert.False(started.TryGetProperty("transcriptCallId", out _));
+            var recordedCall = transcript.GetProperty("turns")[0].GetProperty("messages")[1].GetProperty("parts")[0].GetProperty("callId").GetString();
+            Assert.NotEqual(recordedCall, started.GetProperty("callId").GetString());
+            foreach (var hit in hits)
+            {
+                var index = hit.GetProperty("messageIndex").GetInt32();
+                var location = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/view/locate?runId={runId}&messageIndex={index}", TestContext.Current.CancellationToken);
+                Assert.True(location.GetProperty("available").GetBoolean(), "Tool-only transcript messages must locate their live Agent activity row.");
+                Assert.Equal(toolRow.GetProperty("id").GetString(), location.GetProperty("entryId").GetString());
+            }
         }
         finally
         {

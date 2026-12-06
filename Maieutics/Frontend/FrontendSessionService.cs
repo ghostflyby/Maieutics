@@ -455,10 +455,19 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     {
         if (!Guid.TryParseExact(runId, "N", out var parsed) || parsed == Guid.Empty || messageIndex < 0)
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid history target.");
-        using var reservation = OpenConversation(sessionId);
-        if (_sessionManager.FindCommittedTurn(ParseSessionId(sessionId), new AgentRunId(parsed)) is null)
+        var session = ResolveSession(sessionId);
+        using var reservation = OpenConversation(session);
+        var run = new AgentRunId(parsed);
+        var turn = session.GetTranscriptSnapshot().Turns.FirstOrDefault(item => item.RunId == run);
+        var stored = turn is null ? _sessionManager.FindCommittedTurn(session.Id, run) : null;
+        if (turn is null && stored is null)
             return new(false);
-        return reservation.View.Locate(parsed.ToString("N"), messageIndex);
+        var location = reservation.View.Locate(run.ToString(), messageIndex);
+        if (location.Available || messageIndex == 0) return location;
+        if (turn is null && stored is { } boundary)
+            turn = _sessionManager.ReadStoredHistory(session.Id, boundary.KeepCount - 1, 1, null)?.Turns.FirstOrDefault();
+        if (turn is null || messageIndex >= turn.Messages.Count) return new(false);
+        return reservation.View.Locate(run.ToString(), messageIndex, FrontendTranscriptMapper.ToMessage(turn.Messages[messageIndex]));
     }
 
     /// <summary>Resumes a stored session and makes it active.</summary>

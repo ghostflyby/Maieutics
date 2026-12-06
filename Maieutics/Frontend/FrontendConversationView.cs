@@ -111,6 +111,7 @@ internal sealed class FrontendConversationView(string sessionId)
                     break;
                 case "tool.started":
                     PutToolLocked(toolId, run, new FrontendViewTool(frame.CallId ?? "", frame.Tool ?? "tool", "running", frame.Arguments), operations);
+                    if (_byId.TryGetValue(toolId, out var started)) started.TranscriptCallId = frame.TranscriptCallId;
                     break;
                 case "tool.finished":
                     var finished = ReadTool(toolId);
@@ -193,13 +194,21 @@ internal sealed class FrontendConversationView(string sessionId)
         }
     }
 
-    internal FrontendHistoryLocation Locate(string runId, int messageIndex)
+    internal FrontendHistoryLocation Locate(string runId, int messageIndex, FrontendMessage? message = null)
     {
         lock (_gate)
         {
             var row = _byId.GetValueOrDefault($"{runId}:stored:{messageIndex}") ??
                 (messageIndex == 0 ? _byId.GetValueOrDefault($"{runId}:input") :
                     _rows.FirstOrDefault(item => item.Entry.InteractionId == runId && item.TranscriptIndex == messageIndex));
+            if (row is null && message is not null)
+                foreach (var part in message.Parts)
+                {
+                    if (part.Kind is not ("tool_call" or "tool_result") || part.CallId is not { } callId) continue;
+                    row = _byId.GetValueOrDefault($"{runId}:tool:{callId}") ??
+                        _rows.FirstOrDefault(item => item.Entry.InteractionId == runId && item.TranscriptCallId == callId);
+                    if (row is not null) break;
+                }
             if (row is null || row.Entry.Kind is "unavailable") return new(false);
             return new(true, _epoch, row.Entry.Id, row.Entry.Ordinal, row.Entry.ContentRevision);
         }
@@ -338,5 +347,6 @@ internal sealed class FrontendConversationView(string sessionId)
         internal FrontendViewPresentation? Presentation = presentation;
         internal int Size = size;
         internal int? TranscriptIndex;
+        internal string? TranscriptCallId;
     }
 }

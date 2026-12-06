@@ -6,6 +6,40 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendConversationViewTests
 {
     [Fact]
+    public void CancelledToolResultLocatesTheLiveRowByTranscriptIdentity()
+    {
+        var view = new FrontendConversationView("session");
+        view.Start("run", "input");
+        view.Publish(new FrontendEventFrame("tool.started", RunId: "run", CallId: "agent-call", Tool: "read")
+            { TranscriptCallId = "provider-call" });
+        view.Publish(new FrontendEventFrame("run.failed", RunId: "run", Code: "cancelled"));
+        var location = view.Locate("run", 2,
+            new FrontendMessage("tool", [new FrontendMessagePart("tool_result", CallId: "provider-call")]));
+        Assert.True(location.Available, "Interrupted tool results must still resolve after the live activity row is sealed.");
+        Assert.Equal("run:tool:agent-call", location.EntryId);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ToolOnlyMessagesLocateTheSeededActivityRow(int messageIndex)
+    {
+        var messages = new FrontendMessage[]
+        {
+            new("user", [new FrontendMessagePart("text", "input")]),
+            new("assistant", [new FrontendMessagePart("tool_call", CallId: "provider-call", Name: "read")]),
+            new("tool", [new FrontendMessagePart("tool_result", CallId: "provider-call")])
+        };
+        var view = new FrontendConversationView("session");
+        view.Seed(new FrontendTranscript("session", 1, [new FrontendTranscriptTurn("run", false, null, messages)]));
+        var tool = Assert.Single(view.Page(null, 80, null).Entries, entry => entry.Kind == "tool");
+        var location = view.Locate("run", messageIndex, messages[messageIndex]);
+        Assert.True(location.Available, "A committed tool call/result must resolve to its seeded activity row.");
+        Assert.Equal(tool.Id, location.EntryId);
+        Assert.Equal(tool.ContentRevision, location.Revision);
+    }
+
+    [Fact]
     public void VersionOneFixturesRoundTripWithNativeAotMetadataAndTolerateUnknownFields()
     {
         using var stream = typeof(FrontendConversationViewTests).Assembly.GetManifestResourceStream(

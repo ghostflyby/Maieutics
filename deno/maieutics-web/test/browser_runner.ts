@@ -268,7 +268,16 @@ const result = await runInBrowser({
         if (path === "/v1/skills") {
           return Response.json({ skills: [{ name: "alpha", description: "" }] });
         }
-        if (path === "/v1/prompts") return Response.json({ prompts: [] });
+        if (path === "/v1/prompts") {
+          return Response.json({
+            prompts: [{
+              serverId: "fixture",
+              name: "ask",
+              referencable: true,
+              arguments: ["a", "b", "c", "d"].map((name) => ({ name, required: true })),
+            }],
+          });
+        }
         if (path.endsWith("/history")) {
           const offset = Number(url.searchParams.get("start") ?? 0);
           return Response.json({

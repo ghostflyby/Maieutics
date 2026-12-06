@@ -221,6 +221,13 @@ export async function testConversationRenderingAsync(): Promise<void> {
         );
       },
     );
+    const resourceRoots = panel.webview.options.localResourceRoots;
+    const browserRoot = vscode.Uri.joinPath(extension.extensionUri, "dist", "webview");
+    if (resourceRoots?.length !== 1 || resourceRoots[0].toString() !== browserRoot.toString()) {
+      throw new Error(
+        "Conversation webview must expose only browser assets, excluding host and test code",
+      );
+    }
     await done.promise;
     clearTimeout(timer);
     const themes = vscode.extensions.getExtension("vscode.theme-defaults")?.packageJSON.contributes

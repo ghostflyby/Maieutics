@@ -59,9 +59,9 @@ connection. Saved forms display frozen state.
 ### Display language
 
 Live conversations and saved files follow the VS Code display language. `build:conversation`
-combines the host, conversation component, and output client catalogs into the extension's `l10n/`
-bundles. English supplies untranslated strings. The build validates each catalog's keys and
-placeholders.
+combines the host, conversation component, and output client catalogs into the extension's
+`dist/l10n/` bundles. English supplies untranslated strings. The build validates each catalog's keys
+and placeholders.
 
 CI repeats the display-language cases in an isolated Simplified Chinese editor profile. To set a
 local test language, pass `MAIEUTICS_VSCODE_TEST_LOCALE` and set
@@ -81,22 +81,26 @@ started with (`maieutics --frontend-discovery <path>`).
 ## Development
 
 The conversation bundle compiles [`maieutics-output-client`](../maieutics-output-client/README.md)
-and the history/composer components with one Vue runtime. Run `deno task build:media` after changing
-browser sources, styles, or message catalogs. It builds the conversation webview assets and the
-shared Form Actor host. CI checks asset freshness and the browser dependency graph. The real-editor
-suite covers saved files, addressed paging, submission, SSR, live forms, and native IDE
-interactions.
+and the history/composer components with one Vue runtime. Native Deno tasks build browser sources,
+styles, message catalogs and licenses into ignored `dist/` before the extension entry. Browser
+JavaScript and the three stylesheets live in `dist/webview/`; native builds remove their four legacy
+paths at the `dist/` root before writing the new assets. Only `dist/webview/` is allowed as a
+webview resource root. Extension-host code, test bundles, licenses, localization and VSIX packages
+stay outside that root. `build`, `package` and editor tests use those tasks; `build:media` is an
+optional targeted entry. MSBuild invokes the same tasks when building the frontend graph from .NET.
+CI checks behavior and the browser dependency graph. The real-editor suite covers saved files,
+addressed paging, submission, SSR, live forms, and native IDE interactions.
 
-The toolchain is pure Deno — dependencies live in `deno.json` (`package.json` is only the extension
-manifest), and `@vscode/vsce` runs directly under `deno run npm:@vscode/vsce` (the old chalk
-incompatibility, deno#26637, is fixed on current Deno).
+The extension build requires Deno. Dependencies live in `deno.json` (`package.json` is only the
+extension manifest), and `@vscode/vsce` runs directly under `deno run npm:@vscode/vsce` (the old
+chalk incompatibility, deno#26637, is fixed on current Deno).
 
 ```sh
 deno task check   # type-check the workspace sources and tests
 deno task test    # unit tests (pure modules + protocol client against a mock server)
 deno task test:browser # Chromium layout at narrow and wide editor viewport widths
 deno task build   # bundle dist/extension.js (CJS, vscode external)
-deno task package # deno run npm:@vscode/vsce package --no-dependencies → .vsix
+deno task package # deno run npm:@vscode/vsce package --no-dependencies → dist/*.vsix
 ```
 
 The member `deno.json` checks the extension and its browser entry against ES2024, including
@@ -144,8 +148,10 @@ Conversation assets are packaged locally. Kernel-authenticated HTTP/WebSocket ac
 the extension host. For live forms, the webview CSP admits only the resolved origin of the
 extension-owned binary Actor gateway; the browser receives a generation-bound, one-use capability
 instead of kernel credentials. Copy uses the host clipboard only after the user's copy action. The
-browser build needs read/write/run permissions for bundling and copying assets; it adds no kernel or
-Deno runtime grants.
+browser build needs read/write/run permissions for bundling, copying assets and removing the four
+retired generated paths under `dist/`; it adds no kernel or Deno runtime grants. Build-time license
+staging reads the repository license, Actor LICENSE/NOTICE and authored `licenses/` files, and
+writes only `dist/licenses/`.
 
 The IDE file-system bridge receives standalone requests on the session socket even when no Agent
 turn is active, and serves them through the editor's workspace APIs under the kernel's existing

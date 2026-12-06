@@ -1,0 +1,4 @@
+[submodule "deno/maieutics-output-renderer/upstream/vitepress"]
+	path = deno/maieutics-output-renderer/upstream/vitepress
+	url = https://github.com/vuejs/vitepress.git
+	branch = v1

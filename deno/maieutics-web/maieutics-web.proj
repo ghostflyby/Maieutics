@@ -1,0 +1,10 @@
+<Project DefaultTargets="Build">
+  <PropertyGroup>
+    <DenoResourceDirectory>dist</DenoResourceDirectory>
+    <DenoResourcePrefix>Browser/</DenoResourcePrefix>
+  </PropertyGroup>
+  <ItemGroup>
+    <DenoSourceDirectory Include="../maieutics-ui;../maieutics-output-client;../maieutics-plugin-sdk/actor-runtime;../maieutics-vscode;../shared" />
+  </ItemGroup>
+  <Import Project="../../build/Deno.Build.targets" />
+</Project>

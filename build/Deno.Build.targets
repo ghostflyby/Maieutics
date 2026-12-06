@@ -1,0 +1,102 @@
+<Project>
+  <Import Project="Frontend.Toolchain.targets" />
+  <PropertyGroup>
+    <DenoBuildTask Condition="'$(DenoBuildTask)' == ''">build:dist</DenoBuildTask>
+    <DenoOutputDirectory>$(MSBuildProjectDirectory)/dist</DenoOutputDirectory>
+    <DenoIntermediateDirectory>$(MSBuildThisFileDirectory)dist/$(MSBuildProjectName)</DenoIntermediateDirectory>
+    <_DenoInputsFile>$(DenoIntermediateDirectory)/inputs.list</_DenoInputsFile>
+    <_DenoOutputsFile>$(DenoIntermediateDirectory)/outputs.list</_DenoOutputsFile>
+    <_DenoWorkspace>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../deno/'))</_DenoWorkspace>
+    <_DenoInputExcludes>$(_DenoWorkspace)**/dist/**;$(_DenoWorkspace)**/node_modules/**;$(_DenoWorkspace)**/.vscode-test/**;$(_DenoWorkspace)**/test/**;$(_DenoWorkspace)**/test_fixtures/**;$(_DenoWorkspace)**/*_test.ts;$(_DenoWorkspace)**/*.test.ts;$(_DenoWorkspace)**/.DS_Store</_DenoInputExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <DenoSourceDirectory Include="$(MSBuildProjectDirectory)" />
+    <DenoInput Include="$(MSBuildProjectFullPath);$(MSBuildThisFileFullPath);$(MSBuildThisFileDirectory)Frontend.Toolchain.targets;$(_DenoWorkspace)deno.json;$(_DenoWorkspace)deno.lock" />
+  </ItemGroup>
+  <Target Name="Build" DependsOnTargets="ResolveFrontendToolchain;_BuildDenoReferences;_BuildDeno;_CollectDenoBuildOutputs" Returns="@(_DenoBuildOutput)" />
+  <Target Name="_BuildDenoReferences" Condition="'$(_BuildFrontend)' == 'true'">
+    <!-- Only generated-output dependencies belong in ProjectReference. Shared source is DenoInput. -->
+    <MSBuild Projects="@(ProjectReference)" Targets="Build" Condition="'$(_BuildFrontend)' == 'true' and '@(ProjectReference)' != ''"
+             Properties="BuildFrontend=true;DenoExecutable=$(_ResolvedDenoExecutable)" BuildInParallel="false"
+             RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained">
+      <Output TaskParameter="TargetOutputs" ItemName="_DenoReferencedOutput" />
+    </MSBuild>
+  </Target>
+  <Target Name="_CollectDenoInputs">
+    <PropertyGroup>
+      <_DenoSourceGlobs>@(DenoSourceDirectory->'%(FullPath)/**/*')</_DenoSourceGlobs>
+    </PropertyGroup>
+    <ItemGroup>
+      <_DenoInput Include="$(_DenoSourceGlobs)" Exclude="$(_DenoInputExcludes);@(DenoInputExclude)" />
+      <_DenoInput Include="@(DenoInput)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="_ReadDenoOutputs">
+    <ReadLinesFromFile File="$(_DenoOutputsFile)" Condition="Exists('$(_DenoOutputsFile)')">
+      <Output TaskParameter="Lines" ItemName="_DenoPreviousOutput" />
+    </ReadLinesFromFile>
+  </Target>
+  <Target Name="_PrepareDenoInputs" DependsOnTargets="_CollectDenoInputs;_ReadDenoOutputs">
+    <ItemGroup>
+      <_DenoInput Include="@(_DenoReferencedOutput)" />
+    </ItemGroup>
+    <MakeDir Directories="$(DenoIntermediateDirectory)" />
+    <!-- Source membership detects additions and deletions without artifact hashes. -->
+    <WriteLinesToFile File="$(_DenoInputsFile)" Lines="@(_DenoInput->'%(FullPath)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <!-- Read-only design-time contract: no tool launch, output creation or missing-file filtering. -->
+  <Target Name="GetUpToDateCheckItems" DependsOnTargets="_CollectDenoInputs;_ReadDenoOutputs" Returns="@(_DenoUpToDateCheckItem)" KeepDuplicateOutputs="true">
+    <MSBuild Projects="@(ProjectReference)" Targets="GetUpToDateCheckItems" Condition="'@(ProjectReference)' != ''"
+             BuildInParallel="false" RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained">
+      <Output TaskParameter="TargetOutputs" ItemName="_DenoReferenceUpToDateCheckItem" />
+    </MSBuild>
+    <ItemGroup>
+      <_DenoUpToDateCheckItem Include="@(_DenoReferenceUpToDateCheckItem)" />
+      <_DenoUpToDateCheckItem Include="@(_DenoInput->'%(FullPath)');@(_DenoReferenceUpToDateCheckItem->WithMetadataValue('DenoBuildOutput', 'true'))"
+                              DenoCheckType="Input" Set="Deno:$(MSBuildProjectName)" />
+      <_DenoUpToDateCheckItem Include="@(_DenoPreviousOutput)" DenoCheckType="Output" Set="Deno:$(MSBuildProjectName)" DenoBuildOutput="true" />
+      <!-- This fixed output also makes a clean checkout or a removed manifest out-of-date. -->
+      <_DenoUpToDateCheckItem Include="$(_DenoOutputsFile)" DenoCheckType="Output" Set="Deno:$(MSBuildProjectName)" />
+      <!-- Resource changes must also invalidate the consuming .NET assembly's default set. -->
+      <_DenoUpToDateCheckItem Include="$(MSBuildProjectDirectory)/$(DenoResourceDirectory)/**/*" Condition="'$(DenoResourceDirectory)' != ''" DenoCheckType="Resource" />
+    </ItemGroup>
+  </Target>
+  <Target Name="_BuildDeno" DependsOnTargets="_PrepareDenoInputs" Condition="'$(_BuildFrontend)' == 'true'"
+          Inputs="$(_DenoInputsFile);@(_DenoInput)" Outputs="$(_DenoOutputsFile);@(_DenoPreviousOutput)" Returns="@(_DenoGeneratedOutput)">
+    <Delete Files="$(_DenoOutputsFile)" />
+    <RemoveDir Directories="$(DenoOutputDirectory)" />
+    <!-- Preserve Deno diagnostics verbatim; its nonzero exit code fails the build. -->
+    <Exec IgnoreStandardErrorWarningFormat="true" WorkingDirectory="$(MSBuildProjectDirectory)" Command="&quot;$(_ResolvedDenoExecutable)&quot; task $(DenoBuildTask)" />
+    <ItemGroup>
+      <_DenoGeneratedOutput Include="$(DenoOutputDirectory)/**/*" />
+    </ItemGroup>
+    <Error Condition="'@(_DenoGeneratedOutput)' == ''" Text="$(MSBuildProjectName) generated no files." />
+    <Touch Files="@(_DenoGeneratedOutput)" />
+    <WriteLinesToFile File="$(_DenoOutputsFile)" Lines="@(_DenoGeneratedOutput->'%(FullPath)')" Overwrite="true" />
+  </Target>
+  <Target Name="_CollectDenoBuildOutputs" Condition="'$(_BuildFrontend)' == 'true'">
+    <!-- Package/test tasks may add files later; Build returns only its recorded outputs. -->
+    <ReadLinesFromFile File="$(_DenoOutputsFile)">
+      <Output TaskParameter="Lines" ItemName="_DenoBuildOutput" />
+    </ReadLinesFromFile>
+  </Target>
+  <Target Name="GetEmbeddedResources" DependsOnTargets="Build" Returns="@(_DenoEmbeddedResource)">
+    <ItemGroup Condition="'$(DenoResourceDirectory)' != ''">
+      <_DenoResourceFile Include="$(MSBuildProjectDirectory)/$(DenoResourceDirectory)/**/*" />
+      <_DenoEmbeddedResource Include="@(_DenoResourceFile)" LogicalName="$([System.String]::Copy('$(DenoResourcePrefix)%(_DenoResourceFile.RecursiveDir)%(_DenoResourceFile.Filename)%(_DenoResourceFile.Extension)').Replace('\', '/'))" />
+    </ItemGroup>
+  </Target>
+  <Target Name="Package" DependsOnTargets="Build">
+    <Exec Condition="'$(_BuildFrontend)' == 'true' and '$(DenoPackageTask)' != ''" IgnoreStandardErrorWarningFormat="true"
+          WorkingDirectory="$(MSBuildProjectDirectory)" Command="&quot;$(_ResolvedDenoExecutable)&quot; task $(DenoPackageTask)" />
+  </Target>
+  <Target Name="BuildTests" DependsOnTargets="Build">
+    <Exec Condition="'$(_BuildFrontend)' == 'true' and '$(DenoBuildTestsTask)' != ''" IgnoreStandardErrorWarningFormat="true"
+          WorkingDirectory="$(MSBuildProjectDirectory)" Command="&quot;$(_ResolvedDenoExecutable)&quot; task $(DenoBuildTestsTask)" />
+  </Target>
+  <Target Name="Clean">
+    <MSBuild Projects="@(ProjectReference)" Targets="Clean" BuildInParallel="false" Condition="'@(ProjectReference)' != ''"
+             RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained" />
+    <RemoveDir Directories="$(DenoOutputDirectory);$(DenoIntermediateDirectory)" />
+  </Target>
+</Project>

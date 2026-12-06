@@ -27,22 +27,22 @@
   `docs/web-frontend-protocol.md`). Owns the `.maieuticsnb` snapshot codec and readonly editor, and
   launches or attaches to the kernel through the discovery file. The extension host bundles for Node
   and must stay self-contained. The conversation webview compiles the shared output client and
-  conversation components into `media/conversation.js` with one Vue runtime. `package.json` is the
-  extension manifest. Dependencies live in `deno.json`.
+  conversation components into `dist/webview/conversation.js` with one Vue runtime. `package.json`
+  is the extension manifest. Dependencies live in `deno.json`.
 - `maieutics-output-client/` — standalone browser ESM output renderer. Owns timeline DOM, SSR
   snapshot application, progressive Vue hydration/state, built-in data-only Vue forms and disposal.
   Hosts supply message delivery, optional Markdown and action handling. The standalone build emits
   `dist/outputClient.js` and declarations. The conversation browser build consumes the same source
-  entry. Form Actor attachments produce a self-contained host ESM/declaration pair copied into the
-  extension's `runtime/`. Extension-host code imports that local artifact. Rebuild and verify the
-  committed conversation and host assets together (ADR 0054).
+  entry. Form Actor attachments expose source to the extension host and build a standalone
+  ESM/declaration pair under `dist/`. Native Deno tasks own compilation and package staging; MSBuild
+  invokes them for .NET builds. Never commit generated files.
 - `maieutics-output-renderer/` — executable-owned passive Markdown, explicit data-template and Vue
   SSR primitives for `docs/streaming-output-rendering-design.md`. Owns offline content rendering and
-  highlighter lifetime. The executable embeds its committed `bundle/service.js`; regenerate that
-  bundle when its sources change. CI rebuilds with the pinned Deno toolchain and requires
-  `git diff --exit-code --stat -- bundle/` to be clean before offline smoke. Worker permissions
-  constrain I/O but do not prevent a self-signal from terminating the shared renderer; the kernel
-  owns generation recovery (see the design). Update the design document as integration lands.
+  highlighter lifetime. MSBuild generates `dist/runtime/service.js` and `dist/runtime/styles.css`
+  before the executable collects embedded resources. CI exercises clean builds and offline smoke;
+  generated files are ignored. Worker permissions constrain I/O but do not prevent a self-signal
+  from terminating the shared renderer; the kernel owns generation recovery (see the design). Update
+  the design document as integration lands.
 - `maieutics-ui/` — standalone Vue conversation frontend prototype. Owns its framework-neutral
   projection/cache/request core, bounded virtual viewport, per-view drafts/selection, passive text
   surfaces, and fixture browser host. The shell supplies addressed source/host capabilities; this
@@ -56,8 +56,8 @@
   Authored browser logic runs only through the owned network-denied component worker (ADR 0059),
   never in the credential-bearing page; snapshots remain passive. Preserve direct termination and
   bounds. One inherited `--mui-*` theme styles every region; do not add binding wrappers or private
-  themes. Build and commit `bundle/` after source/style changes; the executable embeds that
-  allowlisted resource set. Real browser tests must cover isolated mounts and composed addressed
+  themes. MSBuild generates the allowlisted `dist/` resource set before embedding it. Keep generated
+  files out of Git. Real browser tests must cover isolated mounts and composed addressed
   interactions.
 - `shared/` — Control channel contracts and binary comm codec. The control bus serves the REPL
   client and plugin host; the comm codec also serves the output client and VS Code frontend.
@@ -106,10 +106,16 @@ Keep package config/import mappings and those globs aligned when adding or retir
 add a second hand-maintained file table. Source deletion must remove bootstrap/import references and
 pass real-child startup coverage as well as source type checks.
 
-The output renderer ships as the committed `maieutics-output-renderer/bundle/service.js` resource,
-not as individual source files. Source additions there require regenerating that bundle and running
-its offline smoke; do not add those source files to `DenoReplModule.Entries`. The self-contained VS
-Code extension likewise ships through its own bundle rather than the kernel's REPL resources.
+The output renderer ships as the generated `maieutics-output-renderer/dist/runtime/service.js`
+resource. Each artifact module declares its source inputs and resources in its own `.proj`,
+importing `build/Deno.Build.targets`. `build/Frontend.proj` only discovers and aggregates those
+projects; `Maieutics.csproj` references only the browser and renderer projects for resource
+collection. Deno build/check/test/package tasks run natively and must not call MSBuild or require
+the .NET SDK. MSBuild generation defaults to auto detection of Deno; `BuildFrontend=false` skips it
+for C# analysis and `true` requires Deno. Existing `dist/` resources remain eligible for embedding
+when generation is skipped. Run its offline smoke; do not add those source files to
+`DenoReplModule.Entries`. The self-contained VS Code extension likewise ships through its own bundle
+rather than the kernel's REPL resources.
 
 ## Validation
 

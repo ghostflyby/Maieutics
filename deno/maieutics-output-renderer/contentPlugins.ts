@@ -7,8 +7,7 @@ import attrs from "markdown-it-attrs";
 import { headersPlugin } from "@mdit-vue/plugin-headers";
 import { tocPlugin } from "@mdit-vue/plugin-toc";
 import { slugify } from "@mdit-vue/shared";
-import { containerPlugin } from "./vendor/vitepress/containers.ts";
-import { gitHubAlertsPlugin } from "./vendor/vitepress/githubAlerts.ts";
+import { containerPlugin, gitHubAlertsPlugin } from "./dist/build/vitepress.js";
 
 /** Reuses upstream syntax while keeping model content passive and document-local. */
 export function installContentPlugins(md: MarkdownIt): void {

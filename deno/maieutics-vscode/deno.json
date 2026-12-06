@@ -17,17 +17,21 @@
   "tasks": {
     "check": "deno check .",
     "test": "deno test --allow-net --allow-read --allow-write --allow-env --allow-run .",
-    "build": "deno bundle --format cjs --external vscode --minify -o dist/extension.js extension.ts",
-    "build:test": "deno bundle --format cjs --external vscode -o dist/test/extensionHost.cjs test/extensionHost/main.ts",
-    "test:vscode": "deno task build && deno task build:test && deno run -A test/vscode_runner.ts",
-    "test:browser": "deno run --allow-run --allow-read --allow-write --allow-env --allow-net=127.0.0.1 test/browser/runner.ts",
-    "build:media": "deno task --config ../maieutics-output-client/deno.json build:vscode && deno task build:conversation",
-    "watch": "deno bundle --format cjs --external vscode -o dist/extension.js extension.ts --watch",
-    "package": "deno run -A --no-lock npm:@vscode/vsce@3.9.2 package --no-dependencies",
-    "build:conversation": "deno run --allow-read --allow-write --allow-run buildConversation.ts",
-    "check:conversation": "deno check webview/conversation.ts"
+    "build": "deno task build:dist",
+    "build:test": "deno bundle --frozen --format cjs --external vscode -o dist/test/extensionHost.cjs test/extensionHost/main.ts",
+    "test:vscode": "deno task build:dist && deno task build:test && deno run -A test/vscode_runner.ts",
+    "test:browser": "deno run --frozen --allow-run --allow-read --allow-write --allow-env --allow-net=127.0.0.1 test/browser/runner.ts",
+    "build:media": "deno task build:conversation && deno task build:licenses",
+    "watch": "deno bundle --frozen --format cjs --external vscode -o dist/extension.js extension.ts --watch",
+    "package": "deno task build:dist && deno task package:raw",
+    "build:conversation": "deno run --frozen --allow-read --allow-write --allow-run buildConversation.ts",
+    "check:conversation": "deno check webview/conversation.ts",
+    "package:raw": "deno run -A --no-lock npm:@vscode/vsce@3.9.2 package --no-dependencies --out dist/",
+    "build:licenses": "deno run --frozen --allow-read=licenses,../maieutics-plugin-sdk/actor-runtime/LICENSE,../maieutics-plugin-sdk/actor-runtime/NOTICE,../../LICENSE --allow-write=dist/licenses buildLicenses.ts",
+    "build:dist": "deno task build:media && deno bundle --frozen --format cjs --external vscode --minify -o dist/extension.js extension.ts"
   },
   "exclude": [
-    "buildConversation.ts"
+    "buildConversation.ts",
+    "dist/"
   ]
 }

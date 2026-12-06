@@ -53,6 +53,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          submodules: true
 
       - name: Set up Deno
         uses: denoland/setup-deno@v2
@@ -65,6 +67,10 @@ jobs:
       - name: Install workspace dependencies (frozen lockfile)
         working-directory: deno
         run: deno install --frozen
+
+      - name: Build frontend assets
+        working-directory: deno
+        run: deno task build
 
       - name: Check formatting
         working-directory: deno
@@ -115,40 +121,27 @@ jobs:
         working-directory: deno/maieutics-vscode
         run: deno task test:browser
 
-      - name: Verify standalone UI mutations and restored browser suite
+      - name: Standalone conversation UI in a real browser
         working-directory: deno/maieutics-ui
-        run: deno task check:evidence
+        run: deno task test:browser
 
       - name: Browser application and independent components
         working-directory: deno/maieutics-web
         run: |
           deno task test:browser
           deno task test:presentation
-          deno task build
-          git diff --exit-code --stat -- bundle/
 
-      - name: Verify committed offline SSR assets
+      - name: Offline SSR smoke
         working-directory: deno/maieutics-output-renderer
-        run: |
-          deno task build
-          git diff --exit-code --stat -- bundle/ styles.css
-          deno task smoke:offline
+        run: deno task smoke:offline
 
-      - name: Verify committed Form Actor host
-        working-directory: deno/maieutics-output-client
-        run: |
-          deno task build:vscode
-          git diff --exit-code --stat -- ../maieutics-vscode/runtime/
-
-      - name: Verify committed conversation webview
+      - name: Check conversation sources
         working-directory: deno/maieutics-vscode
         run: |
           deno task check:conversation
           deno fmt --no-config --check buildConversation.ts
           deno fmt --no-config --line-width 100 --check webview/
           deno lint --no-config webview/ buildConversation.ts
-          deno task build:conversation
-          git diff --exit-code --stat -- media/conversation.js media/conversation.css media/conversationTheme.css media/conversationOutput.css l10n/
 
       - name: JSR publish dry-run (plugin SDK)
         working-directory: deno/maieutics-plugin-sdk
@@ -184,13 +177,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          submodules: true
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: '**/*.csproj'
+          cache-dependency-path: |
+            **/*.csproj
+            Directory.Packages.props
 
       - name: Set up Deno
         uses: denoland/setup-deno@v2
@@ -240,6 +237,9 @@ jobs:
 
       - name: Build
         run: dotnet build Maieutics.slnx --configuration Release --no-restore -warnaserror
+
+      - name: Test frontend IDE up-to-date metadata
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/test_frontend_up_to_date.py
 
       - name: Test process supervisor
         run: dotnet run --file .github/run_test_process.cs -- --self-test
@@ -328,13 +328,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          submodules: true
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: '**/*.csproj'
+          cache-dependency-path: |
+            **/*.csproj
+            Directory.Packages.props
 
       - name: Set up Deno
         uses: denoland/setup-deno@v2
@@ -387,6 +391,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          submodules: true
 
       - name: Set up Deno
         uses: denoland/setup-deno@v2

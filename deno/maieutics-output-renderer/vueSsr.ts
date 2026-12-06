@@ -1,4 +1,4 @@
-import { vueWorkerSource } from "./bundle/vue_worker_source.js";
+import { vueWorkerSource } from "./dist/build/vue_worker_source.js";
 import { type CompiledVueComponent, VueComponentError } from "./vueComponent.ts";
 
 /** One worker, private reply channel and deadline per component evaluation. */

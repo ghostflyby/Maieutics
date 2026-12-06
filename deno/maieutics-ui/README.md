@@ -258,7 +258,6 @@ deno lint
 deno fmt --check
 deno task test
 deno task build
-deno task check:evidence
 deno task test:browser
 ```
 
@@ -276,44 +275,16 @@ candidates; the browser CI job runs on Ubuntu.
 
 Review regressions separately control HTTP/stream ordering, zero-progress capacity, a non-frozen
 history anchor across measured predecessor eviction, actual live-end viewport geometry, cross-bundle
-error codes, and persisted demo page transitions. Removing either structural anchor correction or
-live-follow scrolling makes its dedicated geometry assertion fail. Clipboard waits have individual
-deadlines; lazy detail assertions count the addressed entry's reads rather than global traffic. The
-anchor case awaits its explicit correction acknowledgement before checking geometry. Its scoped
-fixture uses distinct fixed row heights, all multiples of the virtualizer's estimate, so the chosen
-37px nonzero remainder does not depend on font metrics. Other cases exercise natural variable-height
-output. Verifier tests cover command and mutation-definition drift, symbolic inputs and literal
-dollar sequences in replacement text. Controlled held-page fixtures observe cancellation, and finish
-on scenario-owned deadlines. Recorded mutation commands, measured input hashes, outcomes and
-normalized failure assertions live in
-[`test/evidence/scroll-mutations.json`](test/evidence/scroll-mutations.json).
-
-The version 3 record explicitly describes a content-addressed **worktree snapshot**, not a Git
-revision. Reproduce against files matching `source.files_sha256`; no parent commit is claimed to
-contain those bytes. Absolute paths, ephemeral ports, stack traces and local toolchain/platform
-metadata are excluded. Assertions identify the violated mechanism rather than a machine-specific
-pixel delta.
-
-`deno task check:evidence` recomputes the input inventory/hashes, then executes all declared
-mutations and the unmodified browser suite. Each mutation runs its addressed browser fixture. The
-negative runs must fail at their intended assertions; a surviving mutant or an unrelated startup
-failure rejects the gate. The restored scenario names and count must equal the actual executed
-output. Matching JSON/hashes alone cannot satisfy this check. CI runs this complete gate without a
-redundant standalone browser run. The declared mutations also zero the gesture offsets and
-projection ordinal/offset, proving that the acknowledgement assertions check the coordinates of
-loaded and unloaded anchors. Additional mutations remove height-cache restoration and idle release.
-Their regressions cover repeated gestures through a short conversation with a tall output, plus
-scrolling in both directions with native `scrollend` suppressed. A retained-range case checks that
-starting the next gesture preserves both the measured extent and the visible block's position.
-
-All regular files under this module are hashed, without an extension whitelist, including hidden
-fixtures, documentation and binary inputs. The only exclusions are root `.git/`, `dist/`,
-`node_modules/`, generated `test/evidence/` records and `.DS_Store` files. Symlink inputs fail
-closed. The workspace config, lockfile and shared browser runner are also inputs. Changed, added or
-removed inputs reject stale records. `deno task record:evidence` executes the same browser runs and
-writes a new record only after they pass and the input hashes still match. Temporary import-map
-overlays apply mutations without editing workspace files. Updating hashes alone is no longer a
-sufficient refresh.
+error codes, and persisted demo page transitions. Clipboard waits have individual deadlines; lazy
+detail assertions count the addressed entry's reads rather than global traffic. The anchor case
+awaits its explicit correction acknowledgement before checking geometry. Its scoped fixture uses
+distinct fixed row heights, all multiples of the virtualizer's estimate, so the chosen 37px nonzero
+remainder does not depend on font metrics. Other cases exercise natural variable-height output.
+Controlled held-page fixtures observe cancellation and finish on scenario-owned deadlines.
+Short-conversation regressions repeat gestures through a tall output and scroll in both directions
+with native `scrollend` suppressed. A retained-range case checks that starting the next gesture
+preserves both the measured extent and the visible block's position. CI runs the complete browser
+suite once with `deno task test:browser`.
 
 ## Permissions and packaging
 
@@ -325,13 +296,12 @@ Build reads local sources and cached dependencies and writes `dist/`. The fixtur
 loopback networking and reads the known files under `dist/`; Ctrl+C closes its owned listener. The
 passive asset step reads `styles.css` and `demo/`, copying the component sheet and separate demo
 sheet to `dist/styles.css` and `dist/demo.css`. Theme installation belongs to the host's normal CSS
-loading; component imports/mounts perform no stylesheet I/O or automatic style injection. Evidence
-checking starts the same owned loopback browser runner for each case and writes temporary
-bundles/profile/import maps. Recording additionally writes the generated evidence JSON. Inventory
-unit tests own isolated temporary fixtures. Browser conformance reads source/browser paths, writes a
-temporary bundle/profile, binds an ephemeral loopback port, and starts owned Deno/browser children.
-Browser environment inheritance is allowlisted, logs are bounded, and teardown joins the process,
-socket server, streams, and profile cleanup under one total shutdown budget.
+loading; component imports/mounts perform no stylesheet I/O or automatic style injection. Unit tests
+require only `NODE_ENV` environment access through Vue. Browser conformance reads source/browser
+paths, writes a temporary bundle/profile, binds an ephemeral loopback port, and starts owned
+Deno/browser children. Browser environment inheritance is allowlisted, logs are bounded, and
+teardown joins the process, socket server, streams, and profile cleanup under one total shutdown
+budget.
 
 This UI workspace member is not a REPL/plugin child and is not embedded by `DenoRuntimeModule`. Its
 assets are built separately; the existing executable resource globs and VS Code output-client

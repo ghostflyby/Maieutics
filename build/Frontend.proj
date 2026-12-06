@@ -1,0 +1,21 @@
+<Project DefaultTargets="Build">
+  <Import Project="Frontend.Toolchain.targets" />
+  <ItemGroup>
+    <ProjectReference Include="../deno/*/*.proj" />
+  </ItemGroup>
+  <Target Name="Build" DependsOnTargets="ResolveFrontendToolchain">
+    <MSBuild Projects="@(ProjectReference)" Targets="Build" BuildInParallel="false" Condition="'$(_BuildFrontend)' == 'true'"
+             Properties="BuildFrontend=true;DenoExecutable=$(_ResolvedDenoExecutable)"
+             RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained" />
+  </Target>
+  <Target Name="Package" DependsOnTargets="ResolveFrontendToolchain">
+    <MSBuild Projects="@(ProjectReference)" Targets="Package" BuildInParallel="false" Condition="'$(_BuildFrontend)' == 'true'"
+             Properties="BuildFrontend=true;DenoExecutable=$(_ResolvedDenoExecutable)"
+             RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained" />
+  </Target>
+  <Target Name="Clean">
+    <MSBuild Projects="@(ProjectReference)" Targets="Clean" BuildInParallel="false"
+             RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained" />
+    <RemoveDir Directories="$(MSBuildThisFileDirectory)dist" />
+  </Target>
+</Project>

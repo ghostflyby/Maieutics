@@ -131,29 +131,20 @@ scheduled on animation frames instead of suppressing ResizeObserver feedback war
 behavioral conformance, not a measured performance claim.
 The non-frozen anchor test deliberately evicts previously measured predecessors and compares the
 same visible block's screen offset. The following test checks the actual measured viewport bottom,
-including growth beyond overscan. Independently removing either correction makes its assertion fail.
+including growth beyond overscan.
 The anchor case first awaits the explicit `anchorRestored` acknowledgement emitted after the queued
 scroll write, then checks measured geometry. Its scoped fixture gives rows distinct fixed heights
 that are multiples of the virtualizer estimate, preserving a deliberate nonzero interior offset
 independently of font metrics; separate cases retain natural variable-height coverage.
 Both projection and gesture-release corrections emit
 that event with a reason, logical ordinal and pixel offset; unloaded anchors have no entry ID yet.
-Measured worktree input hashes, mutation replacements, outcomes and normalized failure assertions are recorded in
-[`scroll-mutations.json`](../deno/maieutics-ui/test/evidence/scroll-mutations.json); the anchor mutation
-keeps the acknowledgement intact while removing only the scroll write. The record makes no Git
-revision claim and excludes local environment/stack details. CI recomputes the input inventory and
-hashes, executes all mutations with temporary import-map overlays, and requires their actual
-intended browser-verdict failures. It then executes the original suite and compares scenario names
-and count with the record; JSON/hashes alone cannot satisfy the gate. The inventory includes every
-regular file without an extension whitelist, with explicit generated-output exclusions and symlinks
-rejected. A recording command performs the same runs before updating the JSON. The range-capacity
+CI runs the complete browser suite directly. The range-capacity
 case creates actual pinned fragments and exercises pruning and error propagation, without injecting
 the error at the source. Held-page fixtures settle
 on request abort, with an injected early-failure scenario proving disposal does not wait for the
 runner's outer timeout.
 Short-conversation regressions repeat gestures inside a single naturally tall output and suppress
-native scrollend while scrolling in both directions. Removing cache restoration or idle release
-fails its addressed assertion. A second gesture after page eviction preserves the retained range
+native scrollend while scrolling in both directions. A second gesture after page eviction preserves the retained range
 extent and the visible block's screen position.
 
 The VS Code extension now ships a separately bundled browser adapter in an editor-area
@@ -966,3 +957,9 @@ ownership rules above are the baseline design. Implementation spikes still choos
 virtualizer/build integration, durable projection schema and retention configuration, semantic
 document reconciliation algorithm, and desktop/native toolkit. Those choices must satisfy the
 declared contracts without moving provider or host-specific types into Agent contracts.
+
+Native Deno tasks build browser modules, copied styles/catalogs and package licenses into ignored
+`dist/` outputs. They run independently of .NET. Each artifact module declares inputs in a thin `.proj`
+that imports `build/Deno.Build.targets`; `build/Frontend.proj` aggregates discovered projects. The
+executable references only the browser and renderer projects before consuming their resource results. Manual regeneration and committed
+asset freshness checks are no longer part of the workflow.

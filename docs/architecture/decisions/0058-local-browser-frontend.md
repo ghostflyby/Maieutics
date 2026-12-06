@@ -62,3 +62,6 @@ payload limits; bounded transport; standalone mounts/global style overrides; typ
 reconnect and uncertain admission. Real Chromium tests use deterministic local protocol services.
 A real kernel plus local fake provider exercises the browser without VS Code or external models.
 Executable tests, NativeAOT publish and published-process smoke remain required.
+
+Build ownership: MSBuild generates the resource set in ignored `dist/` directories before
+embedding it. Generated bundles and copied assets are not repository inputs.

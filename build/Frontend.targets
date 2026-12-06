@@ -1,0 +1,31 @@
+<Project>
+  <Import Project="Frontend.Toolchain.targets" />
+  <ItemGroup>
+    <!-- Build-only dependencies: the executable consumes their resource results, not assemblies. -->
+    <DenoProjectReference Include="../deno/maieutics-web/maieutics-web.proj;../deno/maieutics-output-renderer/maieutics-output-renderer.proj" />
+  </ItemGroup>
+  <Target Name="CollectFrontendUpToDateCheckItems" DependsOnTargets="ResolveFrontendToolchain"
+          BeforeTargets="CollectUpToDateCheckInputDesignTime;CollectUpToDateCheckOutputDesignTime">
+    <MSBuild Projects="@(DenoProjectReference)" Targets="GetUpToDateCheckItems" BuildInParallel="false"
+             Properties="BuildFrontend=$(_BuildFrontend)"
+             RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained">
+      <Output TaskParameter="TargetOutputs" ItemName="_FrontendUpToDateCheckItem" />
+    </MSBuild>
+    <ItemGroup>
+      <UpToDateCheckInput Include="@(_FrontendUpToDateCheckItem->WithMetadataValue('DenoCheckType', 'Input'))" Condition="'$(_BuildFrontend)' == 'true'" />
+      <UpToDateCheckOutput Include="@(_FrontendUpToDateCheckItem->WithMetadataValue('DenoCheckType', 'Output'))" Condition="'$(_BuildFrontend)' == 'true'" />
+      <UpToDateCheckInput Include="@(_FrontendUpToDateCheckItem->WithMetadataValue('DenoCheckType', 'Resource'))" />
+    </ItemGroup>
+  </Target>
+  <Target Name="GenerateFrontendResources" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveFrontendToolchain" Condition="'$(DesignTimeBuild)' != 'true' and '$(NoBuild)' != 'true'">
+    <MSBuild Projects="@(DenoProjectReference)" Targets="GetEmbeddedResources" BuildInParallel="false"
+             Properties="BuildFrontend=$(_BuildFrontend);DenoExecutable=$(_ResolvedDenoExecutable)"
+             RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained">
+      <Output TaskParameter="TargetOutputs" ItemName="EmbeddedResource" />
+    </MSBuild>
+  </Target>
+  <Target Name="CleanFrontendResources" AfterTargets="CoreClean" Condition="'$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="@(DenoProjectReference)" Targets="Clean" BuildInParallel="false"
+             RemoveProperties="Configuration;Platform;TargetFramework;RuntimeIdentifier;SelfContained" />
+  </Target>
+</Project>

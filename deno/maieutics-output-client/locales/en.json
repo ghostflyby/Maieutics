@@ -35,5 +35,12 @@
   "incomplete": "The component update is incomplete. The last available display has been preserved.",
   "submit": "Submit",
   "cancel": "Cancel",
-  "formSnapshot": "Snapshot — this form is not connected"
+  "formSnapshot": "Snapshot — this form is not connected",
+  "renderUnavailable": "Rich rendering is unavailable; readable source is retained.",
+  "retryRendering": "Retry rendering",
+  "downloadObject": "Download",
+  "image": "Image",
+  "imageUnavailable": "Image unavailable",
+  "objectUnavailable": "Unavailable or exceeds the presentation budget",
+  "objectDisplayLimit": "Only the first four referenced objects are presented in this output."
 }

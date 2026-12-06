@@ -15,12 +15,14 @@ Date: 2026-11-04
 
 Last updated: 2026-12-05
 
-The VS Code conversation editor retains the full live rendering integration. The independent
-browser host (`maieutics --web`, ADR 0058) reuses the shared passive Markdown/tool renderer and
-conversation components, without choosing authored Vue/assistant execution or live Actor forms.
-Its human request forms use the existing input protocol, and its image preview uses authenticated
-binary object reads. Both hosts inherit the shared `--mui-*` theme contract; no second parser or
-Vue component runtime is introduced. Browser support does not complete the richer document stages.
+The VS Code conversation editor and independent browser host now share conversation presentation
+selection, render request coordination, response validation and form-state transport in
+`deno/maieutics-output-client`. Both use the authenticated kernel compiler for VitePress fences,
+containers, math, Mermaid, templates and verified assistant/Vue output. The browser supplies an owned,
+network-denied Worker/custom-DOM renderer instead of executing authored code in its credential-bearing
+page (ADR 0059). Live data-only forms connect through addressed binary comms; binary image references
+use bounded authenticated streams and owned Blob URLs. Offline snapshots remain passive. Both hosts
+inherit the shared `--mui-*` theme contract. Browser support does not complete the richer document stages.
 Mounted session files open the same
 live conversation shell. Disk `.maieuticsnb` snapshots open read-only in that shell, using local
 Markdown and frozen forms. Their version-one format remains supported. The Notebook controller,
@@ -906,7 +908,8 @@ Baseline and authored component CSS each retain a 48,000-character budget; the c
 budget grows to 96,000. Older 64k clients handle normal content but may fall back on unusually large
 component styles. No wire shape, notebook version, execution provenance or lifecycle changes.
 CI builds ignored `dist/runtime/styles.css` and the SSR bundle from their source inputs, then runs
-offline behavior checks. Focused tests verify complete content variables, scoping, self-containment
+offline behavior checks. The standalone browser presentation fixture uses the same stylesheet
+generator in memory. Focused tests verify complete content variables, scoping, self-containment
 and bounds; no committed-artifact comparison or source-hash freshness check remains. Browser coverage
 checks actual heading/container geometry, theme switching across a shadow boundary, line-number/diff
 coexistence, native code controls, authored-style precedence and a combined CSS response above 64k.
@@ -1030,6 +1033,16 @@ missing, without ending a held pointer gesture. Newer navigation and disposal fe
 corrections. This policy belongs to the conversation viewport rather than an output surface.
 Regression coverage includes repeated gestures inside a single tall output, the next gesture after
 page eviction, and both scroll directions with native scrollend suppressed.
+Wheel, touch and keyboard input alone does not leave live following: actual viewport movement does.
+Boundary-input coverage keeps latest-output navigation hidden while attempting to scroll downward
+at the live end, retains following for new output and exposes navigation after actually scrolling up.
+An upward move beyond one CSS pixel stops following even near the end. Reaching the actual end
+restores following. Scroll events, gesture release, resize and range scans use the same one-pixel
+end tolerance. Native offset comparison clamps elastic overscroll to the scrollable extent before
+detecting movement. An open message keeps its displayed text and that text's revision while a
+replacement read is pending. Retaining its height prevents the viewport from clamping to a shorter
+extent during streaming. Browser tests hold the replacement read open and verify both the text and
+its revision, then verify that the loaded replacement appears.
 
 Additional HTTP pages ahead of the reducer wait for the independently delivered stream watermark;
 they do not advance the global cursor or total. Stale/overflowed snapshots get one fresh-read retry,
@@ -1634,6 +1647,70 @@ cannot detect silent peer death. ADR 0056 records the required external supervis
 unsupervised dynamic-acquire limitation; renderer adapters must establish that lifetime before
 relying on terminal mirror status. The ordered Actor codec list is a wire compatibility contract,
 and enumerable symbol keys in shared state are rejected explicitly.
+
+## Browser presentation wiring (implemented 2026-12-03)
+
+`maieutics-output-client/conversation.ts` is the shared MIME/assistant/tool selection boundary.
+`bridge.ts`, `renderProtocol.ts`, `commTransport.ts` and `formBridge.ts` hold host-neutral delivery,
+validation and form state; the VS Code paths retain compatibility exports. Browser transport keeps
+its bearer private and bounds compiler replies. All host capabilities are explicit. A rendering
+failure offers local retry with a new request identity; it never repeats a model submission.
+
+The browser supplies `mountVueIsland` through `ProtectedComponents`. Compiled logic executes in a
+network-denied module worker with one pinned Vue runtime and a custom renderer. Versioned commands
+cross to a positive DOM policy; no authored factory executes in the page. The host owns operation
+deadlines, heartbeat, generation checks, direct termination and SSR fallback. See ADR 0059 for the
+supported subset and limits. DOM references/layout-dependent libraries and plugin fetch are not
+supported by this worker adapter. An unsupported capability or policy violation retains readable
+static output and offers retry. A valid component may use only one `<script setup>` per output;
+multiple blocks remain a visible compiler error, not an alternate scope convention.
+
+A revision request's cancellation is separate from the mounted region lifetime: appending a compatible
+progressive template keeps its setup and controls. Replacing/recycling the region terminates execution.
+Form surfaces have their own child root, so changing MIME family removes the form's Shadow DOM.
+An explicit comm resume fails on a sequence gap. A fresh connection can restore forms whose own
+open carries a retained state object. An open without state and subsequent partial updates leave the
+form read-only. Cancelling the owning connection during disposal closes the view quietly.
+
+The browser reads canonical display MIME `{$object, byteLength}` references and image descriptors in
+tool result envelopes. Binary-only bundles render directly through the object presenter. Bundles with
+text also render the text. Binary resources retain row-owned leases across content revisions, with a
+16-object/32 MiB cache, 24 MiB per-object limit and at most four inline objects per output. The browser
+preserves native download actions for the cache's own Blob links, and eviction and disposal revoke
+all owned URLs. Native binary frames and streams remain binary throughout.
+
+`maieutics-web` additionally supplies explicit Chinese/English component localization and nonsensitive
+browser theme/motion preferences. Global style configuration remains the inherited `--mui-*` contract.
+The protected runtime intentionally differs from VS Code's host implementation while sharing content
+selection and compiler semantics. Its conformance task is a CI gate; ordinary component mounts alone
+are not accepted as evidence of backend wiring.
+
+### Pending browser component mounts (2026-12-03 review correction)
+
+An append-only revision or final seal may arrive before asynchronous component mounting completes.
+Keep the pending region and its execution lifetime while preparing the latest source; do not treat
+`ready:false` as permission to retire an append-compatible setup. The completed mount is admitted by
+region identity and lifetime, independently of its retired drawing request. Its original application
+receipt can establish setup readiness in the same source epoch; the queued latest template then
+updates that setup. Sealing retains progressive negotiation while the mount is pending. Rewrites,
+MIME/region replacement and disposal abort the attachment. Late success disposes exactly once and
+late failure cannot restore an obsolete fallback. The shared request pump waits for one bounded
+mount rather than restarting it for every arriving delta.
+
+Browser conformance holds mount completion behind an explicit gate, sends multiple revisions and a
+seal, then verifies one setup, latest-template delivery and exact disposal. Separate retirement cases
+assert cancellation and reject stale resurrection. The append test fails on the pre-correction
+renderer because its mounting signal is aborted by the next revision.
+
+The follow-up review verifies structural replacement while native preparation is suspended. A mount
+can finish in the still-visible old region during that wait, so region identity at mount completion
+alone cannot authorize compile-only requests for its replacement. At structural commit, document-level
+cancellation invalidates bridge receipts and initialization before replacement requests are flushed.
+The previous presentation remains alive until native preparation completes; append-compatible retained
+regions continue admitting their original mount receipts. Both already-ready and in-flight old mounts
+are covered. A superseded mount failure also marks its retained static region as SSR, preserving the
+user's selected code tab on the next render. Controlled browser cases reproduce the incorrect
+compile-only selection and lost tab on unfixed code, without timing delays or polling.
 
 ### Frontend build ownership (2026-12-04)
 

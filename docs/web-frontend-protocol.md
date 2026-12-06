@@ -292,8 +292,8 @@ once after the hello to rebuild its view.
 
 ## Display objects (binary rich values)
 
-Binary mime values in `repl.display` bundles are stored as immutable,
-content-addressed objects. The bundle carries a structured reference —
+When the kernel's Agent persistence is enabled, binary mime values in `repl.display`
+bundles are stored as immutable, content-addressed objects. The bundle carries a structured reference —
 never base64 (invariant 26):
 
 ```json
@@ -307,7 +307,8 @@ natively in the HTTP body. Because the URL is content-addressed (same bytes
 cached entries across displays, runs, and notebooks. Binary mime values are
 always object references — never base64, regardless of payload size
 (invariant 26); a value under a binary mime that is not a reference carries
-no renderable data and clients fall back to the bundle's other mimes.
+no renderable data and clients fall back to the bundle's other mimes. Without object storage,
+the kernel omits the binary entries and retains the other mimes.
 
 ## Attachments (object references inside turn text)
 
@@ -831,9 +832,13 @@ query parameter like the events endpoint; an unknown session is
 ```
 
 `live` is the registry of currently open comms (identities survive replay
-eviction); `replayed` is true when a non-zero `sinceSeq` was requested (the
-replayed set may still be empty); `truncated` reports that the client's `sinceSeq` precedes
-the retained buffer, so state must be treated as unknown-until-refresh.
+eviction). `replayed` is true when a non-zero `sinceSeq` was requested. `truncated`
+reports that the cursor is older than the retained window or ahead of the latest
+published sequence. A cursor at the latest sequence has an empty replay without a gap.
+An explicit resume with a gap cannot establish current state. A fresh attachment
+(`sinceSeq=0`) still receives the retained tail after eviction. A form can become
+interactive once its own `open` frame supplies a baseline. The live registry and
+partial `update` frames alone leave it read-only.
 
 After the hello, every application frame is **binary**:
 `[sequence:8 big-endian][comm frame]` where the comm frame is the fixed binary
@@ -910,6 +915,13 @@ stays process-level. The legacy gate no longer occurs on this build; older
 single-active servers still rejected a session other than their single
 active one (`409 session_not_active` from turns, `404 session_not_active`
 from events/comms).
+
+`SessionInfo.profileId` is an optional additive field identifying the session override or the
+configured process selection for its **next** run. Older servers may omit it. It is returned by
+addressed metadata (including reads of new/forked sessions) and metadata-bearing hello/update frames; it never implies
+that an active run switched profiles or that a fallback acquisition used that model. `run.model`
+remains authoritative for the acquired run model. Clients changing a profile through an addressed
+command read metadata back before confirming the selection. Catalog summaries may omit this field.
 
 The session listing is a persisted catalog, not the live-session registry: a fresh
 zero-turn session may be absent until its first turn is committed or it is renamed.
@@ -1413,9 +1425,14 @@ source epoch and require a full initial factory. Template changes invalidate com
 Complete synchronous setup is required; arbitrary later declarations and async setup are unsupported.
 
 The conversation rendering bridge enables `compileOnly` only after a correlated local `applied` acknowledgement
-confirms a Vue commit for a current progressive result. Message delivery alone is insufficient.
-Correlated current fallback commits invalidate that hint, including admission-overload fallbacks;
-stale acknowledgements after rewrites, newer commits or
+confirms a Vue commit for a progressive result in the same retained region and source epoch. An
+append or final seal may supersede the drawing request while preserving an in-flight mount; that
+mount's correlated acknowledgement can still establish initialization. Message delivery alone is
+insufficient. Structural DOM replacement sends the existing document-level `cancel` before dispatching
+replacement requests, invalidating receipts and initialization even when an old mount completed while
+native Markdown was being prepared. The replacement region requires a full initial factory.
+Correlated fallback commits in the retained region invalidate that hint, including admission-overload
+fallbacks; stale acknowledgements after rewrites, newer commits or
 disposal cannot restore it. Receipt retention is bounded, and an evicted hint requires a full initial
 result. Receipts store identities, epoch, sequence and accepted prefix length rather than retaining
 source snapshots. This is frontend-local coordination; the authenticated stateless HTTP shapes are unchanged.

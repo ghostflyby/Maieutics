@@ -31,7 +31,6 @@ internal sealed class FrontendCommStream
     private readonly Queue<string> _liveCommOrder = [];
     private long _replayBytes;
     private long _nextSequence;
-    private bool _truncated;
     private TaskCompletionSource _liveSetChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Internal test observability: completes on the next live-set mutation
@@ -95,9 +94,6 @@ internal sealed class FrontendCommStream
                 var oldest = _replay[0];
                 _replayBytes -= oldest.PayloadBytes;
                 _replay.RemoveAt(0);
-                // Once history is evicted, a resuming client can no longer rebuild full
-                // state from replay alone; the sticky flag surfaces that in the hello.
-                _truncated = true;
             }
 
             foreach (var subscriber in _subscribers)
@@ -146,14 +142,8 @@ internal sealed class FrontendCommStream
             var initial = sinceSequence <= 0
                 ? _replay.ToArray()
                 : _replay.Where(record => record.Sequence > sinceSequence).ToArray();
-            // A gap is real when the client is ahead of anything ever published, when
-            // retention emptied the buffer, or when rotation removed exactly the frames the
-            // client still needs. It must resync widget state instead of rendering silence.
-            var hadGap = sinceSequence > 0 &&
-                         (_replay.Count == 0 ||
-                          sinceSequence >= _nextSequence ||
-                          _replay[0].Sequence > sinceSequence + 1);
-            return (initial, channel, _truncated || hadGap);
+            var earliestCursor = _replay.Count == 0 ? _nextSequence : _replay[0].Sequence - 1;
+            return (initial, channel, sinceSequence < earliestCursor || sinceSequence > _nextSequence);
         }
     }
 

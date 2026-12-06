@@ -1,6 +1,13 @@
 import { type ConversationEntry, ConversationRuntime } from "../mod.ts";
 import { FixtureConversation } from "../fixtures/conversation.ts";
-import { assert, equal, geometryApplied, waitFor } from "./browser_assertions.ts";
+import {
+  abortable,
+  assert,
+  equal,
+  geometryApplied,
+  guarded,
+  waitFor,
+} from "./browser_assertions.ts";
 
 type Artifact = Pick<
   typeof import("../mod.ts"),
@@ -464,9 +471,87 @@ export async function runComponentConformance(artifact: Artifact): Promise<strin
     await streaming.dispose();
     container.remove();
   }
+  await checkPendingPlainRevision(artifact);
+  passed.push(
+    "an open message keeps its displayed text and revision until the replacement read completes",
+  );
   await checkToolGroups(artifact);
   passed.push("adjacent tool calls share a heading and keep independent disclosure across appends");
   return passed;
+}
+
+async function checkPendingPlainRevision(artifact: Artifact): Promise<void> {
+  const id = "streaming";
+  const sessionId = "pending-plain-revision";
+  const initialText = "Previous lines\n".repeat(80);
+  const replacementText = `${initialText}A newly loaded line`;
+  const entry: ConversationEntry = {
+    id,
+    ordinal: 0,
+    interactionId: "turn",
+    kind: "message",
+    contentRevision: "0",
+    preview: "Previous lines",
+    state: "open",
+  };
+  const started = Promise.withResolvers<void>();
+  const replacement = Promise.withResolvers<string>();
+  const runtime = new ConversationRuntime(sessionId, {
+    readPage: () =>
+      Promise.resolve({ sessionId, epoch: "epoch", revision: "0", total: 1, entries: [entry] }),
+    async readContent(entryId, revision, signal) {
+      if (revision === "0") return { entryId, revision, text: initialText };
+      started.resolve();
+      return { entryId, revision, text: await abortable(replacement.promise, signal) };
+    },
+  });
+  await runtime.loadPage();
+  const view = runtime.attachView("pending-plain-view");
+  const root = document.createElement("div");
+  root.style.cssText = "height:500px;width:640px";
+  document.body.append(root);
+  const handle = artifact.mountConversationHistory(root, {
+    view,
+    host: { writeText: () => Promise.resolve() },
+  });
+  try {
+    const body = () => root.querySelector<HTMLElement>(".mui-text");
+    await waitFor(
+      () => body()?.textContent === initialText && geometryApplied(root),
+      "initial plain output did not settle",
+    );
+    const previous = body();
+    const viewport = root.querySelector<HTMLElement>(".mui-viewport");
+    assert(viewport && previous, "open message was not rendered in its viewport");
+    const extent = viewport.scrollHeight;
+    runtime.apply({
+      epoch: "epoch",
+      baseRevision: "0",
+      revision: "1",
+      total: 1,
+      operations: [{ type: "upsert", entry: { ...entry, contentRevision: "1" } }],
+    });
+    await guarded(started.promise, "the next revision was not requested");
+    await waitFor(
+      () => !!root.querySelector('[data-entry-id="streaming"][data-revision="1"]'),
+      "the next revision did not reach the row",
+    );
+    equal(body(), previous, "a pending read discarded the rendered plain text");
+    equal(previous.textContent, initialText, "a pending read cleared the prior text");
+    equal(previous.dataset.textRevision, "0", "the prior text was labeled with the new revision");
+    equal(viewport.scrollHeight, extent, "a pending read collapsed the measured scroll extent");
+    replacement.resolve(replacementText);
+    await waitFor(
+      () => body()?.textContent === replacementText,
+      "the completed read did not replace the prior text",
+    );
+    equal(body()?.dataset.textRevision, "1", "new text did not expose its own revision");
+  } finally {
+    handle.unmount();
+    view.dispose();
+    await runtime.dispose();
+    root.remove();
+  }
 }
 
 async function checkToolGroups(artifact: Artifact): Promise<void> {

@@ -20,7 +20,8 @@ private discovery file, inherit IDE authority or put an Authorization header on 
    it does not bypass process policy by starting a browser through a separate launch path.
 2. Public static assets contain no process credentials or session data. They are separate from the
    existing bearer-gated `/v1` operation group. Resource names are an allowlist, never filesystem
-   paths. CSP prohibits framing, script eval and executable authored content; requests use no referrer.
+   paths. CSP prohibits framing and page script eval; requests use no referrer. ADR 0059 subsequently adds
+   separately governed, network-denied component workers.
 3. A 256-bit, five-minute, single-use process grant travels in the launch URL fragment. The page
    removes it before asynchronous work, then posts `{version:1,grant}` to `/ui/bootstrap`. Redemption
    requires the frontend port, exact Host/Origin, a 1 KiB body bound, attempt budget and constant-time
@@ -37,7 +38,7 @@ private discovery file, inherit IDE authority or put an Authorization header on 
    Do not copy that terminal line to shared diagnostic sinks. Bearers, grants and complete WebSocket
    URLs never enter application error logs. Closing a page releases observers, not accepted runs.
 7. `deno/maieutics-web` composes independently exported regions over the existing conversation core
-   and passive output client. Regions have explicit bindings, shallow semantic roots, owned mount
+   and shared output client. Regions have explicit bindings, shallow semantic roots, owned mount
    lifetimes and one inherited `--mui-*` theme. No router, sibling DOM or connection singleton is
    required to use an individual component.
 8. Keep session observers, socket queues and retained presentation bounded. Projection snapshots and
@@ -53,8 +54,8 @@ private discovery file, inherit IDE authority or put an Authorization header on 
 
 This adds a browser authorization entry, not another identity model for existing frontend APIs.
 Public application code grants no session authority. The mode is a local attach client, not a remote
-multi-user service. Authored Vue and live Actor forms remain outside this passive host's capabilities;
-human questions use the existing scoped schema/answer contract.
+multi-user service. ADR 0059 subsequently connects shared rich rendering, protected Vue workers and live data-only
+forms. Human questions still use the existing scoped schema/answer contract.
 
 Verification covers assets, bearer preservation, wrong Host/Origin, expiry, concurrent replay and
 payload limits; bounded transport; standalone mounts/global style overrides; typed answers; queueing;

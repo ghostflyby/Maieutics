@@ -20,6 +20,7 @@
     "test": "deno test --frozen --allow-env=NODE_ENV --allow-net=127.0.0.1 test/",
     "build": "deno task build:dist",
     "test:browser": "deno run --allow-read --allow-write --allow-run --allow-env --allow-net=127.0.0.1 test/browser_runner.ts",
-    "build:dist": "deno bundle --frozen --platform=browser --format esm --minify -o dist/app.js main.ts && deno bundle --frozen --platform=browser --format esm --minify -o dist/components.js mod.ts && deno run --frozen --allow-read=.,../maieutics-ui/styles.css --allow-write=dist build.ts"
+    "test:presentation": "deno task prepare && deno run --frozen --unstable-worker-options --allow-read --allow-write --allow-run --allow-env --allow-net=127.0.0.1 test/presentation_runner.ts",
+    "build:dist": "deno bundle --frozen --platform=browser --format esm --minify -o dist/app.js main.ts && deno bundle --frozen --platform=browser --format esm --minify -o dist/components.js mod.ts && deno bundle --frozen --platform=browser --format esm --minify -o dist/component-worker.js componentWorker.ts && deno run --frozen --allow-read=.,../maieutics-ui/styles.css --allow-write=dist build.ts"
   }
 }

@@ -45,7 +45,7 @@ public sealed class FrontendProcessSmokeTests
     }
 
     [Fact(Timeout = 120_000)]
-    public async Task PublishedExecutableCreatesVueFormDataThroughItsRealRepl()
+    public async Task PublishedExecutableProjectsFormsAndBinaryDisplaysFromItsRealRepl()
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(90));
@@ -58,12 +58,13 @@ public sealed class FrontendProcessSmokeTests
             await Deno.jupyter.display(approval);
             await approval.update({ title: 'Updated Vue form' });
             await approval.close();
+            await Deno.jupyter.display({ 'application/pdf': new TextEncoder().encode('%PDF-1.4\n%%EOF\n') }, { raw: true });
             identity('vue-form-published');
             """;
         await using var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
             toolFlow: true, toolName: "repl_execute", toolArgumentsJson: JsonSerializer.Serialize(new { code }),
             expectedToolResultText: "vue-form-published");
-        await using var process = StartHostProcess(provider.Endpoint, workspace.Path);
+        await using var process = StartHostProcess(provider.Endpoint, workspace.Path, persistence: true);
         var discovery = await process.WaitForDiscoveryAsync(budget.Token);
         var url = discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL");
         var token = discovery.GetProperty("token").GetString();
@@ -107,6 +108,7 @@ public sealed class FrontendProcessSmokeTests
             var page = await client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{id}/view/entries?limit=80", budget.Token);
             var epoch = page.GetProperty("epoch").GetString();
             var projectedForm = false;
+            var projectedPdf = false;
             foreach (var entry in page.GetProperty("entries").EnumerateArray())
             {
                 if (entry.GetProperty("kind").GetString() != "display") continue;
@@ -114,12 +116,26 @@ public sealed class FrontendProcessSmokeTests
                 var content = await client.GetFromJsonAsync<JsonElement>(
                     $"/v1/agent/sessions/{id}/view/blocks/{blockId}?epoch={epoch}&revision={entry.GetProperty("contentRevision").GetString()}", budget.Token);
                 if (!content.TryGetProperty("presentation", out var presentation) || presentation.GetProperty("kind").GetString() != "mime") continue;
-                if (!presentation.GetProperty("value").TryGetProperty("application/vnd.maieutics.form+json", out var form)) continue;
-                Assert.Equal(1, form.GetProperty("version").GetInt32());
-                Assert.Single(form.GetProperty("state").GetProperty("fields").EnumerateArray());
-                projectedForm = true;
+                var bundle = presentation.GetProperty("value");
+                if (bundle.TryGetProperty("application/vnd.maieutics.form+json", out var form))
+                {
+                    Assert.Equal(1, form.GetProperty("version").GetInt32());
+                    Assert.Single(form.GetProperty("state").GetProperty("fields").EnumerateArray());
+                    projectedForm = true;
+                }
+                if (bundle.TryGetProperty("application/pdf", out var pdf))
+                {
+                    var expected = "%PDF-1.4\n%%EOF\n"u8.ToArray();
+                    var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(expected));
+                    var path = pdf.GetProperty("$object").GetString();
+                    Assert.Equal($"/v1/objects/{hash}", path);
+                    Assert.Equal(expected.Length, pdf.GetProperty("byteLength").GetInt64());
+                    Assert.Equal(expected, await client.GetByteArrayAsync(path, budget.Token));
+                    projectedPdf = true;
+                }
             }
             Assert.True(projectedForm, "The published conversation content route must retain the real REPL form descriptor.");
+            Assert.True(projectedPdf, "The projected binary MIME must resolve to the bytes emitted by the real REPL.");
         }
         finally { socket.Abort(); }
     }
@@ -826,7 +842,8 @@ public sealed class FrontendProcessSmokeTests
     private static SmokeHostProcess StartHostProcess(
         Uri endpoint,
         string workspaceRoot, bool autoTitle = false, string? dataRoot = null,
-        MaieuticsProcessSandboxReadMode? readMode = null, string? relativeDiscoveryFile = null, bool browser = false)
+        MaieuticsProcessSandboxReadMode? readMode = null, string? relativeDiscoveryFile = null,
+        bool browser = false, bool persistence = false)
     {
         var nativeExecutable = Environment.GetEnvironmentVariable("MAIEUTICS_TEST_HOST_EXECUTABLE");
         var executablePath = string.IsNullOrWhiteSpace(nativeExecutable)
@@ -860,6 +877,11 @@ public sealed class FrontendProcessSmokeTests
         startInfo.ArgumentList.Add(relativeDiscoveryFile ?? discoveryPath);
         startInfo.ArgumentList.Add("--Maieutics:DataRoot");
         startInfo.ArgumentList.Add(dataRoot ?? Path.Combine(workspaceRoot, "data"));
+        if (persistence)
+        {
+            startInfo.ArgumentList.Add("--Maieutics:Agent:Persistence:Enabled");
+            startInfo.ArgumentList.Add("true");
+        }
         if (readMode is { } selectedReadMode)
         {
             startInfo.ArgumentList.Add("--Maieutics:ProcessSandbox:ReadMode");

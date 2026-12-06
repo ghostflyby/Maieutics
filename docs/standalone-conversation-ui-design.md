@@ -117,6 +117,11 @@ observed offset before acknowledgement, keeping the mounted window aligned with 
 Native scroll/scrollend covers platforms whose scrollbar controls consume pointer events; the
 virtualizer's owned idle observer releases the gesture when native scrollend is missing, while a
 held pointer continues to defer release.
+Wheel, touch and keyboard events invalidate pending navigation without changing live following on
+their own. Actual viewport movement changes following, so downward input at the live end neither
+exposes latest-output navigation nor stops following subsequent output.
+Movement detection clamps native offsets to the scrollable extent so elastic boundary overscroll
+does not start a history gesture.
 
 Core tests cover ordered/atomic changes, replay gaps, late snapshots, capacity bounds, cancellation,
 independent drafts, and complete-or-failed copy. Real browser conformance additionally covers
@@ -549,20 +554,17 @@ SSR and then block the browser UI; a timer in that UI cannot provide a dependabl
 [HTML event-loop model](https://html.spec.whatwg.org/multipage/webappapis.html#event-loops) permits
 multiple window event loops to share an implementation thread.
 
-The default browser host automatically renders passive previews through the Markdown/data-template
-lane and product-owned controls; it does not select live Vue compilation/hydration automatically. It
-offers an explicit activation action for eligible authored components only when its content and
-capability policy permits execution. This browser mode does not promise that in-page stop controls
-will remain usable during arbitrary authored script. A new script/setup epoch or retired execution
-attachment requires renewed explicit activation; scrolling does not activate code. Template-only
-progressive updates inside the same authorized setup epoch retain that activation.
+The local browser implementation now supplies protected control execution through the owned module
+Worker/custom-DOM adapter in ADR 0059. It shares the compiler, content selector and form transport
+with VS Code, but authored factories run only in a network-denied worker. The host independently
+owns watchdog deadlines, generation fences and direct termination. Compatible progressive updates
+preserve setup; region retirement terminates the worker. Unsupported DOM/layout/plugin capabilities
+retain readable SSR. Static snapshots never gain execution authority from stored markers.
 
-A host may enable automatic authored hydration only after independently demonstrating protected
-control execution and the ability to terminate the surface without scheduling work in its blocked
-renderer. The host supplies an independently owned watchdog, a total termination budget, and a
-generation fence for late results. An iframe, opaque origin, or separate window alone does not
-establish these capabilities. Failed isolation/termination conformance leaves automatic execution
-disabled. Existing provenance checks remain necessary in every mode.
+This is a constrained Vue presentation surface, not full browser DOM compatibility. A future host
+using an iframe, external window or native renderer must independently demonstrate its own protected
+control and termination guarantees; those containers alone do not establish them. Existing
+provenance checks remain necessary in every mode.
 
 ### Iframe surface
 

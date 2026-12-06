@@ -489,6 +489,10 @@ export function createRenderer(
     renderMarkdown,
     stylesheetUrl,
     offline = false,
+    mountVue =
+      /** @type {NonNullable<import("./types.d.ts").OutputRendererOptions["mountVueIsland"]>} */ (
+        (element, code, progressive) => mountVueIsland(element, code, progressive)
+      ),
     localize = formatOutputMessage,
   },
 ) {
@@ -503,6 +507,7 @@ export function createRenderer(
     region?.dispose?.();
   };
   const releaseState = (state) => {
+    state.lifetime.abort();
     state.interactions?.abort();
     for (const region of state.regions.values()) releaseRegion(region);
     state.regions.clear();
@@ -540,7 +545,7 @@ export function createRenderer(
       }
     }
   };
-  const receive = (message) => {
+  const receive = async (message) => {
     if (message?.source !== "maieutics-output" || typeof message.requestId !== "string") return;
     if (message.type === "copy-result") {
       const copy = copies.get(message.requestId);
@@ -643,6 +648,37 @@ export function createRenderer(
       state.regions.set(request.fallback, { mode: request.mode, key: request.key });
       request.node = request.fallback;
       updateStatus();
+      if (!request.streaming) {
+        const root = request.node.shadowRoot ?? request.node;
+        root.querySelector("[data-render-retry]")?.remove();
+        const notice = document.createElement("div");
+        notice.dataset.renderRetry = "true";
+        notice.setAttribute("role", "status");
+        const label = document.createElement("span");
+        label.textContent = t(messages.renderUnavailable);
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.textContent = t(messages.retryRendering);
+        retry.addEventListener("click", () => {
+          if (!current(request.outputId, state, request.revision, request.signal)) return;
+          retry.disabled = true;
+          const requestId = `${request.documentId}:retry-${crypto.randomUUID()}`;
+          pending.set(requestId, { ...request, requestId });
+          sendMessage({
+            source: "maieutics-output",
+            type: "render",
+            documentId: request.documentId,
+            requestId,
+            text: request.text,
+            ...(request.template ? { template: request.template } : {}),
+            ...(request.vue ? { vue: request.vue } : {}),
+            ...(request.assistant ? { assistant: true } : {}),
+            ...(request.progressive ? { progressive: true } : {}),
+          });
+        }, { signal: state.lifetime.signal });
+        notice.append(label, retry);
+        root.append(notice);
+      }
       acknowledge("native");
     };
     if (message.type === "unavailable") {
@@ -668,6 +704,7 @@ export function createRenderer(
     const previousRegion = state.regions.get(request.node);
     if (
       request.assistant && previousRegion?.dispose?.update &&
+      previousRegion.dispose.state?.() !== "failed" &&
       message.vue?.setupKey === previousRegion.setupKey &&
       typeof message.vue.renderCode === "string"
     ) {
@@ -781,35 +818,62 @@ export function createRenderer(
       root.append(stylesheet);
     }
     let dispose;
+    const mountingRegion = {
+      mode: request.mode,
+      key: request.key,
+      interactions,
+      ready: false,
+      mounting: !!component,
+      text: request.text,
+      setupKey: message.vue?.setupKey,
+      css: message.css,
+    };
+    state.regions.set(request.node, mountingRegion);
     if (component) {
       try {
-        dispose = mountVueIsland(
+        const mounting = mountVue(
           rendered,
           message.vue.code,
           request.assistant && /^[a-f\d]{64}$/.test(message.vue.setupKey ?? "") &&
             typeof message.vue.renderCode === "string" && message.vue.renderCode.length <= 400_000
             ? { setupKey: message.vue.setupKey, renderCode: message.vue.renderCode }
             : undefined,
+          AbortSignal.any([
+            state.lifetime.signal,
+            interactions.signal,
+          ]),
         );
+        dispose = mounting instanceof Promise ? await mounting : mounting;
+        if (
+          states.get(request.outputId) !== state ||
+          state.regions.get(request.node) !== mountingRegion || interactions.signal.aborted
+        ) {
+          dispose();
+          interactions.abort();
+          return;
+        }
       } catch {
+        if (
+          states.get(request.outputId) !== state ||
+          state.regions.get(request.node) !== mountingRegion || interactions.signal.aborted
+        ) return;
+        if (!current(request.outputId, state, request.revision, request.signal)) {
+          Object.assign(mountingRegion, { ready: true, mounting: false });
+          request.node.dataset.renderEngine = "ssr";
+          acknowledge("ssr");
+          return;
+        }
         interactions.abort();
         fallback();
         return;
       }
     }
-    state.regions.set(request.node, {
-      mode: request.mode,
-      key: request.key,
-      ready: true,
-      interactions,
-      dispose,
-      setupKey: message.vue?.setupKey,
-      css: message.css,
-    });
-    const engine = component ? "vue" : "ssr";
+    Object.assign(mountingRegion, { ready: true, mounting: false, dispose });
+    const engine = component && dispose?.state?.() !== "failed" ? "vue" : "ssr";
     request.node.dataset.renderEngine = engine;
     if (progress) progress.stream.committedRevision = progress.revision;
-    updateStatus();
+    if (current(request.outputId, state, request.revision, request.signal)) updateStatus();
+    // An append may retire the drawing request while retaining this setup and its epoch.
     acknowledge(engine);
   };
   return {
@@ -848,6 +912,7 @@ export function createRenderer(
         state = undefined;
       }
       state ??= {
+        lifetime: new AbortController(),
         element,
         openNodes: new Set(),
         documents: [],
@@ -937,7 +1002,10 @@ export function createRenderer(
           if (!current(output.id, state, revision, signal)) return;
           const reply = !offline && node.closest(".assistant-reply");
           let target = node;
-          if (!reply || !previous?.ready || previous.mode !== mode) {
+          const keepMount = previous?.mounting && assistant && previous.mode === mode &&
+            blocks[index].startsWith(previous.text);
+          if (keepMount) previous.text = blocks[index];
+          if (!reply || (!previous?.ready && !keepMount) || previous.mode !== mode) {
             releaseRegion(previous);
             regions.delete(node);
             node.replaceWith(fallback);
@@ -953,7 +1021,8 @@ export function createRenderer(
             vue,
             assistant,
             text: blocks[index],
-            progressive: assistant && (streaming || previous?.dispose?.update !== undefined),
+            progressive: assistant && (streaming || previous?.dispose?.update !== undefined ||
+              previous?.mounting && /^[a-f\d]{64}$/.test(previous.setupKey ?? "")),
             streaming,
             mode,
             key,
@@ -1006,6 +1075,13 @@ export function createRenderer(
       await hydrate(content);
       if (!current(output.id, state, revision, signal)) return;
       if (!retained) {
+        // Prepared replacement boundaries cannot reuse setup readiness from the
+        // still-visible document, even if its mount completed during hydration.
+        if (state.content) {
+          for (const documentId of state.documents) {
+            sendMessage({ source: "maieutics-output", type: "cancel", documentId });
+          }
+        }
         for (const region of state.regions.values()) releaseRegion(region);
         state.regions = regions;
         if (state.content?.parentNode === element) state.content.replaceWith(content);

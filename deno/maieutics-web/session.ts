@@ -1,4 +1,6 @@
+import type { BrowserMessage, Localizer } from "./localize.ts";
 import {
+  type ConversationLocalizer,
   type ConversationPage,
   ConversationRuntime,
   type ConversationSubmission,
@@ -7,15 +9,15 @@ import type { ViewFrame } from "../maieutics-vscode/conversationProtocol.ts";
 import type { EventFrame, SessionInfo } from "../maieutics-vscode/protocol.ts";
 import { BrowserConnection, BrowserError } from "./transport.ts";
 import { type Artifact, type QueueState, type RequestItem, type SessionView } from "./contracts.ts";
-import { passiveHost } from "./presentation.ts";
+import { BrowserPresentation } from "./presentation.ts";
 import { TurnView } from "../maieutics-vscode/turnView.ts";
 
 /** Session observer survives route changes. It never owns the accepted Agent run. */
 export class BrowserSession {
   readonly state: SessionView;
   readonly answering = new Set<string>();
-  readonly answerErrors = new Map<string, string>();
-  private readonly presentation = passiveHost();
+  readonly answerErrors = new Map<string, BrowserMessage>();
+  private readonly presentation: BrowserPresentation;
   private owner = new AbortController();
   private runtime: ConversationRuntime | undefined;
   private readonly lifetime = new AbortController();
@@ -33,7 +35,19 @@ export class BrowserSession {
     private readonly connection: BrowserConnection,
     info: SessionInfo,
     private readonly changed: () => void,
+    localize?: Localizer,
+    localizeShared?: ConversationLocalizer,
   ) {
+    this.presentation = new BrowserPresentation(
+      connection,
+      info.id,
+      (message) => {
+        this.state.notice = message;
+        this.changed();
+      },
+      localize,
+      localizeShared,
+    );
     this.state = {
       info,
       host: this.presentation.host,
@@ -45,6 +59,7 @@ export class BrowserSession {
       admissionUnknown: false,
       uploading: 0,
       interaction: { humanRequests: true, imageOutput: false },
+      profileId: info.profileId,
     };
   }
   connect(): Promise<void> {
@@ -100,7 +115,7 @@ export class BrowserSession {
         (!first.value || !["view.snapshot", "view.change"].includes(first.value.type))
       ) first = await stream.next();
       if (first.done || first.value.type !== "view.snapshot") {
-        throw new BrowserError("protocol_error", "缺少会话视图快照。");
+        throw new BrowserError("protocol_error", { key: "missingViewSnapshot" });
       }
       const page = first.value.page;
       let initial: ConversationPage | undefined = page;
@@ -139,7 +154,7 @@ export class BrowserSession {
         signal.throwIfAborted();
         if (!frame || typeof frame.type !== "string") continue;
         if (frame.type === "view.snapshot") {
-          throw new BrowserError("protocol_error", "会话快照意外替换，请重新连接。");
+          throw new BrowserError("protocol_error", { key: "unexpectedViewSnapshot" });
         }
         if (frame.type !== "view.change") continue;
         runtime.apply(frame.change);
@@ -185,6 +200,7 @@ export class BrowserSession {
       }
       if (frame.sequence !== undefined && frame.runId) {
         if ((this.seen.get(frame.runId) ?? 0) >= frame.sequence) continue;
+        this.seen.delete(frame.runId);
         this.seen.set(frame.runId, frame.sequence);
         if (this.seen.size > 32) this.seen.delete(this.seen.keys().next().value ?? "");
       }
@@ -215,7 +231,10 @@ export class BrowserSession {
         continue;
       }
       if (frame.type === "hello") {
-        if (frame.session) this.state.info = frame.session;
+        if (frame.session) {
+          this.state.info = frame.session;
+          this.state.profileId = frame.session.profileId ?? this.state.profileId;
+        }
         const [queue, interaction] = await Promise.all([
           this.connection.request<QueueState>(
             `/v1/agent/sessions/${this.state.info.id}/queue`,
@@ -231,11 +250,13 @@ export class BrowserSession {
         this.state.interaction = interaction;
         this.readyEvents = true;
         this.ready();
-      } else if (frame.type === "session.updated" && frame.session) this.state.info = frame.session;
-      else if (frame.type === "input.pending") {
+      } else if (frame.type === "session.updated" && frame.session) {
+        this.state.info = frame.session;
+        this.state.profileId = frame.session.profileId ?? this.state.profileId;
+      } else if (frame.type === "input.pending") {
         const pending = frame.requests ?? [];
         if (pending.length > 64 || pending.some((r) => typeof r.requestId !== "string")) {
-          throw new BrowserError("request_capacity", "待回答请求超出容量或格式无效。");
+          throw new BrowserError("request_capacity", { key: "invalidPendingRequests" });
         }
         this.state.requests = pending as RequestItem[];
         for (const request of this.state.requests) {
@@ -243,14 +264,14 @@ export class BrowserSession {
             this.answering.delete(request.requestId);
             this.answerErrors.set(
               request.requestId,
-              "上次回答结果未确认；新快照仍显示此请求待回答，请核对后明确选择。",
+              { key: "answerUnconfirmed" },
             );
           }
         }
       } else if (frame.type === "input.request" && frame.requestId) {
         const pending = this.state.requests.filter((r) => r.requestId !== frame.requestId);
         if (pending.length >= 64) {
-          throw new BrowserError("request_capacity", "待回答请求超过容量。");
+          throw new BrowserError("request_capacity", { key: "pendingRequestsCapacity" });
         }
         this.state.requests = [...pending, frame as RequestItem];
       } else if (frame.type === "input.resolved") {
@@ -285,7 +306,7 @@ export class BrowserSession {
         };
         this.state.requests = this.state.requests.filter((r) => r.scoped);
       } else if (frame.type === "run.missing") {
-        this.state.notice = "部分运行事件已不在回放缓冲区；当前历史来自新的会话快照。";
+        this.state.notice = { key: "runReplayIncomplete" };
       } else if (frame.type.startsWith("tool.") && frame.callId) {
         const previous = this.state.run.tools.find((t) => t.id === frame.callId);
         const tools = this.state.run.tools.filter((t) => t.id !== frame.callId);
@@ -300,9 +321,8 @@ export class BrowserSession {
             id: frame.callId,
             name: frame.tool ?? previous?.name ?? frame.callId,
             status: frame.type,
-            detail: detail.length > 64_000
-              ? detail.slice(0, 64_000) + "\n[详情超过浏览器预览上限]"
-              : detail,
+            detail: detail.slice(0, 64_000),
+            detailTruncated: detail.length > 64_000,
           }].slice(-64),
         };
       }
@@ -343,7 +363,7 @@ export class BrowserSession {
       this.state.error = safeError(error);
       if (!(error instanceof BrowserError) || error.status === 0 || error.status >= 500) {
         this.state.admissionUnknown = true;
-        this.state.notice = "提交结果未确认。草稿保留，不能自动重发；请核对历史后显式解除保护。";
+        this.state.notice = { key: "submissionUnconfirmed" };
       }
     } finally {
       this.state.pendingAdmission = false;
@@ -429,7 +449,7 @@ export class BrowserSession {
   async stopChild(id: string) {
     this.requireConnected();
     if (!this.childIds.includes(id)) {
-      throw new BrowserError("not_recipient", "子代理不属于当前运行。");
+      throw new BrowserError("not_recipient", { key: "subagentNotInRun" });
     }
     await this.connection.request(
       `/v1/agent/runs/${encodeURIComponent(id)}/cancel`,
@@ -461,7 +481,7 @@ export class BrowserSession {
   async profile(id: string) {
     this.requireConnected();
     if (!/^[\w.\-/:]+$/.test(id)) {
-      throw new BrowserError("invalid_profile", "不支持的模型配置标识。");
+      throw new BrowserError("invalid_profile", { key: "invalidModelProfile" });
     }
     await this.connection.request(
       `/v1/agent/sessions/${this.state.info.id}/turns`,
@@ -469,8 +489,26 @@ export class BrowserSession {
       "POST",
       { text: `%model use ${id}` },
     );
-    this.state.profileId = id;
-    this.state.notice = "模型配置已更新，将在下一轮运行生效。";
+    await this.refreshSettings();
+    if (this.state.profileId !== id) {
+      throw new BrowserError("profile_not_applied", { key: "profileChangeUnconfirmed" });
+    }
+    this.state.notice = { key: "profileUpdated" };
+    this.changed();
+  }
+  async refreshSettings() {
+    const signal = this.owner.signal;
+    const [info, interaction] = await Promise.all([
+      this.connection.request<SessionInfo>(`/v1/agent/sessions/${this.state.info.id}`, signal),
+      this.connection.request<SessionView["interaction"]>(
+        `/v1/agent/sessions/${this.state.info.id}/interaction`,
+        signal,
+      ),
+    ]);
+    signal.throwIfAborted();
+    this.state.info = info;
+    this.state.profileId = info.profileId;
+    this.state.interaction = interaction;
     this.changed();
   }
   async object(artifact: Artifact, signal: AbortSignal): Promise<Response> {
@@ -481,7 +519,7 @@ export class BrowserSession {
   }
   private requireConnected() {
     if (this.state.connection !== "connected") {
-      throw new BrowserError("disconnected", "请先恢复连接。");
+      throw new BrowserError("disconnected", { key: "restoreConnectionFirst" });
     }
   }
   dispose(): Promise<void> {
@@ -494,13 +532,13 @@ export class BrowserSession {
     await Promise.allSettled([this.connectionAttempt]);
     await this.pumps;
     await this.runtime?.dispose();
-    this.presentation.dispose();
+    await this.presentation.dispose();
   }
 }
-export function safeError(error: unknown): string {
+export function safeError(error: unknown): BrowserMessage {
   return error instanceof BrowserError
-    ? error.message
+    ? error.displayMessage
     : error instanceof DOMException && error.name === "TimeoutError"
-    ? "请求超时，结果尚未确认。"
-    : "操作未完成，请检查连接或重新加载当前会话。";
+    ? { key: "requestTimedOut" }
+    : { key: "operationIncomplete" };
 }

@@ -1,3 +1,9 @@
+import {
+  PresentationError,
+  type RenderDiagnostic,
+} from "../maieutics-output-client/renderProtocol.ts";
+export { readRenderDiagnostics } from "../maieutics-output-client/renderProtocol.ts";
+export type { RenderDiagnostic } from "../maieutics-output-client/renderProtocol.ts";
 /**
  * Frontend protocol v1 wire types shared by the Maieutics VSCode extension
  * (docs/web-frontend-protocol.md). Frames are a flat versioned record: only
@@ -35,6 +41,8 @@ export interface SessionInfo {
   id: string;
   turns: number;
   persistenceEnabled: boolean;
+  /** Configured selection for subsequent turns; run.model identifies the actual acquired model. */
+  profileId?: string;
   /** The manual or automatically generated title; absent before naming. */
   title?: string;
   /** Monotonic title revision; lets replay ignore superseded metadata. */
@@ -201,38 +209,15 @@ export interface TaskListEntry {
   agent?: AgentSubagentDetail;
 }
 
-/** Fixed rendering codes and one-based coordinates; no source snippets. */
-export interface RenderDiagnostic {
-  code: "unclosed_code_fence" | "component_compile_failed" | "math_invalid" | "math_limit";
-  line: number;
-  column: number;
-}
-
-/** Validates the bounded optional diagnostic extension on success and error responses. */
-export function readRenderDiagnostics(value: unknown): RenderDiagnostic[] | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (
-    !Array.isArray(value) || value.length > 32 || value.some((item) =>
-      !item ||
-      !["unclosed_code_fence", "component_compile_failed", "math_invalid", "math_limit"].includes(
-        item.code,
-      ) ||
-      !Number.isSafeInteger(item.line) || item.line < 1 || item.line > 200001 ||
-      !Number.isSafeInteger(item.column) || item.column < 1 || item.column > 200001
-    )
-  ) throw new Error("invalid_render_diagnostics");
-  return value.map(({ code, line, column }) => ({ code, line, column }));
-}
-
 /** Typed protocol error carried by non-2xx REST responses. */
-export class FrontendError extends Error {
+export class FrontendError extends PresentationError {
   constructor(
-    readonly code: string,
-    readonly status: number,
+    code: string,
+    status: number,
     message: string,
-    readonly diagnostics?: RenderDiagnostic[],
+    diagnostics?: RenderDiagnostic[],
   ) {
-    super(message);
+    super(code, status, message, diagnostics);
     this.name = "FrontendError";
   }
 }
@@ -315,27 +300,13 @@ export interface EventFrame {
 
 /** Comm types are re-exported from the shared codec so protocol consumers have
  * one import surface (ADR 0024). */
-import type { CommMessage } from "../shared/comm_codec.ts";
-
 export { CommKind, type CommMessage } from "../shared/comm_codec.ts";
 
-/** One live comm announced in the comms hello. */
-export interface CommDescriptor {
-  commId: string;
-  targetName?: string;
-}
-
-/** The comms WebSocket hello: live identities plus replay status. */
-export interface CommHello {
-  live: CommDescriptor[];
-  replayed: boolean;
-  truncated: boolean;
-}
-
-/** One decoded comms-socket frame: a sequenced comm message or a typed error. */
-export type CommFrame =
-  | { kind: "comm"; sequence: number; message: CommMessage }
-  | { kind: "error"; code: string; commId: string };
+export type {
+  CommDescriptor,
+  CommFrame,
+  CommHello,
+} from "../maieutics-output-client/commTransport.ts";
 
 /** One declarative form field of a plugin's `ui` data entry (ADR 0038 stage 4). */
 export interface PluginFormField {

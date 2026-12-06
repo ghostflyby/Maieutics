@@ -35,5 +35,12 @@
   "incomplete": "组件更新未完成，保留上一次可用显示。",
   "submit": "提交",
   "cancel": "取消",
-  "formSnapshot": "快照 — 此表单未连接"
+  "formSnapshot": "快照 — 此表单未连接",
+  "renderUnavailable": "富内容渲染未完成，已保留可读正文。",
+  "retryRendering": "重试渲染",
+  "downloadObject": "下载",
+  "image": "图片",
+  "imageUnavailable": "图片不可用",
+  "objectUnavailable": "不可用或超过展示上限",
+  "objectDisplayLimit": "此输出仅展示前四个引用对象。"
 }

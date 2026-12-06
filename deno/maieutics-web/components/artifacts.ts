@@ -1,11 +1,12 @@
 import { h } from "vue";
+import { formatMessage } from "../localize.ts";
 import { boundComponent } from "./binding.ts";
 import type { ArtifactListModel, ArtifactPreviewModel } from "../contracts.ts";
 export const ArtifactList = boundComponent<ArtifactListModel>(
   "ArtifactList",
-  (m) =>
-    h("section", { class: "mweb-artifacts", "aria-label": "对话附件" }, [
-      h("h2", "最近收到的附件（最多 128 项）"),
+  (m, t) =>
+    h("section", { class: "mweb-artifacts", "aria-label": t("conversationAttachments") }, [
+      h("h2", t("recentAttachments")),
       h(
         "ul",
         m.artifacts.map((item) =>
@@ -17,19 +18,22 @@ export const ArtifactList = boundComponent<ArtifactListModel>(
           ])
         ),
       ),
-      !m.artifacts.length ? h("p", "当前未收到附件引用。") : null,
+      !m.artifacts.length ? h("p", t("noAttachmentReferences")) : null,
     ]),
 );
 export const ArtifactPreview = boundComponent<ArtifactPreviewModel>(
   "ArtifactPreview",
-  (m) =>
-    h("section", { class: "mweb-artifact-preview", "aria-label": "附件预览" }, [
-      h("h2", m.artifact?.name ?? "附件预览"),
-      m.busy ? h("p", "正在读取…") : null,
-      m.error ? h("p", { role: "alert" }, m.error) : null,
+  (m, t) =>
+    h("section", { class: "mweb-artifact-preview", "aria-label": t("attachmentPreview") }, [
+      h("h2", m.artifact?.name ?? t("attachmentPreview")),
+      m.artifact
+        ? h("p", `${m.artifact.mediaType} · ${m.artifact.size} B · ${m.artifact.sha256}`)
+        : null,
+      m.busy ? h("p", t("reading")) : null,
+      m.error ? h("p", { role: "alert" }, formatMessage(t, m.error)) : null,
       m.url && m.artifact && /^image\/(png|jpeg|webp|gif)$/.test(m.artifact.mediaType)
         ? h("img", { src: m.url, alt: m.artifact.name })
         : null,
-      m.url ? h("a", { href: m.url, download: m.artifact?.name }, "下载附件") : null,
+      m.url ? h("a", { href: m.url, download: m.artifact?.name }, t("downloadAttachment")) : null,
     ]),
 );

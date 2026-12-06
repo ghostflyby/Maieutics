@@ -1,3 +1,4 @@
+import { createLocalizer, defaultLocalizer, formatMessage } from "../localize.ts";
 import { assert, equal, guarded, waitFor } from "../../maieutics-ui/test/browser_assertions.ts";
 import { BrowserApplication } from "../application.ts";
 import { BrowserConnection } from "../transport.ts";
@@ -75,6 +76,22 @@ export async function runBrowserConformance(): Promise<string[]> {
     outside.remove();
   }
 
+  const localizedRoot = document.createElement("div");
+  document.body.append(localizedRoot);
+  const localized = components.mountComponent(localizedRoot, components.QueuePanel, {
+    model: { queue, onRemove() {}, onClear() {} },
+    localize: createLocalizer(() => "en"),
+  }, { props: true });
+  try {
+    await waitFor(
+      () => localizedRoot.textContent?.includes("Remove item") === true,
+      "standalone locale binding required an application shell",
+    );
+    passed.push("independent components accept localization without a global application provider");
+  } finally {
+    localized.unmount();
+    localizedRoot.remove();
+  }
   const formRoot = document.createElement("div");
   document.body.append(formRoot);
   let answered = "";
@@ -324,6 +341,56 @@ export async function runBrowserConformance(): Promise<string[]> {
     passed.push(
       "session-changing commands repin the browser while retaining addressed drafts and command output",
     );
+    await app.navigate("/ui/settings");
+    await waitFor(
+      () => !!root.querySelector(".mweb-settings select"),
+      "settings route did not load the addressed session",
+    );
+    const profile = [...root.querySelectorAll<HTMLSelectElement>("select")].find((select) =>
+      !!select.querySelector('option[value="alternate"]')
+    );
+    assert(profile, "profile picker missing");
+    profile.value = "alternate";
+    profile.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => root.textContent?.includes("模型配置已更新") === true,
+      "profile change was not confirmed by authoritative readback",
+    );
+    const language = root.querySelector<HTMLSelectElement>('select:has(option[value="en"])');
+    assert(language, "language preference missing");
+    language.value = "en";
+    language.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => root.textContent?.includes("Appearance") === true,
+      "language preference missed independent regions",
+    );
+    const motion = root.querySelector<HTMLSelectElement>('select:has(option[value="reduce"])');
+    assert(motion, "motion preference missing");
+    motion.value = "reduce";
+    motion.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => root.dataset.motion === "reduce",
+      "motion preference did not reach the shared application root",
+    );
+    assert(
+      root.textContent?.includes("Open in this tab"),
+      "session grouping did not share the selected locale",
+    );
+    assert(
+      root.textContent?.includes("Model profile updated for the next run."),
+      "the active confirmation was not translated after changing locale",
+    );
+    language.value = "zh-CN";
+    language.dispatchEvent(new Event("change", { bubbles: true }));
+    await app.navigate(`/ui/sessions/${"1".repeat(32)}`);
+    equal(
+      root.querySelector<HTMLTextAreaElement>("textarea")?.value,
+      "uncertain input",
+      "settings navigation discarded the conversation draft",
+    );
+    passed.push(
+      "settings read back session profiles and preserve drafts across locale and motion changes",
+    );
     const slowRoute = app.navigate(`/ui/sessions/${"5".repeat(32)}`);
     await fetch("/fixture/route-started");
     await app.navigate("/ui/snapshots/missing-local-snapshot");
@@ -373,8 +440,9 @@ export async function runBrowserConformance(): Promise<string[]> {
     this.dispatchEvent(new Event("change"));
   };
   try {
+    localStorage.setItem("maieutics.locale", "en");
     offline.mount();
-    button(offlineRoot, "只读打开交互快照").click();
+    button(offlineRoot, "Open read-only snapshot").click();
     await waitFor(
       () => offlineRoot.textContent?.includes("portable question") === true,
       "snapshot could not open without kernel authorization",
@@ -386,12 +454,18 @@ export async function runBrowserConformance(): Promise<string[]> {
         ),
       "read-only snapshot lost its passive output",
     );
+    equal(
+      offlineRoot.querySelector("h1")?.textContent,
+      "Read-only · portable.maieuticsnb",
+      "offline snapshot lost its localized semantic heading",
+    );
     assert(!offlineRoot.querySelector("textarea"), "read-only snapshot exposed a live composer");
     equal(apiReads, 0, "opening a portable snapshot touched live kernel state");
     passed.push("portable snapshots render without authorization, live API reads or a composer");
   } finally {
     HTMLInputElement.prototype.click = click;
     globalThis.fetch = originalFetch;
+    localStorage.removeItem("maieutics.locale");
     await offline.dispose();
     offlineRoot.remove();
   }
@@ -407,8 +481,9 @@ export async function runBrowserConformance(): Promise<string[]> {
       guarded(
         new Promise<void>((resolve, reject) => {
           onChange = () => {
-            if (session.state.connection === "offline") reject(new Error(session.state.error));
-            else if (predicate()) resolve();
+            if (session.state.connection === "offline") {
+              reject(new Error(formatMessage(defaultLocalizer, session.state.error ?? "")));
+            } else if (predicate()) resolve();
           };
           onChange();
         }),

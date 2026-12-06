@@ -831,9 +831,13 @@ query parameter like the events endpoint; an unknown session is
 ```
 
 `live` is the registry of currently open comms (identities survive replay
-eviction); `replayed` is true when a non-zero `sinceSeq` was requested (the
-replayed set may still be empty); `truncated` reports that the client's `sinceSeq` precedes
-the retained buffer, so state must be treated as unknown-until-refresh.
+eviction). `replayed` is true when a non-zero `sinceSeq` was requested. `truncated`
+reports that the cursor is older than the retained window or ahead of the latest
+published sequence. A cursor at the latest sequence has an empty replay without a gap.
+An explicit resume with a gap cannot establish current state. A fresh attachment
+(`sinceSeq=0`) still receives the retained tail after eviction. A form can become
+interactive once its own `open` frame supplies a baseline. The live registry and
+partial `update` frames alone leave it read-only.
 
 After the hello, every application frame is **binary**:
 `[sequence:8 big-endian][comm frame]` where the comm frame is the fixed binary

@@ -11,7 +11,10 @@ import {
 
 export type MessageKey = keyof typeof en;
 export type Localizer = (key: MessageKey, ...args: readonly (string | number)[]) => string;
-export type BrowserMessage = string | { readonly key: MessageKey };
+export type BrowserMessage = string | {
+  readonly key: MessageKey;
+  readonly args?: readonly (number | BrowserMessage)[];
+};
 const chinese: Record<MessageKey, string> = zh;
 
 /** Locale belongs to the caller; components never read global preferences. */
@@ -22,7 +25,11 @@ export function createLocalizer(locale: () => string): Localizer {
 export const defaultLocalizer = createLocalizer(() => "zh-CN");
 
 export function formatMessage(localize: Localizer, message: BrowserMessage): string {
-  return typeof message === "string" ? message : localize(message.key);
+  if (typeof message === "string") return message;
+  const args = message.args?.map((arg) =>
+    typeof arg === "number" ? arg : formatMessage(localize, arg)
+  );
+  return localize(message.key, ...args ?? []);
 }
 
 const sharedChinese = new Map<string, string>();

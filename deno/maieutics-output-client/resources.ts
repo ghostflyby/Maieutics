@@ -27,6 +27,7 @@ export class PresentationResources {
   private readonly items = new Map<string, Item>();
   private readonly scopes = new Map<string, Scope>();
   private readonly reads = new Set<Promise<unknown>>();
+  private readonly downloads = new WeakMap<HTMLAnchorElement, string>();
   private retained = 0;
   private closed = false;
   private closing: Promise<void> | undefined;
@@ -92,6 +93,7 @@ export class PresentationResources {
         download.href = lease.url;
         download.download = reference.name?.slice(0, 512) ?? reference.sha256;
         download.textContent = this.localize(messages.downloadObject);
+        this.downloads.set(download, lease.url);
         figure.append(download);
         joined.addEventListener("abort", lease.release, { once: true });
       } catch {
@@ -109,6 +111,11 @@ export class PresentationResources {
       element.append(note);
       scope.figures.push(note);
     }
+  }
+  /** Keep native downloads for links generated from this cache's owned Blob URLs. */
+  ownsDownload(link: HTMLAnchorElement): boolean {
+    const url = this.downloads.get(link);
+    return url !== undefined && link.hasAttribute("download") && link.href === url;
   }
   release(id: string) {
     const scope = this.scopes.get(id);
@@ -236,13 +243,22 @@ export class PresentationResources {
 export function outputObjects(kind: string | undefined, value: unknown): OutputObject[] {
   const object = (data: unknown): Record<string, unknown> =>
     data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : {};
-  const candidates = kind === "tool"
-    ? object(object(value).result).images
-    : kind === "mime"
-    ? Object.entries(object(value)).filter(([mime]) =>
+  let candidates: unknown;
+  if (kind === "mime") {
+    candidates = Object.entries(object(value)).filter(([mime]) =>
       /^(image\/|audio\/|video\/|application\/pdf$)/.test(mime)
-    ).map(([mediaType, item]) => ({ ...object(item), mediaType }))
-    : [];
+    ).map(([mediaType, item]) => {
+      const ref = object(item);
+      if (typeof ref.$object === "string") {
+        const path = /^\/v1\/objects\/([a-f0-9]{64})$/.exec(ref.$object);
+        return { sha256: path?.[1], size: ref.byteLength, mediaType };
+      }
+      return { ...ref, mediaType };
+    });
+  } else if (kind === "tool") {
+    // The view tool record contains the Agent result envelope as its `result`.
+    candidates = object(object(value).result).images;
+  }
   return (Array.isArray(candidates) ? candidates : []).slice(0, 128).flatMap((item) => {
     const ref = object(item);
     return typeof ref.sha256 === "string" && /^[a-f0-9]{64}$/.test(ref.sha256) &&

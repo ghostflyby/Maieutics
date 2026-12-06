@@ -98,13 +98,13 @@ export class UiBridge {
         const { message } = frame;
         const data = isRecord(message.data) ? message.data : {};
         if (message.kind === 0) {
-          if (message.targetName !== TARGET) continue;
+          if (message.targetName !== TARGET || !isRecord(data.state)) continue;
           if (!this.#states.has(message.commId) && this.#states.size >= 1024) {
             this.#options.log("form open rejected: form_state_limit");
             this.#postClosed(message.commId, "form_state_limit");
             continue;
           }
-          this.#states.set(message.commId, isRecord(data.state) ? { ...data.state } : {});
+          this.#states.set(message.commId, { ...data.state });
         } else if (message.kind === 1) {
           const state = this.#states.get(message.commId);
           if (!state || data.method !== "update" || !isRecord(data.state)) continue;
@@ -116,7 +116,7 @@ export class UiBridge {
         this.#postState(message.commId);
       }
     } catch (error) {
-      this.#options.log(`form bridge ended: ${error}`);
+      if (!this.#lifetime.signal.aborted) this.#options.log(`form bridge ended: ${error}`);
     } finally {
       for (const modelId of new Set(this.#views.values())) this.#postClosed(modelId);
       this.#states.clear();

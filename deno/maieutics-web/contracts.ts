@@ -34,7 +34,13 @@ export interface RunSummary {
   usage?: UsageSummary;
   message?: string;
   children?: readonly (SubagentSnapshotView & { runId: string })[];
-  tools: readonly { id: string; name: string; status: string; detail: string }[];
+  tools: readonly {
+    id: string;
+    name: string;
+    status: string;
+    detail: string;
+    detailTruncated?: boolean;
+  }[];
 }
 export interface RunDetailsModel extends RunSummary {
   disabled?: boolean;

@@ -73,6 +73,9 @@ export function createConversationSurfaces(
           const current = ++generation;
           signal.throwIfAborted();
           const presentation = content.presentation;
+          const objects = options.resources && presentation?.version === 1
+            ? outputObjects(presentation.kind, presentation.value)
+            : [];
           let kind: "turn" | "assistant" | "vue" | "template" =
             presentation?.version === 1 && presentation.kind === "assistant" ? "assistant" : "turn";
           let value: unknown = { text: content.text, streaming: entry.state === "open" };
@@ -102,11 +105,16 @@ export function createConversationSurfaces(
             } else {
               // HTML remains inert source; only the authenticated compiler produces executable DOM.
               const text = bundle["text/markdown"];
+              const binaryTypes = new Set(objects.map((object) => object.mediaType));
+              const remaining = Object.entries(bundle).filter(([mime]) => !binaryTypes.has(mime));
               value = {
-                text: typeof text === "string"
-                  ? text
-                  : "```json\n" + JSON.stringify(bundle["application/json"] ?? bundle, null, 2) +
-                    "\n```",
+                text: typeof text === "string" ? text : remaining.length === 0 ? "" : "```json\n" +
+                  JSON.stringify(
+                    bundle["application/json"] ?? Object.fromEntries(remaining),
+                    null,
+                    2,
+                  ) +
+                  "\n```",
               };
             }
           }
@@ -128,7 +136,7 @@ export function createConversationSurfaces(
           if (!closed && current === generation && !signal.aborted) {
             await options.resources?.render(
               id,
-              outputObjects(presentation?.kind, presentation?.value),
+              objects,
               element,
               signal,
             );

@@ -79,8 +79,7 @@ export class BrowserPresentation {
       },
     });
     this.forms = new UiBridge({
-      connect: (signal) =>
-        connection.commSocket(sessionId, AbortSignal.any([signal, this.lifetime.signal])),
+      connect: (signal) => connection.commSocket(sessionId, signal),
       post: (message) => {
         track(formRenderer.receive(message));
       },
@@ -117,7 +116,7 @@ export class BrowserPresentation {
         element.style.setProperty("contain", "layout style paint", "important");
         const surface = this.surfaces.mountBlock(element);
         const lifetime = new AbortController();
-        externalLinks(element, lifetime.signal);
+        externalLinks(element, lifetime.signal, this.resources);
         return {
           render: surface.render,
           dispose() {
@@ -134,9 +133,9 @@ export class BrowserPresentation {
   private async close() {
     this.lifetime.abort();
     this.components.dispose();
-    await this.surfaces.dispose();
+    await Promise.all([this.surfaces.dispose(), this.forms.dispose()]);
     await this.resources.dispose();
-    await Promise.all([this.bridge.dispose(), this.forms.dispose()]);
+    await this.bridge.dispose();
     await Promise.all([...this.tasks]);
   }
 }
@@ -169,10 +168,17 @@ export function passiveHost(localize: ConversationLocalizer = formatConversation
     dispose: () => surfaces.dispose(),
   };
 }
-function externalLinks(element: HTMLElement, signal: AbortSignal) {
+function externalLinks(
+  element: HTMLElement,
+  signal: AbortSignal,
+  resources?: PresentationResources,
+) {
   element.addEventListener("click", (event) => {
     const link = event.composedPath().find((node) => node instanceof HTMLAnchorElement);
-    if (!(link instanceof HTMLAnchorElement) || link.getAttribute("href")?.startsWith("#")) return;
+    if (
+      !(link instanceof HTMLAnchorElement) || link.getAttribute("href")?.startsWith("#") ||
+      resources?.ownsDownload(link)
+    ) return;
     event.preventDefault();
     const url = new URL(link.href, location.href);
     if (url.protocol === "http:" || url.protocol === "https:") {

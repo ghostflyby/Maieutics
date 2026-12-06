@@ -13,7 +13,7 @@ export const RunDetails = boundComponent<RunDetailsModel>(
       ...m.tools.map((tool) =>
         h("details", { key: tool.id }, [
           h("summary", `${tool.name} · ${tool.status}`),
-          h("pre", tool.detail),
+          h("pre", tool.detail + (tool.detailTruncated ? `\n[${t("toolDetailTruncated")}]` : "")),
         ])
       ),
       ...(m.children ?? []).map((child) =>

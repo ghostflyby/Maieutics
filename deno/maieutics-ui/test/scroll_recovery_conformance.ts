@@ -70,7 +70,6 @@ export async function checkBottomFollowing(artifact: {
     }
     const id = fixture.submit("output after boundary input");
     fixture.append(id, "\nnew live output".repeat(80));
-    fixture.seal(id);
     await waitFor(
       () =>
         root.querySelector(`[data-entry-id="${id}"] .mui-text`)?.textContent?.includes(
@@ -83,14 +82,31 @@ export async function checkBottomFollowing(artifact: {
       viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2,
       "boundary input disabled following for subsequent live output",
     );
-    viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -200 }));
-    viewport.scrollTop -= 200;
+    viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -8 }));
+    viewport.scrollTop -= 8;
+    const readingOffset = viewport.scrollTop;
+    fixture.append(id, "\ncontinued streaming".repeat(30));
     viewport.dispatchEvent(new Event("scroll"));
     await nextTick();
     assert(root.querySelector(".mui-latest"), "leaving the live end did not expose navigation");
     viewport.dispatchEvent(new Event("scrollend"));
     await guarded(restored.promise, "leaving the live end did not settle its reading anchor");
-    await nextTick();
+    await waitFor(
+      () =>
+        root.querySelector(`[data-entry-id="${id}"] .mui-text`)?.textContent?.includes(
+            "continued streaming",
+          ) === true && geometryApplied(root),
+      "streaming output after the small upward movement did not finish measuring",
+    );
+    assert(
+      root.querySelector(".mui-latest"),
+      "a small upward scroll resumed following during streaming",
+    );
+    assert(
+      Math.abs(viewport.scrollTop - readingOffset) <= 2,
+      `streaming moved the reading offset from ${readingOffset} to ${viewport.scrollTop}`,
+    );
+    fixture.seal(id);
     viewport.scrollTop = viewport.scrollHeight;
     viewport.dispatchEvent(new Event("scroll"));
     await nextTick();

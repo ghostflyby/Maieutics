@@ -93,10 +93,12 @@ const OutputBlockHost = defineComponent({
       request?.abort();
       request = new AbortController();
       const signal = AbortSignal.any([request.signal, props.view.signal]);
-      // Keep a mounted surface while the next revision loads, preserving its component state.
-      if (!surface) content.value = undefined;
-      failure.value = "";
       const current = entry.value;
+      // Keep the rendered extent while an open message loads its next revision.
+      if (!surface && (current?.kind !== "message" || current.state !== "open")) {
+        content.value = undefined;
+      }
+      failure.value = "";
       if (
         !current || current.kind === "unavailable" ||
         (!props.host.mountBlock && isActivity(current) && !expanded.value)
@@ -203,10 +205,12 @@ const OutputBlockHost = defineComponent({
               : null,
           ])
           : null,
-        rich
-          ? h("div", { class: "mui-rendered", ref: body })
-          : value !== undefined
-          ? h("div", { class: "mui-text", "data-text-entry": current.id }, value)
+        rich ? h("div", { class: "mui-rendered", ref: body }) : value !== undefined
+          ? h("div", {
+            class: "mui-text",
+            "data-text-entry": current.id,
+            "data-text-revision": collapsed ? undefined : content.value?.revision,
+          }, value)
           : !failure.value
           ? h("div", {
             class: "mui-loading",
@@ -415,7 +419,7 @@ export const ConversationHistory = defineComponent({
         heldMouse = false;
         const layout = frozenLayout.value, element = viewport.value;
         if (!layout || !element || signal.aborted) return;
-        const atEnd = layout.extent - element.clientHeight - element.scrollTop < 24;
+        const atEnd = layout.extent - element.clientHeight - element.scrollTop <= 1;
         const item = virtual.value.getVirtualItemForOffset(element.scrollTop);
         const row = item ? rows.value[item.index] : undefined;
         const anchor = item && row ? layout.locate(row, element.scrollTop - item.start) : undefined;
@@ -516,7 +520,15 @@ export const ConversationHistory = defineComponent({
       watch(size, async () => {
         if (following.value && viewport.value && !frozenLayout.value) {
           await nextTick();
-          if (!signal.aborted && !frozenLayout.value) {
+          const element = viewport.value;
+          if (!signal.aborted && following.value && element && !frozenLayout.value) {
+            // The browser can apply an upward scroll before it delivers the scroll event.
+            const scrollTop = Math.max(0, element.scrollTop);
+            if (
+              element.scrollHeight - element.clientHeight - scrollTop > 1 &&
+              scrollTop < lastScrollTop - 1 &&
+              (programmaticOffset === undefined || Math.abs(scrollTop - programmaticOffset) > 1)
+            ) return;
             virtual.value.scrollToOffset(virtual.value.getTotalSize(), { align: "end" });
           }
         }
@@ -626,7 +638,7 @@ export const ConversationHistory = defineComponent({
         return {
           id,
           ordinal: entry.ordinal,
-          revision: entry.contentRevision,
+          revision: text.dataset.textRevision ?? entry.contentRevision,
           offset: range.toString().length,
         };
       };
@@ -762,21 +774,20 @@ export const ConversationHistory = defineComponent({
             onScroll: () => {
               const element = viewport.value;
               if (!element) return;
-              const scrollTop = Math.max(
-                0,
-                Math.min(element.scrollTop, element.scrollHeight - element.clientHeight),
-              );
+              const bottom = Math.max(0, element.scrollHeight - element.clientHeight);
+              const scrollTop = Math.max(0, Math.min(element.scrollTop, bottom));
               const fromApplication = programmaticOffset !== undefined &&
                 Math.abs(element.scrollTop - programmaticOffset) < 1;
               programmaticOffset = undefined;
-              const atEnd = element.scrollHeight - element.clientHeight - scrollTop < 24;
+              const atEnd = bottom - scrollTop <= 1;
+              const movement = scrollTop - Math.min(lastScrollTop, bottom);
               // Native scrollbar controls may consume pointer events; scroll/scrollend is the fallback.
-              if (!fromApplication && !atEnd && Math.abs(scrollTop - lastScrollTop) > 1) {
-                beginScrollGesture();
+              if (!fromApplication) {
+                if (movement < -1 || !atEnd && (movement > 1 || following.value && movement < 0)) {
+                  beginScrollGesture();
+                } else if (atEnd && movement > 0) following.value = true;
               }
-              if (atEnd) following.value = true;
-              else if (scrollTop < lastScrollTop - 1) following.value = false;
-              if (!following.value && Math.abs(scrollTop - lastScrollTop) > 1) navigation++;
+              if (!following.value && Math.abs(movement) > 1) navigation++;
               lastScrollTop = scrollTop;
               requestRangeScan();
             },

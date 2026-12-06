@@ -1,5 +1,6 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import { openCommSocket } from "../../maieutics-output-client/commTransport.ts";
+import { UiBridge } from "../../maieutics-output-client/formBridge.ts";
 import { PresentationError } from "../../maieutics-output-client/renderProtocol.ts";
 import { encodeCommEnvelope } from "../../shared/comm_codec.ts";
 
@@ -45,6 +46,83 @@ Deno.test("comm transport rejects incomplete replay and malformed binary with ty
     } finally {
       await host.dispose();
     }
+  }
+});
+Deno.test("fresh attachment restores retained forms after eviction and closes without an error log", async () => {
+  const host = fixture((socket) => {
+    socket.send(JSON.stringify({
+      live: ["evicted", "retained"].map((commId) => ({ commId, targetName: "maieutics.form" })),
+      replayed: false,
+      truncated: true,
+    }));
+    socket.send(
+      encodeCommEnvelope(4097, {
+        kind: 1,
+        commId: "evicted",
+        data: { method: "update", state: { title: "Partial state" } },
+        buffers: [],
+      }).slice(),
+    );
+    socket.send(
+      encodeCommEnvelope(4098, {
+        kind: 0,
+        commId: "retained",
+        targetName: "maieutics.form",
+        data: { state: { title: "Full baseline" } },
+        buffers: [],
+      }).slice(),
+    );
+  });
+  const restored = Promise.withResolvers<void>();
+  const active = new Set<string>();
+  const logs: string[] = [];
+  const bridge = new UiBridge({
+    async connect(signal) {
+      const connection = await openCommSocket(host.url, signal);
+      assertEquals(connection.hello.truncated, true);
+      return connection;
+    },
+    post(message) {
+      const frame = message as { type: string; modelId: string };
+      if (frame.type !== "state") return;
+      active.add(frame.modelId);
+      if (frame.modelId === "retained") restored.resolve();
+    },
+    log: (message) => logs.push(message),
+  });
+  try {
+    await Promise.all(
+      ["evicted", "retained"].map((modelId) =>
+        bridge.handleRendererMessage({
+          source: "maieutics-form",
+          type: "mount",
+          modelId,
+          viewId: modelId,
+        })
+      ),
+    );
+    const timeout = AbortSignal.timeout(5000);
+    await Promise.race([
+      restored.promise,
+      new Promise((_, reject) =>
+        timeout.addEventListener(
+          "abort",
+          () => reject(new Error(`Retained baseline not delivered: ${logs.join(", ")}`)),
+          { once: true },
+        )
+      ),
+    ]);
+    assertEquals(
+      [...active],
+      ["retained"],
+      "Only forms with a retained baseline become interactive.",
+    );
+    await bridge.dispose();
+    await host.closed;
+    assertEquals(logs, [], "Owner cancellation must not be logged as a form failure.");
+  } finally {
+    await bridge.dispose();
+    await host.dispose();
   }
 });
 Deno.test("comm backpressure retains accepted wire order and fails rather than silently dropping", async () => {

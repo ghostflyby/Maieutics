@@ -134,7 +134,7 @@ export class BrowserApplication {
       this.owner.signal,
     );
     if (capabilities.protocolVersion !== 1 || capabilities.conversationView?.version !== 1) {
-      throw new BrowserError("incompatible", "当前内核不支持会话视图 v1。");
+      throw new BrowserError("incompatible", { key: "viewVersionUnsupported" });
     }
     this.connection = connection;
     this.capabilities = capabilities;
@@ -146,7 +146,7 @@ export class BrowserApplication {
       ),
     ]);
     if (!Array.isArray(catalog) || catalog.length > 2000) {
-      throw new BrowserError("catalog_capacity", "会话列表超过当前浏览器容量。");
+      throw new BrowserError("catalog_capacity", { key: "sessionCatalogCapacity" });
     }
     this.catalog = catalog;
     this.profiles = profiles;
@@ -161,7 +161,7 @@ export class BrowserApplication {
     if (location.pathname.startsWith("/ui/snapshots/")) {
       this.page = "snapshot";
       if (location.pathname.split("/")[3] !== this.snapshot?.id) {
-        this.message = "此快照不在当前标签页内存中，请重新选择文件。";
+        this.message = { key: "snapshotMissingFromTab" };
       }
       this.changed();
       return;
@@ -178,13 +178,15 @@ export class BrowserApplication {
       : settings
       ? this.selected ?? this.capabilities.session.id
       : this.capabilities.session.id;
-    if (!/^[a-f0-9]{32}$/i.test(id)) throw new BrowserError("not_found", "无效的会话地址。");
+    if (!/^[a-f0-9]{32}$/i.test(id)) {
+      throw new BrowserError("not_found", { key: "invalidSessionAddress" });
+    }
     let session = this.sessions.get(id);
     if (!session) {
       if (this.sessions.size >= 8) {
         throw new BrowserError(
           "view_capacity",
-          "已保留 8 个会话观察器。请刷新页面释放连接；运行仍由内核持有。",
+          { key: "sessionObserversRetained" },
         );
       }
       const info = await this.connection.request<SessionInfo>(
@@ -224,7 +226,9 @@ export class BrowserApplication {
   }
   private async createSession() {
     if (!this.connection || this.creating || this.creationUnknown) return;
-    if (this.sessions.size >= 8) throw new BrowserError("view_capacity", "会话观察器已达到上限。");
+    if (this.sessions.size >= 8) {
+      throw new BrowserError("view_capacity", { key: "sessionObserverCapacity" });
+    }
     this.creating = true;
     let created: SessionInfo | undefined;
     this.changed();
@@ -245,15 +249,13 @@ export class BrowserApplication {
       this.navigate(`/ui/sessions/${info.id}`);
     } catch (error) {
       if (created) {
-        this.message = `会话已创建，初始化输出设置未完成：${
-          formatMessage(this.localize, safeError(error))
-        }`;
+        this.message = { key: "sessionCreatedOutputSetupIncomplete", args: [safeError(error)] };
         this.navigate(`/ui/sessions/${created.id}`);
         return;
       }
       if (!(error instanceof BrowserError) || !error.status || error.status >= 500) {
         this.creationUnknown = true;
-        this.message = "新建会话的结果未确认。请核对内核会话后重新授权，不能自动再次创建。";
+        this.message = { key: "sessionCreationUnconfirmed" };
         return;
       }
       throw error;
@@ -327,7 +329,7 @@ export class BrowserApplication {
     this.changed();
     try {
       if (!/^[a-f0-9]{64}$/.test(artifact.sha256) || artifact.size > 24 * 1024 * 1024) {
-        throw new BrowserError("object_capacity", "附件超过 24 MiB 预览上限。");
+        throw new BrowserError("object_capacity", { key: "attachmentPreviewTooLarge" });
       }
       const response = await session.object(artifact, owner.signal);
       const bytes = await boundedBytes(response, 24 * 1024 * 1024, owner.signal);
@@ -346,7 +348,7 @@ export class BrowserApplication {
     const session = this.current();
     if (!session || !this.connection || !session.state.view) return;
     if (file.size > 24 * 1024 * 1024) {
-      throw new BrowserError("object_capacity", "上传文件超过 24 MiB。");
+      throw new BrowserError("object_capacity", { key: "uploadTooLarge" });
     }
     session.state.uploading++;
     this.changed();
@@ -364,7 +366,7 @@ export class BrowserApplication {
         this.owner.signal,
       );
       if (!/^[a-f0-9]{64}$/.test(object.sha256)) {
-        throw new BrowserError("protocol_error", "对象引用无效。");
+        throw new BrowserError("protocol_error", { key: "invalidObjectReference" });
       }
       const marker = attachmentMarker(
         object.sha256,
@@ -375,7 +377,7 @@ export class BrowserApplication {
       if (draft.length > 64_000) {
         throw new BrowserError(
           "draft_capacity",
-          "加入附件引用后输入超过 64,000 字符，原草稿保留。",
+          { key: "draftTooLargeWithAttachment" },
         );
       }
       session.state.view.setDraft(draft);
@@ -386,23 +388,23 @@ export class BrowserApplication {
   }
   private async openSnapshot(file: File) {
     if (file.size > 8 * 1024 * 1024) {
-      throw new BrowserError("snapshot_capacity", "快照超过 8 MiB。");
+      throw new BrowserError("snapshot_capacity", { key: "snapshotFileTooLarge" });
     }
     const notebook = parseNotebook(new Uint8Array(await file.arrayBuffer()));
     this.owner.signal.throwIfAborted();
     if (notebook.cells.length > 10000) {
-      throw new BrowserError("snapshot_capacity", "快照超过 10,000 个交互单元。");
+      throw new BrowserError("snapshot_capacity", { key: "snapshotCellCapacity" });
     }
     const id = `snapshot-${++this.snapshotSequence}`;
     const source = new SnapshotConversation(id, notebook);
     if (source.page(0, 1).total > 100000) {
-      throw new BrowserError("snapshot_capacity", "快照展示项超过容量。");
+      throw new BrowserError("snapshot_capacity", { key: "snapshotEntryCapacity" });
     }
     const runtime = new ConversationRuntime(id, {
       readPage: (query) => Promise.resolve(source.page(query.offset, query.limit)),
       readContent: (id, rev) => {
         const value = source.content(id, rev);
-        if (!value) throw new BrowserError("not_found", "快照内容不可用。");
+        if (!value) throw new BrowserError("not_found", { key: "snapshotContentUnavailable" });
         return Promise.resolve(value);
       },
     });

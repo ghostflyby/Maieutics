@@ -103,7 +103,8 @@ export async function openCommSocket(
           stop(error("protocol_error", "The comm snapshot is invalid or exceeds its limit."));
           return;
         }
-        if (value.truncated === true) {
+        // A fresh attachment can recover any form whose own open is retained.
+        if (value.replayed === true && value.truncated === true) {
           stop(
             error(
               "replay_gap",
@@ -115,7 +116,7 @@ export async function openCommSocket(
         hello = {
           live: value.live,
           replayed: value.replayed === true,
-          truncated: false,
+          truncated: value.truncated === true,
         };
         clearTimeout(timer);
         ready.resolve(hello);

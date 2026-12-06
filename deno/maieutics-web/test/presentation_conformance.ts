@@ -293,7 +293,7 @@ export async function runBrowserConformance(): Promise<string[]> {
       ),
       "image fixture did not encode",
     );
-    const reference = await (await fetch("/fixture/image", { method: "POST", body: png })).json();
+    const reference = await (await fetch("/fixture/object", { method: "POST", body: png })).json();
     await show("Image object", "mime", { "image/png": reference });
     const image = root.querySelector(".maieutics-object img");
     assert(image instanceof HTMLImageElement, "binary image reference was not presented inline");
@@ -311,7 +311,42 @@ export async function runBrowserConformance(): Promise<string[]> {
       image.src.startsWith("blob:"),
       "image presenter exposed the kernel credential or remote object URL",
     );
-    passed.push("binary MIME images render inline through owned bounded object URLs");
+    assert(
+      !find(root, "pre")?.textContent?.includes("$object"),
+      "Binary-only MIME rendered raw JSON.",
+    );
+    const pdf = new Blob(["%PDF-1.4\n%%EOF\n"], { type: "application/pdf" });
+    const pdfReference = await (await fetch("/fixture/object", { method: "POST", body: pdf }))
+      .json();
+    await show("PDF object", "mime", { "application/pdf": pdfReference });
+    const download = root.querySelector(".maieutics-object a[download]");
+    assert(download instanceof HTMLAnchorElement, "PDF reference did not render a download link");
+    let intercepted: boolean | undefined;
+    root.addEventListener("click", (event) => {
+      intercepted = event.defaultPrevented;
+      event.preventDefault();
+    }, { once: true });
+    download.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    equal(intercepted, false, "The browser host blocked the native Blob download");
+    // The view's presentation value contains the tool result envelope, including its images.
+    await show("Tool result", "tool", {
+      tool: "capture",
+      status: "ok",
+      result: {
+        status: "ok",
+        value: { sampled: true },
+        images: [{
+          sha256: reference.$object.split("/").at(-1),
+          size: png.size,
+          mediaType: "image/png",
+        }],
+      },
+    });
+    assert(
+      root.querySelector(".maieutics-object img"),
+      "Tool result images were dropped from the view",
+    );
+    passed.push("kernel-shaped MIME and tool objects produce inline images and native downloads");
     await show("Form", "mime", {
       "application/vnd.maieutics.form+json": {
         version: 1,

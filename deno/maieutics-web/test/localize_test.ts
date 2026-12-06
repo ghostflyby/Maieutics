@@ -21,4 +21,11 @@ Deno.test("browser localization formats keys and renders external messages verba
     "Restore the connection first.",
   );
   assertEquals(formatMessage(localize, "restoreConnectionFirst"), "restoreConnectionFirst");
+  assertEquals(
+    formatMessage(localize, {
+      key: "sessionCreatedOutputSetupIncomplete",
+      args: [{ key: "requestFailedWithStatus", args: [503] }],
+    }),
+    "The session was created, but output setup did not complete: The request failed (503).",
+  );
 });

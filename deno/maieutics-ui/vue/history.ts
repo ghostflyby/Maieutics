@@ -233,6 +233,11 @@ const OutputBlockHost = defineComponent({
 });
 
 const estimatedHeight = 120;
+const liveEndTolerance = 1;
+
+function isAtLiveEnd(scrollTop: number, bottomOffset: number): boolean {
+  return Math.max(0, bottomOffset) - Math.max(0, scrollTop) <= liveEndTolerance;
+}
 
 const historyProps = {
   view: { type: Object as PropType<ConversationViewState>, required: true },
@@ -419,7 +424,7 @@ export const ConversationHistory = defineComponent({
         heldMouse = false;
         const layout = frozenLayout.value, element = viewport.value;
         if (!layout || !element || signal.aborted) return;
-        const atEnd = layout.extent - element.clientHeight - element.scrollTop <= 1;
+        const atEnd = isAtLiveEnd(element.scrollTop, layout.extent - element.clientHeight);
         const item = virtual.value.getVirtualItemForOffset(element.scrollTop);
         const row = item ? rows.value[item.index] : undefined;
         const anchor = item && row ? layout.locate(row, element.scrollTop - item.start) : undefined;
@@ -525,7 +530,7 @@ export const ConversationHistory = defineComponent({
             // The browser can apply an upward scroll before it delivers the scroll event.
             const scrollTop = Math.max(0, element.scrollTop);
             if (
-              element.scrollHeight - element.clientHeight - scrollTop > 1 &&
+              !isAtLiveEnd(scrollTop, element.scrollHeight - element.clientHeight) &&
               scrollTop < lastScrollTop - 1 &&
               (programmaticOffset === undefined || Math.abs(scrollTop - programmaticOffset) > 1)
             ) return;
@@ -612,7 +617,7 @@ export const ConversationHistory = defineComponent({
             }
           }
           if (target) {
-            if (element.scrollHeight - element.clientHeight - element.scrollTop >= 24) {
+            if (!isAtLiveEnd(element.scrollTop, element.scrollHeight - element.clientHeight)) {
               following.value = false;
             }
             void loadRange(target.row, target.start);
@@ -779,7 +784,7 @@ export const ConversationHistory = defineComponent({
               const fromApplication = programmaticOffset !== undefined &&
                 Math.abs(element.scrollTop - programmaticOffset) < 1;
               programmaticOffset = undefined;
-              const atEnd = bottom - scrollTop <= 1;
+              const atEnd = isAtLiveEnd(scrollTop, bottom);
               const movement = scrollTop - Math.min(lastScrollTop, bottom);
               // Native scrollbar controls may consume pointer events; scroll/scrollend is the fallback.
               if (!fromApplication) {

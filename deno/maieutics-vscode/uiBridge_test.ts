@@ -207,6 +207,43 @@ Deno.test("form bridge caches typed form state and routes actions for an attache
     await f.bridge.dispose();
   }
 });
+Deno.test("a form open without baseline state leaves the view read-only", async () => {
+  const f = fixture();
+  await mount(f.bridge);
+  const submit = {
+    source: "maieutics-form",
+    type: "event",
+    modelId: "f1",
+    viewId: "v1",
+    name: "submit",
+  };
+  const open = { kind: 0, commId: "f1", targetName: "maieutics.form" } as const;
+  try {
+    await f.emit({ ...open, data: {}, buffers: [] });
+    await f.emit({
+      kind: 1,
+      commId: "f1",
+      data: { method: "update", state: { title: "Partial update" } },
+      buffers: [],
+    });
+    await f.bridge.handleRendererMessage(submit);
+    assertEquals(f.posted, [], "An open without a baseline must not make the form live");
+    assertEquals(f.sent, [], "A read-only form must not send an action");
+
+    await f.emit({ ...open, data: { state: { title: "Complete baseline" } }, buffers: [] });
+    await f.bridge.handleRendererMessage(submit);
+    assertEquals(f.posted, [{
+      source: "maieutics-form",
+      type: "state",
+      modelId: "f1",
+      state: { title: "Complete baseline" },
+    }]);
+    assertEquals(f.sent.map(({ commId }) => commId), ["f1"]);
+  } finally {
+    await f.bridge.dispose();
+  }
+});
+
 Deno.test("retired component targets and unknown views cannot obtain a live form", async () => {
   const f = fixture();
   await mount(f.bridge);

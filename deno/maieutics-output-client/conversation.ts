@@ -20,6 +20,7 @@ export interface ConversationSurfaceOptions {
 const templateMime = "application/vnd.maieutics.template+json";
 const vueMime = "application/vnd.maieutics.vue+json";
 const formMime = "application/vnd.maieutics.form+json";
+type SurfaceFamily = "output" | "form" | "text" | "objects";
 
 /** A shared output surface per virtual conversation row. */
 export function createConversationSurfaces(
@@ -54,7 +55,7 @@ export function createConversationSurfaces(
   return {
     mountBlock(element: HTMLElement): ConversationBlockSurface {
       let id: string | undefined;
-      let family: "output" | "form" | "text" | undefined;
+      let family: SurfaceFamily | undefined;
       let closed = false;
       let generation = 0;
       let formRoot: HTMLElement | undefined;
@@ -79,7 +80,7 @@ export function createConversationSurfaces(
           let kind: "turn" | "assistant" | "vue" | "template" =
             presentation?.version === 1 && presentation.kind === "assistant" ? "assistant" : "turn";
           let value: unknown = { text: content.text, streaming: entry.state === "open" };
-          let nextFamily: "output" | "form" | "text" = "output";
+          let nextFamily: SurfaceFamily = "output";
           if (readonly && presentation?.version === 1 && presentation.kind === "snapshot-turn") {
             value = presentation.value;
           } else if (presentation?.version === 1 && presentation.kind === "tool") {
@@ -107,15 +108,22 @@ export function createConversationSurfaces(
               const text = bundle["text/markdown"];
               const binaryTypes = new Set(objects.map((object) => object.mediaType));
               const remaining = Object.entries(bundle).filter(([mime]) => !binaryTypes.has(mime));
-              value = {
-                text: typeof text === "string" ? text : remaining.length === 0 ? "" : "```json\n" +
-                  JSON.stringify(
-                    bundle["application/json"] ?? Object.fromEntries(remaining),
-                    null,
-                    2,
-                  ) +
-                  "\n```",
-              };
+              if (typeof text !== "string" && objects.length > 0 && remaining.length === 0) {
+                nextFamily = "objects";
+              } else {
+                value = {
+                  text: typeof text === "string"
+                    ? text
+                    : remaining.length === 0
+                    ? ""
+                    : "```json\n" +
+                      JSON.stringify(
+                        bundle["application/json"] ?? Object.fromEntries(remaining),
+                        null,
+                        2,
+                      ) + "\n```",
+                };
+              }
             }
           }
           if (id !== entry.id || family !== nextFamily) clear();
@@ -132,7 +140,9 @@ export function createConversationSurfaces(
             plain.className = "maieutics-plain-output";
             plain.textContent = String(value);
             element.replaceChildren(plain);
-          } else await renderer.render({ id, kind, value }, element, signal);
+          } else if (family === "output") {
+            await renderer.render({ id, kind, value }, element, signal);
+          }
           if (!closed && current === generation && !signal.aborted) {
             await options.resources?.render(
               id,

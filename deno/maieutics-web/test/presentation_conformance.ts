@@ -311,16 +311,25 @@ export async function runBrowserConformance(): Promise<string[]> {
       image.src.startsWith("blob:"),
       "image presenter exposed the kernel credential or remote object URL",
     );
+    equal(root.children.length, 1, "Binary-only MIME rendered an extra turn above the object");
     assert(
-      !find(root, "pre")?.textContent?.includes("$object"),
-      "Binary-only MIME rendered raw JSON.",
+      root.firstElementChild?.matches("figure.maieutics-object"),
+      "The image must own its row",
     );
+    await show("Image object", "mime", { "text/plain": "Image caption", "image/png": reference });
+    equal(
+      root.querySelector(".maieutics-plain-output")?.textContent,
+      "Image caption",
+      "Mixed MIME lost its text",
+    );
+    assert(root.querySelector(".maieutics-object img"), "Mixed MIME lost its image");
     const pdf = new Blob(["%PDF-1.4\n%%EOF\n"], { type: "application/pdf" });
     const pdfReference = await (await fetch("/fixture/object", { method: "POST", body: pdf }))
       .json();
     await show("PDF object", "mime", { "application/pdf": pdfReference });
     const download = root.querySelector(".maieutics-object a[download]");
     assert(download instanceof HTMLAnchorElement, "PDF reference did not render a download link");
+    equal(root.children.length, 1, "Switching to binary-only MIME left an extra turn in the row");
     let intercepted: boolean | undefined;
     root.addEventListener("click", (event) => {
       intercepted = event.defaultPrevented;

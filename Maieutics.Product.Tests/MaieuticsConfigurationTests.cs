@@ -1479,6 +1479,25 @@ public sealed class MaieuticsConfigurationTests
         }
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task SyntaxValidationReadAllowsConcurrentEditingAndAtomicReplacement()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        await using var area = TempArea.Create("configuration-read-sharing");
+        var path = Path.Combine(area.Path, "maieutics.json");
+        var replacement = Path.Combine(area.Path, "replacement.json");
+        await File.WriteAllTextAsync(path, "{}", deadline.Token);
+        await File.WriteAllTextAsync(replacement, """{"replaced":true}""", deadline.Token);
+
+        // Holding the validation reader pins the Windows sharing conflict deterministically.
+        using var read = MaieuticsRuntimeConfiguration.OpenConfigurationRead(path);
+        await File.WriteAllTextAsync(path, """{"edited":true}""", deadline.Token);
+        Assert.Equal("""{"edited":true}""", await File.ReadAllTextAsync(path, deadline.Token));
+        File.Move(replacement, path, overwrite: true);
+        Assert.Equal("""{"replaced":true}""", await File.ReadAllTextAsync(path, deadline.Token));
+    }
+
     [Fact(Timeout = 60_000)]
     public async Task NamedProfileCatalogSwitchesReusesAndAtomicallyReplacesGenerations()
     {

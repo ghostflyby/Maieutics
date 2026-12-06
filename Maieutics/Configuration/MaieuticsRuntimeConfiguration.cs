@@ -1683,9 +1683,13 @@ internal sealed class MaieuticsRuntimeConfiguration :
     {
         if (_configurationFile.Path is not { } path || !File.Exists(path)) return;
 
-        using var stream = File.OpenRead(path);
+        using var stream = OpenConfigurationRead(path);
         using var _ = JsonDocument.Parse(stream);
     }
+
+    // Editors must be able to write or atomically replace the watched file during validation.
+    internal static FileStream OpenConfigurationRead(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     private void ObserveCompletedRetirements()
     {

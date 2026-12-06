@@ -1,6 +1,6 @@
 import { assertEquals, assertRejects } from "@std/assert";
-import { parseNotebook } from "../maieutics-vscode/notebookFormat.ts";
-import { SnapshotConversation } from "../maieutics-vscode/snapshotConversation.ts";
+import { parseNotebook } from "./notebookFormat.ts";
+import { SnapshotConversation } from "./snapshotConversation.ts";
 import {
   exportHistory,
   HistoryExportCapacityError,
@@ -69,6 +69,11 @@ Deno.test("portable history keeps authored context, reopens offline, and exports
     parseNotebook(limited.bytes).cells[0].recorded?.authoredInput,
     turns[1].authoredInput,
   );
+  const remaining = await exportHistory(read, id, owner.signal, { start: 1 });
+  assertEquals(parseNotebook(remaining.bytes).cells.map((cell) => cell.text), [""]);
+  const countOnly = await exportHistory(read, id, owner.signal, { start: 0, count: 1 });
+  assertEquals(parseNotebook(countOnly.bytes).cells.map((cell) => cell.text), ["authored"]);
+  await assertRejects(() => exportHistory(read, id, owner.signal, { start: 0, count: 0 }));
 });
 
 Deno.test("portable history requires an explicit range when its reader limit would be exceeded", async () => {

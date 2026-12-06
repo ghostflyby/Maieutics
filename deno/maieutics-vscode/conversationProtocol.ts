@@ -4,7 +4,7 @@ export type {
   ViewEntry,
   ViewFrame,
   ViewPage,
-} from "../shared/frontendConversation.ts";
+} from "../maieutics-frontend/frontendConversation.ts";
 
 export interface ViewAddress {
   version: 1;

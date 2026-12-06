@@ -1,0 +1,15 @@
+{
+  "publish": false,
+  "compilerOptions": {
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable",
+      "deno.ns"
+    ]
+  },
+  "tasks": {
+    "check": "deno check --frozen .",
+    "test": "deno test --frozen"
+  }
+}

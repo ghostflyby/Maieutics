@@ -1,7 +1,11 @@
 import messages from "../locales/en.json" with { type: "json" };
 import { type ConversationLocalizer, formatConversationMessage } from "../localization.ts";
 import { defineComponent, h, type PropType, ref, shallowRef } from "vue";
-import type { InputContext, PromptChoice, SkillChoice } from "../../shared/frontendInput.ts";
+import type {
+  InputContext,
+  PromptChoice,
+  SkillChoice,
+} from "../../maieutics-frontend/frontendInput.ts";
 
 /** Host-independent discovery and prompt-argument form. The host retains upload and catalog authority. */
 export const ConversationContextPicker = defineComponent({

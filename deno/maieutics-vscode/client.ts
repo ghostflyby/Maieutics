@@ -1,5 +1,5 @@
-import type { CommittedInput } from "../shared/frontendConversation.ts";
-import { managementClient } from "../shared/frontendManagement.ts";
+import type { CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
+import { managementClient } from "../maieutics-frontend/frontendManagement.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
 import { readRenderedMarkdown } from "../maieutics-output-client/renderProtocol.ts";
 import { readRenderDiagnostics } from "./protocol.ts";
@@ -9,7 +9,7 @@ import type {
   PromptChoice,
   SkillChoice,
   StructuredInput,
-} from "../shared/frontendInput.ts";
+} from "../maieutics-frontend/frontendInput.ts";
 /**
  * HTTP + WebSocket client for the Maieutics frontend protocol (version 1).
  * Web platform standards only — `fetch` and `WebSocket` — so the module runs

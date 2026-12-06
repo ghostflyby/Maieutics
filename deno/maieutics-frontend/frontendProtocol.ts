@@ -314,7 +314,7 @@ export interface EventFrame {
 
 /** Comm types are re-exported from the shared codec so protocol consumers have
  * one import surface (ADR 0024). */
-export { CommKind, type CommMessage } from "./comm_codec.ts";
+export { CommKind, type CommMessage } from "../shared/comm_codec.ts";
 
 export type {
   CommDescriptor,

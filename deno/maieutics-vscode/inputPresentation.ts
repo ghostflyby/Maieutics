@@ -236,7 +236,7 @@ async function promptField(
         ignoreFocusOut: true,
       },
       token,
-      { priority: true, pendingOnHide: true },
+      { priority: true, pendingOnHide: true, cancelButton: true },
     ))?.label;
   }
   if (field.type === "boolean") {
@@ -244,7 +244,7 @@ async function promptField(
       [{ label: "$(check) Yes", value: "true" }, { label: "$(circle-slash) No", value: "false" }],
       { title, placeHolder: field.description, ignoreFocusOut: true },
       token,
-      { priority: true, pendingOnHide: true },
+      { priority: true, pendingOnHide: true, cancelButton: true },
     );
     return pick?.value;
   }
@@ -260,6 +260,6 @@ async function promptField(
       ignoreFocusOut: true,
     },
     token,
-    { priority: true, pendingOnHide: true },
+    { priority: true, pendingOnHide: true, cancelButton: true },
   );
 }

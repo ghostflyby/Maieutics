@@ -49,5 +49,7 @@
   "selectFile": "Select a file…",
   "queue": "Queue",
   "pendingInput": "Pending input",
-  "turnActions": "Turn actions"
+  "turnActions": "Turn actions",
+  "inputCapacity": "The submission exceeds its limits (up to {0} text characters). Shorten the message or remove selected context. Your draft is preserved.",
+  "invalidSubmission": "The message or selected context is invalid. Your draft is preserved; review it before sending again."
 }

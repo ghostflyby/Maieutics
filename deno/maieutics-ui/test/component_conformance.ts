@@ -554,6 +554,28 @@ async function checkDraftContext(artifact: Artifact): Promise<void> {
       "[literal](skill://absent)",
       "context operation changed marker-shaped authored text",
     );
+    for (const size of [32_001, 64_000]) {
+      editor.value = "x".repeat(size);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector("form")?.requestSubmit();
+      await waitFor(
+        () =>
+          root.querySelector('[role="status"]')?.textContent?.includes("submission exceeds") ===
+            true,
+        "oversized submission disappeared into the host console",
+      );
+      equal(submissions.length, 1, "invalid draft reached the host submission path");
+      equal(view.draft.length, size, "local rejection discarded the recoverable text");
+      equal(view.input.items.length, 1, "local rejection discarded selected context");
+    }
+    editor.value = "valid after correction";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector("form")?.requestSubmit();
+    await waitFor(
+      () => !root.querySelector('[role="status"]'),
+      "valid retry retained stale rejection",
+    );
+    equal(submissions.length, 2, "correcting the draft did not permit an explicit retry");
   } finally {
     mounted.unmount();
     view.dispose();

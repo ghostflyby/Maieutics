@@ -3,7 +3,8 @@ import { type ConversationLocalizer, formatConversationMessage } from "../locali
 import { defineComponent, h, nextTick, onScopeDispose, type PropType, ref, shallowRef } from "vue";
 import type { ConversationViewState } from "../core/runtime.ts";
 import type { ComposerActions, ConversationSubmission } from "./contracts.ts";
-import type { CommandCompletion } from "../../shared/frontendInput.ts";
+import type { CommandCompletion } from "../../maieutics-frontend/frontendInput.ts";
+import { MaximumInputCharacters } from "../../maieutics-frontend/frontendInput.ts";
 import { useBinding } from "./binding.ts";
 
 const composerProps = {
@@ -109,8 +110,16 @@ export const ConversationComposer = defineComponent({
             event.preventDefault();
             if (view.signal.aborted || props.disabled) return;
             if (view.input.empty || !view.input.ready) return;
-            const submission = view.captureSubmission();
-            if (!view.input.empty && view.input.ready) emit("submit", submission);
+            try {
+              const submission = view.captureSubmission();
+              notice.value = "";
+              if (!view.input.empty && view.input.ready) emit("submit", submission);
+            } catch (error) {
+              notice.value = error && typeof error === "object" && "code" in error &&
+                  error.code === "input_capacity"
+                ? props.localize(messages.inputCapacity, MaximumInputCharacters)
+                : props.localize(messages.invalidSubmission);
+            }
           },
         }, [
           h("textarea", {

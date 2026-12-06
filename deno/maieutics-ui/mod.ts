@@ -29,7 +29,7 @@ export type {
   PromptChoice,
   SkillChoice,
   StructuredInput,
-} from "../shared/frontendInput.ts";
+} from "../maieutics-frontend/frontendInput.ts";
 export { ConversationError, defaultLimits } from "./core/types.ts";
 export type {
   ConversationChange,

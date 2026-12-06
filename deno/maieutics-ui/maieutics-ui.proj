@@ -1,3 +1,6 @@
 <Project DefaultTargets="Build">
+  <ItemGroup>
+    <DenoSourceDirectory Include="../maieutics-frontend" />
+  </ItemGroup>
   <Import Project="../../build/Deno.Build.targets" />
 </Project>

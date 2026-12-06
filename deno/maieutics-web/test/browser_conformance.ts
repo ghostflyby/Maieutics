@@ -233,20 +233,20 @@ export async function runBrowserConformance(): Promise<string[]> {
       "completion ignored the UTF-16 replacement range",
     );
     equal(document.activeElement, editor, "command completion moved focus away from composer");
-    editor.value = "first input [example](skill://literal)";
+    editor.value = "%-encoded URLs [example](skill://literal)";
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    editor.value = "newer draft";
+    editor.value = "%-encoded newer draft";
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     await waitFor(
       () => root.textContent?.includes("运行中") === true,
       "turn admission never published running state",
     );
-    equal(editor.value, "newer draft", "admission acknowledgement erased newer typing");
+    equal(editor.value, "%-encoded newer draft", "admission acknowledgement erased newer typing");
     const admitted = await (await fetch("/fixture/state")).json();
     equal(
       admitted.lastInput.text,
-      "first input [example](skill://literal)",
+      "%-encoded URLs [example](skill://literal)",
       "structured submission rewrote marker-shaped authored text",
     );
     equal(
@@ -275,7 +275,7 @@ export async function runBrowserConformance(): Promise<string[]> {
     );
     button(root, "队列 1").click();
     await waitFor(
-      () => root.textContent?.includes("newer draft") === true,
+      () => root.textContent?.includes("%-encoded newer draft") === true,
       "queue detail failed to recover authoritative item text",
     );
     editor.value = "draft typed while admission waits";
@@ -287,7 +287,7 @@ export async function runBrowserConformance(): Promise<string[]> {
     );
     button(root, "恢复草稿").click();
     await waitFor(
-      () => editor.value === "newer draft",
+      () => editor.value === "%-encoded newer draft",
       "failed queue admission did not restore authored text and context",
     );
     assert(
@@ -297,7 +297,7 @@ export async function runBrowserConformance(): Promise<string[]> {
     button(root, "恢复保留的较新草稿").click();
     await waitFor(
       () => editor.value === "draft typed while admission waits",
-      "recovery overwrote a newer draft",
+      "recovery overwrote a %-encoded newer draft",
     );
     editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await waitFor(
@@ -310,6 +310,33 @@ export async function runBrowserConformance(): Promise<string[]> {
       "queue removal failed to refresh server state",
     );
     button(root, "关闭详情").click();
+    const anchorClick = HTMLAnchorElement.prototype.click;
+    let downloads = 0;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.download) downloads++;
+    };
+    try {
+      button(root, "Search or export history").click();
+      await waitFor(
+        () => !!root.querySelector(".mweb-history-actions"),
+        "history dialog did not open",
+      );
+      const firstTurn = root.querySelector<HTMLInputElement>(
+        '.mweb-history-actions input[type="number"]',
+      );
+      assert(firstTurn, "missing optional first-turn field");
+      firstTurn.value = "2";
+      firstTurn.dispatchEvent(new Event("input", { bubbles: true }));
+      button(root, "Download .maieuticsnb").click();
+      await waitFor(
+        () => root.textContent?.includes("Exported 1 durable turns") === true,
+        "first-turn-only export failed or returned the wrong range",
+      );
+      equal(downloads, 1, "first-turn-only export did not download a portable snapshot");
+      button(root, "Close").click();
+    } finally {
+      HTMLAnchorElement.prototype.click = anchorClick;
+    }
     await fetch("/fixture/disconnect");
     await waitFor(
       () => root.textContent?.includes("连接中断") === true,

@@ -8,13 +8,13 @@ import {
   QueueDraftRecovery,
   snapshotFromInput,
 } from "../maieutics-ui/mod.ts";
-import type { ViewFrame } from "../shared/frontendConversation.ts";
-import type { EventFrame, SessionInfo } from "../shared/frontendProtocol.ts";
+import type { ViewFrame } from "../maieutics-frontend/frontendConversation.ts";
+import type { EventFrame, SessionInfo } from "../maieutics-frontend/frontendProtocol.ts";
 import { BrowserConnection, BrowserError } from "./transport.ts";
 import { type Artifact, type QueueState, type RequestItem, type SessionView } from "./contracts.ts";
 import { BrowserPresentation } from "./presentation.ts";
-import { TurnView } from "../maieutics-vscode/turnView.ts";
-import { isCommandInput, type StructuredInput } from "../shared/frontendInput.ts";
+import { TurnView } from "../maieutics-frontend/turnView.ts";
+import { isCommandInput, type StructuredInput } from "../maieutics-frontend/frontendInput.ts";
 
 /** Session observer survives route changes. It never owns the accepted Agent run. */
 export class BrowserSession {

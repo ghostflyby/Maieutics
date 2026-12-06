@@ -259,6 +259,7 @@ const result = await runInBrowser({
             session,
             conversationView: { version: 1 },
             structuredInput: { version: 1, maxContextItems: 64 },
+            history: { version: 1 },
             workspaceRoot: "fixture",
             inputRequests: { version: 1 },
             outputMedia: { version: 1 },
@@ -268,6 +269,19 @@ const result = await runInBrowser({
           return Response.json({ skills: [{ name: "alpha", description: "" }] });
         }
         if (path === "/v1/prompts") return Response.json({ prompts: [] });
+        if (path.endsWith("/history")) {
+          const offset = Number(url.searchParams.get("start") ?? 0);
+          return Response.json({
+            coverage: "durable",
+            total: 2,
+            offset,
+            turns: [{
+              runId: "a".repeat(32),
+              truncated: false,
+              messages: [{ role: "user", parts: [{ kind: "text", text: "exported turn" }] }],
+            }],
+          });
+        }
         if (path === "/v1/agent/complete") {
           completed++;
           return Response.json({ matches: ["%model"], tokenStart: 0, tokenEnd: 2 });

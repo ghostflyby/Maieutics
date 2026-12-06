@@ -5,11 +5,13 @@ interface Ticket {
   paused: boolean;
   preempted: boolean;
   input: vscode.QuickInput;
+  hiddenNotice?: vscode.Disposable;
   cancel(): void;
 }
 export interface InputPriority {
   priority?: boolean;
   pendingOnHide?: boolean;
+  cancelButton?: boolean;
   signal?: AbortSignal;
 }
 
@@ -65,7 +67,7 @@ export class QuickInputCoordinator implements vscode.Disposable {
     );
   }
   private own<T>(
-    input: vscode.QuickInput,
+    input: vscode.InputBox | vscode.QuickPick<vscode.QuickPickItem>,
     value: () => T,
     accepted: vscode.Event<void>,
     token: vscode.CancellationToken | undefined,
@@ -89,6 +91,7 @@ export class QuickInputCoordinator implements vscode.Disposable {
         const index = this.tickets.indexOf(ticket);
         if (index >= 0) this.tickets.splice(index, 1);
         if (this.active === ticket) this.active = undefined;
+        ticket.hiddenNotice?.dispose();
         priority.signal?.removeEventListener("abort", abort);
         for (const listener of listeners) listener.dispose();
         input.dispose();
@@ -96,6 +99,16 @@ export class QuickInputCoordinator implements vscode.Disposable {
         this.schedule();
       };
       const abort = () => finish(undefined, new DOMException("Input retired", "AbortError"));
+      if (priority.cancelButton) {
+        const cancel = {
+          iconPath: new vscode.ThemeIcon("close"),
+          tooltip: vscode.l10n.t("Cancel request"),
+        };
+        input.buttons = [...input.buttons, cancel];
+        listeners.push(input.onDidTriggerButton((button) => {
+          if (button === cancel) finish(undefined);
+        }));
+      }
       const ticket: Ticket = {
         priority: priority.priority ?? false,
         paused: false,
@@ -129,6 +142,13 @@ export class QuickInputCoordinator implements vscode.Disposable {
         if (priority.pendingOnHide) {
           ticket.paused = true;
           if (this.active === ticket) this.active = undefined;
+          ticket.hiddenNotice?.dispose();
+          ticket.hiddenNotice = vscode.window.setStatusBarMessage(
+            vscode.l10n.t(
+              "Maieutics: Input is still pending. Use Maieutics: Reopen Pending Input to resume.",
+            ),
+            8000,
+          );
           this.schedule();
         } else finish(undefined);
       }));
@@ -149,6 +169,8 @@ export class QuickInputCoordinator implements vscode.Disposable {
       this.active.input.hide();
     }
     this.active = next;
+    next.hiddenNotice?.dispose();
+    next.hiddenNotice = undefined;
     next.input.show();
   }
   dispose(): void {

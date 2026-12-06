@@ -3,7 +3,7 @@ import { createConversationSurfaces } from "../maieutics-output-client/conversat
 import { OutputRenderingBridge } from "../maieutics-output-client/bridge.ts";
 import { createFormRenderer } from "../maieutics-output-client/mod.ts";
 import { UiBridge } from "../maieutics-output-client/formBridge.ts";
-import type { Capabilities } from "../shared/frontendProtocol.ts";
+import type { Capabilities } from "../maieutics-frontend/frontendProtocol.ts";
 import {
   type ConversationHost,
   type ConversationLocalizer,

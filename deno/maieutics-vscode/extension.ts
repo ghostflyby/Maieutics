@@ -3,7 +3,7 @@ import { QuickInputCoordinator } from "./quickInput.ts";
 import { ConversationPanels } from "./conversationPanels.ts";
 import { connect, type Connection } from "./connection.ts";
 import { localProjectPaths } from "./projectMounts.ts";
-import { transcriptOutput } from "./transcriptView.ts";
+import { transcriptOutput } from "../maieutics-frontend/transcriptView.ts";
 import { platform } from "node:os";
 import { FrontendClient } from "./client.ts";
 import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.ts";
@@ -11,7 +11,7 @@ import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import { MaieuticsSessionsProvider, type TreeEnvironment } from "./sessionsTree.ts";
 import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPicks.ts";
 import { pluginPageUrl, type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
-import { emptyNotebook } from "./notebookFormat.ts";
+import { emptyNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import { MaieuticsFileSystemProvider, type SessionLens, VfsScheme } from "./vfs.ts";
 import { declarationSummary, managementSummary } from "./managementViews.ts";
 

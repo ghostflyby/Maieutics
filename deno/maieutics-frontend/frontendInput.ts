@@ -19,6 +19,17 @@ export interface StructuredInput {
   readonly context?: readonly InputContext[];
 }
 
+export const MaximumInputCharacters = 32_000;
+
+/** A local submission rejection that the composer can display without losing its draft. */
+export class InputCapacityError extends Error {
+  readonly code = "input_capacity";
+  constructor() {
+    super("The input exceeds submission limits. Shorten the message or remove selected context.");
+    this.name = "InputCapacityError";
+  }
+}
+
 export interface SkillChoice {
   name: string;
   description: string;
@@ -41,11 +52,12 @@ export function readStructuredInput(value: unknown): StructuredInput {
   if (!value || typeof value !== "object") throw new Error("invalid_input");
   const input = value as StructuredInput;
   if (
-    typeof input.text !== "string" || input.text.length > 32_000 ||
+    typeof input.text !== "string" ||
     (input.context !== undefined && (!Array.isArray(input.context) || input.context.length > 64))
   ) {
     throw new Error("invalid_input");
   }
+  if (input.text.length > MaximumInputCharacters) throw new InputCapacityError();
   const context = (input.context ?? []).map((item): InputContext => {
     if (!item || typeof item !== "object") throw new Error("invalid_context");
     if (
@@ -87,9 +99,14 @@ export function readStructuredInput(value: unknown): StructuredInput {
     throw new Error("invalid_context");
   });
   if (JSON.stringify(context).length + input.text.length > 64_000) {
-    throw new Error("input_capacity");
+    throw new InputCapacityError();
   }
   return Object.freeze({ text: input.text, context: Object.freeze(context) });
 }
 
-export const isCommandInput = (text: string): boolean => /^\s*%/.test(text);
+/** Match the kernel's complete, case-insensitive command leader token. */
+export function isCommandInput(text: string): boolean {
+  // Unicode White_Space matches .NET char.IsWhiteSpace; JavaScript \s omits NEL and adds BOM.
+  const leader = text.replace(/^\p{White_Space}+/u, "").split(/\p{White_Space}/u, 1)[0];
+  return /^%(?:mcp|model|permissions|plugin|session|status|workspace|maieutics)$/i.test(leader);
+}

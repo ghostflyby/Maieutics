@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { createServer } from "node:http";
 import { SnapshotEditorType } from "../../conversationPanels.ts";
-import { serializeNotebook } from "../../notebookFormat.ts";
+import { serializeNotebook } from "../../../maieutics-frontend/notebookFormat.ts";
 import { openWorkbenchProbe } from "./workbenchProbe.ts";
 
 export async function testSnapshotEditorAsync(root: vscode.Uri): Promise<void> {

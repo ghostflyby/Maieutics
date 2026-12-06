@@ -2,7 +2,7 @@ import {
   type InputContext,
   readStructuredInput,
   type StructuredInput,
-} from "../../shared/frontendInput.ts";
+} from "../../maieutics-frontend/frontendInput.ts";
 
 /** A passive, recoverable selection; native file handles and bytes stay with the host. */
 export interface DraftItem {

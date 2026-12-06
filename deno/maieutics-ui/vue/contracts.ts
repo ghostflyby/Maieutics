@@ -1,5 +1,5 @@
 import type { ConversationEntry, TextContent } from "../core/types.ts";
-import type { CommandCompletion, InputContext } from "../../shared/frontendInput.ts";
+import type { CommandCompletion, InputContext } from "../../maieutics-frontend/frontendInput.ts";
 
 /** A host-owned surface survives revisions, and is released with its virtual row. */
 export interface ConversationBlockSurface {
@@ -10,7 +10,9 @@ export interface ConversationBlockSurface {
 /** Browser-only host capabilities. Credentials and native handles stay outside the component. */
 export interface ConversationHost {
   writeText(text: string): Promise<void>;
-  openBranchActions?(target: import("../../shared/frontendConversation.ts").BranchTarget): void;
+  openBranchActions?(
+    target: import("../../maieutics-frontend/frontendConversation.ts").BranchTarget,
+  ): void;
   mountBlock?(element: HTMLElement): ConversationBlockSurface;
 }
 /** The draft snapshot remains provisional until the host confirms acceptance. */

@@ -3,8 +3,9 @@ import {
   HistoryExportCapacityError,
   locateHit,
   readSearch,
-} from "../shared/frontendHistory.ts";
-import type { HistoryHit, HistoryLocation } from "../shared/frontendConversation.ts";
+} from "../maieutics-frontend/frontendHistory.ts";
+import type { HistoryHit, HistoryLocation } from "../maieutics-frontend/frontendConversation.ts";
+import { uploadAttachment } from "./attachments.ts";
 import messages from "./locales/en.json" with { type: "json" };
 import { conversationChrome, escapeHtml } from "./conversationChrome.ts";
 import * as vscode from "vscode";
@@ -22,9 +23,9 @@ import { waitForStartup } from "./startupWait.ts";
 
 import { ConversationInteractions } from "./conversationInteractions.ts";
 import { ConversationPresentation } from "./conversationPresentation.ts";
-import { parseNotebook } from "./notebookFormat.ts";
+import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import { SessionActivity } from "./runActivity.ts";
-import { SnapshotConversation } from "./snapshotConversation.ts";
+import { SnapshotConversation } from "../maieutics-frontend/snapshotConversation.ts";
 import { VfsScheme } from "./vfs.ts";
 import { parseSessionEntry } from "./vfsPaths.ts";
 import { QuickInputCoordinator } from "./quickInput.ts";
@@ -38,9 +39,9 @@ import {
   type InputContext,
   readStructuredInput,
   type StructuredInput,
-} from "../shared/frontendInput.ts";
+} from "../maieutics-frontend/frontendInput.ts";
 import { FileReviewDocuments } from "./managementViews.ts";
-import type { FileReview } from "../shared/frontendManagement.ts";
+import type { FileReview } from "../maieutics-frontend/frontendManagement.ts";
 
 const PanelType = "maieutics.conversation";
 export const SnapshotEditorType = "maieutics.snapshot";
@@ -537,7 +538,7 @@ export class ConversationPanel {
           "Inspect queue and history before allowing another submission.",
         );
       }
-      let input: import("../shared/frontendInput.ts").StructuredInput;
+      let input: import("../maieutics-frontend/frontendInput.ts").StructuredInput;
       try {
         input = readStructuredInput(params.input ?? { text: text(params.text, 64_000) });
       } catch {
@@ -572,19 +573,7 @@ export class ConversationPanel {
       text(params.itemId, 128);
       text(params.attempt, 128);
       try {
-        if ((await vscode.workspace.fs.stat(uri)).size > 24 * 1024 * 1024) {
-          throw new Error("File exceeds 24 MiB.");
-        }
-        const bytes = await vscode.workspace.fs.readFile(uri);
-        signal.throwIfAborted();
-        if (bytes.length > 24 * 1024 * 1024) throw new Error("File exceeds 24 MiB.");
-        const object = await client.uploadObject(this.sessionId, bytes, signal);
-        return {
-          kind: "object",
-          sha256: object.sha256,
-          mediaType: "application/octet-stream",
-          name: uri.path.split("/").pop() ?? "file",
-        } satisfies InputContext;
+        return await uploadAttachment(client, this.sessionId, uri, signal);
       } finally {
         this.files.delete(handle);
       }
@@ -772,7 +761,7 @@ export class ConversationPanel {
 
   private async postProfile(
     profile: Pick<
-      import("../shared/frontendProtocol.ts").SessionInfo,
+      import("../maieutics-frontend/frontendProtocol.ts").SessionInfo,
       "overrideProfileId" | "effectiveProfileId"
     >,
     address: ViewAddress,
@@ -990,7 +979,7 @@ export class ConversationPanel {
     signal: AbortSignal,
   ): Promise<
     {
-      input?: import("../shared/frontendInput.ts").StructuredInput;
+      input?: import("../maieutics-frontend/frontendInput.ts").StructuredInput;
       draft?: DraftSnapshot;
       itemId?: string;
       releaseUnknown?: boolean;

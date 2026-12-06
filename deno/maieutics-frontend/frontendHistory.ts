@@ -9,12 +9,9 @@ import {
   emptyNotebook,
   parseNotebook,
   serializeNotebook,
-} from "../maieutics-vscode/notebookFormat.ts";
-import { transcriptOutput } from "../maieutics-vscode/transcriptView.ts";
-import {
-  MaximumSnapshotEntries,
-  SnapshotConversation,
-} from "../maieutics-vscode/snapshotConversation.ts";
+} from "./notebookFormat.ts";
+import { transcriptOutput } from "./transcriptView.ts";
+import { MaximumSnapshotEntries, SnapshotConversation } from "./snapshotConversation.ts";
 import type { TranscriptTurn } from "./frontendProtocol.ts";
 
 export const MaximumPortableHistoryBytes = 8 * 1024 * 1024;
@@ -61,12 +58,12 @@ export async function exportHistory(
   read: HistoryReader,
   sessionId: string,
   signal: AbortSignal,
-  range?: { start: number; count: number },
+  range?: { start: number; count?: number },
 ): Promise<{ bytes: Uint8Array; summary: ExportSummary }> {
   if (
     range && (!Number.isSafeInteger(range.start) || range.start < 0 ||
-      !Number.isSafeInteger(range.count) || range.count < 1 ||
-      range.count > MaximumPortableHistoryTurns)
+      (range.count !== undefined && (!Number.isSafeInteger(range.count) || range.count < 1 ||
+        range.count > MaximumPortableHistoryTurns)))
   ) {
     throw new Error("Invalid export range");
   }
@@ -94,7 +91,9 @@ export async function exportHistory(
       page.coverage !== coverage || page.total !== total || page.offset !== offset ||
       (page.cursor && (page.cursor === cursor || page.turns.length === 0))
     ) throw new Error("history_snapshot_changed");
-    if (!range && total > MaximumPortableHistoryTurns) throw new HistoryExportCapacityError();
+    if (range?.count === undefined && total - (range?.start ?? 0) > MaximumPortableHistoryTurns) {
+      throw new HistoryExportCapacityError();
+    }
     for (const turn of page.turns) {
       if (range && notebook.cells.length === range.count) break;
       const cell = materialize(turn, objects);
@@ -104,7 +103,7 @@ export async function exportHistory(
     }
     offset += page.turns.length;
     cursor = page.cursor;
-  } while (cursor && (!range || notebook.cells.length < range.count));
+  } while (cursor && (range?.count === undefined || notebook.cells.length < range.count));
   const bytes = serializeNotebook(notebook);
   if (
     bytes.length > MaximumPortableHistoryBytes ||

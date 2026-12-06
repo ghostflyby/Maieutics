@@ -1,6 +1,6 @@
 import { assertEquals, assertThrows } from "@std/assert";
 import { ConversationDraft, QueueDraftRecovery, readDraftSnapshot } from "./draft.ts";
-import { readStructuredInput } from "../../shared/frontendInput.ts";
+import { readStructuredInput } from "../../maieutics-frontend/frontendInput.ts";
 
 Deno.test("acknowledging one revision preserves newer text and explicit selections", () => {
   const draft = new ConversationDraft(new AbortController().signal, () => {});

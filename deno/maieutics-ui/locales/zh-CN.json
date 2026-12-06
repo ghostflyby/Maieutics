@@ -49,5 +49,7 @@
   "selectFile": "选择文件…",
   "queue": "加入队列",
   "pendingInput": "待回答请求",
-  "turnActions": "回合操作"
+  "turnActions": "回合操作",
+  "inputCapacity": "提交内容超过限制（正文最多 {0} 个字符）。请缩短消息或移除部分上下文；草稿已保留。",
+  "invalidSubmission": "消息或已选上下文无效。草稿已保留，请检查后重新发送。"
 }

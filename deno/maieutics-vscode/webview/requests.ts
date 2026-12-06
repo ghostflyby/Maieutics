@@ -68,7 +68,18 @@ export class ViewRequests {
         resolve: (value) => finish(value),
         reject: (error) => finish(undefined, error),
       });
-      if (!["ready", "context", "queue", "branch", "profile", "search", "exportHistory", "fileChanges"].includes(method)) {
+      if (
+        ![
+          "ready",
+          "context",
+          "queue",
+          "branch",
+          "profile",
+          "search",
+          "exportHistory",
+          "fileChanges",
+        ].includes(method)
+      ) {
         cancelTimer = this.schedule(() =>
           stop(failure(
             "request_timeout",
@@ -92,8 +103,13 @@ export class ViewRequests {
       message.viewId !== this.address.viewId || message.generation !== this.address.generation
     ) return;
     const target = this.pending.get(message.id);
-    if (message.error) target?.reject(Object.assign(failure(message.error.code, message.error.message), { status: message.error.status }));
-    else target?.resolve(message.result);
+    if (message.error) {
+      target?.reject(
+        Object.assign(failure(message.error.code, message.error.message), {
+          status: message.error.status,
+        }),
+      );
+    } else target?.resolve(message.result);
   }
 }
 

@@ -1,4 +1,4 @@
-import type { HistoryLocation } from "../../shared/frontendConversation.ts";
+import type { HistoryLocation } from "../../maieutics-frontend/frontendConversation.ts";
 import { contentKey, TextCache } from "./cache.ts";
 import { changeSize, ConversationProjection } from "./projection.ts";
 import { OwnedTasks } from "./tasks.ts";

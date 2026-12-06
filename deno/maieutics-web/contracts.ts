@@ -5,8 +5,8 @@ import type {
   QueueState,
   SessionInfo,
   UsageSummary,
-} from "../shared/frontendProtocol.ts";
-import type { SubagentSnapshotView } from "../maieutics-vscode/turnView.ts";
+} from "../maieutics-frontend/frontendProtocol.ts";
+import type { SubagentSnapshotView } from "../maieutics-frontend/turnView.ts";
 import type { BrowserMessage, MessageKey } from "./localize.ts";
 export type { QueueState, SessionInfo };
 export type RunState =
@@ -115,7 +115,7 @@ export interface RequestListModel {
 export interface QueueModel {
   recoveries?: readonly {
     itemId: string;
-    input: import("../shared/frontendInput.ts").StructuredInput;
+    input: import("../maieutics-frontend/frontendInput.ts").StructuredInput;
   }[];
   onRestore?(id: string): void;
   onDismiss?(id: string): void;

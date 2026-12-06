@@ -11,9 +11,9 @@
  */
 
 import type { ReasoningSummaryView, SubagentSnapshotView } from "./turnView.ts";
-import type { ModelIdentity, UsageSummary } from "./protocol.ts";
-import type { TranscriptMessage } from "../shared/frontendProtocol.ts";
-import { readStructuredInput, type StructuredInput } from "../shared/frontendInput.ts";
+import type { ModelIdentity, UsageSummary } from "./frontendProtocol.ts";
+import type { TranscriptMessage } from "./frontendProtocol.ts";
+import { readStructuredInput, type StructuredInput } from "./frontendInput.ts";
 import {
   MaximumDisplayTools,
   MaximumTimelineCharacters,

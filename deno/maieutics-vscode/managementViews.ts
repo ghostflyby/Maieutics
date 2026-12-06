@@ -4,7 +4,7 @@ import type {
   FileReview,
   ManagementSnapshot,
   PluginDeclaration,
-} from "../shared/frontendManagement.ts";
+} from "../maieutics-frontend/frontendManagement.ts";
 
 export function managementSummary(state: ManagementSnapshot): string {
   return [

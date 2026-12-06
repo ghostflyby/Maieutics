@@ -24,7 +24,7 @@ import {
 } from "./conversationInput.ts";
 import { FrontendClient } from "../../client.ts";
 import { MaieuticsFileSystemProvider } from "../../vfs.ts";
-import { emptyNotebook, parseNotebook } from "../../notebookFormat.ts";
+import { emptyNotebook, parseNotebook } from "../../../maieutics-frontend/notebookFormat.ts";
 import { testSnapshotEditorAsync } from "./snapshot.ts";
 import { FrontendError } from "../../protocol.ts";
 import { testProjectRegistrationAsync } from "./projectRegistration.ts";
@@ -32,6 +32,10 @@ import { testDocumentEditing } from "./documentEditing.ts";
 import { testWorkspaceSaving } from "./workspaceSaving.ts";
 import { testConversationRenderingAsync } from "./conversationRendering.ts";
 import { testConversationPanelAsync } from "./conversation.ts";
+import {
+  testNativeImageSubmission,
+  testPendingFormCancellation,
+} from "./interactionRegressions.ts";
 import { testHiddenConversationIdeAsync } from "./conversationIde.ts";
 
 /** Upper bound on waiting for the built-in TypeScript extension: it
@@ -489,6 +493,14 @@ function describeProblems(): string {
 }
 
 const tests: HostTest[] = [
+  {
+    name: "native images retain media types and percent-prefixed prose stays structured and queued",
+    run: testNativeImageSubmission,
+  },
+  {
+    name: "pending native form fields explain hiding and offer explicit cancellation",
+    run: testPendingFormCancellation,
+  },
   { name: "extension is installed and activates", run: testActivationAsync },
   {
     name: "saved snapshots open in the conversation editor and follow the VS Code display language",

@@ -127,7 +127,9 @@ receives its URI or bytes. Upload reads only that explicitly selected VS Code fi
 Removing the item cancels its upload. This adds no Deno grants. One window-owned Quick Input
 coordinator gives Agent requests priority and preserves interrupted input values. Hiding a pending
 request sends no answer; use **Maieutics: Reopen Pending Input** or **Pending input** in the
-conversation to reopen it.
+conversation to reopen it. A status message explains that the request is still pending after hiding.
+Each structured form field has an explicit **Cancel request** title button. Use that button to
+cancel the request; Esc only hides the dialog and preserves its values.
 
 Busy ordinary submissions use **Queue**; commands stay on the command path. The queue picker removes
 or clears waiting items and restores failed admission drafts. Originating recovery copies survive

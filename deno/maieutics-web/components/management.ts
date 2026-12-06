@@ -7,7 +7,7 @@ import {
   type ManagementRequest,
   type ManagementSnapshot,
   type PluginDeclaration,
-} from "../../shared/frontendManagement.ts";
+} from "../../maieutics-frontend/frontendManagement.ts";
 
 export const ManagementPanel = defineComponent({
   props: {

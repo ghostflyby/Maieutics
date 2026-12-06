@@ -7,7 +7,7 @@ import { presentFrontendInput } from "./inputPresentation.ts";
 import { type EventFrame, FrontendError } from "./protocol.ts";
 import { waitForStartup } from "./startupWait.ts";
 import { QuickInputCoordinator } from "./quickInput.ts";
-import { isCommandInput, type StructuredInput } from "../shared/frontendInput.ts";
+import { isCommandInput, type StructuredInput } from "../maieutics-frontend/frontendInput.ts";
 import { QueueDraftRecovery } from "../maieutics-ui/core/draft.ts";
 
 interface SessionView {

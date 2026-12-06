@@ -1,4 +1,4 @@
-import type { ViewContent, ViewEntry, ViewPage } from "./conversationProtocol.ts";
+import type { ViewContent, ViewEntry, ViewPage } from "./frontendConversation.ts";
 import { type MaieuticsNotebook, type OutputSnapshot } from "./notebookFormat.ts";
 import { timelineOutputSnapshots } from "./timelineOutputs.ts";
 

@@ -16,12 +16,12 @@ import {
   createSharedLocalizer,
   formatMessage,
 } from "./localize.ts";
-import type { Capabilities, SessionInfo } from "../shared/frontendProtocol.ts";
-import { parseNotebook } from "../maieutics-vscode/notebookFormat.ts";
+import type { Capabilities, SessionInfo } from "../maieutics-frontend/frontendProtocol.ts";
+import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import {
   MaximumSnapshotEntries,
   SnapshotConversation,
-} from "../maieutics-vscode/snapshotConversation.ts";
+} from "../maieutics-frontend/snapshotConversation.ts";
 import { boundedBytes, boundedJson, BrowserConnection, BrowserError } from "./transport.ts";
 import { BrowserSession, safeError } from "./session.ts";
 import { passiveHost } from "./presentation.ts";
@@ -47,16 +47,16 @@ import { focusBoundary } from "./components/focus.ts";
 import type { Artifact, ArtifactPreviewModel } from "./contracts.ts";
 import { modelSelection } from "./components/settings.ts";
 import { ManagementPanel } from "./components/management.ts";
-import type { ManagementRequest } from "../shared/frontendManagement.ts";
-import type { BranchTarget, CommittedInput } from "../shared/frontendConversation.ts";
-import type { HistoryHit, HistorySearchPage } from "../shared/frontendConversation.ts";
-import type { StructuredInput } from "../shared/frontendInput.ts";
+import type { ManagementRequest } from "../maieutics-frontend/frontendManagement.ts";
+import type { BranchTarget, CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
+import type { HistoryHit, HistorySearchPage } from "../maieutics-frontend/frontendConversation.ts";
+import type { StructuredInput } from "../maieutics-frontend/frontendInput.ts";
 import {
   exportHistory,
   type HistoryReader,
   locateHit,
   readSearch,
-} from "../shared/frontendHistory.ts";
+} from "../maieutics-frontend/frontendHistory.ts";
 
 /** The application owns adapters and routes; independent view components receive plain bindings. */
 export class BrowserApplication {
@@ -1017,7 +1017,9 @@ export class BrowserApplication {
                 onClose: () => {
                   this.contextPicker?.finish();
                 },
-                onSelect: (context: import("../shared/frontendInput.ts").InputContext) => {
+                onSelect: (
+                  context: import("../maieutics-frontend/frontendInput.ts").InputContext,
+                ) => {
                   const picker = this.contextPicker;
                   if (
                     picker && !picker.view.signal.aborted && picker.view === current.state.view &&
@@ -1210,7 +1212,10 @@ export class BrowserApplication {
     const download = () =>
       this.historyRequest(panel, async (read, signal) => {
         const range = panel.count || panel.start
-          ? { start: Number(panel.start || "1") - 1, count: Number(panel.count) }
+          ? {
+            start: Number(panel.start || "1") - 1,
+            count: panel.count ? Number(panel.count) : undefined,
+          }
           : undefined;
         const result = await exportHistory(read, sessionId, signal, range);
         signal.throwIfAborted();

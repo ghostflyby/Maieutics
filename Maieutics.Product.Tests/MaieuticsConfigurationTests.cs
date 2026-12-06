@@ -1494,7 +1494,8 @@ public sealed class MaieuticsConfigurationTests
         using var read = MaieuticsRuntimeConfiguration.OpenConfigurationRead(path);
         await File.WriteAllTextAsync(path, """{"edited":true}""", deadline.Token);
         Assert.Equal("""{"edited":true}""", await File.ReadAllTextAsync(path, deadline.Token));
-        File.Move(replacement, path, overwrite: true);
+        // File.Move cannot overwrite an open Windows destination, even with delete sharing.
+        File.Replace(replacement, path, destinationBackupFileName: null);
         Assert.Equal("""{"replaced":true}""", await File.ReadAllTextAsync(path, deadline.Token));
     }
 

@@ -12,11 +12,17 @@ import type {
   VueRequest,
 } from "../maieutics-output-client/bridge.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
+import { type BrowserMessage, defaultLocalizer, formatMessage } from "./localize.ts";
 
 /** Typed boundary errors never contain credentials or complete request URLs. */
 export class BrowserError extends PresentationError {
-  constructor(code: string, message: string, status = 0, diagnostics?: RenderDiagnostic[]) {
-    super(code, status, message, diagnostics);
+  constructor(
+    code: string,
+    readonly displayMessage: BrowserMessage,
+    status = 0,
+    diagnostics?: RenderDiagnostic[],
+  ) {
+    super(code, status, formatMessage(defaultLocalizer, displayMessage), diagnostics);
     this.name = "BrowserError";
   }
 }
@@ -46,7 +52,7 @@ export class BrowserConnection {
       await response.body?.cancel();
       throw new BrowserError(
         "authorization",
-        "授权链接已使用或已过期，请重新授权。",
+        { key: "authorizationExpired" },
         response.status,
       );
     }
@@ -55,7 +61,7 @@ export class BrowserConnection {
   static fromDiscovery(value: unknown, origin: string): BrowserConnection {
     const file = value as { version?: number; url?: string; token?: string } | null;
     if (file?.version !== 1 || file.url !== origin || typeof file.token !== "string") {
-      throw new BrowserError("authorization", "发现文件必须属于当前页面连接的本机内核。");
+      throw new BrowserError("authorization", { key: "discoveryWrongKernel" });
     }
     return new BrowserConnection(origin, file.token);
   }
@@ -93,7 +99,7 @@ export class BrowserConnection {
       vue: vue !== undefined,
       assistant,
       progressive: progressive !== undefined,
-    }, () => new BrowserError("protocol_error", "输出编译响应无效。"));
+    }, () => new BrowserError("protocol_error", { key: "invalidCompilerResponse" }));
   }
   async fetch(
     path: string,
@@ -130,11 +136,15 @@ export class BrowserConnection {
       try {
         diagnostics = readRenderDiagnostics(detail?.diagnostics);
       } catch {
-        throw new BrowserError("protocol_error", "输出诊断响应无效。", response.status);
+        throw new BrowserError(
+          "protocol_error",
+          { key: "invalidDiagnosticResponse" },
+          response.status,
+        );
       }
       throw new BrowserError(
         detail?.code ?? "request_failed",
-        detail?.message ?? `请求失败（${response.status}）。`,
+        typeof detail?.message === "string" ? detail.message : `请求失败（${response.status}）。`,
         response.status,
         diagnostics,
       );

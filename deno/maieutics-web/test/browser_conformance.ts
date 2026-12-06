@@ -1,4 +1,4 @@
-import { createLocalizer } from "../localize.ts";
+import { createLocalizer, defaultLocalizer, formatMessage } from "../localize.ts";
 import { assert, equal, guarded, waitFor } from "../../maieutics-ui/test/browser_assertions.ts";
 import { BrowserApplication } from "../application.ts";
 import { BrowserConnection } from "../transport.ts";
@@ -376,6 +376,10 @@ export async function runBrowserConformance(): Promise<string[]> {
       root.textContent?.includes("Open in this tab"),
       "session grouping did not share the selected locale",
     );
+    assert(
+      root.textContent?.includes("Model profile updated for the next run."),
+      "the active confirmation was not translated after changing locale",
+    );
     language.value = "zh-CN";
     language.dispatchEvent(new Event("change", { bubbles: true }));
     await app.navigate(`/ui/sessions/${"1".repeat(32)}`);
@@ -477,8 +481,9 @@ export async function runBrowserConformance(): Promise<string[]> {
       guarded(
         new Promise<void>((resolve, reject) => {
           onChange = () => {
-            if (session.state.connection === "offline") reject(new Error(session.state.error));
-            else if (predicate()) resolve();
+            if (session.state.connection === "offline") {
+              reject(new Error(formatMessage(defaultLocalizer, session.state.error ?? "")));
+            } else if (predicate()) resolve();
           };
           onChange();
         }),

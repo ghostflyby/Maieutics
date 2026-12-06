@@ -7,6 +7,7 @@ import type {
   UsageSummary,
 } from "../maieutics-vscode/protocol.ts";
 import type { SubagentSnapshotView } from "../maieutics-vscode/turnView.ts";
+import type { BrowserMessage, MessageKey } from "./localize.ts";
 export type { QueueState, SessionInfo };
 export type RunState =
   | "idle"
@@ -50,21 +51,21 @@ export interface SessionView {
   artifacts: readonly Artifact[];
   pendingAdmission: boolean;
   admissionUnknown: boolean;
-  error?: string;
-  notice?: string;
+  error?: BrowserMessage;
+  notice?: BrowserMessage;
   uploading: number;
   profileId?: string;
   interaction: { humanRequests: boolean; imageOutput: boolean };
 }
-export const runLabels: Record<RunState, string> = {
-  idle: "空闲",
-  running: "运行中",
-  waiting: "等待你回答",
-  stopping: "停止中…",
-  completed: "已完成",
-  cancelled: "已取消",
-  failed: "运行失败",
-  unknown: "状态待确认",
+export const runLabels: Record<RunState, MessageKey> = {
+  idle: "runIdle",
+  running: "runRunning",
+  waiting: "runWaiting",
+  stopping: "stoppingRun",
+  completed: "runCompleted",
+  cancelled: "runCancelled",
+  failed: "runFailed",
+  unknown: "runUnknown",
 };
 export interface SessionListModel {
   openSessionIds?: readonly string[];
@@ -89,19 +90,19 @@ export interface HeaderModel extends RunControlsModel {
 }
 export interface ConnectionModel {
   state: SessionView["connection"];
-  error?: string;
+  error?: BrowserMessage;
   onReconnect(): void;
 }
 export interface RequestModel {
   request: RequestItem;
   busy?: boolean;
-  error?: string;
+  error?: BrowserMessage;
   onAnswer(action: string, value: string): void;
 }
 export interface RequestListModel {
   requests: readonly RequestItem[];
   busy: ReadonlySet<string>;
-  errors: ReadonlyMap<string, string>;
+  errors: ReadonlyMap<string, BrowserMessage>;
   onAnswer(request: RequestItem, action: string, value: string): void;
 }
 export interface QueueModel {
@@ -118,7 +119,7 @@ export interface ArtifactPreviewModel {
   artifact?: Artifact;
   url?: string;
   busy?: boolean;
-  error?: string;
+  error?: BrowserMessage;
 }
 export interface AppearanceModel {
   locale?: string;

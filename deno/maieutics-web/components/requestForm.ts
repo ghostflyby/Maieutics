@@ -1,4 +1,4 @@
-import { identity, type Localizer } from "../localize.ts";
+import { defaultLocalizer, formatMessage, type Localizer } from "../localize.ts";
 import { defineComponent, h, type PropType, reactive, ref, watch } from "vue";
 import type { RequestModel } from "../contracts.ts";
 
@@ -6,7 +6,7 @@ import type { RequestModel } from "../contracts.ts";
 export const RequestForm = defineComponent({
   name: "RequestForm",
   props: {
-    localize: { type: Function as PropType<Localizer>, default: identity },
+    localize: { type: Function as PropType<Localizer>, default: defaultLocalizer },
     model: { type: Object as PropType<RequestModel>, required: true },
   },
   setup(props) {
@@ -44,7 +44,7 @@ export const RequestForm = defineComponent({
                   if (
                     !Number.isFinite(number) ||
                     (rule.type === "integer" && !Number.isInteger(number))
-                  ) throw new Error(t("{0} 需要有效的数字。", name));
+                  ) throw new Error(t("invalidNumber", name));
                   return [name, number];
                 }
                 if (rule.type === "object" || rule.type === "array") {
@@ -56,27 +56,27 @@ export const RequestForm = defineComponent({
           } else if (!approval) result = values.get("input") ?? "";
           if (action === "accept" && structured && Array.isArray(schema.required)) {
             for (const name of schema.required) {
-              if (!(name in record(result))) throw new Error(t("请填写 {0}。", String(name)));
+              if (!(name in record(result))) throw new Error(t("requiredField", String(name)));
             }
           }
           m.onAnswer(action, structured ? JSON.stringify(result) : String(result));
         } catch (error) {
-          localError.value = error instanceof Error ? error.message : t("请检查输入。");
+          localError.value = error instanceof Error ? error.message : t("checkInput");
         }
       };
       return h("form", {
         class: "mweb-request",
-        "aria-label": t("回答请求"),
+        "aria-label": t("answerRequest"),
         onSubmit: (e: SubmitEvent) => {
           e.preventDefault();
           if (!m.busy && !tooLarge) submit("accept");
         },
       }, [
-        h("h2", approval ? t("需要你批准") : t("需要你回答")),
-        h("p", request.prompt ?? t("请输入")),
-        request.tool ? h("p", t("工具：{0}", request.tool)) : null,
+        h("h2", approval ? t("approvalNeeded") : t("answerNeeded")),
+        h("p", request.prompt ?? t("enterValue")),
+        request.tool ? h("p", t("toolName", request.tool)) : null,
         schema.description ? h("pre", String(schema.description)) : null,
-        tooLarge ? h("p", { role: "alert" }, t("此请求超出展示容量，不能批准或提交。")) : null,
+        tooLarge ? h("p", { role: "alert" }, t("requestDisplayLimit")) : null,
         ...(!approval && !tooLarge
           ? structured
             ? fields.map(([name, field]) => {
@@ -96,7 +96,7 @@ export const RequestForm = defineComponent({
                 })
                 : choices
                 ? h("select", { ...common, value: values.get(name) ?? rule.default ?? "" }, [
-                  h("option", { value: "", disabled: true }, t("请选择")),
+                  h("option", { value: "", disabled: true }, t("chooseOption")),
                   ...choices.map((value) => h("option", { value: String(value) }, String(value))),
                 ])
                 : h("input", {
@@ -115,7 +115,7 @@ export const RequestForm = defineComponent({
             })
             : [
               h("label", [
-                t("输入"),
+                t("input"),
                 h("input", {
                   type: request.password ? "password" : "text",
                   autocomplete: "off",
@@ -128,24 +128,28 @@ export const RequestForm = defineComponent({
             ]
           : []),
         localError.value || m.error
-          ? h("p", { role: "alert", class: "mweb-error" }, localError.value || m.error)
+          ? h(
+            "p",
+            { role: "alert", class: "mweb-error" },
+            localError.value || formatMessage(t, m.error ?? ""),
+          )
           : null,
         h(
           "button",
           { type: "submit", disabled: m.busy || tooLarge, class: "mweb-primary" },
-          approval ? t("仅允许本次") : t("提交回答"),
+          approval ? t("allowOnce") : t("submitAnswer"),
         ),
         approval && request.allowAlways !== false
           ? h("button", {
             type: "button",
             disabled: m.busy || tooLarge,
             onClick: () => submit("always"),
-          }, t("此会话始终允许"))
+          }, t("allowForSession"))
           : null,
         h(
           "button",
           { type: "button", disabled: m.busy, onClick: () => m.onAnswer("decline", "") },
-          approval ? t("拒绝") : t("暂不回答"),
+          approval ? t("denyRequest") : t("declineRequest"),
         ),
       ]);
     };

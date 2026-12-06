@@ -7,10 +7,10 @@ import { runLabels } from "../contracts.ts";
 export const SessionList = boundComponent<SessionListModel>(
   "SessionList",
   (m, t) =>
-    h("nav", { class: "mweb-sessions", "aria-label": t("会话列表") }, [
-      action(t("＋ 新建对话"), m.onCreate, m.busy, "mweb-primary"),
+    h("nav", { class: "mweb-sessions", "aria-label": t("sessionList") }, [
+      action(t("createConversation"), m.onCreate, m.busy, "mweb-primary"),
       ...((m.openSessionIds ? [true, false] : [undefined]).flatMap((open) => [
-        ...(open === undefined ? [] : [h("h2", t(open ? "本标签页已打开" : "最近会话"))]),
+        ...(open === undefined ? [] : [h("h2", t(open ? "openInThisTab" : "recentSessions"))]),
         ...m.sessions.filter((session) =>
           open === undefined || m.openSessionIds?.includes(session.id) === open
         ).map((session) =>
@@ -20,15 +20,15 @@ export const SessionList = boundComponent<SessionListModel>(
             "aria-current": m.selected === session.id ? "page" : undefined,
             onClick: () => m.onSelect(session.id),
           }, [
-            h("strong", session.title || t("会话 {0}", session.id.slice(0, 8))),
+            h("strong", session.title || t("untitledSession", session.id.slice(0, 8))),
             h(
               "small",
-              session.state ? t(runLabels[session.state]) : t("{0} 轮对话", session.turns),
+              session.state ? t(runLabels[session.state]) : t("turnCount", session.turns),
             ),
           ])
         ),
       ])),
-      action(t("打开本地快照"), m.onSnapshot),
-      action(t("设置"), m.onSettings),
+      action(t("openLocalSnapshot"), m.onSnapshot),
+      action(t("settings"), m.onSettings),
     ]),
 );

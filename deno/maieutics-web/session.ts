@@ -1,5 +1,6 @@
-import type { Localizer } from "./localize.ts";
+import type { BrowserMessage, Localizer } from "./localize.ts";
 import {
+  type ConversationLocalizer,
   type ConversationPage,
   ConversationRuntime,
   type ConversationSubmission,
@@ -15,7 +16,7 @@ import { TurnView } from "../maieutics-vscode/turnView.ts";
 export class BrowserSession {
   readonly state: SessionView;
   readonly answering = new Set<string>();
-  readonly answerErrors = new Map<string, string>();
+  readonly answerErrors = new Map<string, BrowserMessage>();
   private readonly presentation: BrowserPresentation;
   private owner = new AbortController();
   private runtime: ConversationRuntime | undefined;
@@ -35,11 +36,18 @@ export class BrowserSession {
     info: SessionInfo,
     private readonly changed: () => void,
     localize?: Localizer,
+    localizeShared?: ConversationLocalizer,
   ) {
-    this.presentation = new BrowserPresentation(connection, info.id, (message) => {
-      this.state.notice = message;
-      this.changed();
-    }, localize);
+    this.presentation = new BrowserPresentation(
+      connection,
+      info.id,
+      (message) => {
+        this.state.notice = message;
+        this.changed();
+      },
+      localize,
+      localizeShared,
+    );
     this.state = {
       info,
       host: this.presentation.host,
@@ -484,9 +492,9 @@ export class BrowserSession {
     );
     await this.refreshSettings();
     if (this.state.profileId !== id) {
-      throw new BrowserError("profile_not_applied", "未确认模型配置变更，已显示内核当前选择。");
+      throw new BrowserError("profile_not_applied", { key: "profileChangeUnconfirmed" });
     }
-    this.state.notice = "模型配置已更新，将在下一轮运行生效。";
+    this.state.notice = { key: "profileUpdated" };
     this.changed();
   }
   async refreshSettings() {
@@ -512,7 +520,7 @@ export class BrowserSession {
   }
   private requireConnected() {
     if (this.state.connection !== "connected") {
-      throw new BrowserError("disconnected", "请先恢复连接。");
+      throw new BrowserError("disconnected", { key: "restoreConnectionFirst" });
     }
   }
   dispose(): Promise<void> {
@@ -528,10 +536,10 @@ export class BrowserSession {
     await this.presentation.dispose();
   }
 }
-export function safeError(error: unknown): string {
+export function safeError(error: unknown): BrowserMessage {
   return error instanceof BrowserError
-    ? error.message
+    ? error.displayMessage
     : error instanceof DOMException && error.name === "TimeoutError"
-    ? "请求超时，结果尚未确认。"
-    : "操作未完成，请检查连接或重新加载当前会话。";
+    ? { key: "requestTimedOut" }
+    : { key: "operationIncomplete" };
 }

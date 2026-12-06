@@ -1,4 +1,5 @@
 import { PresentationResources } from "../../maieutics-output-client/resources.ts";
+import { defaultLocalizer, formatMessage } from "../localize.ts";
 import { BrowserPresentation, passiveHost } from "../presentation.ts";
 import { BrowserConnection } from "../transport.ts";
 import type { ConversationEntry, TextContent } from "../../maieutics-ui/mod.ts";
@@ -59,7 +60,7 @@ export async function runBrowserConformance(): Promise<string[]> {
   const presentation = new BrowserPresentation(
     new BrowserConnection(location.origin, "a".repeat(64)),
     "1".repeat(32),
-    (message) => notices.push(message),
+    (message) => notices.push(formatMessage(defaultLocalizer, message)),
   );
   const root = document.createElement("div");
   document.body.append(root);

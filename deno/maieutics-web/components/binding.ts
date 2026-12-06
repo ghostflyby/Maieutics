@@ -1,4 +1,4 @@
-import { identity, type Localizer } from "../localize.ts";
+import { defaultLocalizer, type Localizer } from "../localize.ts";
 import {
   type Component,
   createApp,
@@ -17,7 +17,7 @@ export function boundComponent<T extends object>(
   return defineComponent({
     name,
     props: {
-      localize: { type: Function as PropType<Localizer>, default: identity },
+      localize: { type: Function as PropType<Localizer>, default: defaultLocalizer },
       model: { type: Object as PropType<T>, required: true },
     },
     setup: (props) => () => render(props.model as T, props.localize),

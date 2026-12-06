@@ -7,7 +7,7 @@ export const PendingRequestList = boundComponent<RequestListModel>(
   (m, t) =>
     h(
       "section",
-      { class: "mweb-requests", "aria-label": t("待回答请求") },
+      { class: "mweb-requests", "aria-label": t("pendingRequests") },
       m.requests.map((request) =>
         h(RequestForm, {
           key: request.requestId,

@@ -1,3 +1,5 @@
+import messages from "./locales/en.json" with { type: "json" };
+
 /** A content-addressed reference, never an inline binary string or an arbitrary URL. */
 export interface OutputObject {
   readonly sha256: string;
@@ -78,10 +80,10 @@ export class PresentationResources {
         if (/^image\/(png|jpeg|webp|gif)$/.test(reference.mediaType)) {
           const image = document.createElement("img");
           image.src = lease.url;
-          image.alt = reference.name?.slice(0, 512) ?? this.localize("Image");
+          image.alt = reference.name?.slice(0, 512) ?? this.localize(messages.image);
           image.addEventListener("error", () => {
             caption.textContent = `${reference.name?.slice(0, 512) ?? reference.mediaType} · ${
-              this.localize("Image unavailable")
+              this.localize(messages.imageUnavailable)
             }`;
           }, { signal: joined, once: true });
           figure.prepend(image);
@@ -89,20 +91,20 @@ export class PresentationResources {
         const download = document.createElement("a");
         download.href = lease.url;
         download.download = reference.name?.slice(0, 512) ?? reference.sha256;
-        download.textContent = this.localize("Download");
+        download.textContent = this.localize(messages.downloadObject);
         figure.append(download);
         joined.addEventListener("abort", lease.release, { once: true });
       } catch {
         if (!joined.aborted) {
           caption.textContent += " · " +
-            this.localize("Unavailable or exceeds the presentation budget");
+            this.localize(messages.objectUnavailable);
         }
       }
     }
     if (references.length > 4 && !joined.aborted) {
       const note = document.createElement("p");
       note.textContent = this.localize(
-        "Only the first four referenced objects are presented in this output.",
+        messages.objectDisplayLimit,
       );
       element.append(note);
       scope.figures.push(note);

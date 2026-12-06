@@ -1,4 +1,4 @@
-import { identity, type Localizer } from "./localize.ts";
+import { defaultLocalizer, type Localizer } from "./localize.ts";
 import type { VueIslandDisposer } from "../maieutics-output-client/types.d.ts";
 
 const htmlTags = new Set(
@@ -134,7 +134,7 @@ function safeHtml(html: string, svg = false): DocumentFragment {
 
 /** Compiled authored logic never enters the page realm, DOM, credential store or network. */
 export class ProtectedComponents {
-  constructor(private readonly localize: Localizer = identity) {}
+  constructor(private readonly localize: Localizer = defaultLocalizer) {}
   private readonly instances = new Set<VueIslandDisposer>();
   private closed = false;
   async mount(
@@ -212,10 +212,10 @@ export class ProtectedComponents {
       container.replaceChildren(...original.map((node) => node.cloneNode(true)));
       const notice = document.createElement("p");
       notice.setAttribute("role", "status");
-      notice.textContent = this.localize("组件执行已停止，保留静态内容。");
+      notice.textContent = this.localize("componentStopped");
       const retry = document.createElement("button");
       retry.type = "button";
-      retry.textContent = this.localize("重试交互");
+      retry.textContent = this.localize("retryInteraction");
       retry.addEventListener("click", () => {
         retry.disabled = true;
         void start().catch(fail);

@@ -13,10 +13,10 @@ export const ComposerActions = boundComponent<ComposerActionsModel>(
   (m, t) =>
     h("footer", { class: "mweb-composer-actions" }, [
       action(
-        m.uploading ? t("附件上传中…") : t("上传附件"),
+        m.uploading ? t("uploadingAttachment") : t("uploadAttachment"),
         m.onUpload,
         m.uploadDisabled || m.uploading,
       ),
-      action(t("队列 {0}", m.queueCount), m.onQueue),
+      action(t("queueCount", m.queueCount), m.onQueue),
     ]),
 );

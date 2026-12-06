@@ -2,7 +2,13 @@ import { bundleBrowserEntry, runInBrowser } from "../../test/browser_runner.ts";
 
 const id = "1".repeat(32);
 const token = "a".repeat(64);
-const session = { id, turns: 0, persistenceEnabled: false, title: "Browser conformance" };
+const session = {
+  profileId: "default",
+  id,
+  turns: 0,
+  persistenceEnabled: false,
+  title: "Browser conformance",
+};
 const secondSession = { ...session, id: "2".repeat(32), title: "Second browser session" };
 const page = {
   sessionId: id,
@@ -26,7 +32,11 @@ const cancelCases = [
 const cancelResponseReleased = Promise.withResolvers<void>();
 let run: string | undefined;
 let turns = 0;
-let queued: string[] = [];
+let queued: { id: string; text?: string; input?: { text: string; context?: unknown[] } }[] = [];
+let nextItem = 0, queueVersion = 0;
+let outcomes: { itemId: string; state: string; error?: { code: string; message: string } }[] = [];
+let lastInput: unknown;
+let completed = 0;
 let answers = 0;
 let stopped: string | undefined;
 let unknown = false;
@@ -135,8 +145,41 @@ const result = await runInBrowser({
               socket.close();
             }
           }
+          if (path.endsWith("/fail-queue")) {
+            const failed = queued.shift();
+            if (failed) {
+              outcomes = outcomes.map((item) =>
+                item.itemId === failed.id
+                  ? {
+                    itemId: failed.id,
+                    state: "failed",
+                    error: { code: "skill_unknown", message: "Skill was removed before admission" },
+                  }
+                  : item
+              );
+            }
+            queueVersion++;
+            send(events, {
+              type: "queue.updated",
+              queue: {
+                sessionId: id,
+                running: null,
+                items: queued.map((item) => ({ id: item.id })),
+                version: queueVersion,
+                outcomes,
+                capacity: 8,
+              },
+            });
+          }
           if (path.endsWith("/uncertain")) unknown = true;
-          return Response.json({ turns, queued: queued.length, answers, stopped });
+          return Response.json({
+            turns,
+            queued: queued.length,
+            answers,
+            stopped,
+            lastInput,
+            completed,
+          });
         }
         if (!path.startsWith("/v1/")) return new Response("not found", { status: 404 });
         if (path.endsWith("/events")) {
@@ -215,13 +258,26 @@ const result = await runInBrowser({
             protocolVersion: 1,
             session,
             conversationView: { version: 1 },
+            structuredInput: { version: 1, maxContextItems: 64 },
             workspaceRoot: "fixture",
             inputRequests: { version: 1 },
             outputMedia: { version: 1 },
           });
         }
+        if (path === "/v1/skills") {
+          return Response.json({ skills: [{ name: "alpha", description: "" }] });
+        }
+        if (path === "/v1/prompts") return Response.json({ prompts: [] });
+        if (path === "/v1/agent/complete") {
+          completed++;
+          return Response.json({ matches: ["%model"], tokenStart: 0, tokenEnd: 2 });
+        }
         if (path.endsWith("/profiles")) {
-          return Response.json([{ id: "default", provider: "fixture", model: "fake" }]);
+          return Response.json([{ id: "default", provider: "fixture", model: "fake" }, {
+            id: "alternate",
+            provider: "fixture",
+            model: "other",
+          }]);
         }
         if (path.endsWith("/cancel")) {
           stopped = path.split("/").at(-2);
@@ -269,27 +325,47 @@ const result = await runInBrowser({
         }
         if (path.endsWith("/queue") && request.method === "POST") {
           const body = await request.json();
-          queued.push(body.items[0].text);
+          const itemId = String(nextItem++);
+          queued.push({ id: itemId, ...body.items[0] });
+          outcomes.push({ itemId, state: "queued" });
+          queueVersion++;
           send(events, {
             type: "queue.updated",
-            queue: { items: queued.map((_, index) => ({ id: String(index) })) },
+            queue: {
+              items: queued.map((item) => ({ id: item.id })),
+              version: queueVersion,
+              outcomes,
+            },
           });
-          return Response.json({ items: [{ id: String(queued.length - 1) }] }, { status: 202 });
+          return Response.json({ items: [{ id: itemId }] }, { status: 202 });
         }
         if (path.includes("/queue") && request.method === "DELETE") {
+          const removed = new Set(queued.map((item) => item.id));
           queued = [];
+          outcomes = outcomes.map((item) =>
+            removed.has(item.itemId) ? { ...item, state: "cancelled" } : item
+          );
+          queueVersion++;
           return new Response(null, { status: 204 });
         }
         if (path.endsWith("/queue")) {
           return Response.json({
             sessionId: id,
             running: null,
-            items: queued.map((text, index) => ({ id: String(index), text })),
+            items: queued,
+            version: queueVersion,
+            outcomes,
             capacity: 8,
           });
         }
         if (path.endsWith("/turns")) {
           const body = await request.json();
+          lastInput = body.input;
+          if (body.input) body.text = body.input.text;
+          if (body.text === "%model use alternate") {
+            session.profileId = "alternate";
+            return Response.json({ markdown: "selected", sessionId: id });
+          }
           if (body.text === `%session resume ${id}`) {
             return Response.json({ markdown: "command session resumed", sessionId: id });
           }

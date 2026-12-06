@@ -466,7 +466,89 @@ export async function runComponentConformance(artifact: Artifact): Promise<strin
   }
   await checkToolGroups(artifact);
   passed.push("adjacent tool calls share a heading and keep independent disclosure across appends");
+  await checkDraftContext(artifact);
+  passed.push(
+    "context-only submissions share draft revisions, cancel pending uploads and preserve editor focus",
+  );
   return passed;
+}
+
+async function checkDraftContext(artifact: Artifact): Promise<void> {
+  const runtime = new ConversationRuntime(
+    "draft-context",
+    new FixtureConversation("draft-context", 1),
+  );
+  const view = runtime.attachView("draft-context");
+  const root = document.createElement("div");
+  document.body.append(root);
+  const submissions: import("../mod.ts").ConversationSubmission[] = [];
+  const mounted = artifact.mountConversationComposer(root, {
+    view,
+    onSubmit: (value) => submissions.push(value),
+    actions: {
+      pickContext: () => {
+        view.input.select({ kind: "skill", name: "alpha" });
+        return Promise.resolve();
+      },
+    },
+  });
+  try {
+    await waitFor(() => !!root.querySelector("textarea"), "context composer did not mount");
+    const editor = root.querySelector<HTMLTextAreaElement>("textarea");
+    const add = root.querySelector<HTMLButtonElement>(".mui-add-context");
+    assert(editor && add, "context host action did not mount");
+    add.click();
+    await waitFor(
+      () => root.querySelector(".mui-context li")?.textContent?.includes("alpha") === true,
+      "selection did not reach shared context list",
+    );
+    root.querySelector("form")?.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    equal(submissions.length, 1, "context-only draft could not submit");
+    equal(
+      submissions[0].context?.[0].kind,
+      "skill",
+      "submission flattened explicit context to markers",
+    );
+    view.setDraft("[literal](skill://absent)");
+    view.confirmSubmission(submissions[0].revision);
+    equal(view.input.items.length, 1, "old acceptance erased newer context revision");
+    const result = Promise.withResolvers<import("../mod.ts").InputContext>();
+    const started = Promise.withResolvers<AbortSignal>();
+    const task = view.input.upload("pending.bin", (signal) => {
+      started.resolve(signal);
+      return result.promise;
+    });
+    const signal = await started.promise;
+    await waitFor(
+      () => root.querySelector<HTMLButtonElement>(".mui-submit")?.disabled === true,
+      "pending upload did not block submission",
+    );
+    const remove = root.querySelector<HTMLButtonElement>(
+      '.mui-context [data-context-state="pending"] button',
+    );
+    assert(remove, "pending upload cannot be removed");
+    remove.click();
+    assert(signal.aborted, "removal did not cancel upload ownership");
+    result.resolve({ kind: "skill", name: "obsolete" });
+    await task;
+    await waitFor(
+      () => root.querySelectorAll(".mui-context li").length === 1,
+      "late upload reinserted removed context",
+    );
+    equal(root.querySelector("textarea"), editor, "context updates remounted the text editor");
+    equal(
+      editor.value,
+      "[literal](skill://absent)",
+      "context operation changed marker-shaped authored text",
+    );
+  } finally {
+    mounted.unmount();
+    view.dispose();
+    await runtime.dispose();
+    root.remove();
+  }
 }
 
 async function checkToolGroups(artifact: Artifact): Promise<void> {

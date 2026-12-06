@@ -20,6 +20,7 @@ import {
   testBackgroundConversationInput,
   testHistoricalConversationReplay,
   testProcessApprovalCancellation,
+  testQuickInputCoordination,
 } from "./conversationInput.ts";
 import { FrontendClient } from "../../client.ts";
 import { MaieuticsFileSystemProvider } from "../../vfs.ts";
@@ -527,6 +528,11 @@ const tests: HostTest[] = [
   {
     name: "an approval can be answered after hiding and closing its conversation",
     run: testBackgroundConversationInput,
+  },
+  {
+    name:
+      "native input prioritizes pending requests and preserves interrupted forms without implicit answers",
+    run: testQuickInputCoordination,
   },
   {
     name: "settled replay neither marks hidden conversations busy nor sends notifications",

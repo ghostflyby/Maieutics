@@ -446,7 +446,8 @@ internal sealed class FrontendHost : IAsyncDisposable
             Rendering: _outputRenderer is null ? null : new FrontendRenderingCapability(1, TemplateVersion: 1, VueVersion: 1, AssistantVersion: 1, ProgressiveVersion: 1),
             ConversationView: new FrontendConversationCapability(1),
             InputRequests: _inputRequests is null ? null : new FrontendInputRequestsCapability(1),
-            OutputMedia: new FrontendOutputMediaCapability(1, _objectStore is null ? ["text"] : ["text", "image"])),
+            OutputMedia: new FrontendOutputMediaCapability(1, _objectStore is null ? ["text"] : ["text", "image"]),
+            StructuredInput: new FrontendStructuredInputCapability(1, FrontendTurnSubmission.MaxContextItems)),
             FrontendJsonContext.Default.FrontendCapabilities);
     }
 
@@ -563,16 +564,17 @@ internal sealed class FrontendHost : IAsyncDisposable
 
         try
         {
+            var submission = FrontendTurnSubmission.Create(request.Text, request.Input);
             // A command cell executes inline and answers with markdown, so the same cell text keeps its historical
             // semantics. The addressing session scopes session-aware commands; the answer's
             // sessionId lets the frontend re-pin when a command switched the foreground.
-            if (MaieuticsCommandLanguage.IsCommandCell(request.Text))
+            if (MaieuticsCommandLanguage.IsCommandCell(submission.Text))
             {
                 var addressed = ParseOptionalSessionId(sessionId)
                                 ?? throw new FrontendFailureException(
                                     FrontendErrors.InvalidRequest, "The session id is not valid.");
                 var (markdown, movedForeground) = await _service
-                    .ExecuteCommandAsync(request.Text, addressed, context.RequestAborted)
+                    .ExecuteCommandAsync(submission.Text, addressed, context.RequestAborted)
                     .ConfigureAwait(false);
                 // The addressed session unless THIS command moved the foreground.
                 var answerSession = movedForeground
@@ -586,7 +588,7 @@ internal sealed class FrontendHost : IAsyncDisposable
             }
 
             var accepted = await _service
-                .StartTurnAsync(sessionId, request.Text, context.RequestAborted)
+                .StartSubmissionAsync(sessionId, submission, context.RequestAborted)
                 .ConfigureAwait(false);
             context.Response.StatusCode = StatusCodes.Status202Accepted;
             await context.Response.WriteAsJsonAsync(
@@ -777,8 +779,11 @@ internal sealed class FrontendHost : IAsyncDisposable
         FrontendQueueEnqueueResponse response;
         try
         {
-            var texts = request.Items is null ? [] : request.Items.Select(item => item.Text).ToArray();
-            response = _turnQueue.Enqueue(sessionId, texts);
+            var submissions = request.Items is null ? [] : request.Items.Select(item =>
+                item is null
+                    ? throw new FrontendFailureException(FrontendErrors.InvalidRequest, "A queue item must be an object.")
+                    : FrontendTurnSubmission.Create(item.Text, item.Input)).ToArray();
+            response = _turnQueue.EnqueueSubmissions(sessionId, submissions);
         }
         catch (FrontendFailureException exception)
         {

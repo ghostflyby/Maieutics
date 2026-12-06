@@ -36,5 +36,17 @@
   "messageInput": "消息输入",
   "placeholder": "发送消息…",
   "sendShortcut": "{0} 发送",
-  "send": "发送"
+  "send": "发送",
+  "completions": "命令补全",
+  "selectedContext": "已选上下文",
+  "uploading": "上传中…",
+  "removeContext": "移除 {0}",
+  "addContext": "添加上下文",
+  "closeContext": "关闭",
+  "addPrompt": "添加提示词",
+  "backContext": "返回",
+  "searchContext": "搜索上下文",
+  "selectFile": "选择文件…",
+  "queue": "加入队列",
+  "pendingInput": "待回答请求"
 }

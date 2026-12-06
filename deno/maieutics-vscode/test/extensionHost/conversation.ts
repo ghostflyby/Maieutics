@@ -52,7 +52,7 @@ export async function testConversationPanelAsync(): Promise<void> {
   let submitted = "";
   let verdictResolve: (() => void) | undefined;
   const closed = Promise.withResolvers<void>();
-  const accepted = Promise.withResolvers<{ kind: "turn"; runId: string }>();
+  const accepted = Promise.withResolvers<{ kind: "queue"; itemId: string }>();
   const nativeStarted = Promise.withResolvers<void>();
   const nativeHello = Promise.withResolvers<void>();
   const updates: ViewFrame[] = [];
@@ -124,11 +124,20 @@ export async function testConversationPanelAsync(): Promise<void> {
         text: revision === "1" ? "已更新的历史" : `已加载 ${id}`,
       });
     },
-    submitTurn: async (_id: string, text: string) => {
+    enqueue: async (_id: string, text: string) => {
       submitted = text;
       await panel.webview.postMessage({ testSignal: "submission-pending" });
       return await accepted.promise;
     },
+    queue: () =>
+      Promise.resolve({
+        sessionId,
+        running: null,
+        items: [],
+        capacity: 64,
+        version: 1,
+        outcomes: [{ itemId: "queued", state: "queued" }],
+      }),
     cancelRun: () => {
       cancelled++;
       if (pages > 0) verdictResolve?.();
@@ -154,12 +163,15 @@ export async function testConversationPanelAsync(): Promise<void> {
       );
       listener = panel.webview.onDidReceiveMessage((message) => {
         stage = message.method ?? stage;
-        if (message.method === "draft" && message.params?.text === "后续草稿") {
+        if (
+          message.method === "draft" &&
+          (message.params?.snapshot?.text ?? message.params?.text) === "后续草稿"
+        ) {
           if (submitted !== "提交这条消息") {
             reject(new Error("Submission did not reach the addressed host"));
             return;
           }
-          accepted.resolve({ kind: "turn", runId: "run" });
+          accepted.resolve({ kind: "queue", itemId: "queued" });
           updates.push({
             type: "view.change",
             activeRunId: "run",
@@ -176,8 +188,9 @@ export async function testConversationPanelAsync(): Promise<void> {
           });
           wake?.();
         } else if (
-          message.method === "draft" && String(message.params?.text).startsWith("TEST_FAILED:")
-        ) reject(new Error(message.params.text));
+          message.method === "draft" &&
+          String(message.params?.snapshot?.text ?? message.params?.text).startsWith("TEST_FAILED:")
+        ) reject(new Error(message.params?.snapshot?.text ?? message.params?.text));
       });
     });
     const decorate = (html: string) => {
@@ -226,7 +239,7 @@ export async function testConversationPanelAsync(): Promise<void> {
           );
           const editor = document.querySelector('textarea'); editor.value = '提交这条消息'; editor.dispatchEvent(new Event('input', {bubbles:true}));
           const submitted = message(value => value.testSignal === 'submission-pending');
-          const acknowledged = message(value => value.result?.kind === 'turn');
+          const acknowledged = message(value => value.result?.kind === 'queue');
           document.querySelector('form').requestSubmit();
           await submitted;
           editor.value = '后续草稿'; editor.dispatchEvent(new Event('input', {bubbles:true}));

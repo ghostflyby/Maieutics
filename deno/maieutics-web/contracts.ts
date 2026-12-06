@@ -5,7 +5,7 @@ import type {
   QueueState,
   SessionInfo,
   UsageSummary,
-} from "../maieutics-vscode/protocol.ts";
+} from "../shared/frontendProtocol.ts";
 import type { SubagentSnapshotView } from "../maieutics-vscode/turnView.ts";
 export type { QueueState, SessionInfo };
 export type RunState =
@@ -67,6 +67,7 @@ export const runLabels: Record<RunState, string> = {
   unknown: "状态待确认",
 };
 export interface SessionListModel {
+  openSessionIds?: readonly string[];
   sessions: readonly (SessionInfo & { state?: RunState })[];
   selected?: string;
   onSelect(id: string): void;
@@ -104,6 +105,12 @@ export interface RequestListModel {
   onAnswer(request: RequestItem, action: string, value: string): void;
 }
 export interface QueueModel {
+  recoveries?: readonly {
+    itemId: string;
+    input: import("../shared/frontendInput.ts").StructuredInput;
+  }[];
+  onRestore?(id: string): void;
+  onDismiss?(id: string): void;
   queue?: QueueState;
   disabled?: boolean;
   onRemove(id: string): void;
@@ -120,6 +127,10 @@ export interface ArtifactPreviewModel {
   error?: string;
 }
 export interface AppearanceModel {
+  locale?: string;
+  motion?: string;
+  onLocale?(locale: string): void;
+  onMotion?(motion: string): void;
   theme: string;
   onTheme(theme: string): void;
 }

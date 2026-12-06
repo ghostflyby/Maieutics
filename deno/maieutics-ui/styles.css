@@ -277,3 +277,36 @@
     color: var(--mui-muted);
   }
 }
+
+@layer maieutics {
+  .mui-context,
+  .mui-completions {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .mui-context {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--mui-gap, .5rem);
+  }
+  .mui-context li {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-radius, .3rem);
+    padding: .2rem .4rem;
+  }
+  .mui-context [data-context-state="failed"] {
+    color: var(--mui-error, #b33);
+  }
+  .mui-completions {
+    max-height: 12rem;
+    overflow: auto;
+  }
+  .mui-completions button {
+    text-align: start;
+    width: 100%;
+  }
+}

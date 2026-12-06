@@ -6,6 +6,9 @@ import { extractIdeRequest } from "./ide.ts";
 import { presentFrontendInput } from "./inputPresentation.ts";
 import { type EventFrame, FrontendError } from "./protocol.ts";
 import { waitForStartup } from "./startupWait.ts";
+import { QuickInputCoordinator } from "./quickInput.ts";
+import { isCommandInput, type StructuredInput } from "../shared/frontendInput.ts";
+import { QueueDraftRecovery } from "../maieutics-ui/core/draft.ts";
 
 interface SessionView {
   visible(): boolean;
@@ -30,6 +33,8 @@ export class ConversationInteractions {
     private readonly activity: (running: boolean) => void,
     private readonly report: (outcome: "completed" | "failed" | "unavailable") => void,
     private readonly release: () => void,
+    readonly quickInputs = new QuickInputCoordinator(),
+    readonly recovery = new QueueDraftRecovery(),
   ) {}
 
   attach(view: SessionView): void {
@@ -60,12 +65,38 @@ export class ConversationInteractions {
     return waitForStartup(this.stream.ready, signal);
   }
 
-  submit(client: FrontendClient, text: string): Promise<SubmitAnswer> {
+  submit(
+    client: FrontendClient,
+    input: StructuredInput,
+    structured: boolean,
+  ): Promise<SubmitAnswer> {
     const stream = this.stream;
     if (!stream) throw new Error(vscode.l10n.t(messages.interrupted));
-    if (this.admission) throw new Error(vscode.l10n.t(messages.pending));
-    const admission = client.submitTurn(this.sessionId, text, stream.owner.signal).then(
+    if (this.admission) {
+      throw new FrontendError("admission_pending", 409, vscode.l10n.t(messages.pending));
+    }
+    const command = isCommandInput(input.text);
+    if (command && input.context?.length) {
+      throw new FrontendError(
+        "command_context",
+        400,
+        "Remove selected context before executing a command.",
+      );
+    }
+    if (!structured && input.context?.length) {
+      throw new FrontendError(
+        "structured_input_unavailable",
+        400,
+        "Update the executable to select context.",
+      );
+    }
+    const payload = structured && !command ? input : input.text;
+    const operation = this.runId && !command
+      ? client.enqueue(this.sessionId, payload, stream.owner.signal)
+      : client.submitTurn(this.sessionId, payload, stream.owner.signal);
+    const admission = operation.then(
       (answer) => {
+        if (answer.kind === "queue") this.recovery.remember(this.sessionId, answer.itemId, input);
         if (
           this.stream === stream && answer.kind === "turn" && !this.completed.has(answer.runId)
         ) this.observeRun(answer.runId);
@@ -116,6 +147,13 @@ export class ConversationInteractions {
       ) {
         if (signal.aborted) break;
         if (frame.type === "hello") ready();
+        if (frame.type === "queue.updated" && frame.queue) {
+          for (const outcome of frame.queue.outcomes ?? []) {
+            if (outcome.runId || outcome.state === "cancelled") {
+              this.recovery.release(outcome.itemId);
+            }
+          }
+        }
         if (frame.type === "session.updated" && frame.session?.id === this.sessionId) {
           this.view?.title(frame.session.title || "Maieutics");
         }
@@ -124,7 +162,6 @@ export class ConversationInteractions {
         if (frame.type === "run.status" && frame.state === "idle" && !this.runId && this.inputs) {
           this.retireInput();
         }
-        if (this.pending.size >= 64) await Promise.race(this.pending);
         if (signal.aborted) break;
         if (frame.type === "input.pending") {
           const requests = frame.requests ?? [];
@@ -147,9 +184,12 @@ export class ConversationInteractions {
         }
         const input = frame.type === "input.request";
         const ide = extractIdeRequest(frame);
+        if ((input || ide) && this.pending.size >= 64) {
+          throw new FrontendError("input_capacity", 503, "Too many pending native operations.");
+        }
         const requestSignal = input ? AbortSignal.any([signal, this.inputLifetime.signal]) : signal;
         const operation = input
-          ? presentFrontendInput(frame, client, requestSignal)
+          ? presentFrontendInput(frame, client, requestSignal, undefined, this.quickInputs)
           : ide
           ? client.ideRequests.respond(ide, {
             execute: executeIdeMethod,
@@ -184,18 +224,22 @@ export class ConversationInteractions {
   private presentScoped(frame: EventFrame, client: FrontendClient, stream: AbortSignal): void {
     const id = frame.requestId;
     if (!id || this.scopedInputs.has(id)) return;
+    if (this.pending.size >= 64) {
+      throw new FrontendError("input_capacity", 503, "Too many pending native requests.");
+    }
     const controller = new AbortController();
     this.scopedInputs.set(id, controller);
     this.inputs++;
     const signal = AbortSignal.any([stream, controller.signal]);
-    const task = presentFrontendInput(frame, client, signal, this.sessionId).catch((error) => {
-      if (!signal.aborted) this.log(`Conversation input failed: ${String(error)}`);
-    }).finally(() => {
-      this.scopedInputs.delete(id);
-      this.pending.delete(task);
-      this.inputs--;
-      this.releaseWhenIdle();
-    });
+    const task = presentFrontendInput(frame, client, signal, this.sessionId, this.quickInputs)
+      .catch((error) => {
+        if (!signal.aborted) this.log(`Conversation input failed: ${String(error)}`);
+      }).finally(() => {
+        this.scopedInputs.delete(id);
+        this.pending.delete(task);
+        this.inputs--;
+        this.releaseWhenIdle();
+      });
     this.pending.add(task);
   }
 

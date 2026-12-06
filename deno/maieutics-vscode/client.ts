@@ -1,5 +1,13 @@
+import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
+import { readRenderedMarkdown } from "../maieutics-output-client/renderProtocol.ts";
 import { readRenderDiagnostics } from "./protocol.ts";
 import type { ViewContent, ViewFrame, ViewPage } from "./conversationProtocol.ts";
+import type {
+  CommandCompletion,
+  PromptChoice,
+  SkillChoice,
+  StructuredInput,
+} from "../shared/frontendInput.ts";
 /**
  * HTTP + WebSocket client for the Maieutics frontend protocol (version 1).
  * Web platform standards only — `fetch` and `WebSocket` — so the module runs
@@ -14,7 +22,6 @@ import type { ViewContent, ViewFrame, ViewPage } from "./conversationProtocol.ts
  * repeat across reconnects and consumers must treat them idempotently.
  */
 
-import { decodeCommEnvelope, encodeCommEnvelope } from "../shared/comm_codec.ts";
 import type {
   Capabilities,
   CommFrame,
@@ -22,6 +29,7 @@ import type {
   CommMessage,
   EventFrame,
   PluginsResponse,
+  QueueState,
   SessionInfo,
   StoredSession,
   TaskListEntry,
@@ -46,7 +54,8 @@ export type CommandAnswer = {
   sessionId?: string;
 };
 export type TurnAnswer = { kind: "turn"; runId: string };
-export type SubmitAnswer = CommandAnswer | TurnAnswer;
+export type QueueAnswer = { kind: "queue"; itemId: string };
+export type SubmitAnswer = CommandAnswer | TurnAnswer | QueueAnswer;
 
 /** The session comms socket (ADR 0024). The hello carries the live-comm
  * snapshot; `messages` yields sequenced comm frames and typed errors until
@@ -244,42 +253,11 @@ export class FrontendClient {
       },
       signal,
     );
-    if (typeof body !== "object" || body === null) {
-      throw new FrontendError("protocol_error", 0, "The renderer returned no snapshot.");
-    }
-    const result = body as Partial<RenderedMarkdown>;
-    if (
-      result.version !== 1 || result.documentId !== documentId || typeof result.html !== "string" ||
-      result.html.length > 4_000_000 || typeof result.css !== "string" || result.css.length > 96_000
-    ) {
-      throw new FrontendError("protocol_error", 0, "The renderer returned an invalid snapshot.");
-    }
-    if (
-      (vue || (assistant && result.vue !== undefined)) &&
-      (result.vue?.version !== 1 || typeof result.vue.code !== "string" ||
-        result.vue.code.length > 400_000 || result.vue.scopeId !== `data-v-${documentId}`)
-    ) throw new FrontendError("protocol_error", 0, "Invalid Vue component snapshot.");
-    if (
-      progressive && result.vue &&
-      (typeof result.vue.setupKey !== "string" || !/^[a-f\d]{64}$/.test(result.vue.setupKey) ||
-        typeof result.vue.renderCode !== "string" || result.vue.renderCode.length > 400_000 ||
-        typeof result.renderedSource !== "string" || !source.startsWith(result.renderedSource))
-    ) {
-      throw new FrontendError("protocol_error", 0, "Invalid progressive component snapshot.");
-    }
-    return {
-      version: 1,
-      documentId,
-      ...(progressive && result.renderedSource !== undefined
-        ? { renderedSource: result.renderedSource }
-        : {}),
-      html: result.html,
-      css: result.css,
-      ...(result.diagnostics === undefined
-        ? {}
-        : { diagnostics: readRenderDiagnostics(result.diagnostics) }),
-      ...((vue || assistant) && result.vue ? { vue: result.vue } : {}),
-    };
+    return readRenderedMarkdown(body, documentId, source, {
+      vue: vue !== undefined,
+      assistant,
+      progressive: progressive !== undefined,
+    }, (message) => new FrontendError("protocol_error", 0, message));
   }
 
   async session(signal?: AbortSignal): Promise<SessionInfo> {
@@ -415,11 +393,15 @@ export class FrontendClient {
    * Submits one cell. Command cells answer inline with markdown; agent cells
    * start a run and answer with its identifier.
    */
-  async submitTurn(sessionId: string, text: string, signal?: AbortSignal): Promise<SubmitAnswer> {
+  async submitTurn(
+    sessionId: string,
+    text: string | StructuredInput,
+    signal?: AbortSignal,
+  ): Promise<SubmitAnswer> {
     const response = await this.fetchJson(
       "POST",
       `/v1/agent/sessions/${sessionId}/turns`,
-      { text },
+      typeof text === "string" ? { text } : { input: text },
       signal,
     );
     if (response.status === 200) {
@@ -438,6 +420,59 @@ export class FrontendClient {
       return { kind: "turn", runId: body.runId };
     }
     throw await this.errorOf(response);
+  }
+
+  async skills(signal?: AbortSignal): Promise<{ skills: SkillChoice[] }> {
+    return await this.get("/v1/skills", signal);
+  }
+  async uploadObject(
+    sessionId: string,
+    bytes: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<{ sha256: string; byteLength: number }> {
+    const response = await fetch(`${this.baseUrl}/v1/agent/sessions/${sessionId}/objects`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        "Content-Type": "application/octet-stream",
+      },
+      body: new Blob([bytes as Uint8Array<ArrayBuffer>]),
+      signal,
+    });
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async prompts(signal?: AbortSignal): Promise<{ prompts: PromptChoice[] }> {
+    return await this.get("/v1/prompts", signal);
+  }
+  async complete(text: string, cursor: number, signal?: AbortSignal): Promise<CommandCompletion> {
+    return await this.post("/v1/agent/complete", { text, cursor }, signal);
+  }
+  async queue(sessionId: string, signal?: AbortSignal): Promise<QueueState> {
+    return await this.get(`/v1/agent/sessions/${sessionId}/queue`, signal);
+  }
+  async enqueue(
+    sessionId: string,
+    input: StructuredInput | string,
+    signal?: AbortSignal,
+  ): Promise<QueueAnswer> {
+    const answer = await this.post<{ items: { id: string }[] }>(
+      `/v1/agent/sessions/${sessionId}/queue`,
+      { items: [typeof input === "string" ? { text: input } : { input }] },
+      signal,
+    );
+    const itemId = answer.items?.[0]?.id;
+    if (!itemId) throw new FrontendError("protocol_error", 0, "Missing queue item identity");
+    return { kind: "queue", itemId };
+  }
+  async removeQueued(sessionId: string, itemId?: string, signal?: AbortSignal): Promise<void> {
+    const response = await this.fetchJson(
+      "DELETE",
+      `/v1/agent/sessions/${sessionId}/queue${itemId ? `/${encodeURIComponent(itemId)}` : ""}`,
+      undefined,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
   }
 
   /** Answers a pending input request announced by an `input.request` frame.
@@ -605,103 +640,15 @@ export class FrontendClient {
     sessionId: string,
     options: { sinceSeq?: number; signal?: AbortSignal } = {},
   ): Promise<CommSocket> {
-    const url = `${this.baseUrl}/v1/agent/sessions/${sessionId}/comms` +
-      `?sinceSeq=${options.sinceSeq ?? 0}&token=${encodeURIComponent(this.token)}`;
-    const socket = new WebSocket(url.replace("http://", "ws://"));
-    // The default binary type is "blob"; the codec decodes raw bytes.
-    socket.binaryType = "arraybuffer";
-
-    let hello: CommHello | undefined;
-    let helloArrived: (() => void) | undefined;
-    const helloPromise = new Promise<void>((resolve) => {
-      helloArrived = resolve;
-    });
-    const queue: CommFrame[] = [];
-    let wake: (() => void) | null = null;
-    const enqueue = (frame: CommFrame) => {
-      queue.push(frame);
-      wake?.();
-      wake = null;
-    };
-    socket.onmessage = (event) => {
-      if (typeof event.data === "string") {
-        // The first text frame is the hello; later text frames are typed
-        // comm.error answers and stay on the socket.
-        let parsed: Partial<CommHello> & { code?: string; commId?: string };
-        try {
-          parsed = JSON.parse(event.data);
-        } catch {
-          return; // A malformed text frame is dropped; the server never sends one.
-        }
-        if (hello === undefined && Array.isArray(parsed.live)) {
-          hello = parsed as CommHello;
-          helloArrived?.();
-          return;
-        }
-
-        enqueue({ kind: "error", code: parsed.code ?? "unknown", commId: parsed.commId ?? "" });
-        return;
-      }
-
-      try {
-        const { sequence, message } = decodeCommEnvelope(new Uint8Array(event.data));
-        enqueue({ kind: "comm", sequence, message });
-      } catch {
-        // A malformed binary frame is dropped; the server never sends one.
-      }
-    };
-    const closed = new Promise<void>((resolve) => {
-      socket.onclose = () => {
-        wake?.();
-        wake = null;
-        resolve();
-      };
-    });
-    options.signal?.addEventListener("abort", () => {
-      try {
-        socket.close();
-      } catch {
-        // Already closed.
-      }
-    }, { once: true });
-
-    const opened = new Promise<void>((resolve, reject) => {
-      socket.onopen = () => resolve();
-      socket.onerror = () => {
-        reject(new FrontendError("unreachable", 0, "The comms socket failed to open."));
-      };
-    });
-    await opened;
-    await Promise.race([
-      helloPromise,
-      closed.then(() => {
-        throw new FrontendError("unreachable", 0, "The comms socket closed before the hello.");
-      }),
-    ]);
-    if (hello === undefined) {
-      throw new FrontendError("protocol_error", 0, "The comms hello is missing or malformed.");
-    }
-
-    // Iterating does not own the socket: a consumer that stops early keeps the
-    // connection (and its other direction) alive; close() is the only close path.
-    const messages: AsyncGenerator<CommFrame> = (async function* () {
-      while (true) {
-        const item = queue.shift();
-        if (item !== undefined) {
-          yield item;
-          continue;
-        }
-        if (socket.readyState !== WebSocket.OPEN) return;
-        await new Promise<void>((resolve) => wake = resolve);
-      }
-    })();
-
-    return {
-      hello,
-      send: (message) => socket.send(encodeCommEnvelope(0, message)),
-      messages,
-      close: () => socket.close(),
-    };
+    const url = new URL(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/comms`, this.baseUrl);
+    url.protocol = "ws:";
+    url.searchParams.set("sinceSeq", String(options.sinceSeq ?? 0));
+    url.searchParams.set("token", this.token);
+    return await openCommSocket(
+      url.href,
+      options.signal,
+      (code, message) => new FrontendError(code, 0, message),
+    );
   }
 
   private openSocket(

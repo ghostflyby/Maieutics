@@ -1,21 +1,25 @@
+import type { Localizer } from "./localize.ts";
 import {
   type ConversationPage,
   ConversationRuntime,
   type ConversationSubmission,
+  type DraftSnapshot,
+  QueueDraftRecovery,
 } from "../maieutics-ui/mod.ts";
-import type { ViewFrame } from "../maieutics-vscode/conversationProtocol.ts";
-import type { EventFrame, SessionInfo } from "../maieutics-vscode/protocol.ts";
+import type { ViewFrame } from "../shared/frontendConversation.ts";
+import type { EventFrame, SessionInfo } from "../shared/frontendProtocol.ts";
 import { BrowserConnection, BrowserError } from "./transport.ts";
 import { type Artifact, type QueueState, type RequestItem, type SessionView } from "./contracts.ts";
-import { passiveHost } from "./presentation.ts";
+import { BrowserPresentation } from "./presentation.ts";
 import { TurnView } from "../maieutics-vscode/turnView.ts";
+import { isCommandInput, type StructuredInput } from "../shared/frontendInput.ts";
 
 /** Session observer survives route changes. It never owns the accepted Agent run. */
 export class BrowserSession {
   readonly state: SessionView;
   readonly answering = new Set<string>();
   readonly answerErrors = new Map<string, string>();
-  private readonly presentation = passiveHost();
+  private readonly presentation: BrowserPresentation;
   private owner = new AbortController();
   private runtime: ConversationRuntime | undefined;
   private readonly lifetime = new AbortController();
@@ -29,11 +33,20 @@ export class BrowserSession {
   private disposal: Promise<void> | undefined;
   private children: TurnView | undefined;
   private childIds: string[] = [];
+  private queueRead = 0;
+  readonly savedDrafts: DraftSnapshot[] = [];
+  structured = false;
   constructor(
     private readonly connection: BrowserConnection,
     info: SessionInfo,
     private readonly changed: () => void,
+    localize?: Localizer,
+    readonly recovery = new QueueDraftRecovery(),
   ) {
+    this.presentation = new BrowserPresentation(connection, info.id, (message) => {
+      this.state.notice = message;
+      this.changed();
+    }, localize);
     this.state = {
       info,
       host: this.presentation.host,
@@ -45,6 +58,7 @@ export class BrowserSession {
       admissionUnknown: false,
       uploading: 0,
       interaction: { humanRequests: true, imageOutput: false },
+      profileId: info.profileId,
     };
   }
   connect(): Promise<void> {
@@ -57,7 +71,7 @@ export class BrowserSession {
     });
   }
   private async restart() {
-    const draft = this.state.view?.draft ?? "";
+    const draft = this.state.view?.input.snapshot() ?? { text: "", items: [] };
     this.owner.abort();
     await this.pumps;
     await this.runtime?.dispose();
@@ -91,7 +105,7 @@ export class BrowserSession {
     if (this.readyView && this.readyEvents) this.state.connection = "connected";
     this.changed();
   }
-  private async observeView(signal: AbortSignal, draft: string) {
+  private async observeView(signal: AbortSignal, draft: DraftSnapshot) {
     const stream = this.connection.frames<ViewFrame>(this.state.info.id, "view/events", signal);
     try {
       let first = await stream.next();
@@ -130,7 +144,7 @@ export class BrowserSession {
       await runtime.loadPage(undefined, signal);
       signal.throwIfAborted();
       const attachment = runtime.attachView("browser");
-      attachment.setDraft(draft);
+      attachment.input.restore(draft);
       this.state.view = attachment;
       if (first.value.activeRunId) this.active(first.value.activeRunId);
       this.readyView = true;
@@ -185,6 +199,7 @@ export class BrowserSession {
       }
       if (frame.sequence !== undefined && frame.runId) {
         if ((this.seen.get(frame.runId) ?? 0) >= frame.sequence) continue;
+        this.seen.delete(frame.runId);
         this.seen.set(frame.runId, frame.sequence);
         if (this.seen.size > 32) this.seen.delete(this.seen.keys().next().value ?? "");
       }
@@ -215,7 +230,10 @@ export class BrowserSession {
         continue;
       }
       if (frame.type === "hello") {
-        if (frame.session) this.state.info = frame.session;
+        if (frame.session) {
+          this.state.info = frame.session;
+          this.state.profileId = frame.session.profileId ?? this.state.profileId;
+        }
         const [queue, interaction] = await Promise.all([
           this.connection.request<QueueState>(
             `/v1/agent/sessions/${this.state.info.id}/queue`,
@@ -231,8 +249,10 @@ export class BrowserSession {
         this.state.interaction = interaction;
         this.readyEvents = true;
         this.ready();
-      } else if (frame.type === "session.updated" && frame.session) this.state.info = frame.session;
-      else if (frame.type === "input.pending") {
+      } else if (frame.type === "session.updated" && frame.session) {
+        this.state.info = frame.session;
+        this.state.profileId = frame.session.profileId ?? this.state.profileId;
+      } else if (frame.type === "input.pending") {
         const pending = frame.requests ?? [];
         if (pending.length > 64 || pending.some((r) => typeof r.requestId !== "string")) {
           throw new BrowserError("request_capacity", "待回答请求超出容量或格式无效。");
@@ -320,21 +340,45 @@ export class BrowserSession {
     this.state.pendingAdmission = true;
     this.state.error = undefined;
     this.changed();
-    const queued = ["running", "waiting", "stopping"].includes(this.state.run.state);
+    const command = isCommandInput(submission.text);
+    if (command && submission.context?.length) {
+      this.state.pendingAdmission = false;
+      throw new BrowserError("command_context", "执行命令前请移除已选上下文。", 400);
+    }
+    if (!this.structured && submission.context?.length) {
+      this.state.pendingAdmission = false;
+      throw new BrowserError(
+        "structured_input_unavailable",
+        "当前内核不支持结构化上下文，请升级内核。",
+        400,
+      );
+    }
+    const queued = !command && ["running", "waiting", "stopping"].includes(this.state.run.state);
+    const input: StructuredInput = { text: submission.text, context: submission.context ?? [] };
+    const body = this.structured && !command ? { input } : { text: submission.text };
+    const runtime = this.runtime;
     try {
       const answer = await this.connection.request<{
         runId?: string;
         markdown?: string;
         sessionId?: string;
+        items?: { id: string; position: number }[];
       }>(
         `/v1/agent/sessions/${this.state.info.id}/${queued ? "queue" : "turns"}`,
         this.owner.signal,
         "POST",
-        queued ? { items: [{ text: submission.text }] } : { text: submission.text },
+        queued ? { items: [body] } : body,
       );
+      if (queued) {
+        const itemId = answer.items?.[0]?.id;
+        if (!itemId) throw new BrowserError("protocol_error", "队列回执缺少项目标识。");
+        this.recovery.remember(this.state.info.id, itemId, input);
+      }
       if (answer.runId) this.active(answer.runId);
       if (answer.markdown) this.state.notice = answer.markdown;
-      this.runtime?.confirmSubmission(submission.viewId, submission.revision);
+      if (runtime === this.runtime) {
+        runtime?.confirmSubmission(submission.viewId, submission.revision);
+      }
       if (queued) await this.refreshQueue();
       if (!queued && answer.sessionId && answer.sessionId !== this.state.info.id) {
         return answer.sessionId;
@@ -351,10 +395,44 @@ export class BrowserSession {
     }
   }
   async refreshQueue() {
-    this.state.queue = await this.connection.request(
+    const read = ++this.queueRead;
+    const queue = await this.connection.request<QueueState>(
       `/v1/agent/sessions/${this.state.info.id}/queue`,
       this.owner.signal,
     );
+    if (read !== this.queueRead || (queue.version ?? 0) < (this.state.queue?.version ?? 0)) return;
+    this.state.queue = queue;
+    for (const outcome of queue.outcomes ?? []) {
+      if (outcome.runId || outcome.state === "cancelled") this.recovery.release(outcome.itemId);
+    }
+    this.changed();
+  }
+  restoreQueued(id: string): void {
+    const input = this.recovery.get(this.state.info.id, id), view = this.state.view;
+    if (!input || !view) {
+      throw new BrowserError("queue_item_expired", "原草稿已过期或不属于此浏览器标签页。");
+    }
+    if (!view.input.empty) {
+      this.savedDrafts.push(view.input.snapshot());
+      if (this.savedDrafts.length > 8) this.savedDrafts.shift();
+    }
+    view.input.restore({
+      text: input.text,
+      items: (input.context ?? []).map((context) => ({
+        id: crypto.randomUUID(),
+        label: context.name,
+        state: "ready",
+        context,
+      })),
+    });
+    this.recovery.release(id);
+    this.changed();
+  }
+  restoreSaved(): void {
+    const view = this.state.view, saved = this.savedDrafts.pop();
+    if (!view || !saved) return;
+    if (!view.input.empty) this.savedDrafts.unshift(view.input.snapshot());
+    view.input.restore(saved);
     this.changed();
   }
   async removeQueued(id?: string) {
@@ -469,8 +547,26 @@ export class BrowserSession {
       "POST",
       { text: `%model use ${id}` },
     );
-    this.state.profileId = id;
+    await this.refreshSettings();
+    if (this.state.profileId !== id) {
+      throw new BrowserError("profile_not_applied", "未确认模型配置变更，已显示内核当前选择。");
+    }
     this.state.notice = "模型配置已更新，将在下一轮运行生效。";
+    this.changed();
+  }
+  async refreshSettings() {
+    const signal = this.owner.signal;
+    const [info, interaction] = await Promise.all([
+      this.connection.request<SessionInfo>(`/v1/agent/sessions/${this.state.info.id}`, signal),
+      this.connection.request<SessionView["interaction"]>(
+        `/v1/agent/sessions/${this.state.info.id}/interaction`,
+        signal,
+      ),
+    ]);
+    signal.throwIfAborted();
+    this.state.info = info;
+    this.state.profileId = info.profileId;
+    this.state.interaction = interaction;
     this.changed();
   }
   async object(artifact: Artifact, signal: AbortSignal): Promise<Response> {
@@ -494,7 +590,7 @@ export class BrowserSession {
     await Promise.allSettled([this.connectionAttempt]);
     await this.pumps;
     await this.runtime?.dispose();
-    this.presentation.dispose();
+    await this.presentation.dispose();
   }
 }
 export function safeError(error: unknown): string {

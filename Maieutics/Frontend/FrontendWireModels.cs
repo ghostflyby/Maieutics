@@ -27,7 +27,11 @@ internal sealed record FrontendCapabilities(
     [property: JsonPropertyName("rendering")] FrontendRenderingCapability? Rendering = null,
     FrontendConversationCapability? ConversationView = null,
     FrontendInputRequestsCapability? InputRequests = null,
-    FrontendOutputMediaCapability? OutputMedia = null);
+    FrontendOutputMediaCapability? OutputMedia = null,
+    FrontendStructuredInputCapability? StructuredInput = null);
+
+/// <summary>The explicit context submission contract, shared by turns and queue items.</summary>
+internal sealed record FrontendStructuredInputCapability(int Version, int MaxContextItems);
 
 /// <summary>The independently versioned passive conversation projection capability.</summary>
 internal sealed record FrontendConversationCapability(int Version);
@@ -118,7 +122,8 @@ internal sealed record FrontendSessionInfo(
     [property: JsonPropertyName("titleRevision")] long TitleRevision = 0,
     [property: JsonPropertyName("titleMode")] string TitleMode = "manual",
     [property: JsonPropertyName("titleLocked")] bool TitleLocked = false,
-    [property: JsonPropertyName("titleSource")] string TitleSource = "preview");
+    [property: JsonPropertyName("titleSource")] string TitleSource = "preview",
+    [property: JsonPropertyName("profileId")] string? ProfileId = null);
 
 /// <summary>Describes one stored (persisted) session.</summary>
 internal sealed record FrontendStoredSession(
@@ -170,7 +175,27 @@ internal sealed record FrontendForkResponse(
     [property: JsonPropertyName("title")] string? Title);
 
 /// <summary>A turn submission body.</summary>
-internal sealed record FrontendTurnRequest([property: JsonPropertyName("text")] string Text);
+internal sealed record FrontendTurnRequest(string? Text = null, FrontendStructuredInput? Input = null);
+
+/// <summary>Authored text stays literal; only explicitly selected context is expanded.</summary>
+internal sealed record FrontendStructuredInput(string Text, IReadOnlyList<FrontendInputContext>? Context = null);
+
+/// <summary>A selected context reference; no provider values or binary payloads cross this contract.</summary>
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+[JsonDerivedType(typeof(FrontendSkillContext), "skill")]
+[JsonDerivedType(typeof(FrontendPromptContext), "prompt")]
+[JsonDerivedType(typeof(FrontendObjectContext), "object")]
+internal record FrontendInputContext;
+
+/// <summary>A skill resolved by name when the turn starts.</summary>
+internal sealed record FrontendSkillContext(string Name) : FrontendInputContext;
+
+/// <summary>An MCP prompt identity and its authored arguments.</summary>
+internal sealed record FrontendPromptContext(string ServerId, string Name,
+    IReadOnlyDictionary<string, string>? Arguments = null) : FrontendInputContext;
+
+/// <summary>An uploaded object's address and presentation metadata; size comes from the store.</summary>
+internal sealed record FrontendObjectContext(string Sha256, string MediaType, string Name) : FrontendInputContext;
 
 /// <summary>A turn acceptance body.</summary>
 internal sealed record FrontendTurnAccepted([property: JsonPropertyName("runId")] string RunId);
@@ -188,7 +213,8 @@ internal sealed record FrontendQueueItem(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("text")] string? Text = null,
     [property: JsonPropertyName("enqueuedAt")]
-    DateTimeOffset? EnqueuedAt = null);
+    DateTimeOffset? EnqueuedAt = null,
+    FrontendStructuredInput? Input = null);
 
 /// <summary>The queue item a worker is currently running, with the run id serving it.</summary>
 internal sealed record FrontendQueueRunningItem(
@@ -222,7 +248,7 @@ internal sealed record FrontendQueueEnqueueRequest(
     [property: JsonPropertyName("items")] IReadOnlyList<FrontendQueueItemRequest>? Items);
 
 /// <summary>One turn text inside a queue enqueue request.</summary>
-internal sealed record FrontendQueueItemRequest([property: JsonPropertyName("text")] string Text);
+internal sealed record FrontendQueueItemRequest(string? Text = null, FrontendStructuredInput? Input = null);
 
 /// <summary>A queue enqueue answer: the assigned ids with 1-based positions in run order.</summary>
 internal sealed record FrontendQueueEnqueueResponse(
@@ -507,6 +533,7 @@ internal sealed record FrontendPromptList(
 /// <summary>Source-generated JSON binding for the frontend wire (NativeAOT path).</summary>
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    AllowOutOfOrderMetadataProperties = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(FrontendCapabilities))]
 [JsonSerializable(typeof(FrontendViewPage))]

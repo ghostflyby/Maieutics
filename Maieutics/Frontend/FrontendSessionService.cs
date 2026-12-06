@@ -165,7 +165,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             id.Value.ToString("N"),
             turns,
             _sessionManager.PersistenceEnabled,
-            title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source);
+            title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
+            SelectedProfile(id));
     }
 
     /// <summary>Whether one session has a stored row, without mutating the live set
@@ -187,8 +188,14 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             session.Id.Value.ToString("N"),
             session.GetTranscriptSnapshot().Turns.Length,
             _sessionManager.PersistenceEnabled,
-            title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source);
+            title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
+            SelectedProfile(session.Id));
     }
+
+    private string? SelectedProfile(AgentSessionId sessionId) =>
+        _runtimeConfiguration is { } runtime
+            ? _sessionManager.GetProfileOverride(sessionId) ?? runtime.GetModelProfileSelection().SelectedProfileId
+            : null;
 
     internal Task WaitForTitleChangeAsync(string sessionId, long revision, CancellationToken token) =>
         _sessionManager.Titles.WaitForChangeAsync(ParseSessionId(sessionId), revision, token);
@@ -467,17 +474,21 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// <exception cref="FrontendFailureException">Concurrent turn, a previous turn still
     /// settling (typed busy; the submission is recoverable), inactive session, missing
     /// model configuration, or an attachment marker whose object is not in the store.</exception>
-    public async Task<FrontendTurnAccepted> StartTurnAsync(
+    public Task<FrontendTurnAccepted> StartTurnAsync(
         string sessionId,
         string text,
+        CancellationToken cancellationToken) =>
+        StartSubmissionAsync(sessionId, FrontendTurnSubmission.Create(text, null), cancellationToken);
+
+    /// <summary>Starts one captured legacy or structured submission through the same session gate.</summary>
+    public async Task<FrontendTurnAccepted> StartSubmissionAsync(
+        string sessionId,
+        FrontendTurnSubmission submission,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(text))
-            throw new FrontendFailureException(FrontendErrors.InvalidRequest, "The turn text must not be empty.");
-
         var session = ResolveSession(sessionId);
         ValidateTurnConfiguration();
-        var turn = await BuildTurnAsync(text, cancellationToken).ConfigureAwait(false);
+        var turn = await BuildTurnAsync(submission, cancellationToken).ConfigureAwait(false);
         // Pin before starting the producer: even a turn completing immediately cannot fall
         // between transcript seeding and the run's synchronous frontend projection tap.
         using var viewReservation = TryReserveConversation(sessionId);
@@ -538,7 +549,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
         if (viewReservation is { View: var view })
         {
-            view.Start(run.Id.Value.ToString("N"), text);
+            view.Start(run.Id.Value.ToString("N"), submission.Text);
             stream.AttachViewPublisher(view.Publish);
         }
         stream.Start(scope);
@@ -585,11 +596,23 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// A marker whose object was pruned or never ingested, a skill reference whose name
     /// is not in the catalog, or a prompt reference that cannot resolve or validate,
     /// fails the submission typed before a run starts.</summary>
-    private async Task<AgentTurn> BuildTurnAsync(string text, CancellationToken cancellationToken)
+    private async Task<AgentTurn> BuildTurnAsync(FrontendTurnSubmission submission, CancellationToken cancellationToken)
     {
-        var attachmentSplit = FrontendAttachmentMarkers.Split(text);
-        var skillSplit = FrontendSkillMarkers.Split(attachmentSplit.Remainder);
-        var promptSplit = FrontendPromptMarkers.Split(skillSplit.Remainder);
+        var text = submission.Text;
+        var selected = submission.Input?.Context;
+        var attachmentSplit = selected is null
+            ? FrontendAttachmentMarkers.Split(text)
+            : new FrontendAttachmentMarkers.SplitResult(text, selected.OfType<FrontendObjectContext>()
+                .Select(item => new FrontendAttachmentMarkers.Marker(item.Sha256, item.MediaType, item.Name)).ToArray());
+        var skillSplit = selected is null
+            ? FrontendSkillMarkers.Split(attachmentSplit.Remainder)
+            : new FrontendSkillMarkers.SplitResult(text, selected.OfType<FrontendSkillContext>()
+                .Select(item => new FrontendSkillMarkers.Marker(item.Name, item.Name)).ToArray());
+        var promptSplit = selected is null
+            ? FrontendPromptMarkers.Split(skillSplit.Remainder)
+            : new FrontendPromptMarkers.SplitResult(text, selected.OfType<FrontendPromptContext>()
+                .Select(item => new FrontendPromptMarkers.Marker(item.ServerId, item.Name, item.Name,
+                    item.Arguments ?? ImmutableDictionary<string, string>.Empty, false)).ToArray());
         if (attachmentSplit.Markers.Count == 0 &&
             skillSplit.Markers.Count == 0 &&
             promptSplit.Markers.Count == 0)

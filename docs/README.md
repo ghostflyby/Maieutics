@@ -6,6 +6,7 @@ Jupyter libraries were extracted to the standalone JupyterSharp repository and a
 
 ## Frontend
 
+- [Agent interaction design](frontend-agent-interaction-design.md) — user workflows, native VS Code surfaces, shared Web components, and proposed contracts
 - [Standalone browser application shell](browser-ui-shell-design.md) — implemented passive browser host, component boundaries, interaction states and [design-only page preview](mockups/browser-ui-shell.html)
 - [Browser frontend usage and component API](../deno/maieutics-web/README.md) — launch, authorization recovery, independent mounts and builds
 - [Standalone conversation UI](standalone-conversation-ui-design.md) — shared conversation components, implemented VS Code integration and remaining rendering/projection work

@@ -1,3 +1,4 @@
+import { createLocalizer } from "../localize.ts";
 import { assert, equal, guarded, waitFor } from "../../maieutics-ui/test/browser_assertions.ts";
 import { BrowserApplication } from "../application.ts";
 import { BrowserConnection } from "../transport.ts";
@@ -75,6 +76,22 @@ export async function runBrowserConformance(): Promise<string[]> {
     outside.remove();
   }
 
+  const localizedRoot = document.createElement("div");
+  document.body.append(localizedRoot);
+  const localized = components.mountComponent(localizedRoot, components.QueuePanel, {
+    model: { queue, onRemove() {}, onClear() {} },
+    localize: createLocalizer(() => "en"),
+  }, { props: true });
+  try {
+    await waitFor(
+      () => localizedRoot.textContent?.includes("Remove item") === true,
+      "standalone locale binding required an application shell",
+    );
+    passed.push("independent components accept localization without a global application provider");
+  } finally {
+    localized.unmount();
+    localizedRoot.remove();
+  }
   const formRoot = document.createElement("div");
   document.body.append(formRoot);
   let answered = "";
@@ -174,11 +191,44 @@ export async function runBrowserConformance(): Promise<string[]> {
         "oversized upload descriptor bypassed bounded JSON reading",
       );
       equal(editor.value, "retained upload draft", "rejected upload descriptor changed the draft");
+      const removeFailed = root.querySelector<HTMLButtonElement>(".mui-context button");
+      assert(removeFailed, "failed upload did not remain recoverable");
+      removeFailed.click();
       passed.push("native binary uploads reject oversized descriptors without changing the draft");
     } finally {
       HTMLInputElement.prototype.click = inputClick;
     }
-    editor.value = "first input";
+    button(root, "添加上下文").click();
+    await waitFor(
+      () => !!root.querySelector(".mui-context-picker"),
+      "context catalog did not open",
+    );
+    button(root, "alpha").click();
+    await waitFor(
+      () => root.querySelector(".mui-context")?.textContent?.includes("alpha") === true,
+      "selected Skill did not stay in the draft",
+    );
+    editor.value = "%m";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => !!root.querySelector(".mui-completions button"),
+      "command completion did not appear",
+    ).catch(async (error) => {
+      throw new Error(
+        `${error}; state=${
+          JSON.stringify(await (await fetch("/fixture/state")).json())
+        }; caret=${editor.selectionStart},${editor.selectionEnd}; text=${editor.value}; notice=${
+          root.textContent?.slice(-1000)
+        }`,
+      );
+    });
+    button(root, "%model").click();
+    await waitFor(
+      () => editor.value === "%model",
+      "completion ignored the UTF-16 replacement range",
+    );
+    equal(document.activeElement, editor, "command completion moved focus away from composer");
+    editor.value = "first input [example](skill://literal)";
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     editor.value = "newer draft";
@@ -188,6 +238,17 @@ export async function runBrowserConformance(): Promise<string[]> {
       "turn admission never published running state",
     );
     equal(editor.value, "newer draft", "admission acknowledgement erased newer typing");
+    const admitted = await (await fetch("/fixture/state")).json();
+    equal(
+      admitted.lastInput.text,
+      "first input [example](skill://literal)",
+      "structured submission rewrote marker-shaped authored text",
+    );
+    equal(
+      admitted.lastInput.context[0].name,
+      "alpha",
+      "selected Skill was flattened instead of submitted explicitly",
+    );
     await fetch("/fixture/request");
     await waitFor(
       () => root.textContent?.includes("为交付填写姓名") === true,
@@ -211,6 +272,32 @@ export async function runBrowserConformance(): Promise<string[]> {
     await waitFor(
       () => root.textContent?.includes("newer draft") === true,
       "queue detail failed to recover authoritative item text",
+    );
+    editor.value = "draft typed while admission waits";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await fetch("/fixture/fail-queue");
+    await waitFor(
+      () => root.textContent?.includes("skill_unknown") === true,
+      "queue startup failure disappeared after acknowledgement",
+    );
+    button(root, "恢复草稿").click();
+    await waitFor(
+      () => editor.value === "newer draft",
+      "failed queue admission did not restore authored text and context",
+    );
+    assert(
+      root.querySelector(".mui-context")?.textContent?.includes("alpha"),
+      "recovery discarded original Skill selection",
+    );
+    button(root, "恢复保留的较新草稿").click();
+    await waitFor(
+      () => editor.value === "draft typed while admission waits",
+      "recovery overwrote a newer draft",
+    );
+    editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(
+      () => root.textContent?.includes("队列 1") === true,
+      "restored draft could not explicitly re-enter the queue",
     );
     button(root, "移除等待项").click();
     await waitFor(
@@ -324,6 +411,52 @@ export async function runBrowserConformance(): Promise<string[]> {
     passed.push(
       "session-changing commands repin the browser while retaining addressed drafts and command output",
     );
+    await app.navigate("/ui/settings");
+    await waitFor(
+      () => !!root.querySelector(".mweb-settings select"),
+      "settings route did not load the addressed session",
+    );
+    const profile = [...root.querySelectorAll<HTMLSelectElement>("select")].find((select) =>
+      !!select.querySelector('option[value="alternate"]')
+    );
+    assert(profile, "profile picker missing");
+    profile.value = "alternate";
+    profile.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => root.textContent?.includes("模型配置已更新") === true,
+      "profile change was not confirmed by authoritative readback",
+    );
+    const language = root.querySelector<HTMLSelectElement>('select:has(option[value="en"])');
+    assert(language, "language preference missing");
+    language.value = "en";
+    language.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => root.textContent?.includes("Appearance") === true,
+      "language preference missed independent regions",
+    );
+    const motion = root.querySelector<HTMLSelectElement>('select:has(option[value="reduce"])');
+    assert(motion, "motion preference missing");
+    motion.value = "reduce";
+    motion.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => root.dataset.motion === "reduce",
+      "motion preference did not reach the shared application root",
+    );
+    assert(
+      root.textContent?.includes("Open in this tab"),
+      "session grouping did not share the selected locale",
+    );
+    language.value = "zh-CN";
+    language.dispatchEvent(new Event("change", { bubbles: true }));
+    await app.navigate(`/ui/sessions/${"1".repeat(32)}`);
+    equal(
+      root.querySelector<HTMLTextAreaElement>("textarea")?.value,
+      "uncertain input",
+      "settings navigation discarded the conversation draft",
+    );
+    passed.push(
+      "settings read back session profiles and preserve drafts across locale and motion changes",
+    );
     const slowRoute = app.navigate(`/ui/sessions/${"5".repeat(32)}`);
     await fetch("/fixture/route-started");
     await app.navigate("/ui/snapshots/missing-local-snapshot");
@@ -373,8 +506,9 @@ export async function runBrowserConformance(): Promise<string[]> {
     this.dispatchEvent(new Event("change"));
   };
   try {
+    localStorage.setItem("maieutics.locale", "en");
     offline.mount();
-    button(offlineRoot, "只读打开交互快照").click();
+    button(offlineRoot, "Open read-only snapshot").click();
     await waitFor(
       () => offlineRoot.textContent?.includes("portable question") === true,
       "snapshot could not open without kernel authorization",
@@ -386,12 +520,18 @@ export async function runBrowserConformance(): Promise<string[]> {
         ),
       "read-only snapshot lost its passive output",
     );
+    equal(
+      offlineRoot.querySelector("h1")?.textContent,
+      "Read-only · portable.maieuticsnb",
+      "offline snapshot lost its localized semantic heading",
+    );
     assert(!offlineRoot.querySelector("textarea"), "read-only snapshot exposed a live composer");
     equal(apiReads, 0, "opening a portable snapshot touched live kernel state");
     passed.push("portable snapshots render without authorization, live API reads or a composer");
   } finally {
     HTMLInputElement.prototype.click = click;
     globalThis.fetch = originalFetch;
+    localStorage.removeItem("maieutics.locale");
     await offline.dispose();
     offlineRoot.remove();
   }

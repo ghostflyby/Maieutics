@@ -36,5 +36,17 @@
   "messageInput": "Message input",
   "placeholder": "Send a message…",
   "sendShortcut": "{0} to send",
-  "send": "Send"
+  "send": "Send",
+  "completions": "Command completions",
+  "selectedContext": "Selected context",
+  "uploading": "Uploading…",
+  "removeContext": "Remove {0}",
+  "addContext": "Add context",
+  "closeContext": "Close",
+  "addPrompt": "Add prompt",
+  "backContext": "Back",
+  "searchContext": "Search context",
+  "selectFile": "Select a file…",
+  "queue": "Queue",
+  "pendingInput": "Pending input"
 }

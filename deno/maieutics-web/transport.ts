@@ -1,10 +1,22 @@
-import type { ViewFrame } from "../maieutics-vscode/conversationProtocol.ts";
-import type { EventFrame } from "../maieutics-vscode/protocol.ts";
+import type { ViewFrame } from "../shared/frontendConversation.ts";
+import type { EventFrame } from "../shared/frontendProtocol.ts";
+import {
+  PresentationError,
+  readRenderDiagnostics,
+  type RenderDiagnostic,
+} from "../maieutics-output-client/renderProtocol.ts";
+import { readRenderedMarkdown } from "../maieutics-output-client/renderProtocol.ts";
+import type {
+  RenderedMarkdown,
+  TemplateContext,
+  VueRequest,
+} from "../maieutics-output-client/bridge.ts";
+import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
 
 /** Typed boundary errors never contain credentials or complete request URLs. */
-export class BrowserError extends Error {
-  constructor(readonly code: string, message: string, readonly status = 0) {
-    super(message);
+export class BrowserError extends PresentationError {
+  constructor(code: string, message: string, status = 0, diagnostics?: RenderDiagnostic[]) {
+    super(code, status, message, diagnostics);
     this.name = "BrowserError";
   }
 }
@@ -58,6 +70,31 @@ export class BrowserConnection {
     if (response.status === 204) return undefined as T;
     return await boundedJson<T>(response, 8 * 1024 * 1024, signal);
   }
+  /** The browser uses the same versioned compiler contract and validator as the editor. */
+  async renderMarkdown(
+    documentId: string,
+    source: string,
+    signal: AbortSignal,
+    template?: TemplateContext,
+    vue?: VueRequest,
+    assistant = false,
+    progressive?: { compileOnly: boolean },
+  ): Promise<RenderedMarkdown> {
+    const endpoint = assistant ? "assistant" : vue ? "vue" : template ? "template" : "markdown";
+    const body = await this.request(`/v1/render/${endpoint}`, signal, "POST", {
+      version: 1,
+      documentId,
+      source,
+      ...(template ? { template } : {}),
+      ...(vue ? { vue } : {}),
+      ...(progressive ? { progressive: true, compileOnly: progressive.compileOnly } : {}),
+    });
+    return readRenderedMarkdown(body, documentId, source, {
+      vue: vue !== undefined,
+      assistant,
+      progressive: progressive !== undefined,
+    }, () => new BrowserError("protocol_error", "输出编译响应无效。"));
+  }
   async fetch(
     path: string,
     signal: AbortSignal,
@@ -85,17 +122,32 @@ export class BrowserConnection {
     });
     if (!response.ok) {
       const text = new TextDecoder().decode(await boundedBytes(response, 64_000, signal));
-      let detail: { code?: string; message?: string } = {};
+      let detail: { code?: string; message?: string; diagnostics?: unknown } = {};
       try {
         detail = JSON.parse(text);
       } catch { /* The typed status is still useful. */ }
+      let diagnostics: RenderDiagnostic[] | undefined;
+      try {
+        diagnostics = readRenderDiagnostics(detail?.diagnostics);
+      } catch {
+        throw new BrowserError("protocol_error", "输出诊断响应无效。", response.status);
+      }
       throw new BrowserError(
-        detail.code ?? "request_failed",
-        detail.message ?? `请求失败（${response.status}）。`,
+        detail?.code ?? "request_failed",
+        detail?.message ?? `请求失败（${response.status}）。`,
         response.status,
+        diagnostics,
       );
     }
     return response;
+  }
+  /** A bounded binary duplex comm channel; no IDE capability announcement. */
+  commSocket(sessionId: string, signal: AbortSignal) {
+    const url = new URL(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/comms`, this.origin);
+    url.protocol = "ws:";
+    url.searchParams.set("sinceSeq", "0");
+    url.searchParams.set("token", this.token);
+    return openCommSocket(url.href, signal, (code, message) => new BrowserError(code, message));
   }
   /** Separate bounded half-duplex channels; browsers never announce IDE capabilities. */
   frames<T extends ViewFrame | EventFrame>(

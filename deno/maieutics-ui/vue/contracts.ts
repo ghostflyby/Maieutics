@@ -1,4 +1,5 @@
 import type { ConversationEntry, TextContent } from "../core/types.ts";
+import type { CommandCompletion, InputContext } from "../../shared/frontendInput.ts";
 
 /** A host-owned surface survives revisions, and is released with its virtual row. */
 export interface ConversationBlockSurface {
@@ -16,6 +17,13 @@ export interface ConversationSubmission {
   readonly viewId: string;
   readonly text: string;
   readonly revision: number;
+  readonly context?: readonly InputContext[];
+}
+
+/** Explicit host actions; components receive no credentials or native file paths. */
+export interface ComposerActions {
+  pickContext?(): Promise<void>;
+  complete?(text: string, cursor: number, signal: AbortSignal): Promise<CommandCompletion>;
 }
 
 /** A projection or gesture correction applied its scroll write; unloaded anchors have no entry ID yet. */

@@ -120,6 +120,22 @@ complete suite.
 
 ## Permissions
 
+Add context uses native Skill/prompt Quick Picks and the native file dialog. A selected file is held
+as an opaque handle in the extension host, bounded to the current view generation; the webview never
+receives its URI or bytes. Upload reads only that explicitly selected VS Code filesystem resource
+(at most 24 MiB) and posts native binary bytes to the existing authenticated object endpoint.
+Removing the item cancels its upload. This adds no Deno grants. One window-owned Quick Input
+coordinator gives Agent requests priority and preserves interrupted input values. Hiding a pending
+request sends no answer; use **Maieutics: Reopen Pending Input** or **Pending input** in the
+conversation to reopen it.
+
+Busy ordinary submissions use **Queue**; commands stay on the command path. The queue picker removes
+or clears waiting items and restores failed admission drafts. Originating recovery copies survive
+conversation closure within the extension window, with a 128-item, 30-minute bound. A newer draft is
+saved before restoration and can be reopened from the same picker. An uncertain admission blocks new
+submission until the user inspects queue/history and explicitly releases the protection in the
+picker.
+
 The extension does not turn an editor folder into the Agent home. Launched kernels select their
 fixed home from explicit kernel configuration or `<DataRoot>/workspaces`; attached kernels keep
 their own home. Multi-root IDE workspaces register all local project folders individually. On

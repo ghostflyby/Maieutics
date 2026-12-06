@@ -44,10 +44,6 @@ internal sealed class FrontendTurnQueue(
 
     private static readonly TimeSpan BusyWaitBudget = TimeSpan.FromSeconds(60);
 
-    /// <summary>The executable creates every session with default options, so the default
-    /// input cap is the same limit a direct turn submission enforces at run start.</summary>
-    private static readonly int MaxItemCharacters = new AgentSessionOptions().MaxInputCharacters;
-
     private readonly ILogger _logger = logger;
     private readonly Lock _gate = new();
 
@@ -68,20 +64,26 @@ internal sealed class FrontendTurnQueue(
     public FrontendQueueEnqueueResponse Enqueue(string sessionId, IReadOnlyList<string> texts)
     {
         ArgumentNullException.ThrowIfNull(texts);
+        return EnqueueSubmissions(sessionId, texts.Select(text => FrontendTurnSubmission.Create(text, null)).ToArray());
+    }
+
+    /// <summary>Captures validated structured or legacy inputs atomically; expansion happens in the worker.</summary>
+    public FrontendQueueEnqueueResponse EnqueueSubmissions(string sessionId, IReadOnlyList<FrontendTurnSubmission> submissions)
+    {
         service.EnsureSessionResolved(sessionId);
-        if (texts.Count == 0 || texts.Count > MaxBatchItems)
+        if (submissions.Count == 0 || submissions.Count > MaxBatchItems)
             throw new FrontendFailureException(
                 FrontendErrors.InvalidRequest,
                 $"The queue accepts between 1 and {MaxBatchItems} items per request.");
 
-        foreach (var text in texts) ValidateItemText(text);
+        foreach (var submission in submissions) ValidateItemText(submission.Text);
 
         // State is keyed by the parsed identity, not by the route spelling: the id parser
         // accepts uppercase hex, and both spellings must address one queue.
         var id = ParseSessionId(sessionId);
         var enqueuedAt = DateTimeOffset.UtcNow;
-        var items = texts
-            .Select(text => new QueuedItem(Guid.NewGuid().ToString("N"), text, enqueuedAt))
+        var items = submissions
+            .Select(submission => new QueuedItem(Guid.NewGuid().ToString("N"), submission, enqueuedAt))
             .ToArray();
         var state = GetOrAdd(id);
         List<FrontendQueueEnqueuedItem> response;
@@ -313,23 +315,13 @@ internal sealed class FrontendTurnQueue(
         _disposal.TrySetResult();
     }
 
-    private static void ValidateItemText(string? text)
+    private static void ValidateItemText(string text)
     {
-        if (string.IsNullOrWhiteSpace(text))
-            throw new FrontendFailureException(
-                FrontendErrors.InvalidRequest,
-                "The queue item text must not be empty.");
-
         // Command cells stay client-orchestrated on the turn endpoint; they never queue.
         if (MaieuticsCommandLanguage.IsCommandCell(text))
             throw new FrontendFailureException(
                 FrontendErrors.InvalidRequest,
                 "Commands are submitted on the turn endpoint, not the queue.");
-
-        if (text.Length > MaxItemCharacters)
-            throw new FrontendFailureException(
-                FrontendErrors.InputTooLarge,
-                $"The queue item text must be at most {MaxItemCharacters} characters.");
     }
 
     /// <summary>Parses one addressed session id into the canonical identifier that keys the
@@ -368,7 +360,8 @@ internal sealed class FrontendTurnQueue(
         {
             var items = state.Items
                 .Select(item => includeText
-                    ? new FrontendQueueItem(item.Id, item.Text, item.EnqueuedAt)
+                    ? new FrontendQueueItem(item.Id, item.Submission.Input is null ? item.Submission.Text : null,
+                        item.EnqueuedAt, item.Submission.Input)
                     : new FrontendQueueItem(item.Id))
                 .ToArray();
             var snapshot = new FrontendQueueSnapshot(
@@ -500,7 +493,7 @@ internal sealed class FrontendTurnQueue(
 
                 try
                 {
-                    var runId = await SubmitWithBusyRetryAsync(sessionId, item.Text, cancellation.Token)
+                    var runId = await SubmitWithBusyRetryAsync(sessionId, item.Submission, cancellation.Token)
                         .ConfigureAwait(false);
                     if (RunningPublishGateForTests is { } publishGate)
                         await publishGate(cancellation.Token).ConfigureAwait(false);
@@ -624,7 +617,7 @@ internal sealed class FrontendTurnQueue(
     /// <c>POST /turns</c> raced the dequeue and holds the single-run gate.</summary>
     private async Task<string> SubmitWithBusyRetryAsync(
         AgentSessionId sessionId,
-        string text,
+        FrontendTurnSubmission submission,
         CancellationToken cancellationToken)
     {
         var attempt = 0;
@@ -637,7 +630,7 @@ internal sealed class FrontendTurnQueue(
                 // renders to that canonical "N" form, so the submission resolves the same
                 // session the queue state is keyed by.
                 var accepted = await service
-                    .StartTurnAsync(sessionId.ToString(), text, cancellationToken)
+                    .StartSubmissionAsync(sessionId.ToString(), submission, cancellationToken)
                     .ConfigureAwait(false);
                 return accepted.RunId;
             }
@@ -754,7 +747,7 @@ internal sealed class FrontendTurnQueue(
         }
     }
 
-    internal sealed record QueuedItem(string Id, string Text, DateTimeOffset EnqueuedAt);
+    internal sealed record QueuedItem(string Id, FrontendTurnSubmission Submission, DateTimeOffset EnqueuedAt);
 
     internal sealed record RunningItem(string ItemId, string RunId);
 

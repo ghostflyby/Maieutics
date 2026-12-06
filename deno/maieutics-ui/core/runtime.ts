@@ -1,6 +1,8 @@
 import { contentKey, TextCache } from "./cache.ts";
 import { changeSize, ConversationProjection } from "./projection.ts";
 import { OwnedTasks } from "./tasks.ts";
+import { ConversationDraft } from "./draft.ts";
+import type { ConversationSubmission } from "../vue/contracts.ts";
 import {
   compareRevision,
   type ConversationChange,
@@ -359,8 +361,12 @@ export class ConversationRuntime {
   }
   dispose(): Promise<void> {
     if (!this.#disposal) {
-      for (const view of [...this.#views.values()]) view.dispose();
-      this.#disposal = this.#tasks.dispose().then(() => {
+      const views = [...this.#views.values()];
+      for (const view of views) view.dispose();
+      this.#disposal = Promise.all([
+        this.#tasks.dispose(),
+        ...views.map((view) => view.input.settled()),
+      ]).then(() => {
         this.#cache.clear();
         this.#projection.clear();
         this.#listeners.clear();
@@ -382,8 +388,7 @@ export class ConversationViewState {
   readonly #listeners = new Set<Listener>();
   readonly #expanded = new Set<string>();
   #visible: readonly number[] = [];
-  #draft = "";
-  #draftRevision = 0;
+  readonly input = new ConversationDraft(this.signal, () => this.#changed());
   #selection: ConversationSelection | undefined;
   readonly #release: () => void;
   constructor(readonly id: string, readonly runtime: ConversationRuntime, release: () => void) {
@@ -393,7 +398,7 @@ export class ConversationViewState {
     return this.#owner.signal;
   }
   get draft(): string {
-    return this.#draft;
+    return this.input.text;
   }
   get selection(): ConversationSelection | undefined {
     return this.#selection;
@@ -413,17 +418,20 @@ export class ConversationViewState {
   }
   setDraft(text: string): void {
     this.signal.throwIfAborted();
-    if (text.length > 64_000) throw new ConversationError("draft_limit");
-    this.#draft = text;
-    this.#draftRevision++;
-    this.#changed();
+    this.input.setText(text);
   }
-  captureSubmission(): { viewId: string; text: string; revision: number } {
+  captureSubmission(): ConversationSubmission {
     this.signal.throwIfAborted();
-    return Object.freeze({ viewId: this.id, text: this.#draft, revision: this.#draftRevision });
+    const input = this.input.input();
+    return Object.freeze({
+      viewId: this.id,
+      text: input.text,
+      revision: this.input.revision,
+      ...(input.context?.length ? { context: input.context } : {}),
+    });
   }
   confirmSubmission(revision: number): void {
-    if (this.#draftRevision === revision) this.setDraft("");
+    this.input.confirm(revision);
   }
   setVisible(ordinals: readonly number[]): void {
     this.signal.throwIfAborted();
@@ -459,7 +467,6 @@ export class ConversationViewState {
     this.#owner.abort(new DOMException("View closed", "AbortError"));
     this.#visible = [];
     this.#selection = undefined;
-    this.#draft = "";
     this.#expanded.clear();
     this.#listeners.clear();
     this.#release();

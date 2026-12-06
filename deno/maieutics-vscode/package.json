@@ -137,6 +137,10 @@
         "command": "maieutics.openSessionConversation",
         "title": "Open Conversation",
         "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.reopenInput",
+        "title": "Maieutics: Reopen Pending Input"
       }
     ],
     "configuration": {

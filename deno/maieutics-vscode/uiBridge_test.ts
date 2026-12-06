@@ -692,3 +692,54 @@ Deno.test("retired mount completion cannot remove a replacement from visibility 
     await views.dispose();
   }
 });
+
+Deno.test("failed form readiness freezes its view and an explicit remount can restore a fresh baseline", async () => {
+  const f = fixture();
+  const posted: unknown[] = [];
+  let attempts = 0;
+  const bridge = new UiBridge({
+    connect: () =>
+      ++attempts === 1 ? Promise.reject(new Error("readiness_budget")) : Promise.resolve(f.socket),
+    post: (message) => posted.push(message),
+    log() {},
+  });
+  try {
+    await mount(bridge);
+    assertEquals(posted, [{
+      source: "maieutics-form",
+      type: "closed",
+      modelId: "f1",
+      code: "connection_failed",
+    }]);
+    await mount(bridge);
+    await f.emit({
+      kind: 0,
+      commId: "f1",
+      targetName: "maieutics.form",
+      data: { state: { title: "Restored" } },
+      buffers: [],
+    });
+    assertEquals(posted.at(-1), {
+      source: "maieutics-form",
+      type: "state",
+      modelId: "f1",
+      state: { title: "Restored" },
+    });
+    assertEquals(attempts, 2, "Restoration must not depend on an automatic mutation retry");
+  } finally {
+    await bridge.dispose();
+    await f.bridge.dispose();
+  }
+});
+
+Deno.test("closing a comm before its first baseline freezes every attached form view", async () => {
+  const f = fixture();
+  try {
+    await mount(f.bridge);
+    f.socket.close();
+    await f.bridge.dispose();
+    assertEquals(f.posted, [{ source: "maieutics-form", type: "closed", modelId: "f1" }]);
+  } finally {
+    await f.bridge.dispose();
+  }
+});

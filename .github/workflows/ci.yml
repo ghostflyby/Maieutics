@@ -127,7 +127,10 @@ jobs:
 
       - name: Browser application and independent components
         working-directory: deno/maieutics-web
-        run: deno task test:browser
+        run: |
+          deno task test:browser
+          deno task test:presentation
+          deno task build
 
       - name: Offline SSR smoke
         working-directory: deno/maieutics-output-renderer

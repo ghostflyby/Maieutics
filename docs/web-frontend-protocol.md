@@ -271,10 +271,12 @@ the client's view wholesale.
 | DELETE | `/v1/agent/sessions/{sid}/queue` | Clear every waiting item (running item untouched) → `204` |
 
 - `GET` answers `200 {"sessionId","running":{"itemId","runId"}|null,"items":[{"id","text",
-  "enqueuedAt"}…],"capacity"}`; `items` are the waiting items in run order and `text` appears
-  only here (frames carry ids alone).
-- `POST` body is `{"items":[{"text":"…"}…]}` (one item per text). Errors: `400 invalid_request`
-  for command text, empty text, or oversized payloads; `409 queue_full` when the batch would
+  "enqueuedAt"}…],"capacity"}`; `items` are the waiting items in run order. Legacy items
+  carry `text`; structured items carry `input` instead. Both appear only here (frames carry ids alone).
+- `POST` body is `{"items":[{"text":"…"}…]}` or items with `input` as specified below.
+  Each item supplies exactly one non-null `text` or `input`; a batch may mix the two forms.
+  Errors: `400 invalid_request` for command text or empty input, `400 input_too_large` for
+  oversized submissions; `409 queue_full` when the batch would
   exceed `capacity`; `404 not_found` for an unknown session.
 - `DELETE …/{itemId}` answers `204`, `409 item_running` once the item started (cancel the run
   instead), or `404 not_found`.
@@ -911,6 +913,13 @@ single-active servers still rejected a session other than their single
 active one (`409 session_not_active` from turns, `404 session_not_active`
 from events/comms).
 
+`SessionInfo.profileId` is an optional additive field identifying the session override or the
+configured process selection for its **next** run. Older servers may omit it. It is returned by
+addressed metadata (including reads of new/forked sessions) and metadata-bearing hello/update frames; it never implies
+that an active run switched profiles or that a fallback acquisition used that model. `run.model`
+remains authoritative for the acquired run model. Clients changing a profile through an addressed
+command read metadata back before confirming the selection. Catalog summaries may omit this field.
+
 The session listing is a persisted catalog, not the live-session registry: a fresh
 zero-turn session may be absent until its first turn is committed or it is renamed.
 Clients must not interpret absence from this listing as `not_found`. The foreground
@@ -920,7 +929,7 @@ Each conversation view retains its addressed session. Mounted session files
 resolve through the same live editor; file metadata and content reads can
 still use the addressed transcript to materialize a portable snapshot.
 
-`POST /v1/agent/sessions/{sid}/turns` body: `{"text": "..."}`. Empty text is
+`POST /v1/agent/sessions/{sid}/turns` legacy body: `{"text": "..."}`. Empty text is
 `400`. `%`-command text is executed as a command (the same `Maieutics.Commands`
 semantics every frontend shares) and answered with `200 {markdown, sessionId}`
 instead of starting a run. `sessionId` is the addressed session unless the
@@ -928,6 +937,44 @@ command moved the foreground (`%session new` / `resume` / `fork`), in which
 case it is the new foreground. The open conversation retains its original
 address and reports the foreground change. Session-aware commands (`%session current`,
 `%model use/current/reset`) are scoped to the addressed session.
+
+### Structured turn input (version 1)
+
+Capabilities advertise `structuredInput: {version: 1, maxContextItems: 64}`. When absent,
+clients keep using the legacy text path and mark structured context submission unavailable.
+Both the turn body and each queue item accept this additive alternative:
+
+```json
+{"input":{"text":"Discuss [example](skill://literal)","context":[
+  {"kind":"skill","name":"code-review"},
+  {"kind":"prompt","serverId":"docs","name":"review","arguments":{"topic":"changes"}},
+  {"kind":"object","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mediaType":"text/plain","name":"notes.txt"}
+]}}
+```
+
+Supply exactly one non-null `text` or `input`. `input.text` is required and stays verbatim,
+including marker-shaped examples and backslashes. `context` is optional (omitted or null means
+no selections); only its references expand. Empty or whitespace text with at least one selection
+is a valid single Agent turn. Empty input, unknown selection kinds, null or malformed selections,
+and commands with selected context fail `400 invalid_request` before mutation. Commands without
+context execute on the turn endpoint; every command is rejected by the queue.
+
+Each input has at most 64 selections and at most 32,000 authored characters, counting text,
+reference identity, object metadata, and prompt argument keys and values together. Each prompt
+has at most 64 arguments with nonempty names and string values. Skill and prompt identities
+use the existing reference grammar. Server ids are bounded to 1,024 characters; object names
+to 1,024 printable characters and media types to 256 characters using the attachment grammar.
+Object hashes are 64 lowercase hex characters; authoritative sizes come from the object store.
+Oversized input fails `400 input_too_large`.
+
+The server captures one immutable input before admission. Content expands in existing order:
+authored text, objects, distinct Skills, then distinct MCP prompt selections, sharing existing
+reference budgets and typed resolution errors. Queued references resolve when the item starts,
+so catalog changes can yield failed admission outcomes such as `skill_unknown`. Queue GET
+returns the captured `input` for structured waiting items, with legacy `text` absent or null;
+queue event frames continue carrying identities only. Expanded committed content follows the
+existing transcript format; this addition does not persist original draft references separately.
+Unknown fields remain tolerated. Existing marker-bearing `text` requests retain their parser.
 
 Session `title` can be manual or automatic. `titleMode` is `auto`, `initial`, or `manual`;
 `titleLocked` indicates manual ownership, and `titleSource` is `preview`, `derived`,
@@ -1413,9 +1460,14 @@ source epoch and require a full initial factory. Template changes invalidate com
 Complete synchronous setup is required; arbitrary later declarations and async setup are unsupported.
 
 The conversation rendering bridge enables `compileOnly` only after a correlated local `applied` acknowledgement
-confirms a Vue commit for a current progressive result. Message delivery alone is insufficient.
-Correlated current fallback commits invalidate that hint, including admission-overload fallbacks;
-stale acknowledgements after rewrites, newer commits or
+confirms a Vue commit for a progressive result in the same retained region and source epoch. An
+append or final seal may supersede the drawing request while preserving an in-flight mount; that
+mount's correlated acknowledgement can still establish initialization. Message delivery alone is
+insufficient. Structural DOM replacement sends the existing document-level `cancel` before dispatching
+replacement requests, invalidating receipts and initialization even when an old mount completed while
+native Markdown was being prepared. The replacement region requires a full initial factory.
+Correlated fallback commits in the retained region invalidate that hint, including admission-overload
+fallbacks; stale acknowledgements after rewrites, newer commits or
 disposal cannot restore it. Receipt retention is bounded, and an evicted hint requires a full initial
 result. Receipts store identities, epoch, sequence and accepted prefix length rather than retaining
 source snapshots. This is frontend-local coordination; the authenticated stateless HTTP shapes are unchanged.

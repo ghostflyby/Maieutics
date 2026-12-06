@@ -42,6 +42,18 @@ Theme changes do not remount controls or discard drafts/IME state.
 
 ## Current behavior
 
+The composer sends explicit `{text, context}` on capable kernels. Add context selects a Skill by
+name, collects declared MCP prompt arguments, or uploads a selected file through the binary object
+endpoint. Marker-shaped authored text remains literal. Pending/failed attachments stay removable and
+block Send until resolved. Command completion uses the server's UTF-16 token range and retains
+textarea focus. Older kernels keep the text path and report structured selection unavailable.
+
+The queue inspector displays startup failures and offers **Restore draft** for originating copies.
+Restoration preserves a newer draft behind **Restore saved newer draft** and never resubmits it.
+Recovery is tab-owned (128 items, 30 minutes) and survives conversation observer eviction. Missing
+outcomes and older peers are shown as explicit recovery limitations. Lost admission acknowledgements
+retain the draft and require inspection and an explicit decision before another submission.
+
 - Live addressed sessions, stored titles plus opened volatile sessions, paged history, explicit
   server queue, stop, profile/interaction settings and uncertain-admission guards. Session-changing
   command replies repin to the returned session without overwriting retained drafts. Completed root
@@ -51,14 +63,18 @@ Theme changes do not remount controls or discard drafts/IME state.
   never replaced by the cancel reply.
 - Scoped human questions and legacy stdin/approvals; bounded public tool/child reports. Child
   questions addressed to the parent stay with the Agent. Process consent remains single-use.
-- Shared passive Markdown/tool presentation; no authored Vue execution or IDE capability. Image
+- Shared Markdown/template/assistant/MIME selection and the authenticated VitePress compiler,
+  including fences, containers, Mermaid and math. Authored Vue executes only in owned network-denied
+  workers; unsupported DOM capabilities fall back to readable SSR with retry. Data-only forms
+  restore and submit through the addressed binary comm plane. No IDE capability is announced. Image
   references use authenticated binary fetch and bounded Blob previews/downloads. Existing session
   output-target preferences are respected; new sessions declare the available image presenter.
 - Native binary uploads and canonical frontend-v1 markers. Pending upload disables submission, not
   draft editing. Read-only local snapshots work without authorization or a model connection.
-- Chinese application labels, shared conversation localization, light/dark themes and responsive
-  sheets. Full application English labels and richer document/Actor surfaces remain follow-up work;
-  this passive slice does not claim the broader design's acceptance complete.
+- Chinese/English application labels with explicit per-component localization, light/dark themes,
+  reduced-motion preferences, open/recent session grouping and responsive sheets. Preferences
+  contain no credentials or drafts. Native windows, generic checkpoints and presentation journals
+  remain separate work; this browser host does not claim those broader design stages complete.
 
 Limits: eight session observers, 2,000 loaded catalog entries, 64 pending requests/tool details, 128
 retained received objects, 24 MiB object transfers, 8 MiB snapshots with 10,000 cells and 100,000
@@ -71,6 +87,9 @@ enumerate every live/zero-turn session. Sensitive drafts stay in memory.
 deno task check
 deno task test
 deno task test:browser
+deno task test:presentation
+# The same isolated fixture can be opened in Safari:
+deno task test:presentation --serve
 deno task build
 ```
 
@@ -91,6 +110,15 @@ additionally owns temporary bundles/profiles, a loopback fixture and a Chromium 
 shared test runner. JSON responses are read through the same bounded byte reader: generic API
 replies allow 8 MiB; bootstrap credentials and upload descriptors allow 64,000 bytes. Overflow
 cancels the read and cannot authorize the tab or append an attachment marker to its draft.
+
+The rich-presentation suite additionally loads the real output compiler with Deno's worker-options
+feature and local source/style reads. Its browser worker uses the separately served
+`component-worker.js` allowlisted asset. Page CSP permits self workers but no eval; worker CSP
+permits compiled factories but no network, nested workers or external modules. Authored code
+receives no credentials. Every worker has an owner, a bounded request queue, host watchdog and
+direct termination. The worker's custom DOM surface supports reactive Vue output and data inputs,
+not DOM/layout APIs, plugin fetch or arbitrary browser libraries. See ADR 0059 and the browser shell
+design for limits.
 
 .NET analysis builds can set `BuildFrontend=false` to skip generation; `BuildFrontend=true` requires
 Deno and complete generation. Existing `dist/` assets are still embedded when generation is skipped.

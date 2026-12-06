@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { QuickInputCoordinator } from "./quickInput.ts";
 import type { FrontendClient } from "./client.ts";
 import { type EventFrame, FrontendError } from "./protocol.ts";
 import {
@@ -22,6 +23,7 @@ export function presentFrontendInput(
   client: FrontendClient,
   signal?: AbortSignal,
   sessionId?: string,
+  coordinator?: QuickInputCoordinator,
 ): Promise<void> {
   const id = frame.requestId;
   if (!id || answered.has(id) || signal?.aborted) return Promise.resolve();
@@ -29,13 +31,13 @@ export function presentFrontendInput(
   if (existing) {
     return existing.catch((error) => {
       if (error instanceof DOMException && error.name === "AbortError" && !signal?.aborted) {
-        return presentFrontendInput(frame, client, signal, sessionId);
+        return presentFrontendInput(frame, client, signal, sessionId, coordinator);
       }
       throw error;
     });
   }
   if (pending.size >= 64) return Promise.reject(new Error("Too many pending input dialogs"));
-  const task = present(frame, id, client, signal, sessionId).catch((error) => {
+  const task = present(frame, id, client, signal, sessionId, coordinator).catch((error) => {
     if (!(error instanceof FrontendError && error.status === 404)) throw error;
   }).then(() => {
     if (signal?.aborted) return;
@@ -52,7 +54,10 @@ async function present(
   client: FrontendClient,
   signal?: AbortSignal,
   sessionId?: string,
+  coordinator?: QuickInputCoordinator,
 ): Promise<void> {
+  const ui = coordinator ?? new QuickInputCoordinator();
+  const priority = { priority: true, pendingOnHide: true, signal };
   const owner = new vscode.CancellationTokenSource();
   const abort = () => owner.cancel();
   signal?.addEventListener("abort", abort, { once: true });
@@ -76,11 +81,13 @@ async function present(
       if (frame.allowAlways === false) {
         const command = formatProcessApprovalContext(plan.argumentContext);
         if (!plan.usable || command === undefined) {
-          await answer(
-            vscode.l10n.t("The full command details could not be displayed."),
-            "decline",
-            true,
+          await ui.pick(
+            [{ label: "Decline request" }],
+            { title: "The full command details could not be displayed." },
+            owner.token,
+            priority,
           );
+          await answer("", "decline", true);
           return;
         }
         const choices: (vscode.QuickPickItem & { action?: "accept" | "cancel" })[] = [
@@ -89,20 +96,35 @@ async function present(
             .map((label) => ({ label, alwaysShow: true })),
           { label: vscode.l10n.t("Run outside sandbox once"), action: "accept" },
         ];
-        const picked = await vscode.window.showQuickPick(choices, {
-          title: vscode.l10n.t("Allow this command to run outside the process sandbox?"),
-          ignoreFocusOut: true,
-        }, owner.token);
+        const picked = await ui.pick(
+          choices,
+          {
+            title: vscode.l10n.t("Allow this command to run outside the process sandbox?"),
+            ignoreFocusOut: true,
+          },
+          owner.token,
+          priority,
+        );
         await answer("", approvalAnswer(picked?.action).action, true);
         return;
       }
       const pick = plan.usable
-        ? await vscode.window.showQuickPick(approvalChoices(plan).map((row) => ({ ...row })), {
-          title: approvalTitle(plan),
-          placeHolder: "This tool call needs your approval before it runs",
-          ignoreFocusOut: true,
-        }, owner.token)
-        : undefined;
+        ? await ui.pick(
+          approvalChoices(plan).map((row) => ({ ...row })),
+          {
+            title: approvalTitle(plan),
+            placeHolder: "This tool call needs your approval before it runs",
+            ignoreFocusOut: true,
+          },
+          owner.token,
+          priority,
+        )
+        : await ui.pick(
+          [{ label: "Decline request", action: "decline" as const }],
+          { title: "Approval details unavailable" },
+          owner.token,
+          priority,
+        );
       await answer("", plan.usable ? approvalAnswer(pick?.action).action : "decline", true);
       return;
     }
@@ -115,18 +137,28 @@ async function present(
     );
     if (!plan) {
       if (generic) {
+        await ui.pick(
+          [{ label: "Decline request" }],
+          { title: "This request's schema cannot be displayed." },
+          owner.token,
+          priority,
+        );
         await answer("", "decline");
         return;
       }
-      const value = await vscode.window.showInputBox({
-        prompt: frame.prompt ?? "REPL input",
-        password: frame.password === true,
-        ignoreFocusOut: true,
-      }, owner.token);
+      const value = await ui.input(
+        {
+          prompt: frame.prompt ?? "REPL input",
+          password: frame.password === true,
+          ignoreFocusOut: true,
+        },
+        owner.token,
+        priority,
+      );
       await answer(value ?? "");
       return;
     }
-    const pick = await vscode.window.showQuickPick(
+    const pick = await ui.pick(
       [
         {
           label: "$(edit) Fill in form",
@@ -148,6 +180,7 @@ async function present(
         ignoreFocusOut: true,
       },
       owner.token,
+      priority,
     );
     if (pick?.action !== "accept") {
       await answer("", pick?.action ?? "cancel");
@@ -159,6 +192,7 @@ async function present(
         field,
         `${plan.prompt}${plan.serverId === undefined ? "" : ` (server ${plan.serverId})`}`,
         owner.token,
+        ui,
       );
       if (raw === undefined) {
         await answer("", "cancel");
@@ -179,6 +213,7 @@ async function present(
   } finally {
     signal?.removeEventListener("abort", abort);
     owner.dispose();
+    if (!coordinator) ui.dispose();
   }
 }
 
@@ -186,10 +221,11 @@ async function promptField(
   field: ElicitField,
   prompt: string,
   token: vscode.CancellationToken,
+  ui: QuickInputCoordinator,
 ): Promise<string | undefined> {
   const title = `${prompt} — ${field.title}${field.required ? "" : " (optional)"}`;
   if (field.enumValues) {
-    return (await vscode.window.showQuickPick(
+    return (await ui.pick(
       field.enumValues.map((value) => ({
         label: value,
         description: value === field.defaultValue ? "default" : undefined,
@@ -200,20 +236,30 @@ async function promptField(
         ignoreFocusOut: true,
       },
       token,
+      { priority: true, pendingOnHide: true },
     ))?.label;
   }
   if (field.type === "boolean") {
-    const pick = await vscode.window.showQuickPick(
+    const pick = await ui.pick(
       [{ label: "$(check) Yes", value: "true" }, { label: "$(circle-slash) No", value: "false" }],
       { title, placeHolder: field.description, ignoreFocusOut: true },
       token,
+      { priority: true, pendingOnHide: true },
     );
     return pick?.value;
   }
-  return await vscode.window.showInputBox({
-    title,
-    prompt: field.description,
-    value: field.defaultValue,
-    ignoreFocusOut: true,
-  }, token);
+  return await ui.input(
+    {
+      title,
+      prompt: field.description,
+      value: field.defaultValue,
+      validateInput: (value) => {
+        const result = coerceField(field, value);
+        return result.ok ? undefined : result.error;
+      },
+      ignoreFocusOut: true,
+    },
+    token,
+    { priority: true, pendingOnHide: true },
+  );
 }

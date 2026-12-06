@@ -5,6 +5,51 @@ import { ConversationPanel } from "../../conversationPanels.ts";
 import type { EventFrame } from "../../protocol.ts";
 import { waitForStartup } from "../../startupWait.ts";
 import { openWorkbenchProbe, waitForQuickPick } from "./workbenchProbe.ts";
+import { QuickInputCoordinator } from "../../quickInput.ts";
+
+export async function testQuickInputCoordination(): Promise<void> {
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]);
+  const probe = await openWorkbenchProbe(signal);
+  const ui = new QuickInputCoordinator();
+  let answered = false;
+  try {
+    const navigation = ui.input(
+      { title: "Maieutics navigation draft", value: "preserved value" },
+      undefined,
+      { signal },
+    );
+    await waitForQuickPick(probe, "Maieutics navigation draft");
+    const approval = ui.pick(
+      [{ label: "Explicitly accept", action: "accept" }],
+      { title: "Maieutics priority request" },
+      undefined,
+      { signal, priority: true, pendingOnHide: true },
+    ).then((value) => {
+      answered = true;
+      return value;
+    });
+    await waitForQuickPick(probe, "Maieutics priority request");
+    await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+    await waitForQuickPick(probe, "Maieutics navigation draft");
+    if (answered || ui.pending !== 1) {
+      throw new Error("Hiding a pending request submitted an implicit answer.");
+    }
+    ui.reopen();
+    await waitForQuickPick(probe, "Maieutics priority request");
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+    if ((await approval)?.action !== "accept") throw new Error("Explicit approval was lost.");
+    await waitForQuickPick(probe, "Maieutics navigation draft");
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+    if (await navigation !== "preserved value") {
+      throw new Error("Preemption discarded a partially filled navigation form.");
+    }
+  } finally {
+    lifetime.abort();
+    ui.dispose();
+    probe.dispose();
+  }
+}
 
 export async function testBackgroundConversationInput(): Promise<void> {
   const extension = vscode.extensions.getExtension("ghostflyby.maieutics-vscode");

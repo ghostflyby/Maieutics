@@ -22,6 +22,8 @@ import type {
 import { createConversationSurfaces } from "./presentation.ts";
 
 import { ViewRequests } from "./requests.ts";
+import { type DraftSnapshot, readDraftSnapshot } from "../../maieutics-ui/core/draft.ts";
+import type { InputContext, StructuredInput } from "../../shared/frontendInput.ts";
 
 declare function acquireVsCodeApi(): {
   postMessage(value: unknown): void;
@@ -64,13 +66,31 @@ const notice = element("notice");
 const cancel = document.querySelector<HTMLButtonElement>("#cancel");
 let runtime: ConversationRuntime | undefined;
 let view: ConversationViewState | undefined;
-let draft = "";
+let draft: DraftSnapshot = { text: "", items: [] };
 let stopDraft: (() => void) | undefined;
 let history: ReturnType<typeof mountConversationHistory> | undefined;
 let composer: ReturnType<typeof mountConversationComposer> | undefined;
 let sending = false;
+let admissionUnknown = false;
 let frameQueue = Promise.resolve();
 let queuedFrames = 0;
+let running = false;
+function composerBinding(localView: ConversationViewState) {
+  return { view: localView, localize, disabled: sending || admissionUnknown,
+    submitLabel: running ? localize("Queue") : undefined,
+    actions: {
+      complete: (text: string, cursor: number, signal: AbortSignal) => request<import("../../shared/frontendInput.ts").CommandCompletion>("complete", { text, cursor }, signal),
+      pickContext: async () => {
+        const selected = await request<InputContext | { kind: "file"; handle: string; name: string } | undefined>("context", undefined, localView.signal);
+        if (!selected || localView.signal.aborted || view !== localView) return;
+        if (selected.kind === "file") await localView.input.upload(selected.name, (signal, itemId, attempt) =>
+          request<InputContext>("upload", { handle: selected.handle, itemId, attempt }, signal));
+        else localView.input.select(selected);
+      },
+    },
+    onSubmit: (submission: ConversationSubmission) => void submit(submission).catch(fail),
+  };
+}
 
 function fail(error: unknown): void {
   notice.textContent = error instanceof Error ? error.message : String(error);
@@ -87,6 +107,8 @@ function clear(): void {
 }
 async function apply(frame: ViewFrame): Promise<void> {
   if (owner.signal.aborted) return;
+  running = !!frame.activeRunId;
+  if (view) composer?.update(composerBinding(view));
   const state = localize(
     config.readonly ? messages.snapshot : frame.activeRunId ? messages.running : messages.connected,
   );
@@ -119,19 +141,13 @@ async function apply(frame: ViewFrame): Promise<void> {
       host: { writeText: (text) => request("copy", { text }), mountBlock: surfaces.mountBlock },
     });
     if (!config.readonly) {
-      view.setDraft(draft);
+      view.input.restore(draft);
       const localView = view;
       stopDraft = view.subscribe(() => {
-        if (draft !== localView.draft) {
-          draft = localView.draft;
-          send("draft", { text: draft });
-        }
+        draft = localView.input.snapshot();
+        send("draft", { snapshot: draft });
       });
-      composer = mountConversationComposer(element("composer"), {
-        view,
-        localize,
-        onSubmit: (submission) => void submit(submission).catch(fail),
-      });
+      composer = mountConversationComposer(element("composer"), composerBinding(localView));
     }
   } else {
     if (!runtime) throw new Error(localize(messages.missingSnapshot));
@@ -141,22 +157,46 @@ async function apply(frame: ViewFrame): Promise<void> {
 async function submit(submission: ConversationSubmission): Promise<void> {
   if (sending || !runtime) return;
   sending = true;
+  const submittedRuntime = runtime;
+  const submittedView = view;
+  if (view) composer?.update(composerBinding(view));
   notice.textContent = "";
   try {
     const answer = await request<
-      { kind: "turn" | "command"; markdown?: string; sessionId?: string }
-    >("submit", { text: submission.text });
-    runtime?.confirmSubmission(submission.viewId, submission.revision);
+      { kind: "turn" | "command" | "queue"; markdown?: string; sessionId?: string }
+    >("submit", { input: { text: submission.text, context: submission.context ?? [] } });
+    if (runtime === submittedRuntime && view === submittedView) submittedRuntime.confirmSubmission(submission.viewId, submission.revision);
     if (answer.kind === "command") {
       notice.textContent = answer.markdown ?? localize(messages.commandComplete);
       if (answer.sessionId && answer.sessionId !== config.sessionId) {
         notice.textContent += "\n" + localize(messages.sessionSwitched);
       }
     }
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status === undefined || status === 0 || status >= 500) admissionUnknown = true;
+    throw error;
   } finally {
     sending = false;
+    if (view) composer?.update(composerBinding(view));
   }
 }
+document.getElementById("queue")?.addEventListener("click", () => {
+  const localView = view;
+  if (!localView) return;
+  void request<{ input?: StructuredInput; draft?: DraftSnapshot; itemId?: string; releaseUnknown?: boolean } | undefined>("queue", undefined, localView.signal).then((answer) => {
+    if (!answer || view !== localView || localView.signal.aborted) return;
+    if (answer.releaseUnknown) { admissionUnknown = false; composer?.update(composerBinding(localView)); notice.textContent = ""; }
+    const recovered = answer.draft ?? (answer.input ? { text: answer.input.text, items: (answer.input.context ?? []).map((context) => ({
+      id: crypto.randomUUID(), label: context.name, state: "ready" as const, context,
+    })) } : undefined);
+    if (!recovered) return;
+    const saved = !localView.input.empty ? localView.input.snapshot() : undefined;
+    localView.input.restore(recovered);
+    send("draft", { snapshot: localView.input.snapshot(), saved, recoveredItemId: answer.itemId });
+  }).catch(fail);
+}, { signal: owner.signal });
+document.getElementById("reopen-input")?.addEventListener("click", () => void request("reopenInput").catch(fail), { signal: owner.signal });
 cancel?.addEventListener("click", () => {
   void request("cancel").catch(fail);
 }, { signal: owner.signal });
@@ -173,9 +213,9 @@ globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewE
     requests.receive(message);
   } else if (message.event === "presentation") {
     void surfaces.receive(message.value).catch(fail);
-  } else if (message.event === "draft" && typeof message.value === "string") {
-    draft = message.value;
-    view?.setDraft(draft);
+  } else if (message.event === "draft") {
+    draft = typeof message.value === "string" ? { text: message.value, items: [] } : readDraftSnapshot(message.value);
+    view?.input.restore(draft);
   } else if (message.event === "failure") {
     status.textContent = localize(messages.interrupted);
     fail((message.value as { message: string }).message);
@@ -195,7 +235,10 @@ globalThis.addEventListener("pagehide", () => {
   void surfaces.dispose().catch(fail);
   owner.abort();
 }, { once: true });
-void request("ready").catch((error) => {
+void request<{ admissionUnknown?: boolean } | null>("ready").then((state) => {
+  admissionUnknown = state?.admissionUnknown === true;
+  if (view) composer?.update(composerBinding(view));
+}).catch((error) => {
   if (owner.signal.aborted) return;
   status.textContent = localize(messages.interrupted);
   fail(error);

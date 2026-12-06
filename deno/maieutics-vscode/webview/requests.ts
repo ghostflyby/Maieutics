@@ -68,7 +68,7 @@ export class ViewRequests {
         resolve: (value) => finish(value),
         reject: (error) => finish(undefined, error),
       });
-      if (method !== "ready") {
+      if (!["ready", "context", "queue"].includes(method)) {
         cancelTimer = this.schedule(() =>
           stop(failure(
             "request_timeout",
@@ -92,7 +92,7 @@ export class ViewRequests {
       message.viewId !== this.address.viewId || message.generation !== this.address.generation
     ) return;
     const target = this.pending.get(message.id);
-    if (message.error) target?.reject(failure(message.error.code, message.error.message));
+    if (message.error) target?.reject(Object.assign(failure(message.error.code, message.error.message), { status: message.error.status }));
     else target?.resolve(message.result);
   }
 }

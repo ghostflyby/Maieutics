@@ -1,0 +1,15 @@
+{
+  "old": {
+    "id": "11111111111111111111111111111111",
+    "turns": 0,
+    "persistenceEnabled": false,
+    "futureField": true
+  },
+  "current": {
+    "id": "11111111111111111111111111111111",
+    "turns": 2,
+    "persistenceEnabled": true,
+    "profileId": "session-profile",
+    "futureField": true
+  }
+}

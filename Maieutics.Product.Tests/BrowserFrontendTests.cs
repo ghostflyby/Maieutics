@@ -31,6 +31,26 @@ public sealed class BrowserFrontendTests
             "Browser bootstrap must retain the provider-neutral discovery v1 shape.");
     }
 
+    [Fact]
+    public void SessionProfileMetadataIsAdditiveAndToleratesUnknownFields()
+    {
+        using var stream = typeof(BrowserFrontendTests).Assembly.GetManifestResourceStream(
+            "Maieutics.Product.Tests.Fixtures.session-metadata-v1.json")
+            ?? throw new InvalidOperationException("Missing session metadata fixture.");
+        using var fixture = JsonDocument.Parse(stream);
+        var older = JsonSerializer.Deserialize(fixture.RootElement.GetProperty("old").GetRawText(),
+            FrontendJsonContext.Default.FrontendSessionInfo);
+        var current = JsonSerializer.Deserialize(fixture.RootElement.GetProperty("current").GetRawText(),
+            FrontendJsonContext.Default.FrontendSessionInfo);
+        Assert.NotNull(older);
+        Assert.Null(older.ProfileId);
+        Assert.NotNull(current);
+        Assert.Equal("session-profile", current.ProfileId);
+        using var encoded = JsonDocument.Parse(JsonSerializer.Serialize(current, FrontendJsonContext.Default.FrontendSessionInfo));
+        Assert.Equal("session-profile", encoded.RootElement.GetProperty("profileId").GetString());
+        Assert.False(encoded.RootElement.TryGetProperty("futureField", out _));
+    }
+
     [Fact(Timeout = 60_000)]
     public async Task ExpiredAndConcurrentBootstrapGrantsHaveOneBoundedSettlement()
     {
@@ -95,6 +115,21 @@ public sealed class BrowserFrontendTests
             var content = await asset.Content.ReadAsByteArrayAsync(budget.Token);
             Assert.NotEmpty(content);
             Assert.DoesNotContain(harness.Token, Encoding.UTF8.GetString(content));
+        }
+        using (var worker = await client.GetAsync("/ui/component-worker.js", budget.Token))
+        {
+            Assert.Equal(HttpStatusCode.OK, worker.StatusCode);
+            var policy = Assert.Single(worker.Headers.GetValues("Content-Security-Policy"));
+            Assert.Contains("script-src 'unsafe-eval'", policy);
+            Assert.Contains("connect-src 'none'", policy);
+            Assert.Contains("worker-src 'none'", policy);
+            Assert.DoesNotContain("'self'", policy);
+        }
+        using (var page = await client.GetAsync("/ui/", budget.Token))
+        {
+            var policy = Assert.Single(page.Headers.GetValues("Content-Security-Policy"));
+            Assert.Contains("worker-src 'self'", policy);
+            Assert.DoesNotContain("'unsafe-eval'", policy);
         }
         using (var denied = await client.GetAsync("/v1/agent/capabilities", budget.Token))
             Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);

@@ -292,8 +292,8 @@ once after the hello to rebuild its view.
 
 ## Display objects (binary rich values)
 
-Binary mime values in `repl.display` bundles are stored as immutable,
-content-addressed objects. The bundle carries a structured reference —
+When the kernel's Agent persistence is enabled, binary mime values in `repl.display`
+bundles are stored as immutable, content-addressed objects. The bundle carries a structured reference —
 never base64 (invariant 26):
 
 ```json
@@ -307,7 +307,8 @@ natively in the HTTP body. Because the URL is content-addressed (same bytes
 cached entries across displays, runs, and notebooks. Binary mime values are
 always object references — never base64, regardless of payload size
 (invariant 26); a value under a binary mime that is not a reference carries
-no renderable data and clients fall back to the bundle's other mimes.
+no renderable data and clients fall back to the bundle's other mimes. Without object storage,
+the kernel omits the binary entries and retains the other mimes.
 
 ## Attachments (object references inside turn text)
 

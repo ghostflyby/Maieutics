@@ -64,7 +64,7 @@ public sealed class FrontendProcessSmokeTests
         await using var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
             toolFlow: true, toolName: "repl_execute", toolArgumentsJson: JsonSerializer.Serialize(new { code }),
             expectedToolResultText: "vue-form-published");
-        await using var process = StartHostProcess(provider.Endpoint, workspace.Path);
+        await using var process = StartHostProcess(provider.Endpoint, workspace.Path, persistence: true);
         var discovery = await process.WaitForDiscoveryAsync(budget.Token);
         var url = discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL");
         var token = discovery.GetProperty("token").GetString();
@@ -842,7 +842,8 @@ public sealed class FrontendProcessSmokeTests
     private static SmokeHostProcess StartHostProcess(
         Uri endpoint,
         string workspaceRoot, bool autoTitle = false, string? dataRoot = null,
-        MaieuticsProcessSandboxReadMode? readMode = null, string? relativeDiscoveryFile = null, bool browser = false)
+        MaieuticsProcessSandboxReadMode? readMode = null, string? relativeDiscoveryFile = null,
+        bool browser = false, bool persistence = false)
     {
         var nativeExecutable = Environment.GetEnvironmentVariable("MAIEUTICS_TEST_HOST_EXECUTABLE");
         var executablePath = string.IsNullOrWhiteSpace(nativeExecutable)
@@ -876,6 +877,11 @@ public sealed class FrontendProcessSmokeTests
         startInfo.ArgumentList.Add(relativeDiscoveryFile ?? discoveryPath);
         startInfo.ArgumentList.Add("--Maieutics:DataRoot");
         startInfo.ArgumentList.Add(dataRoot ?? Path.Combine(workspaceRoot, "data"));
+        if (persistence)
+        {
+            startInfo.ArgumentList.Add("--Maieutics:Agent:Persistence:Enabled");
+            startInfo.ArgumentList.Add("true");
+        }
         if (readMode is { } selectedReadMode)
         {
             startInfo.ArgumentList.Add("--Maieutics:ProcessSandbox:ReadMode");

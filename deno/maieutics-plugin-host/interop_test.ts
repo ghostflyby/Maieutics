@@ -1060,22 +1060,23 @@ Deno.test("data and service extension points coexist in one worker", async () =>
   }
 });
 
-Deno.test("a service contributed from another worker arrives as a Remote proxy without defineService", async () => {
-  const root = Deno.makeTempDirSync();
+for (const delayed of [false, true]) {
+  Deno.test(`a service contributed from another worker arrives as a Remote proxy without defineService (${delayed ? "after an empty snapshot" : "at startup"})`, async () => {
+    const root = Deno.makeTempDirSync();
 
-  // The provider contributes a live service instance to the definer's service
-  // extension point across workers, WITHOUT defineService marking. The SDK
-  // converts it to a remote reference in the providing worker, so the consumer
-  // receives a Remote<T> proxy — never raw data that would trip the callback
-  // codec.
-  const fullSdkImport =
-    `import { defineActor, defineExtensionPoint as defineHostExtensionPoint, defineServiceExtensionPoint, provide, shallowRef, subscribe, markCollectionStream, depActor } from ${
-      JSON.stringify(SDK_URL)
-    };`;
-  const definer = writePlugin(
-    root,
-    "definer",
-    `${fullSdkImport}
+    // The provider contributes a live service instance to the definer's service
+    // extension point across workers, WITHOUT defineService marking. The SDK
+    // converts it to a remote reference in the providing worker, so the consumer
+    // receives a Remote<T> proxy — never raw data that would trip the callback
+    // codec.
+    const fullSdkImport =
+      `import { defineActor, defineExtensionPoint as defineHostExtensionPoint, defineServiceExtensionPoint, provide, shallowRef, subscribe, markCollectionStream, depActor } from ${
+        JSON.stringify(SDK_URL)
+      };`;
+    const definer = writePlugin(
+      root,
+      "definer",
+      `${fullSdkImport}
     export const ep = defineServiceExtensionPoint<{ hello(): string }>("sample.svc");
     export const pre = defineHostExtensionPoint("ToolPreInvoke", {
       handler: () => ({ action: "continue" as const }),
@@ -1084,60 +1085,86 @@ Deno.test("a service contributed from another worker arrives as a Remote proxy w
       changes(): AsyncIterable<unknown[]> { return markCollectionStream(subscribe(ep)); },
     });
     `,
-  );
+    );
 
-  const provider = writePlugin(
-    root,
-    "provider",
-    `${fullSdkImport}
+    const provider = writePlugin(
+      root,
+      "provider",
+      `${fullSdkImport}
     import { ep } from "@maieutics/definer/main";
     const svc = { hello(): string { return "remote-plain-hi"; } };
-    provide(ep, shallowRef<unknown | undefined>(svc));
+    let published = false;
+    function publish() {
+      if (published) return;
+      published = true;
+      provide(ep, shallowRef<unknown | undefined>(svc));
+    }
+    export const publisher = defineActor({ publish });
+    ${delayed ? "" : "publish();"}
     export const pre = defineHostExtensionPoint("ToolPreInvoke", {
       handler: () => ({ action: "continue" as const }),
     });
     `,
-    ["definer"],
-  );
+      ["definer"],
+    );
 
-  const consumer = writePlugin(
-    root,
-    "consumer",
-    `${fullSdkImport}
+    const consumer = writePlugin(
+      root,
+      "consumer",
+      `${fullSdkImport}
     import type { metrics as MetricsSurface } from "@maieutics/definer/main";
     const metrics = depActor<typeof MetricsSurface>("@maieutics/definer/main", "metrics");
+    const publisher = depActor<{ publish(): void }>("@maieutics/provider/main", "publisher");
     export const pre = defineHostExtensionPoint("ToolPreInvoke", {
       handler: async () => {
-        const iter = metrics.changes()[Symbol.asyncIterator]();
-        const first = await iter.next();
-        const elem = (first.value as unknown[])[0] as { hello?: unknown };
-        const hello = typeof elem?.hello === "function"
-          ? await (elem.hello as () => Promise<unknown>)()
-          : "no-fn";
-        return { action: "continue" as const, hello };
+        let initial = true, sawEmpty = false;
+        for await (const values of metrics.changes()) {
+          const snapshot = values as unknown[];
+          if (initial && ${delayed} && snapshot.length !== 0) {
+            throw new Error("Expected an initial empty snapshot before publication");
+          }
+          initial = false;
+          // Worker readiness does not wait for remote collection contributions.
+          if (snapshot.length === 0) {
+            sawEmpty = true;
+            if (${delayed}) await publisher.publish();
+            continue;
+          }
+          const elem = snapshot[0] as { hello?: unknown };
+          if (typeof elem.hello !== "function") {
+            throw new Error("The contributed service did not arrive as a Remote proxy");
+          }
+          const hello = await (elem.hello as () => Promise<unknown>)();
+          return { action: "continue" as const, hello, sawEmpty };
+        }
+        throw new Error("The service collection ended before a contribution arrived");
       },
     });
     `,
-    ["definer"],
-  );
+      ["definer", "provider"],
+    );
 
-  const host = new PluginHost({
-    sdkUrl: SDK_URL,
-    workerEntryUrl: WORKER_ENTRY_URL,
-    plugins: [pluginConfig(definer), pluginConfig(provider), pluginConfig(consumer)],
+    const host = new PluginHost({
+      sdkUrl: SDK_URL,
+      workerEntryUrl: WORKER_ENTRY_URL,
+      plugins: [pluginConfig(definer), pluginConfig(provider), pluginConfig(consumer)],
+    });
+    try {
+      await host.startAll();
+      const value = await host.invoke("consumer", "./main", "ToolPreInvoke", {}) as {
+        action?: string;
+        hello?: unknown;
+        sawEmpty?: boolean;
+      };
+      assertEquals(value.action, "continue");
+      assertEquals(value.hello, "remote-plain-hi");
+      if (delayed) assertEquals(value.sawEmpty, true);
+    } finally {
+      host.dispose();
+      Deno.removeSync(root, { recursive: true });
+    }
   });
-  try {
-    await host.startAll();
-    const value = await host.invoke("consumer", "./main", "ToolPreInvoke", {}) as {
-      action?: string;
-      hello?: unknown;
-    };
-    assertEquals(value.action, "continue");
-    assertEquals(value.hello, "remote-plain-hi");
-  } finally {
-    host.dispose();
-  }
-});
+}
 
 Deno.test("a service reference forwarded to a third worker keeps its routing identity", async () => {
   const root = Deno.makeTempDirSync();

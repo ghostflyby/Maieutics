@@ -137,7 +137,7 @@ Size: S (args/duration) / M (todo view, needs a tool contract).
 view of every structured turn output (final paint, failure bodies, restored
 saves): a structured output carries a single
 `application/vnd.maieutics.turn+json` item (`turnOutputItems`,
-`deno/maieutics-vscode/turnView.ts`) — a sibling text/markdown item always
+`deno/maieutics-frontend/turnView.ts`) — a sibling text/markdown item always
 wins VS Code's mime display order and kept the renderer from being picked. The
 final paint replaces the streamed markdown item with the structured one
 (`RunExecution.paintFinal`, `deno/maieutics-vscode/controller.ts`), the

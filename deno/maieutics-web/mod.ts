@@ -27,3 +27,4 @@ export {
   mountConversationHistory,
 } from "../maieutics-ui/mod.ts";
 export type * from "./contracts.ts";
+export { ManagementPanel } from "./components/management.ts";

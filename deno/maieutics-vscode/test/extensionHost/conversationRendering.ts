@@ -160,13 +160,22 @@ export async function testConversationRenderingAsync(): Promise<void> {
     if (message.method === "presentation" && message.params?.message?.type === "applied") {
       rendered.add(message.params.message.engine);
     }
-    if (message.method === "draft" && message.params?.text === "rich-rendering-passed") {
+    if (
+      message.method === "draft" &&
+      (message.params?.snapshot?.text ?? message.params?.text) === "rich-rendering-passed"
+    ) {
       done.resolve();
     }
-    if (message.method === "draft") themeReplies.get(message.params?.text)?.resolve();
-    if (message.method === "draft" && String(message.params?.text).startsWith("TEST_FAILED:")) {
-      done.reject(new Error(message.params.text));
-      for (const reply of themeReplies.values()) reply.reject(new Error(message.params.text));
+    if (message.method === "draft") {
+      themeReplies.get(message.params?.snapshot?.text ?? message.params?.text)?.resolve();
+    }
+    if (
+      message.method === "draft" &&
+      String(message.params?.snapshot?.text ?? message.params?.text).startsWith("TEST_FAILED:")
+    ) {
+      const failure = String(message.params?.snapshot?.text ?? message.params?.text);
+      done.reject(new Error(failure));
+      for (const reply of themeReplies.values()) reply.reject(new Error(failure));
     }
   });
   try {

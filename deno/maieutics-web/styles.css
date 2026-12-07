@@ -393,4 +393,16 @@
   .maieutics-object img {
     max-inline-size: 100%;
   }
+  .mweb-file-review {
+    max-height: min(45vh, 32rem);
+    overflow: auto;
+  }
+  .mweb-management {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .mweb-management pre {
+    max-height: 16rem;
+    overflow: auto;
+  }
 }

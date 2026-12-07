@@ -5,12 +5,22 @@ export function conversationChrome(labels: {
   actions: string;
   reload?: string;
   stop?: string;
+  queue?: string;
+  pendingInput?: string;
 }): string {
   const actions = labels.reload && labels.stop
     ? `<div class="conversation-actions" role="group" aria-label="${
       escapeHtml(labels.actions)
     }"><button id="reload" type="button">${escapeHtml(labels.reload)}</button>
-    <button id="cancel" type="button" hidden disabled>${escapeHtml(labels.stop)}</button></div>`
+    <button id="cancel" type="button" hidden disabled>${escapeHtml(labels.stop)}</button>
+    <button id="queue" type="button">${
+      escapeHtml(labels.queue ?? "Queue")
+    }</button><button id="reopen-input" type="button">${
+      escapeHtml(labels.pendingInput ?? "Pending input")
+    }</button><button id="profile" type="button" hidden>Model</button>
+    <button id="search-history" type="button" hidden>Search history</button>
+    <button id="export-history" type="button" hidden>Export history</button>
+    <button id="file-changes" type="button" hidden>Review file changes</button></div>`
     : "";
   const composer = labels.reload ? '<div id="composer"></div>' : "";
   return `<main id="app" aria-label="${

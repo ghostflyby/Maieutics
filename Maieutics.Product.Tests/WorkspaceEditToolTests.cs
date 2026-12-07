@@ -11,6 +11,121 @@ namespace Maieutics.Product.Tests;
 [Collection(ProductIntegrationCollection.Name)]
 public sealed class WorkspaceEditToolTests
 {
+    [Theory]
+    [InlineData(260, 10, 256)]
+    [InlineData(10, 2 * 1024 * 1024, 7)]
+    public void JournalEvictsOldestChangesAtTheCountAndByteLimits(int submitted, int bytes, int retained)
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var snapshot = Workspace.Create(workspace.Path, workspace.Path).Capture();
+        var session = AgentSessionId.Create();
+        var journal = new WorkspaceChangeJournal();
+        for (var index = 0; index < submitted; index++)
+        {
+            var name = $"file-{index:D3}.txt";
+            journal.Record(ContextArguments(session), snapshot, $"workspace://local/{name}", name, [name],
+                new byte[bytes], [42], diff: null);
+        }
+        var changes = journal.Read(session, runId: null);
+        Assert.Equal(retained, changes.Length);
+        Assert.Equal($"file-{submitted - 1:D3}.txt", changes[0].Path);
+        Assert.Equal($"file-{submitted - retained:D3}.txt", changes[^1].Path);
+        Assert.True(changes.Sum(change => change.RetainedBytes) <= 16 * 1024 * 1024);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TrackedEditsUseRunIdentityAndRefuseToRevertOverExternalChanges()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        var edits = CreateFunctions(workspace.Path);
+        var sessionId = AgentSessionId.Create();
+        var path = Path.Combine(workspace.Path, "a.txt");
+        await File.WriteAllTextAsync(path, "original\n", token);
+        var arguments = Arguments("""{"uri":"workspace://local/a.txt","content":"updated\n"}""");
+        var call = new AIFunctionArguments(arguments) { Context = ContextArguments(sessionId).Context };
+        await Function(edits.Functions, "write_text").InvokeAsync(call, token);
+
+        var run = AgentToolContext.GetRequired(call).RunId;
+        var change = Assert.Single(edits.Changes.Read(sessionId, run));
+        Assert.Empty(edits.Changes.Read(AgentSessionId.Create(), run));
+        Assert.Equal("original\n", change.BeforePreview);
+        Assert.Equal("updated\n", change.AfterPreview);
+        Assert.NotEqual(change.BeforeRevision, change.AfterRevision);
+        await File.WriteAllTextAsync(path, "manual edit", token);
+        var conflict = await Assert.ThrowsAsync<WorkspaceException>(() =>
+            edits.RevertAsync(sessionId, change.Id, change.AfterRevision, token));
+        Assert.Equal("workspace_write_conflict", conflict.Code);
+        Assert.Equal("manual edit", await File.ReadAllTextAsync(path, token));
+        await File.WriteAllTextAsync(path, "updated\n", token);
+        Assert.True((await edits.RevertAsync(sessionId, change.Id, change.AfterRevision, token)).Reverted);
+        Assert.Equal("original\n", await File.ReadAllTextAsync(path, token));
+        await Assert.ThrowsAsync<WorkspaceException>(() => edits.RevertAsync(sessionId, change.Id, change.AfterRevision, token));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RevertDeletesCreatedFilesPreservesBomAndEnforcesWorkspaceVersionAndPermissions()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        var registry = new PermissionOverrideRegistry();
+        var acquirer = new PermissionPolicyAcquirer(() => LayerSource(registry), new EmptyVariableSource());
+        var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var managed = Workspace.Create(home);
+        var edits = new WorkspaceEditFunctions(managed, acquirer: acquirer);
+        var sessionId = AgentSessionId.Create();
+        var context = ContextArguments(sessionId).Context;
+
+        var createdPath = Path.Combine(workspace.Path, "created.txt");
+        await Function(edits.Functions, "write_text").InvokeAsync(
+            new AIFunctionArguments(Arguments("""{"uri":"workspace://local/created.txt","content":"hello"}"""))
+            { Context = context }, token);
+        var createdChange = Assert.Single(edits.Changes.Read(sessionId, runId: null));
+        Assert.True((await edits.RevertAsync(sessionId, createdChange.Id, createdChange.AfterRevision, token)).Reverted);
+        Assert.False(File.Exists(createdPath));
+
+        var bomPath = Path.Combine(workspace.Path, "bom-crlf.txt");
+        byte[] bomBytes = [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("one\r\ntwo\r\n")];
+        await File.WriteAllBytesAsync(bomPath, bomBytes, token);
+        await Function(edits.Functions, "edit_text").InvokeAsync(
+            new AIFunctionArguments(Arguments("""{"uri":"workspace://local/bom-crlf.txt","oldText":"two","newText":"TWO"}"""))
+            { Context = context }, token);
+        var bomChange = edits.Changes.Read(sessionId, runId: null)[0];
+
+        registry.Set(sessionId, new PermissionLayer
+        {
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Write] = new() { DenyAll = true }
+            }
+        });
+        var denied = await Assert.ThrowsAsync<AgentToolException>(() =>
+            edits.RevertAsync(sessionId, bomChange.Id, bomChange.AfterRevision, token));
+        Assert.Equal("workspace_write_forbidden", denied.Code);
+        registry.Clear(sessionId);
+
+        Assert.True((await edits.RevertAsync(sessionId, bomChange.Id, bomChange.AfterRevision, token)).Reverted);
+        Assert.Equal(bomBytes, await File.ReadAllBytesAsync(bomPath, token));
+
+        // Multi-byte UTF-8 boundary across 8192-byte preview cap must not produce U+FFFD.
+        var multiByte = new string('中', 4000);
+        await Function(edits.Functions, "write_text").InvokeAsync(
+            new AIFunctionArguments(new Dictionary<string, object?>
+            {
+                ["uri"] = "workspace://local/multibyte.txt",
+                ["content"] = multiByte
+            }) { Context = context }, token);
+        var multiChange = edits.Changes.Read(sessionId, runId: null)[0];
+        Assert.True(multiChange.PreviewTruncated);
+        Assert.DoesNotContain('\uFFFD', multiChange.AfterPreview);
+
+        using var secondWorkspace = TemporaryWorkspace.Create();
+        managed.OpenLink(secondWorkspace.Path, "linked");
+        var stale = await Assert.ThrowsAsync<WorkspaceException>(() =>
+            edits.RevertAsync(sessionId, multiChange.Id, multiChange.AfterRevision, token));
+        Assert.Equal("workspace_write_conflict", stale.Code);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task EditFunctionsExposeSeparateStrictSchemasAndTypedResults()
     {

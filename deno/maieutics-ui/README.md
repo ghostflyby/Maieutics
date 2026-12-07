@@ -288,6 +288,17 @@ suite once with `deno task test:browser`.
 
 ## Permissions and packaging
 
+The composer accepts optional `actions.pickContext` and `actions.complete` bindings. Its
+`view.input` owns text and selected context under one revision. `input.select`, `input.remove`, and
+`input.upload(label, operation)` update the same removable list; removal cancels the upload, and
+late replies cannot restore removed items. The host supplies the upload operation, keeps file
+handles and credentials, and sends the captured `{text, context}` through the structured frontend
+contract. `input.snapshot()` / `input.restore()` preserve selections across reconnect; interrupted
+uploads remain failed items requiring file selection again. Pending or failed uploads block
+admission. Acknowledging an older revision clears neither newer text nor selections.
+`QueueDraftRecovery` is an explicitly host-owned, 128-item, 30-minute recovery store. It never sends
+or retries a turn itself.
+
 Browser modules start no network, filesystem, process, or clipboard work merely by importing.
 Mounting uses the injected source and explicit clipboard capability. Text is rendered as inert text;
 the prototype never selects executable output or needs `unsafe-eval`/remote assets.

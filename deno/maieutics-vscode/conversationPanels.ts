@@ -1,3 +1,11 @@
+import {
+  exportHistory,
+  HistoryExportCapacityError,
+  locateHit,
+  readSearch,
+} from "../maieutics-frontend/frontendHistory.ts";
+import type { HistoryHit, HistoryLocation } from "../maieutics-frontend/frontendConversation.ts";
+import { uploadAttachment } from "./attachments.ts";
 import messages from "./locales/en.json" with { type: "json" };
 import { conversationChrome, escapeHtml } from "./conversationChrome.ts";
 import * as vscode from "vscode";
@@ -15,11 +23,25 @@ import { waitForStartup } from "./startupWait.ts";
 
 import { ConversationInteractions } from "./conversationInteractions.ts";
 import { ConversationPresentation } from "./conversationPresentation.ts";
-import { parseNotebook } from "./notebookFormat.ts";
+import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import { SessionActivity } from "./runActivity.ts";
-import { SnapshotConversation } from "./snapshotConversation.ts";
+import { SnapshotConversation } from "../maieutics-frontend/snapshotConversation.ts";
 import { VfsScheme } from "./vfs.ts";
 import { parseSessionEntry } from "./vfsPaths.ts";
+import { QuickInputCoordinator } from "./quickInput.ts";
+import {
+  type DraftSnapshot,
+  QueueDraftRecovery,
+  readDraftSnapshot,
+  snapshotFromInput,
+} from "../maieutics-ui/core/draft.ts";
+import {
+  type InputContext,
+  readStructuredInput,
+  type StructuredInput,
+} from "../maieutics-frontend/frontendInput.ts";
+import { FileReviewDocuments } from "./managementViews.ts";
+import type { FileReview } from "../maieutics-frontend/frontendManagement.ts";
 
 const PanelType = "maieutics.conversation";
 export const SnapshotEditorType = "maieutics.snapshot";
@@ -33,12 +55,17 @@ export class ConversationPanels implements vscode.Disposable {
   private readonly closing = new Set<Promise<void>>();
   private readonly registrations: vscode.Disposable[];
   private closed = false;
+  private readonly recovery = new QueueDraftRecovery();
   constructor(
     private readonly root: vscode.Uri,
     private readonly clientOf: () => Promise<FrontendClient>,
     private readonly log: (message: string) => void,
+    readonly quickInputs = new QuickInputCoordinator(),
   ) {
+    const reviews = new FileReviewDocuments();
+    this.showFileDiff = (review) => reviews.show(review);
     this.registrations = [
+      reviews,
       vscode.window.registerWebviewPanelSerializer(PanelType, {
         deserializeWebviewPanel: (panel, state: unknown) => {
           const saved = state as { sessionId?: unknown } | undefined;
@@ -87,8 +114,15 @@ export class ConversationPanels implements vscode.Disposable {
     ];
   }
 
+  private readonly showFileDiff: (review: FileReview) => Promise<void>;
+
   get activeSessionId(): string | undefined {
     return [...this.panels].find((view) => view.isLive && view.panel.active)?.sessionId;
+  }
+
+  async selectModel(): Promise<void> {
+    const id = this.activeSessionId;
+    if (id) await this.find(id)?.selectModel();
   }
 
   reload(): void {
@@ -105,7 +139,7 @@ export class ConversationPanels implements vscode.Disposable {
     this.openLive(sessionId);
   }
 
-  private openLive(sessionId: string, offered?: vscode.WebviewPanel): void {
+  private openLive(sessionId: string, offered?: vscode.WebviewPanel, draft?: DraftSnapshot): void {
     if (this.closed) return;
     if (!/^[a-f0-9]{32}$/.test(sessionId)) throw new Error(vscode.l10n.t(messages.invalidSession));
     const existing = this.find(sessionId);
@@ -120,7 +154,7 @@ export class ConversationPanels implements vscode.Disposable {
       vscode.ViewColumn.Active,
       { enableScripts: true },
     );
-    this.attach(panel, sessionId);
+    this.attach(panel, sessionId, undefined, draft);
   }
 
   async resetInteractions(): Promise<void> {
@@ -154,6 +188,8 @@ export class ConversationPanels implements vscode.Disposable {
         this.interactions.delete(sessionId);
         this.track(session.stop());
       },
+      this.quickInputs,
+      this.recovery,
     );
     this.interactions.set(sessionId, session);
     return session;
@@ -163,6 +199,7 @@ export class ConversationPanels implements vscode.Disposable {
     panel: vscode.WebviewPanel,
     sessionId: string,
     snapshot?: SnapshotConversation,
+    draft?: DraftSnapshot,
   ): void {
     if (this.closed) {
       panel.dispose();
@@ -178,6 +215,9 @@ export class ConversationPanels implements vscode.Disposable {
       undefined,
       snapshot,
       snapshot ? undefined : this.nativeSession(sessionId),
+      (id, input) => this.openLive(id, undefined, input ? snapshotFromInput(input) : undefined),
+      draft,
+      this.showFileDiff,
     );
     this.panels.add(view);
     panel.onDidDispose(() => {
@@ -218,7 +258,17 @@ export class ConversationPanel {
   private readonly listeners: vscode.Disposable[] = [];
   private epoch = "";
   private activeRunId: string | undefined;
-  private draft = "";
+  private draft: DraftSnapshot = { text: "", items: [] };
+  private structured = false;
+  private admissionUnknown = false;
+  private readonly admissionRequests = new Set<number>();
+  private readonly files = new Map<string, vscode.Uri>();
+  private readonly savedDrafts: DraftSnapshot[] = [];
+  private profileRead = 0;
+  private typedProfile = false;
+  private typedManagement = false;
+  private branchUnknown = false;
+  private branching = false;
   private presentation: ConversationPresentation | undefined;
   private ready = false;
   private suspended = false;
@@ -236,7 +286,11 @@ export class ConversationPanel {
     private readonly decorateHtml: (html: string) => string = (html) => html,
     private readonly snapshot?: SnapshotConversation,
     native?: ConversationInteractions,
+    private readonly openBranch?: (id: string, input?: StructuredInput) => void,
+    draft?: DraftSnapshot,
+    private readonly showFileDiff?: (review: FileReview) => Promise<void>,
   ) {
+    if (draft) this.draft = draft;
     this.address = this.newAddress();
     if (!snapshot) {
       this.native = native ?? new ConversationInteractions(
@@ -248,7 +302,15 @@ export class ConversationPanel {
           if (this.native) this.closing(this.native.stop());
         },
       );
-      this.native.attach({ visible: () => panel.visible, title: (value) => panel.title = value });
+      this.native.attach({
+        visible: () => panel.visible,
+        title: (value) => panel.title = value,
+        profilesChanged: (client) => {
+          if (this.typedProfile && !this.owner.signal.aborted) {
+            this.track(this.refreshProfile(client, this.address, this.owner.signal), this.address);
+          }
+        },
+      });
     }
     panel.webview.options = {
       enableScripts: true,
@@ -297,6 +359,7 @@ export class ConversationPanel {
     return { version: 1, sessionId: this.sessionId, viewId: this.viewId, generation: randomUUID() };
   }
   private stop(): void {
+    if (this.admissionRequests.size) this.admissionUnknown = true;
     this.owner.abort();
     this.activeRunId = undefined;
     this.epoch = "";
@@ -306,6 +369,7 @@ export class ConversationPanel {
     }
     for (const controller of this.requests.values()) controller.abort();
     this.requests.clear();
+    this.files.clear();
     this.closing(Promise.all([...this.tasks]).then(() => {}));
   }
   private track(task: Promise<void>, address: ViewAddress): void {
@@ -334,6 +398,9 @@ export class ConversationPanel {
       return;
     }
     if (request.method === "abort") {
+      if (this.admissionRequests.has(Number(request.params?.requestId))) {
+        this.admissionUnknown = true;
+      }
       this.requests.get(Number(request.params?.requestId))?.abort();
       return;
     }
@@ -350,6 +417,7 @@ export class ConversationPanel {
     const controller = new AbortController();
     const signal = AbortSignal.any([this.owner.signal, controller.signal]);
     this.requests.set(request.id, controller);
+    if (request.method === "submit") this.admissionRequests.add(request.id);
     const task = (async () => {
       try {
         const result = await this.execute(request, signal);
@@ -361,6 +429,7 @@ export class ConversationPanel {
             id: request.id,
             error: {
               code: error instanceof FrontendError ? error.code : "view_error",
+              status: error instanceof FrontendError ? error.status : 0,
               message: error instanceof Error
                 ? error.message
                 : vscode.l10n.t(messages.operationFailed),
@@ -368,6 +437,7 @@ export class ConversationPanel {
           });
         }
       } finally {
+        this.admissionRequests.delete(request.id);
         if (this.requests.get(request.id) === controller) this.requests.delete(request.id);
       }
     })();
@@ -390,14 +460,28 @@ export class ConversationPanel {
       return null;
     }
     if (request.method === "draft") {
-      this.draft = text(params.text, 64_000);
+      this.draft = params.snapshot
+        ? readDraftSnapshot(params.snapshot)
+        : { text: text(params.text, 64_000), items: [] };
+      if (params.saved) {
+        this.savedDrafts.push(readDraftSnapshot(params.saved));
+        if (this.savedDrafts.length > 8) this.savedDrafts.shift();
+      }
+      if (typeof params.recoveredItemId === "string") {
+        this.native?.recovery.release(params.recoveredItemId);
+      }
       return null;
     }
     if (request.method === "ready") {
       if (this.ready) return null;
       this.ready = true;
       const client = await waitForStartup(this.clientOf(), signal);
-      if ((await client.capabilities(signal)).conversationView?.version !== 1) {
+      const capabilities = await client.capabilities(signal);
+      signal.throwIfAborted();
+      this.structured = capabilities.structuredInput?.version === 1;
+      this.typedProfile = capabilities.sessionProfile?.version === 1;
+      this.typedManagement = capabilities.management?.version === 1;
+      if (capabilities.conversationView?.version !== 1) {
         throw new FrontendError(
           "conversation_view_unsupported",
           0,
@@ -407,11 +491,16 @@ export class ConversationPanel {
       const session = await client.sessionInfo(this.sessionId, signal);
       signal.throwIfAborted();
       this.panel.title = session.title || "Maieutics";
+      if (this.typedProfile) await this.postProfile(session, this.address);
       await this.post({ ...this.address, event: "draft", value: this.draft });
       // The native stream announces IDE capability before the browser can submit.
       await this.native?.ready(client, signal);
       this.track(this.pump(client, signal), this.address);
-      return null;
+      return {
+        admissionUnknown: this.admissionUnknown,
+        history: capabilities.history?.version === 1,
+        management: this.typedManagement && this.showFileDiff !== undefined,
+      };
     }
     if (!this.epoch) {
       throw new FrontendError("view_not_ready", 0, vscode.l10n.t(messages.interrupted));
@@ -442,9 +531,519 @@ export class ConversationPanel {
       return null;
     }
     if (request.method === "submit") {
-      return await this.native?.submit(client, text(params.text, 64_000));
+      if (this.admissionUnknown) {
+        throw new FrontendError(
+          "outcome_unknown",
+          0,
+          "Inspect queue and history before allowing another submission.",
+        );
+      }
+      let input: import("../maieutics-frontend/frontendInput.ts").StructuredInput;
+      try {
+        input = readStructuredInput(params.input ?? { text: text(params.text, 64_000) });
+      } catch {
+        throw new FrontendError("invalid_request", 400, "The submitted input is invalid.");
+      }
+      let answer: import("./client.ts").SubmitAnswer | undefined;
+      try {
+        answer = await this.native?.submit(client, input, this.structured);
+      } catch (error) {
+        if (!(error instanceof FrontendError) || error.status === 0 || error.status >= 500) {
+          this.admissionUnknown = true;
+        }
+        throw error;
+      }
+      if (answer?.kind === "queue") {
+        try {
+          const queue = await client.queue(this.sessionId, signal);
+          const outcome = queue.outcomes?.find((item) => item.itemId === answer.itemId);
+          if (outcome?.runId || outcome?.state === "cancelled") {
+            this.native?.recovery.release(answer.itemId);
+          }
+        } catch {
+          // The queue acknowledgement already succeeded; live events and reopen reconcile outcomes.
+        }
+      }
+      return answer;
     }
+    if (request.method === "complete") {
+      return await client.complete(text(params.text, 64_000), Number(params.cursor), signal);
+    }
+    if (request.method === "reopenInput") {
+      this.native?.quickInputs.reopen();
+      return null;
+    }
+    if (request.method === "context") return await this.pickContext(client, signal);
+    if (request.method === "upload") {
+      const handle = text(params.handle, 128), uri = this.files.get(handle);
+      if (!uri) throw new FrontendError("upload_expired", 400, "Select the file again.");
+      text(params.itemId, 128);
+      text(params.attempt, 128);
+      try {
+        return await uploadAttachment(client, this.sessionId, uri, signal);
+      } finally {
+        this.files.delete(handle);
+      }
+    }
+    if (request.method === "queue") return await this.showQueue(client, signal);
+    if (request.method === "branch") {
+      return await this.branch(client, text(params.runId, 32), signal);
+    }
+    if (request.method === "profile") return await this.pickProfile(client, signal);
+    if (request.method === "search") return await this.searchHistory(client, signal);
+    if (request.method === "exportHistory") return await this.saveHistory(client, signal);
+    if (request.method === "fileChanges") return await this.reviewFiles(client, signal);
     throw new Error(vscode.l10n.t(messages.unsupported));
+  }
+
+  private async reviewFiles(
+    client: FrontendClient,
+    signal: AbortSignal,
+    runId?: string,
+  ): Promise<void> {
+    const ui = this.native?.quickInputs;
+    if (!ui || !this.showFileDiff || !this.typedManagement) return;
+    const management = client.management(this.sessionId, signal);
+    const changes = await management.changes(runId);
+    const selected = await ui.pick(
+      changes.map((file) => ({
+        label: file.path,
+        description: file.reverted ? "Reverted" : `Run ${file.runId.slice(0, 8)}`,
+        id: file.id,
+      })),
+      {
+        title: "Tracked file changes",
+        placeHolder: changes.length ? "Select a file to review" : "No tracked edits are retained",
+      },
+      undefined,
+      { signal },
+    );
+    if (!selected) return;
+    const review = await management.review(selected.id);
+    signal.throwIfAborted();
+    const decision = await ui.pick(
+      [
+        { label: "Open diff", action: "diff" },
+        ...(review.file.canRevert ? [{ label: "Revert this change", action: "revert" }] : []),
+      ],
+      { title: `${review.file.path} · ${review.file.afterRevision.slice(0, 12)}` },
+      undefined,
+      { signal },
+    );
+    if (decision?.action === "diff") {
+      await this.showFileDiff(review);
+    } else if (decision?.action === "revert") {
+      const confirm = await vscode.window.showWarningMessage(
+        `Restore the reviewed change to ${review.file.path}?`,
+        { modal: true },
+        "Revert",
+      );
+      if (confirm !== "Revert") return;
+      signal.throwIfAborted();
+      await management.revert(review.file);
+      void vscode.window.showInformationMessage(`Restored ${review.file.path}.`);
+    }
+  }
+
+  private async searchHistory(
+    client: FrontendClient,
+    signal: AbortSignal,
+  ): Promise<HistoryLocation | undefined> {
+    const ui = this.native?.quickInputs;
+    if (!ui) return;
+    const query = await ui.input(
+      {
+        title: "Search committed history",
+        validateInput: (value) =>
+          !value.trim() || value.length > 256 ? "Enter 1–256 characters." : undefined,
+      },
+      undefined,
+      { signal },
+    );
+    if (!query) return;
+    let cursor: string | undefined;
+    do {
+      const page = await readSearch(
+        (path, caller) => client.get(path, caller),
+        this.sessionId,
+        query,
+        signal,
+        cursor,
+      );
+      cursor = page.cursor;
+      const rows: { label: string; description?: string; hit?: HistoryHit; more?: boolean }[] = page
+        .hits.map((hit) => ({
+          label: hit.excerpt.replaceAll("$(", "\\u0024("),
+          description: hit.role,
+          hit,
+        }));
+      if (cursor) rows.push({ label: "More results", more: true });
+      if (!rows.length) {
+        await vscode.window.showInformationMessage("No matching committed messages.");
+        return;
+      }
+      const selected = await ui.pick(
+        rows,
+        {
+          title: page.coverage === "durable" ? "Search stored history" : "Search retained history",
+        },
+        undefined,
+        { signal },
+      );
+      if (selected?.hit) {
+        const hit = selected.hit;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const location = await locateHit(
+            (path, caller) => client.get(path, caller),
+            this.sessionId,
+            hit,
+            signal,
+          );
+          if (!location.available) break;
+          if (location.epoch === this.epoch) return location;
+        }
+        await vscode.window.showInformationMessage("This message is outside the current view.", {
+          detail: hit.excerpt,
+          modal: true,
+        });
+        return;
+      }
+      if (!selected?.more) return;
+    } while (cursor);
+  }
+
+  private async saveHistory(client: FrontendClient, signal: AbortSignal): Promise<void> {
+    const ui = this.native?.quickInputs;
+    if (!ui) return;
+    const read = <T>(path: string, caller: AbortSignal) => client.get<T>(path, caller);
+    let result;
+    try {
+      result = await exportHistory(read, this.sessionId, signal);
+    } catch (error) {
+      if (
+        !(error instanceof HistoryExportCapacityError) &&
+        !(error instanceof FrontendError && error.code === "history_turn_too_large")
+      ) throw error;
+      const range = await ui.input(
+        {
+          title: "Export a smaller range",
+          prompt: "First turn and turn count, separated by a comma",
+          value: "1,100",
+          validateInput: (value) =>
+            /^([1-9][0-9]*),([1-9][0-9]{0,3}|10000)$/.test(value.trim())
+              ? undefined
+              : "Use start,count with a count of 1–10,000.",
+        },
+        undefined,
+        { signal },
+      );
+      if (!range) return;
+      const [start, count] = range.split(",").map(Number);
+      result = await exportHistory(read, this.sessionId, signal, { start: start - 1, count });
+    }
+    signal.throwIfAborted();
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+    const destination = await vscode.window.showSaveDialog({
+      ...(folder
+        ? { defaultUri: vscode.Uri.joinPath(folder, `${this.sessionId}.maieuticsnb`) }
+        : {}),
+      filters: { "Maieutics snapshot": ["maieuticsnb"] },
+      title: "Export committed history",
+    });
+    signal.throwIfAborted();
+    if (!destination) return;
+    await vscode.workspace.fs.writeFile(destination, result.bytes);
+    const { turns, coverage, omittedObjects } = result.summary;
+    void vscode.window.showInformationMessage(
+      `Exported ${turns} ${coverage} turns. ${omittedObjects} object payloads and live-only output were omitted.`,
+    );
+  }
+
+  private async refreshProfile(
+    client: FrontendClient,
+    address: ViewAddress,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const stamp = ++this.profileRead;
+    const session = await client.sessionInfo(this.sessionId, signal);
+    if (stamp === this.profileRead && !signal.aborted) await this.postProfile(session, address);
+  }
+
+  private async postProfile(
+    profile: Pick<
+      import("../maieutics-frontend/frontendProtocol.ts").SessionInfo,
+      "overrideProfileId" | "effectiveProfileId"
+    >,
+    address: ViewAddress,
+  ): Promise<void> {
+    await this.post({
+      ...address,
+      event: "profile",
+      value: {
+        overrideProfileId: profile.overrideProfileId,
+        effectiveProfileId: profile.effectiveProfileId,
+      },
+    });
+  }
+
+  async selectModel(): Promise<void> {
+    const signal = this.owner.signal;
+    await this.pickProfile(await waitForStartup(this.clientOf(), signal), signal);
+  }
+
+  private async pickProfile(client: FrontendClient, signal: AbortSignal): Promise<void> {
+    if (!this.native || !this.typedProfile) {
+      throw new FrontendError(
+        "profile_unavailable",
+        400,
+        "Update the executable to use the model picker.",
+      );
+    }
+    const [profiles, current] = await Promise.all([
+      client.profiles(signal),
+      client.sessionInfo(this.sessionId, signal),
+    ]);
+    const selected = await this.native.quickInputs.pick(
+      [
+        { label: `Follow default · ${current.effectiveProfileId ?? ""}`, profileId: null },
+        ...profiles.map((profile) => ({
+          label: profile.id,
+          description: `${profile.provider}/${profile.model}`,
+          profileId: profile.id,
+        })),
+      ],
+      { title: "Model for the next turn" },
+      undefined,
+      { signal },
+    );
+    if (!selected) return;
+    await client.selectProfile(this.sessionId, selected.profileId, signal);
+    await this.refreshProfile(client, this.address, signal);
+  }
+
+  private async branch(client: FrontendClient, runId: string, signal: AbortSignal): Promise<void> {
+    if (!this.native || !this.openBranch || this.branching || !/^[a-f0-9]{32}$/.test(runId)) return;
+    const ui = this.native.quickInputs;
+    if (this.branchUnknown) {
+      const sessions = await client.listSessions(signal);
+      const choice = await ui.pick(
+        [
+          { label: "I verified the sessions below. Allow another branch", allow: true },
+          ...sessions.slice(0, 100).map((session) => ({
+            label: session.title ?? session.id,
+            description: session.id,
+            allow: false,
+          })),
+        ],
+        { title: "Previous branch outcome unknown. Inspect sessions before retrying." },
+        undefined,
+        { signal },
+      );
+      if (choice?.allow) this.branchUnknown = false;
+      return;
+    }
+    this.branching = true;
+    try {
+      const source = await client.committedInput(this.sessionId, runId, signal);
+      const choice = await ui.pick(
+        [
+          { label: "Branch after this turn", action: "after" },
+          ...(this.showFileDiff && this.typedManagement
+            ? [{ label: "Review this run’s files", action: "files" }]
+            : []),
+          ...(source.input
+            ? [{ label: "Edit in a new branch", action: "edit" }, {
+              label: "Try another model",
+              action: "model",
+            }]
+            : []),
+        ],
+        { title: "Turn actions" },
+        undefined,
+        { signal },
+      );
+      if (!choice) return;
+      if (choice.action === "files") return await this.reviewFiles(client, signal, runId);
+      let profileId: string | undefined;
+      if (choice.action === "model") {
+        const profiles = await client.profiles(signal);
+        const profile = await ui.pick(
+          profiles.map((item) => ({
+            label: item.id,
+            description: item.model,
+            id: item.id,
+          })),
+          { title: "Model for the new branch" },
+          undefined,
+          { signal },
+        );
+        if (!profile) return;
+        profileId = profile.id;
+      }
+      signal.throwIfAborted();
+      let created: { id: string };
+      try {
+        created = await client.fork(
+          this.sessionId,
+          choice.action === "after" ? { seq: source.target.keepCount } : { runId, profileId },
+          signal,
+        );
+      } catch (error) {
+        if (!(error instanceof FrontendError) || !error.status || error.status >= 500) {
+          this.branchUnknown = true;
+          if (!signal.aborted) await client.listSessions(signal).catch(() => []);
+          throw new FrontendError(
+            "branch_outcome_unknown",
+            503,
+            "Branch creation outcome unknown. Inspect sessions before retrying.",
+          );
+        }
+        throw error;
+      }
+      if (!signal.aborted) {
+        this.openBranch(created.id, choice.action === "after" ? undefined : source.input);
+      }
+    } finally {
+      this.branching = false;
+    }
+  }
+
+  private async pickContext(
+    client: FrontendClient,
+    signal: AbortSignal,
+  ): Promise<InputContext | { kind: "file"; handle: string; name: string } | undefined> {
+    if (!this.structured || !this.native) {
+      throw new FrontendError(
+        "structured_input_unavailable",
+        400,
+        "Update the executable to select context.",
+      );
+    }
+    const ui = this.native.quickInputs;
+    const [skills, prompts] = await Promise.all([client.skills(signal), client.prompts(signal)]);
+    const items = [
+      { label: "Select a file…", selectionKind: "file" as const },
+      ...skills.skills.map((skill) => ({
+        label: skill.name,
+        description: skill.description,
+        selectionKind: "skill" as const,
+        skill,
+      })),
+      ...prompts.prompts.filter((prompt) => prompt.referencable).map((prompt) => ({
+        label: prompt.name,
+        description: prompt.serverId,
+        detail: prompt.description,
+        selectionKind: "prompt" as const,
+        prompt,
+      })),
+    ];
+    const selected = await ui.pick(
+      items,
+      { title: "Add context", matchOnDescription: true, matchOnDetail: true },
+      undefined,
+      { signal },
+    );
+    signal.throwIfAborted();
+    if (!selected) return;
+    if (selected.selectionKind === "skill") return { kind: "skill", name: selected.skill.name };
+    if (selected.selectionKind === "prompt") {
+      const arguments_: Record<string, string> = Object.create(null);
+      for (const argument of selected.prompt.arguments) {
+        const value = await ui.input(
+          {
+            title: selected.prompt.name,
+            prompt: argument.description ?? argument.name,
+            placeHolder: `${argument.name}${argument.required ? " (required)" : " (optional)"}`,
+            validateInput: (value) =>
+              argument.required && !value ? "This argument is required." : undefined,
+          },
+          undefined,
+          { signal },
+        );
+        signal.throwIfAborted();
+        if (value === undefined) return;
+        if (value || argument.required) arguments_[argument.name] = value;
+      }
+      return {
+        kind: "prompt",
+        name: selected.prompt.name,
+        serverId: selected.prompt.serverId,
+        arguments: arguments_,
+      };
+    }
+    const files = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      canSelectFolders: false,
+      title: "Add context",
+    });
+    signal.throwIfAborted();
+    if (!files?.[0]) return;
+    if (this.files.size >= 64) throw new Error("Too many pending files.");
+    const handle = randomUUID();
+    this.files.set(handle, files[0]);
+    return { kind: "file", handle, name: files[0].path.split("/").pop() ?? "file" };
+  }
+
+  private async showQueue(
+    client: FrontendClient,
+    signal: AbortSignal,
+  ): Promise<
+    {
+      input?: import("../maieutics-frontend/frontendInput.ts").StructuredInput;
+      draft?: DraftSnapshot;
+      itemId?: string;
+      releaseUnknown?: boolean;
+    } | undefined
+  > {
+    if (!this.native) return;
+    const queue = await client.queue(this.sessionId, signal);
+    const ui = this.native.quickInputs;
+    const rows: { label: string; description?: string; action: string; id?: string }[] = [
+      ...queue.items.map((item) => ({
+        label: (item.input?.text ||
+          item.input?.context?.map((selection) => selection.name).join(", ") || item.text ||
+          item.id).replaceAll("$(", "\\u0024("),
+        action: "remove",
+        id: item.id,
+      })),
+      ...(queue.outcomes === undefined
+        ? [{
+          label: "queue_recovery_unavailable: upgrade executable and inspect history",
+          action: "noop",
+        }]
+        : queue.outcomes.filter((item) => item.state === "failed" && !item.runId).map((item) => ({
+          label: (item.error?.message ?? item.itemId).replaceAll("$(", "\\u0024("),
+          description: `${item.error?.code ?? "failed"} — ${
+            this.native?.recovery.get(this.sessionId, item.itemId)
+              ? "Restore draft"
+              : "Draft unavailable"
+          }`,
+          action: "restore",
+          id: item.itemId,
+        }))),
+      { label: "Clear waiting items", action: "clear" },
+      ...(this.savedDrafts.length ? [{ label: "Restore saved newer draft", action: "saved" }] : []),
+      ...(this.admissionUnknown
+        ? [{ label: "I inspected queue and history — allow a new submission", action: "unknown" }]
+        : []),
+    ];
+    const selected = await ui.pick(rows, { title: "Session queue" }, undefined, { signal });
+    signal.throwIfAborted();
+    if (!selected) return;
+    if (selected.action === "clear") await client.removeQueued(this.sessionId, undefined, signal);
+    if (selected.action === "remove" && selected.id) {
+      await client.removeQueued(this.sessionId, selected.id, signal);
+    }
+    if (selected.action === "unknown") {
+      this.admissionUnknown = false;
+      return { releaseUnknown: true };
+    }
+    if (selected.action === "saved") return { draft: this.savedDrafts.pop() };
+    if (selected.action === "restore" && selected.id) {
+      const input = this.native.recovery.get(this.sessionId, selected.id);
+      if (!input) throw new Error("queue_item_expired: the originating draft is unavailable.");
+      return { input, itemId: selected.id };
+    }
   }
 
   private async executeSnapshot(
@@ -552,6 +1151,8 @@ export class ConversationPanel {
           actions: vscode.l10n.t(messages.actions),
           reload: this.isLive ? vscode.l10n.t(messages.reload) : undefined,
           stop: this.isLive ? vscode.l10n.t(messages.stop) : undefined,
+          queue: vscode.l10n.t("Queue"),
+          pendingInput: vscode.l10n.t("Pending input"),
         })
       }
 <script id="localization" nonce="${nonce}" type="application/json">${localization}</script>

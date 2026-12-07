@@ -23,12 +23,17 @@
   plugin export subpath, scans workers for extension points, and bridges `extension.*` bus messages
   between the kernel and the workers. Domains: worker lifecycle, permission grant mapping (positive
   grants only), postMessage invoke protocol, crash/restart policy.
+- `maieutics-frontend/` — host-neutral frontend wire contracts, structured input validation, history
+  search/export, portable `.maieuticsnb` codec, and passive turn/snapshot projections shared by the
+  browser and VS Code hosts. May depend on the shared comm codec and output-client protocol helpers;
+  must never import a host package. These browser/extension modules are not embedded as runtime
+  scripts in the kernel. Persisted and wire formats keep their existing versions.
 - `maieutics-vscode/` — VS Code conversation frontend over the custom web protocol (ADR 0023,
-  `docs/web-frontend-protocol.md`). Owns the `.maieuticsnb` snapshot codec and readonly editor, and
-  launches or attaches to the kernel through the discovery file. The extension host bundles for Node
-  and must stay self-contained. The conversation webview compiles the shared output client and
-  conversation components into `dist/webview/conversation.js` with one Vue runtime. `package.json`
-  is the extension manifest. Dependencies live in `deno.json`.
+  `docs/web-frontend-protocol.md`). Owns the readonly snapshot editor, and launches or attaches to
+  the kernel through the discovery file. The extension host bundles for Node and must stay
+  self-contained. The conversation webview compiles the shared output client and conversation
+  components into `dist/webview/conversation.js` with one Vue runtime. `package.json` is the
+  extension manifest. Dependencies live in `deno.json`.
 - `maieutics-output-client/` — standalone browser ESM output renderer. Owns timeline DOM, SSR
   snapshot application, progressive Vue hydration/state, built-in data-only Vue forms and disposal.
   Hosts supply message delivery, optional Markdown and action handling. The standalone build emits

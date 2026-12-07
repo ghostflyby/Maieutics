@@ -32,12 +32,22 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
     private readonly ILogger _logger;
     private readonly TimeProvider _timeProvider;
     private Action<FrontendEventFrame>? _viewPublisher;
+    private Func<FrontendBranchTarget?>? _committedTarget;
+    private Action<FrontendEventFrame, FrontendBranchTarget?>? _terminalViewPublisher;
 
     /// <summary>Installs the synchronous frontend projection tap before the owned pump starts.</summary>
     internal void AttachViewPublisher(Action<FrontendEventFrame> publisher)
     {
         if (Volatile.Read(ref _startState) != 0) throw new InvalidOperationException("The run already started.");
         _viewPublisher = publisher;
+    }
+
+    internal void AttachCommittedTarget(Func<FrontendBranchTarget?> target,
+        Action<FrontendEventFrame, FrontendBranchTarget?> publisher)
+    {
+        if (Volatile.Read(ref _startState) != 0) throw new InvalidOperationException("The run already started.");
+        _committedTarget = target;
+        _terminalViewPublisher = publisher;
     }
     private Task _settlement = Task.CompletedTask;
     private readonly TaskCompletionSource _settlementBudgetRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -614,6 +624,8 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
             _completed = true;
             // Retained replay streams and session hubs must not retain an evicted view's bodies.
             _viewPublisher = null;
+            _terminalViewPublisher = null;
+            _committedTarget = null;
             // Belt and braces for every pump exit path: the terminal pair is the last frame
             // pair, so nothing may be appended after the stream stopped draining its run.
             _publishClosed = true;
@@ -655,11 +667,28 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
     /// duplicate pair behind the first.</summary>
     private void PublishTerminalPair(FrontendEventFrame terminalFrame)
     {
+        Func<FrontendBranchTarget?>? resolve;
+        lock (_gate)
+        {
+            if (_publishClosed) return;
+            resolve = _committedTarget;
+        }
+        FrontendBranchTarget? target = null;
+        if (resolve is not null &&
+            (terminalFrame.Type == "run.completed" || terminalFrame.Code == RunFailedCodes.Cancelled))
+        {
+            try { target = resolve(); }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "Could not resolve the committed branch target for run {RunId}.", RunId);
+            }
+        }
         lock (_gate)
         {
             if (_publishClosed) return;
 
-            PublishLocked(terminalFrame, trackSequence: true);
+            if (_terminalViewPublisher is { } terminal) terminal(terminalFrame, target);
+            PublishLocked(terminalFrame, trackSequence: true, publishToView: _terminalViewPublisher is null);
             PublishLocked(new FrontendEventFrame("run.status", State: "idle"), trackSequence: true);
             _publishClosed = true;
         }
@@ -688,10 +717,10 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
 
     /// <summary>Appends one frame to the replay buffer and the live subscriber queues. The
     /// caller holds <see cref="_gate" />.</summary>
-    private void PublishLocked(FrontendEventFrame frame, bool trackSequence)
+    private void PublishLocked(FrontendEventFrame frame, bool trackSequence, bool publishToView = true)
     {
         // No asynchronous work or callbacks into the run stream are allowed in this tap.
-        _viewPublisher?.Invoke(frame);
+        if (publishToView) _viewPublisher?.Invoke(frame);
         if (trackSequence && frame.Sequence is { } sequence)
         {
             if (_oldestSequence == 0) _oldestSequence = sequence;

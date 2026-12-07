@@ -15,15 +15,25 @@ const workerDependencies = [
   "npm:/@vue/shared@",
 ];
 
+const frontendAllowed = [
+  "maieutics-frontend/",
+  "shared/comm_codec.ts",
+  "maieutics-output-client/commTransport.ts",
+  "maieutics-output-client/bridge.ts",
+  "maieutics-output-client/renderProtocol.ts",
+];
+
 for (
   const [entry, allowed] of [
     [repl + "mod.ts", [repl, "shared/", "maieutics-deno-repl/comm.ts"]],
     ["shared/bus.ts", ["shared/"]],
+    ["maieutics-frontend/frontendHistory.ts", frontendAllowed],
+    ["maieutics-frontend/frontendManagement.ts", frontendAllowed],
     [host + "worker_entry.ts", [host + "worker_entry.ts", ...workerDependencies]],
     [host + "mod.ts", [host, "shared/", "node:sqlite", ...workerDependencies]],
   ] as const
 ) {
-  Deno.test(`embedded module graph respects its dependency boundary: ${entry}`, async () => {
+  Deno.test(`module graph respects its dependency boundary: ${entry}`, async () => {
     const result = await new Deno.Command(Deno.execPath(), {
       args: ["info", "--json", new URL(entry, workspace).href],
       signal: AbortSignal.timeout(15_000),

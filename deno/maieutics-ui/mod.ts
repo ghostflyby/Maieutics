@@ -2,7 +2,9 @@
 export { ConversationView } from "./vue/conversation.ts";
 export { ConversationHistory } from "./vue/history.ts";
 export { ConversationComposer } from "./vue/composer.ts";
+export { ConversationContextPicker } from "./vue/contextPicker.ts";
 export type {
+  ComposerActions,
   ConversationAnchorRestoration,
   ConversationBlockSurface,
   ConversationHost,
@@ -19,6 +21,15 @@ export type {
   ConversationHistoryBinding,
 } from "./vue/mount.ts";
 export { ConversationRuntime, ConversationViewState } from "./core/runtime.ts";
+export { ConversationDraft, QueueDraftRecovery, snapshotFromInput } from "./core/draft.ts";
+export type { DraftItem, DraftSnapshot } from "./core/draft.ts";
+export type {
+  CommandCompletion,
+  InputContext,
+  PromptChoice,
+  SkillChoice,
+  StructuredInput,
+} from "../maieutics-frontend/frontendInput.ts";
 export { ConversationError, defaultLimits } from "./core/types.ts";
 export type {
   ConversationChange,

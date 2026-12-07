@@ -1,5 +1,5 @@
 import type { OutputSnapshot } from "./notebookFormat.ts";
-import type { TranscriptTurn } from "./protocol.ts";
+import type { TranscriptTurn } from "./frontendProtocol.ts";
 import { TurnView } from "./turnView.ts";
 
 /** Public history retains message/tool order, but has no display-only reasoning summaries. */

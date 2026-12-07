@@ -8,7 +8,7 @@
  * forwards every Agent event unsampled).
  */
 
-import type { EventFrame, ModelIdentity, UsageSummary } from "./protocol.ts";
+import type { EventFrame, ModelIdentity, UsageSummary } from "./frontendProtocol.ts";
 import { MaximumDisplayTools, type TimelineEntry, TurnTimeline } from "./turnTimeline.ts";
 
 /** Renders compactly: JSON collapsed to one line and truncated for the tool

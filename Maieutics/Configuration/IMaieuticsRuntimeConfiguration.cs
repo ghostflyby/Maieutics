@@ -6,6 +6,10 @@ internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IM
 {
     long Version { get; }
 
+    string ResolveEffectiveProfileId(string? overrideProfileId);
+
+    Task ObserveProfileChanges();
+
     /// <summary>Acquires a run profile lease for one explicit configured profile id,
     /// bypassing the process selection (the per-session override path). Returns
     /// <see langword="null" /> when the id no longer resolves.</summary>

@@ -93,6 +93,27 @@ public sealed class FrontendWorkspaceBridgeTests
     // ---------- bridge channel round trips ----------
 
     [Fact(Timeout = 30_000)]
+    public async Task UnsupportedRestoreLeavesTheEditorAuthoritativeForOtherWorkspaceOperations()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        await using var harness = BridgeHarness.Create();
+        harness.DiskFrontend.SupportedMethods = ["maieutics/fs/list", "maieutics/fs/local/read"];
+        harness.DiskFrontend.AnswerText["review.txt"] = "editor content";
+        var channel = Assert.IsAssignableFrom<WorkspaceBridgeChannel>(harness.Bridge.Acquire(BridgeHarness.SessionId));
+        var revision = WorkspaceChangeJournal.Revision(Encoding.UTF8.GetBytes("editor content"));
+        var failure = await Assert.ThrowsAsync<WorkspaceException>(() =>
+            channel.RestoreAsync(["review.txt"], "original", revision, deadline.Token));
+        Assert.Equal("workspace_review_unavailable", failure.Code);
+        Assert.True(harness.LastRequest.HasValue);
+        Assert.Equal("maieutics/fs/local/restore", harness.LastRequest.Value.Method);
+        Assert.Equal(revision, harness.LastRequest.Value.Params.GetProperty("expectedRevision").GetString());
+        Assert.Equal("original", harness.LastRequest.Value.Params.GetProperty("content").GetString());
+        var after = Assert.IsAssignableFrom<WorkspaceBridgeChannel>(harness.Bridge.Acquire(BridgeHarness.SessionId));
+        Assert.Equal("editor content", await after.ReadTextAsync(["review.txt"], 100, deadline.Token));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task BridgeLogsCorrelatedRequestsAndAnswersWithoutPayloads()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

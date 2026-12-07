@@ -137,6 +137,16 @@
         "command": "maieutics.openSessionConversation",
         "title": "Open Conversation",
         "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.reopenInput",
+        "title": "Reopen Pending Input",
+        "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.selectModel",
+        "title": "Select Model for Next Turn",
+        "category": "Maieutics"
       }
     ],
     "configuration": {

@@ -1651,6 +1651,9 @@ and enumerable symbol keys in shared state are rejected explicitly.
 ## Browser presentation wiring (implemented 2026-12-03)
 
 `maieutics-output-client/conversation.ts` is the shared MIME/assistant/tool selection boundary.
+Host-neutral input, frontend wire contracts, portable snapshot codecs and passive turn projections
+live in `maieutics-frontend/`. Browser history export imports that module directly; it never imports
+the VS Code host. These sources are bundled by each frontend and are not kernel runtime scripts.
 `bridge.ts`, `renderProtocol.ts`, `commTransport.ts` and `formBridge.ts` hold host-neutral delivery,
 validation and form state; the VS Code paths retain compatibility exports. Browser transport keeps
 its bearer private and bounds compiler replies. All host capabilities are explicit. A rendering

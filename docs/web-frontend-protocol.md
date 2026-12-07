@@ -271,10 +271,12 @@ the client's view wholesale.
 | DELETE | `/v1/agent/sessions/{sid}/queue` | Clear every waiting item (running item untouched) → `204` |
 
 - `GET` answers `200 {"sessionId","running":{"itemId","runId"}|null,"items":[{"id","text",
-  "enqueuedAt"}…],"capacity"}`; `items` are the waiting items in run order and `text` appears
-  only here (frames carry ids alone).
-- `POST` body is `{"items":[{"text":"…"}…]}` (one item per text). Errors: `400 invalid_request`
-  for command text, empty text, or oversized payloads; `409 queue_full` when the batch would
+  "enqueuedAt"}…],"capacity"}`; `items` are the waiting items in run order. Legacy items
+  carry `text`; structured items carry `input` instead. Both appear only here (frames carry ids alone).
+- `POST` body is `{"items":[{"text":"…"}…]}` or items with `input` as specified below.
+  Each item supplies exactly one non-null `text` or `input`; a batch may mix the two forms.
+  Errors: `400 invalid_request` for command text or empty input, `400 input_too_large` for
+  oversized submissions; `409 queue_full` when the batch would
   exceed `capacity`; `404 not_found` for an unknown session.
 - `DELETE …/{itemId}` answers `204`, `409 item_running` once the item started (cancel the run
   instead), or `404 not_found`.
@@ -893,12 +895,23 @@ capabilities; opaque comm targets do not themselves grant component execution.
 | POST | `/v1/agent/sessions/{sid}/objects` | Ingest one binary object into the session's object library |
 | POST | `/v1/agent/sessions/{sid}/turns` | Submit one Agent turn → `202 {runId}` |
 | GET | `/v1/agent/sessions/{sid}/transcript` | Authoritative history snapshot |
+| PUT | `/v1/agent/sessions/{sid}/profile` | Select or reset the addressed session's next model profile |
+| GET | `/v1/agent/sessions/{sid}/turns/{runId}/input` | Committed branch boundary and optional authored input |
+| GET | `/v1/agent/sessions/{sid}/history` | Page through committed history |
+| GET | `/v1/agent/sessions/{sid}/search` | Search committed history |
+| GET | `/v1/agent/sessions/{sid}/view/locate` | Resolve a committed message in the retained conversation projection |
 | POST | `/v1/agent/runs/{runId}/cancel` | Cooperative cancel; waits for termination. A runId matching a live subagent child run of the session cancels that child |
 | POST | `/v1/agent/ide/{requestId}` | Answer an `ide.request` payload (ADR 0042) → `200 {}` (`400` invalid body, `404` no pending request) |
 | POST | `/v1/agent/commands` | Execute a `%`-command cell → `{markdown}` |
 | POST | `/v1/agent/complete` | Command completion for the current cell text |
 | GET | `/v1/model/profiles` | Selectable model profiles (id, provider, model, selected) |
 | GET | `/v1/status` | Status snapshot as markdown |
+| GET | `/v1/agent/sessions/{sid}/management` | Structured, addressed management snapshot |
+| GET | `/v1/plugins/{pluginId}/declaration` | Proposed and approved plugin declaration review |
+| POST | `/v1/plugins/{pluginId}/approval` | Approve the reviewed declaration fingerprint |
+| GET | `/v1/agent/sessions/{sid}/changes` | Retained file changes, optionally filtered by `runId` |
+| GET | `/v1/agent/sessions/{sid}/changes/{fileId}` | Bounded file review |
+| POST | `/v1/agent/sessions/{sid}/changes/{fileId}/revert` | Restore a tracked file change |
 | GET | `/v1/objects/{sha256}` | Immutable binary object stream (content-addressed) |
 
 The comms channel above is the one full-duplex WebSocket; the REST table
@@ -932,7 +945,7 @@ Each conversation view retains its addressed session. Mounted session files
 resolve through the same live editor; file metadata and content reads can
 still use the addressed transcript to materialize a portable snapshot.
 
-`POST /v1/agent/sessions/{sid}/turns` body: `{"text": "..."}`. Empty text is
+`POST /v1/agent/sessions/{sid}/turns` legacy body: `{"text": "..."}`. Empty text is
 `400`. `%`-command text is executed as a command (the same `Maieutics.Commands`
 semantics every frontend shares) and answered with `200 {markdown, sessionId}`
 instead of starting a run. `sessionId` is the addressed session unless the
@@ -940,6 +953,48 @@ command moved the foreground (`%session new` / `resume` / `fork`), in which
 case it is the new foreground. The open conversation retains its original
 address and reports the foreground change. Session-aware commands (`%session current`,
 `%model use/current/reset`) are scoped to the addressed session.
+
+### Structured turn input (version 1)
+
+Capabilities advertise `structuredInput: {version: 1, maxContextItems: 64}`. When absent,
+clients keep using the legacy text path and mark structured context submission unavailable.
+Both the turn body and each queue item accept this additive alternative:
+
+```json
+{"input":{"text":"Discuss [example](skill://literal)","context":[
+  {"kind":"skill","name":"code-review"},
+  {"kind":"prompt","serverId":"docs","name":"review","arguments":{"topic":"changes"}},
+  {"kind":"object","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mediaType":"text/plain","name":"notes.txt"}
+]}}
+```
+
+Supply exactly one non-null `text` or `input`. `input.text` is required and stays verbatim,
+including marker-shaped examples and backslashes. `context` is optional (omitted or null means
+no selections); only its references expand. Empty or whitespace text with at least one selection
+is a valid single Agent turn. Empty input, unknown selection kinds, null or malformed selections,
+and commands with selected context fail `400 invalid_request` before mutation. Commands without
+context execute on the turn endpoint; every command is rejected by the queue.
+
+Each input has at most 64 selections and at most 32,000 authored characters, counting text,
+reference identity, object metadata, and prompt argument keys and values together. Each prompt
+has at most 64 arguments with nonempty names and string values. Skill and prompt identities
+use the existing reference grammar. Server ids are bounded to 1,024 characters; object names
+to 1,024 printable characters and media types to 256 characters using the attachment grammar.
+Object hashes are 64 lowercase hex characters; authoritative sizes come from the object store.
+Oversized input fails `400 input_too_large`.
+
+The server captures one immutable input before admission. Content expands in existing order:
+authored text, objects, distinct Skills, then distinct MCP prompt selections, sharing existing
+reference budgets and typed resolution errors. Queued references resolve when the item starts,
+so catalog changes can yield failed admission outcomes such as `skill_unknown`. Queue GET
+returns the captured `input` for structured waiting items, with legacy `text` absent or null;
+queue event frames continue carrying identities only. Expanded committed content remains in the
+canonical transcript. Persistence schema 7 adds an optional authored input and reference descriptor
+column in the same transaction as each committed turn. Schema 6 turns remain readable with authored
+input absent. The same retention and deletion rules apply to both.
+Unreadable or unrecognized authored metadata is treated as unavailable. The canonical messages
+and committed branch boundary remain readable.
+Unknown fields remain tolerated. Existing marker-bearing `text` requests retain their parser.
 
 Session `title` can be manual or automatic. `titleMode` is `auto`, `initial`, or `manual`;
 `titleLocked` indicates manual ownership, and `titleSource` is `preview`, `derived`,
@@ -962,6 +1017,51 @@ complete `session` metadata on the general session socket, including while idle;
 of answer content and reject older revisions. Intermediate full-state notifications may
 coalesce. Reconnect `hello.session` and `GET /v1/agent/sessions/{sid}` recover current metadata;
 run-only subscribers use these reads. Manual and automatic changes use the same path.
+
+`sessionProfile: {version: 1}` advertises the profile route. PUT requires `{"profileId":"…"}`
+or `{"profileId":null}` to clear the override. PUT returns `overrideProfileId` and
+`effectiveProfileId`; `GET /v1/agent/sessions/{sid}` exposes the same values. If the override
+cannot resolve after reload, the effective profile reflects the fallback. The general session
+socket sends `session.profile_changed` for addressed readback. Reconnect reads the profile again.
+Each run keeps the profile it acquired when starting.
+
+A committed user projection entry may include `branch: {runId, keepCount, hasAuthoredInput}`.
+The authenticated input route returns `{target, input?}`. `keepCount` is the number of committed
+turns retained by a fork after that turn. A fork by `runId` excludes the selected turn. A fork
+with a profile prepares the override before publishing the branch.
+
+`history: {version: 1}` advertises the committed history routes. History accepts `start` as
+the zero-based initial turn offset, `limit`, and opaque `cursor`. It returns
+`{coverage, total, offset, turns, cursor?}` with `durable` lineage or `retained` memory coverage.
+Search accepts `q`, `limit`, and `cursor`; it returns `{coverage, hits, cursor?}`.
+Each hit identifies a committed `runId` and zero-based `messageIndex` and includes a role and
+bounded excerpt. A search page may contain zero hits and a continuation cursor. Cursors bind the
+address, query, and page size to a bounded snapshot. Restart a read after `history_snapshot_expired`.
+`view/locate?runId=…&messageIndex=…` returns `{available:false}` when the retained projection has
+no corresponding entry; otherwise it supplies the view epoch, entry ID, ordinal, and content revision.
+
+`management: {version: 1}` advertises the management and tracked file routes. The addressed
+management response includes the active configuration revision, reload outcome and attempt, next
+profile, workspace, project health, MCP connection and tool counts, workspace-tool permission
+summaries, and plugin state. The Markdown status route remains available.
+
+Plugin review includes `fingerprint`, `proposed`, and optional `approvedFingerprint` and `approved`.
+Approval requires `{"fingerprint":"…"}` from that review. The existing persisted approval authority
+compares it with the current declaration under reconciliation; an outdated review returns
+`409 plugin_declaration_changed`. Version-one approval records accept the optional persisted review
+summary. URL summaries omit credentials, queries, and fragments. Package specifiers remain readable.
+Loading a writable legacy approval file scrubs credential-bearing summaries in place while keeping
+its fingerprint and any additional fields. The fingerprint still covers the original full declaration.
+
+The file journal retains up to 256 records and 16 MiB per process. Each file record has `id`, `runId`,
+`path`, `beforeRevision`, `afterRevision`, `canRevert`, and `reverted`. Revisions are SHA-256 over file
+bytes or `missing` for absence. A review includes bounded unified diff and native diff previews.
+Revert requires `{"expectedRevision":"…"}`. The kernel checks the addressed record, current workspace
+and permissions, and actual after revision; conflicting files or dirty editor buffers yield
+`409 workspace_write_conflict`. An attached editor handles this as the independent
+`maieutics/fs/local/restore` method with physical URI, expected revision and optional before text.
+Without that method, a covered file's restore returns `409 workspace_review_unavailable`.
+Other file operations can continue using that editor.
 
 `GET /v1/agent/sessions/{sid}/transcript` returns the committed public
 transcript rendered provider-neutrally:

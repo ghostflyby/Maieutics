@@ -48,31 +48,74 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private readonly ConcurrentDictionary<string, SessionRunHub> _hubs = new(StringComparer.Ordinal);
     private readonly Lock _viewsGate = new();
     private readonly Dictionary<string, FrontendConversationView> _views = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _viewlessAdmissions = new(StringComparer.Ordinal);
+    internal FrontendCommittedHistory History { get; }
 
     /// <summary>Acquires one bounded executable-owned view projection. A reservation prevents eviction during an HTTP operation.</summary>
     internal ConversationReservation OpenConversation(string sessionId)
     {
-        var session = ResolveSession(sessionId);
-        sessionId = session.Id.Value.ToString("N");
-        lock (_viewsGate)
+        return OpenConversation(ResolveSession(sessionId));
+    }
+
+    private ConversationReservation OpenConversation(IAgentSession session)
+    {
+        var sessionId = session.Id.ToString();
+        while (true)
         {
-            if (!_views.TryGetValue(sessionId, out var view))
+            FrontendRunStream? before;
+            lock (_viewsGate)
             {
-                if (_hubs.TryGetValue(sessionId, out var hub) && hub.Latest is { } current && !current.Settled.IsCompleted)
-                    throw new FrontendFailureException("view_unavailable", "This run started without a view projection. Reopen the conversation after the run finishes.");
+                if (_views.TryGetValue(sessionId, out var existing)) return Reserve(existing);
+                before = CheckViewCanOpen(sessionId);
+            }
+
+            var snapshot = session.GetTranscriptSnapshot();
+            var boundaries = _sessionManager.FindCommittedTurnBoundaries(
+                session.Id, snapshot.Turns.Select(static turn => turn.RunId).ToArray());
+            var targets = new Dictionary<string, FrontendBranchTarget>(boundaries.Count, StringComparer.Ordinal);
+            foreach (var turn in snapshot.Turns)
+            {
+                if (boundaries.TryGetValue(turn.RunId, out var keepCount))
+                {
+                    var runId = turn.RunId.ToString();
+                    targets.TryAdd(runId, new FrontendBranchTarget(runId, keepCount, turn.AuthoredInput is not null));
+                }
+            }
+            var candidate = new FrontendConversationView(sessionId);
+            candidate.Seed(FrontendTranscriptMapper.ToTranscript(snapshot), targets);
+
+            lock (_viewsGate)
+            {
+                if (_views.TryGetValue(sessionId, out var existing)) return Reserve(existing);
+                if (!ReferenceEquals(before, CheckViewCanOpen(sessionId))) continue;
                 if (_views.Count >= 16)
                 {
                     var victim = _views.FirstOrDefault(pair => pair.Value.CanEvict);
-                    if (victim.Value is null) throw new FrontendFailureException("view_capacity", "All sixteen view projections are in use.");
+                    if (victim.Value is null)
+                        throw new FrontendFailureException("view_capacity", "All sixteen view projections are in use.");
                     _views.Remove(victim.Key);
                 }
-                view = new FrontendConversationView(sessionId);
-                view.Seed(FrontendTranscriptMapper.ToTranscript(session.GetTranscriptSnapshot()));
-                _views.Add(sessionId, view);
+                _views.Add(sessionId, candidate);
+                return Reserve(candidate);
             }
-            view.Reserve();
-            return new ConversationReservation(view);
         }
+    }
+
+    // Called under _viewsGate before seeding and again before publishing.
+    private FrontendRunStream? CheckViewCanOpen(string sessionId)
+    {
+        var latest = _hubs.GetValueOrDefault(sessionId)?.Latest;
+        if (_viewlessAdmissions.ContainsKey(sessionId) || latest is { Settled.IsCompleted: false })
+            throw new FrontendFailureException("view_unavailable", "This run started without a view projection. Reopen the conversation after the run finishes.");
+        if (_views.Count >= 16 && !_views.Values.Any(static view => view.CanEvict))
+            throw new FrontendFailureException("view_capacity", "All sixteen view projections are in use.");
+        return latest;
+    }
+
+    private static ConversationReservation Reserve(FrontendConversationView view)
+    {
+        view.Reserve();
+        return new ConversationReservation(view);
     }
 
     internal sealed class ConversationReservation(FrontendConversationView view) : IDisposable
@@ -97,6 +140,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         SkillCatalog? skillCatalog = null,
         Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null)
     {
+        History = new FrontendCommittedHistory(sessionManager);
         _sessionManager = sessionManager;
         _commandExecutor = commandExecutor;
         _presentationRouter = presentationRouter;
@@ -161,12 +205,13 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     {
         var (id, turns) = _sessionManager.ForegroundInfo;
         var title = _sessionManager.GetTitleState(id);
+        var profile = DescribeProfile(id);
         return new FrontendSessionInfo(
             id.Value.ToString("N"),
             turns,
             _sessionManager.PersistenceEnabled,
             title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
-            SelectedProfile(id));
+            profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId);
     }
 
     /// <summary>Whether one session has a stored row, without mutating the live set
@@ -184,18 +229,43 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     {
         var session = ResolveSession(sessionId);
         var title = _sessionManager.GetTitleState(session.Id);
+        var profile = DescribeProfile(session.Id);
         return new FrontendSessionInfo(
             session.Id.Value.ToString("N"),
             session.GetTranscriptSnapshot().Turns.Length,
             _sessionManager.PersistenceEnabled,
             title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
-            SelectedProfile(session.Id));
+            profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId);
     }
 
-    private string? SelectedProfile(AgentSessionId sessionId) =>
-        _runtimeConfiguration is { } runtime
-            ? _sessionManager.GetProfileOverride(sessionId) ?? runtime.GetModelProfileSelection().SelectedProfileId
-            : null;
+    internal bool HasProfileSelection => _runtimeConfiguration is not null;
+
+    internal FrontendSessionProfile DescribeProfile(AgentSessionId id)
+    {
+        if (_runtimeConfiguration is not { } runtime) return new(null, null);
+        var requested = _sessionManager.GetProfileOverride(id);
+        return new(requested, runtime.ResolveEffectiveProfileId(requested));
+    }
+
+    internal FrontendSessionProfile ChangeProfile(string sessionId, string? profileId)
+    {
+        var id = ResolveSession(sessionId).Id;
+        try
+        {
+            _sessionManager.SetProfileOverride(id, profileId);
+            return DescribeProfile(id);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+        }
+    }
+
+    private static readonly Task NeverProfileChange =
+        new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+
+    internal (Task Session, Task Runtime) ObserveProfileChanges() =>
+        (_sessionManager.ObserveProfileChanges(), _runtimeConfiguration?.ObserveProfileChanges() ?? NeverProfileChange);
 
     internal Task WaitForTitleChangeAsync(string sessionId, long revision, CancellationToken token) =>
         _sessionManager.Titles.WaitForChangeAsync(ParseSessionId(sessionId), revision, token);
@@ -313,38 +383,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     {
         var id = ParseSessionId(sessionId);
 
-        // Resolve (but do not apply) the profile override up front so an
-        // unknown profile is rejected before anything is created; the switch
-        // itself happens only after the fork succeeded, so a failed fork
-        // leaves no side effect behind.
-        string? profileId = null;
-        if (request.ProfileId is { } requestedProfile)
-        {
-            if (_runtimeConfiguration is null)
-                throw new FrontendFailureException(
-                    FrontendErrors.InvalidRequest, "Model profile selection is not available in this host.");
-
-            var selection = _runtimeConfiguration.GetModelProfileSelection();
-            var match = selection.Profiles.FirstOrDefault(profile =>
-                string.Equals(profile.Id, requestedProfile, StringComparison.OrdinalIgnoreCase));
-            if (match is null)
-                throw new FrontendFailureException(
-                    FrontendErrors.InvalidRequest, $"No model profile matches '{requestedProfile}'.");
-
-            profileId = match.Id;
-        }
-
         var forkPointSeq = ResolveForkPointSeq(id, request);
         try
         {
-            var forkId = _sessionManager.Fork(id, forkPointSeq);
-            if (profileId is { } appliedProfile)
-            {
-                // The override is the fork's own, not the process selection: the
-                // source session keeps answering on its profile.
-                _sessionManager.SetProfileOverride(forkId, appliedProfile);
-            }
-
+            cancellationToken.ThrowIfCancellationRequested();
+            var forkId = _sessionManager.Fork(id, forkPointSeq, profileId: request.ProfileId);
             var title = _sessionManager.FindDescriptor(forkId)?.Title;
             return new FrontendForkResponse(forkId.Value.ToString("N"), title);
         }
@@ -391,20 +434,45 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             throw new FrontendFailureException(
                 FrontendErrors.InvalidRequest, "The fork request must carry a runId or a seq.");
 
-        var transcript = _sessionManager.LoadStoredTranscript(id);
-        if (transcript is null)
-            throw new FrontendFailureException(
-                FrontendErrors.NotFound, $"No stored session matches '{id.Value.ToString("N")}'.");
-
-        var runId = new AgentRunId(runGuid);
-        for (var index = 0; index < transcript.Turns.Length; index++)
-        {
-            if (transcript.Turns[index].RunId == runId) return index;
-        }
-
+        if (_sessionManager.FindCommittedTurn(id, new AgentRunId(runGuid)) is { } turn) return turn.KeepCount - 1;
         throw new FrontendFailureException(
             FrontendErrors.NotFound,
             $"No committed turn of '{id.Value.ToString("N")}' matches run '{request.RunId}'.");
+    }
+
+    private FrontendBranchTarget? FindBranchTarget(AgentSessionId id, AgentRunId run) =>
+        _sessionManager.FindCommittedTurn(id, run) is { } target
+            ? new FrontendBranchTarget(run.ToString(), target.KeepCount, target.Input is not null)
+            : null;
+
+    internal FrontendCommittedInput GetCommittedInput(string sessionId, string runId)
+    {
+        var id = ParseSessionId(sessionId);
+        if (!Guid.TryParseExact(runId, "N", out var parsed) || parsed == Guid.Empty)
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid run id.");
+        if (_sessionManager.FindCommittedTurn(id, new AgentRunId(parsed)) is not { } target)
+            throw new FrontendFailureException(FrontendErrors.NotFound, "No eligible committed turn matches the run.");
+        return new(new FrontendBranchTarget(parsed.ToString("N"), target.KeepCount, target.Input is not null),
+            target.Input is { } input ? FrontendTranscriptMapper.ToInput(input) : null);
+    }
+
+    internal FrontendHistoryLocation LocateHistory(string sessionId, string runId, int messageIndex)
+    {
+        if (!Guid.TryParseExact(runId, "N", out var parsed) || parsed == Guid.Empty || messageIndex < 0)
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid history target.");
+        var session = ResolveSession(sessionId);
+        using var reservation = OpenConversation(session);
+        var run = new AgentRunId(parsed);
+        var turn = session.GetTranscriptSnapshot().Turns.FirstOrDefault(item => item.RunId == run);
+        var stored = turn is null ? _sessionManager.FindCommittedTurn(session.Id, run) : null;
+        if (turn is null && stored is null)
+            return new(false);
+        var location = reservation.View.Locate(run.ToString(), messageIndex);
+        if (location.Available || messageIndex == 0) return location;
+        if (turn is null && stored is { } boundary)
+            turn = _sessionManager.ReadStoredHistory(session.Id, boundary.KeepCount - 1, 1, null)?.Turns.FirstOrDefault();
+        if (turn is null || messageIndex >= turn.Messages.Count) return new(false);
+        return reservation.View.Locate(run.ToString(), messageIndex, FrontendTranscriptMapper.ToMessage(turn.Messages[messageIndex]));
     }
 
     /// <summary>Resumes a stored session and makes it active.</summary>
@@ -474,20 +542,24 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// <exception cref="FrontendFailureException">Concurrent turn, a previous turn still
     /// settling (typed busy; the submission is recoverable), inactive session, missing
     /// model configuration, or an attachment marker whose object is not in the store.</exception>
-    public async Task<FrontendTurnAccepted> StartTurnAsync(
+    public Task<FrontendTurnAccepted> StartTurnAsync(
         string sessionId,
         string text,
+        CancellationToken cancellationToken) =>
+        StartSubmissionAsync(sessionId, FrontendTurnSubmission.Create(text, null), cancellationToken);
+
+    /// <summary>Starts one captured legacy or structured submission through the same session gate.</summary>
+    public async Task<FrontendTurnAccepted> StartSubmissionAsync(
+        string sessionId,
+        FrontendTurnSubmission submission,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(text))
-            throw new FrontendFailureException(FrontendErrors.InvalidRequest, "The turn text must not be empty.");
-
         var session = ResolveSession(sessionId);
         ValidateTurnConfiguration();
-        var turn = await BuildTurnAsync(text, cancellationToken).ConfigureAwait(false);
+        var turn = await BuildTurnAsync(submission, cancellationToken).ConfigureAwait(false);
         // Pin before starting the producer: even a turn completing immediately cannot fall
         // between transcript seeding and the run's synchronous frontend projection tap.
-        using var viewReservation = TryReserveConversation(sessionId);
+        using var admission = ReserveConversationForRun(session);
         IAgentRun run;
         try
         {
@@ -543,10 +615,16 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 "The session's previous turn is still settling; retry the submission.");
         }
 
-        if (viewReservation is { View: var view })
+        if (admission.Reservation is { View: var view })
         {
-            view.Start(run.Id.Value.ToString("N"), text);
+            view.Start(run.Id.Value.ToString("N"), submission.Text);
             stream.AttachViewPublisher(view.Publish);
+            if (_sessionManager.PersistenceEnabled)
+            {
+                var id = session.Id;
+                var runId = run.Id;
+                stream.AttachCommittedTarget(() => FindBranchTarget(id, runId), view.Publish);
+            }
         }
         stream.Start(scope);
         _registry.Add(stream);
@@ -592,15 +670,32 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// A marker whose object was pruned or never ingested, a skill reference whose name
     /// is not in the catalog, or a prompt reference that cannot resolve or validate,
     /// fails the submission typed before a run starts.</summary>
-    private async Task<AgentTurn> BuildTurnAsync(string text, CancellationToken cancellationToken)
+    private async Task<AgentTurn> BuildTurnAsync(FrontendTurnSubmission submission, CancellationToken cancellationToken)
     {
-        var attachmentSplit = FrontendAttachmentMarkers.Split(text);
-        var skillSplit = FrontendSkillMarkers.Split(attachmentSplit.Remainder);
-        var promptSplit = FrontendPromptMarkers.Split(skillSplit.Remainder);
+        var text = submission.Text;
+        var selected = submission.Input?.Context;
+        var attachmentSplit = selected is null
+            ? FrontendAttachmentMarkers.Split(text)
+            : new FrontendAttachmentMarkers.SplitResult(text, selected.OfType<FrontendObjectContext>()
+                .Select(item => new FrontendAttachmentMarkers.Marker(item.Sha256, item.MediaType, item.Name)).ToArray());
+        var skillSplit = selected is null
+            ? FrontendSkillMarkers.Split(attachmentSplit.Remainder)
+            : new FrontendSkillMarkers.SplitResult(text, selected.OfType<FrontendSkillContext>()
+                .Select(item => new FrontendSkillMarkers.Marker(item.Name, item.Name)).ToArray());
+        var promptSplit = selected is null
+            ? FrontendPromptMarkers.Split(skillSplit.Remainder)
+            : new FrontendPromptMarkers.SplitResult(text, selected.OfType<FrontendPromptContext>()
+                .Select(item => new FrontendPromptMarkers.Marker(item.ServerId, item.Name, item.Name,
+                    item.Arguments ?? ImmutableDictionary<string, string>.Empty, false)).ToArray());
         if (attachmentSplit.Markers.Count == 0 &&
             skillSplit.Markers.Count == 0 &&
             promptSplit.Markers.Count == 0)
-            return AgentTurn.FromText(text);
+            return AgentTurn.FromText(text) with
+            {
+                AuthoredInput = selected is not null || promptSplit.Remainder == text
+                    ? new AgentAuthoredInput(text, [])
+                    : null
+            };
 
         var described = new Dictionary<string, AgentObjectDescriptor>(StringComparer.Ordinal);
         foreach (var marker in attachmentSplit.Markers)
@@ -664,8 +759,20 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             foreach (var part in promptParts) contents.Add(part);
         }
 
-        return new AgentTurn(contents.ToImmutable());
+        return new AgentTurn(contents.ToImmutable())
+        {
+            AuthoredInput = selected is null ? null : new AgentAuthoredInput(text, selected.Select(ToAuthoredContext).ToImmutableArray())
+        };
     }
+
+    private static AgentAuthoredContext ToAuthoredContext(FrontendInputContext context) => context switch
+    {
+        FrontendSkillContext skill => new AgentAuthoredSkill(skill.Name),
+        FrontendPromptContext prompt => new AgentAuthoredPrompt(prompt.ServerId, prompt.Name,
+            prompt.Arguments?.ToImmutableDictionary(StringComparer.Ordinal) ?? ImmutableDictionary<string, string>.Empty),
+        FrontendObjectContext attachment => new AgentAuthoredObject(attachment.Sha256, attachment.MediaType, attachment.Name),
+        _ => throw new InvalidOperationException("Unvalidated frontend context.")
+    };
 
     /// <summary>Fails a run whose stream wiring failed after the run already started:
     /// cooperative cancellation settles it without committing, which releases the
@@ -817,14 +924,42 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         return _hubs.GetOrAdd(sessionId.Value.ToString("N"), static _ => new SessionRunHub());
     }
 
-    private ConversationReservation? TryReserveConversation(string sessionId)
+    private ConversationAdmission ReserveConversationForRun(IAgentSession session)
     {
-        try { return OpenConversation(sessionId); }
+        var sessionId = session.Id.ToString();
+        try { return new ConversationAdmission(this, sessionId, OpenConversation(session)); }
         catch (FrontendFailureException exception) when (exception.Code is "view_capacity" or "view_unavailable")
         {
             // Presentation cache admission must never prevent a notebook turn from running.
             _logger.LogDebug("Conversation projection admission was deferred for session {SessionId}.", sessionId);
-            return null;
+            lock (_viewsGate)
+            {
+                if (_views.TryGetValue(sessionId, out var existing))
+                    return new ConversationAdmission(this, sessionId, Reserve(existing));
+                _viewlessAdmissions[sessionId] = _viewlessAdmissions.GetValueOrDefault(sessionId) + 1;
+                return new ConversationAdmission(this, sessionId, null);
+            }
+        }
+    }
+
+    private sealed class ConversationAdmission(
+        FrontendSessionService owner, string sessionId, ConversationReservation? reservation) : IDisposable
+    {
+        internal ConversationReservation? Reservation { get; } = reservation;
+
+        public void Dispose()
+        {
+            if (Reservation is { } reserved)
+            {
+                reserved.Dispose();
+                return;
+            }
+            lock (owner._viewsGate)
+            {
+                var pending = owner._viewlessAdmissions[sessionId] - 1;
+                if (pending == 0) owner._viewlessAdmissions.Remove(sessionId);
+                else owner._viewlessAdmissions[sessionId] = pending;
+            }
         }
     }
 

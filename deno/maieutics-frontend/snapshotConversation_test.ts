@@ -1,6 +1,10 @@
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertThrows } from "@std/assert";
 import { FormOutputMime, NativeViewMime, parseNotebook, VueOutputMime } from "./notebookFormat.ts";
-import { SnapshotConversation } from "./snapshotConversation.ts";
+import {
+  MaximumSnapshotEntries,
+  SnapshotConversation,
+  SnapshotEntryCapacityError,
+} from "./snapshotConversation.ts";
 
 function snapshot(cells: unknown[]): SnapshotConversation {
   const bytes = new TextEncoder().encode(JSON.stringify({
@@ -99,4 +103,25 @@ Deno.test("saved MIME keeps frozen forms and passive fallback within the content
   });
   assertEquals(view.content(oversized.id, oversized.contentRevision)?.text, "Large");
   assertEquals(view.content(oversized.id, oversized.contentRevision)?.presentation, undefined);
+});
+
+Deno.test("SnapshotConversation enforces entry capacity during construction and validates session metadata", () => {
+  const bytes = new TextEncoder().encode(JSON.stringify({
+    maieutics: "maieutics-notebook",
+    version: 1,
+    session: ["not-a-record"],
+    cells: [{
+      kind: "agent",
+      text: "many",
+      recorded: {
+        messages: [{
+          role: "assistant",
+          parts: Array.from({ length: MaximumSnapshotEntries }, () => ({ kind: "data", value: 1 })),
+        }],
+      },
+    }],
+  }));
+  const parsed = parseNotebook(bytes);
+  assertEquals(parsed.session, undefined);
+  assertThrows(() => new SnapshotConversation("overflow", parsed), SnapshotEntryCapacityError);
 });

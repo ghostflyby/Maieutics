@@ -45,26 +45,29 @@ internal static class FrontendTranscriptMapper
 
     internal static FrontendTranscript ToTranscript(AgentTranscript transcript)
     {
-        var turns = new List<FrontendTranscriptTurn>(transcript.Turns.Length);
-        foreach (var turn in transcript.Turns)
-        {
-            var messages = new List<FrontendMessage>(turn.Messages.Count);
-            foreach (var message in turn.Messages) messages.Add(ToMessage(message));
-
-            turns.Add(new FrontendTranscriptTurn(
-                turn.RunId.Value.ToString("N"),
-                turn.Truncated,
-                turn.ModelIdentity is { } identity
-                    ? new FrontendModelIdentity(identity.ProfileId.Value, identity.Provider, identity.Model)
-                    : null,
-                messages));
-        }
-
         return new FrontendTranscript(
             transcript.SessionId.Value.ToString("N"),
             transcript.Version,
-            turns);
+            transcript.Turns.Select(turn => ToTurn(turn)).ToArray());
     }
+
+    internal static FrontendTranscriptTurn ToTurn(AgentTranscriptTurn turn, bool sanitize = false) => new(
+        turn.RunId.ToString(),
+        turn.Truncated,
+        turn.ModelIdentity is { } identity
+            ? new FrontendModelIdentity(identity.ProfileId.Value, identity.Provider, identity.Model)
+            : null,
+        (sanitize ? AgentTranscriptCodec.CreatePublicMessages(turn.Messages) : turn.Messages).Select(ToMessage).ToArray(),
+        turn.AuthoredInput is { } input ? ToInput(input) : null);
+
+    internal static FrontendStructuredInput ToInput(AgentAuthoredInput input) =>
+        new(input.Text, input.Context.Select<AgentAuthoredContext, FrontendInputContext>(item => item switch
+        {
+            AgentAuthoredSkill skill => new FrontendSkillContext(skill.Name),
+            AgentAuthoredPrompt prompt => new FrontendPromptContext(prompt.ServerId, prompt.Name, prompt.Arguments),
+            AgentAuthoredObject attachment => new FrontendObjectContext(attachment.Sha256, attachment.MediaType, attachment.Name),
+            _ => throw new InvalidOperationException("Unknown authored context.")
+        }).ToArray());
 
     private static FrontendMessagePart? ToPart(AIContent content)
     {

@@ -185,7 +185,7 @@ async function readLocalState(
     throw localFsError(error);
   }
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     // A binary target has no text state to hash or answer; callers that read
     // for the model already failed typed in their own handler.
@@ -542,7 +542,7 @@ async function executeIdeFsLocal(
       );
     }
     try {
-      return { content: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+      return { content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };
     } catch {
       throw Object.assign(new Error("The file is not valid UTF-8 text."), { code: "fs_not_text" });
     }
@@ -598,9 +598,76 @@ async function executeIdeFsLocal(
     return {};
   }
 
+  if (method === "maieutics/fs/local/restore") {
+    const revision = params.expectedRevision;
+    const content = params.content;
+    if (
+      typeof revision !== "string" ||
+      (revision !== "missing" && !/^[a-f0-9]{64}$/.test(revision)) ||
+      (content != null && typeof content !== "string")
+    ) {
+      throw Object.assign(new Error("The restore requires a captured file revision."), {
+        code: "ide_invalid_arguments",
+      });
+    }
+    let current = "missing";
+    try {
+      const bytes = await vscode.workspace.fs.readFile(target);
+      if (bytes.byteLength > 8 * 1024 * 1024) {
+        throw Object.assign(new Error("The file exceeds the review limit."), {
+          code: "fs_conflict",
+        });
+      }
+      const digest = await crypto.subtle.digest("SHA-256", Uint8Array.from(bytes));
+      current = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+    } catch (error) {
+      if ((error as { code?: string }).code === "fs_conflict") throw error;
+      if ((error as { code?: string }).code !== "FileNotFound") throw localFsError(error);
+    }
+    const dirty = vscode.workspace.textDocuments.some((document) =>
+      document.uri.toString() === target.toString() && document.isDirty
+    );
+    if (dirty || revision !== current) {
+      throw Object.assign(
+        new Error("The current file or editor buffer differs from the reviewed revision."),
+        { code: "fs_conflict" },
+      );
+    }
+    try {
+      if (typeof content === "string") {
+        await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(content));
+      } else await vscode.workspace.fs.delete(target, { recursive: false });
+    } catch (error) {
+      throw localFsError(error);
+    }
+    return {};
+  }
+
   throw Object.assign(new Error(`The method '${method}' is not supported.`), {
     code: "ide_method_unsupported",
   });
+}
+
+const localMutations = new Map<string, Promise<unknown>>();
+
+async function executeLocalMutation(
+  method: string,
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+) {
+  const key = String(params.uri);
+  const pending = localMutations.get(key);
+  const operation = (pending ?? Promise.resolve()).catch(() => {}).then(() => {
+    signal?.throwIfAborted();
+    return executeIdeFsLocal(method, params);
+  });
+  localMutations.set(key, operation);
+  try {
+    return await operation;
+  } finally {
+    if (localMutations.get(key) === operation) localMutations.delete(key);
+  }
 }
 
 // ---------- debug bridge (decision 13) ----------
@@ -981,6 +1048,12 @@ export async function executeIdeMethod(
   }
 
   if (method.startsWith("maieutics/fs/local/")) {
+    if (
+      ["maieutics/fs/local/write", "maieutics/fs/local/delete", "maieutics/fs/local/restore"]
+        .includes(method)
+    ) {
+      return await executeLocalMutation(method, params, signal);
+    }
     return await executeIdeFsLocal(method, params);
   }
 

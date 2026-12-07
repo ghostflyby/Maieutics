@@ -1,6 +1,16 @@
-import type { ViewContent, ViewEntry, ViewPage } from "./conversationProtocol.ts";
+import type { ViewContent, ViewEntry, ViewPage } from "./frontendConversation.ts";
 import { type MaieuticsNotebook, type OutputSnapshot } from "./notebookFormat.ts";
 import { timelineOutputSnapshots } from "./timelineOutputs.ts";
+
+export const MaximumSnapshotEntries = 100_000;
+
+export class SnapshotEntryCapacityError extends Error {
+  readonly code = "snapshot_entry_capacity";
+  constructor() {
+    super("The snapshot contains too many display entries.");
+    this.name = "SnapshotEntryCapacityError";
+  }
+}
 
 /** A fixed, local catalog. It never resolves file-authored ids against the kernel. */
 export class SnapshotConversation {
@@ -20,6 +30,29 @@ export class SnapshotConversation {
             ? { version: 1, kind: "snapshot-turn", value: { text: input } }
             : undefined,
         );
+      }
+      if (cell.recorded) {
+        const context = cell.recorded.authoredInput?.context ?? [];
+        if (context.length > 0) {
+          this.add(
+            interactionId,
+            "display",
+            context.map((item) => `${item.kind}: ${item.name}`).join("\n"),
+          );
+        }
+        for (const [messageIndex, message] of cell.recorded.messages.entries()) {
+          const text = message.parts.filter((part) => part.kind === "text").map((part) =>
+            part.text ?? ""
+          ).join("\n");
+          if (messageIndex === 0 && text && text !== input) {
+            this.add(interactionId, "display", text);
+          }
+          for (const part of message.parts) {
+            if (part.kind === "data" && part.value !== undefined) {
+              this.add(interactionId, "display", JSON.stringify(part.value));
+            }
+          }
+        }
       }
       const output = cell.output;
       if (output === undefined) continue;
@@ -84,6 +117,7 @@ export class SnapshotConversation {
     presentation?: ViewContent["presentation"],
   ): void {
     const ordinal = this.entries.length;
+    if (ordinal >= MaximumSnapshotEntries) throw new SnapshotEntryCapacityError();
     const id = String(ordinal);
     const contentRevision = "1";
     const bounded = text.slice(0, 200_000);

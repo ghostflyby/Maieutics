@@ -20,10 +20,11 @@ import {
   testBackgroundConversationInput,
   testHistoricalConversationReplay,
   testProcessApprovalCancellation,
+  testQuickInputCoordination,
 } from "./conversationInput.ts";
 import { FrontendClient } from "../../client.ts";
 import { MaieuticsFileSystemProvider } from "../../vfs.ts";
-import { emptyNotebook, parseNotebook } from "../../notebookFormat.ts";
+import { emptyNotebook, parseNotebook } from "../../../maieutics-frontend/notebookFormat.ts";
 import { testSnapshotEditorAsync } from "./snapshot.ts";
 import { FrontendError } from "../../protocol.ts";
 import { testProjectRegistrationAsync } from "./projectRegistration.ts";
@@ -31,6 +32,11 @@ import { testDocumentEditing } from "./documentEditing.ts";
 import { testWorkspaceSaving } from "./workspaceSaving.ts";
 import { testConversationRenderingAsync } from "./conversationRendering.ts";
 import { testConversationPanelAsync } from "./conversation.ts";
+import {
+  testInputResolvedAndQuickPickEmptyEnter,
+  testNativeImageSubmission,
+  testPendingFormCancellation,
+} from "./interactionRegressions.ts";
 import { testHiddenConversationIdeAsync } from "./conversationIde.ts";
 
 /** Upper bound on waiting for the built-in TypeScript extension: it
@@ -488,6 +494,18 @@ function describeProblems(): string {
 }
 
 const tests: HostTest[] = [
+  {
+    name: "native images retain media types and percent-prefixed prose stays structured and queued",
+    run: testNativeImageSubmission,
+  },
+  {
+    name: "pending native form fields explain hiding and offer explicit cancellation",
+    run: testPendingFormCancellation,
+  },
+  {
+    name: "input.resolved retires unscoped approvals and empty QuickPick Enter does not cancel",
+    run: testInputResolvedAndQuickPickEmptyEnter,
+  },
   { name: "extension is installed and activates", run: testActivationAsync },
   {
     name: "saved snapshots open in the conversation editor and follow the VS Code display language",
@@ -527,6 +545,11 @@ const tests: HostTest[] = [
   {
     name: "an approval can be answered after hiding and closing its conversation",
     run: testBackgroundConversationInput,
+  },
+  {
+    name:
+      "native input prioritizes pending requests and preserves interrupted forms without implicit answers",
+    run: testQuickInputCoordination,
   },
   {
     name: "settled replay neither marks hidden conversations busy nor sends notifications",

@@ -185,26 +185,119 @@ export async function runBrowserConformance(): Promise<string[]> {
       this.dispatchEvent(new Event("change"));
     };
     try {
-      button(root, "上传附件").click();
+      button(root, "添加上下文").click();
+      await waitFor(
+        () => !!root.querySelector(".mui-context-picker"),
+        "context picker did not open for the file attachment",
+      );
+      button(root, "选择文件…").click();
       await waitFor(
         () => root.textContent?.includes("内容超过浏览器读取上限") === true,
         "oversized upload descriptor bypassed bounded JSON reading",
       );
       equal(editor.value, "retained upload draft", "rejected upload descriptor changed the draft");
+      const removeFailed = root.querySelector<HTMLButtonElement>(".mui-context button");
+      assert(removeFailed, "failed upload did not remain recoverable");
+      removeFailed.click();
       passed.push("native binary uploads reject oversized descriptors without changing the draft");
     } finally {
       HTMLInputElement.prototype.click = inputClick;
     }
-    editor.value = "first input";
+    button(root, "添加上下文").click();
+    await waitFor(
+      () => !!root.querySelector(".mui-context-picker"),
+      "context catalog did not open",
+    );
+    button(root, "fixture / ask").click();
+    await waitFor(
+      () => root.querySelectorAll(".mui-context-picker form input").length === 4,
+      "prompt argument form did not open",
+    );
+    const promptForm = root.querySelector<HTMLFormElement>(".mui-context-picker form");
+    const promptInputs = [
+      ...root.querySelectorAll<HTMLInputElement>(".mui-context-picker form input"),
+    ];
+    assert(promptForm, "prompt form is missing");
+    for (const field of promptInputs) {
+      field.value = "x".repeat(16_000);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    promptForm.requestSubmit();
+    await waitFor(
+      () => !!root.querySelector(".mui-context-picker [role=alert]"),
+      "context capacity rejection did not produce a visible error",
+    );
+    equal(editor.value, "retained upload draft", "context rejection changed the authored message");
+    equal(
+      root.querySelectorAll(".mui-context li").length,
+      0,
+      "rejected context was added to the draft",
+    );
+    for (const field of promptInputs) {
+      equal(field.value.length, 16_000, "context rejection erased prompt arguments");
+      field.value = "short";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    promptForm.requestSubmit();
+    await waitFor(
+      () =>
+        !root.querySelector(".mui-context-picker") &&
+        root.querySelectorAll(".mui-context li").length === 1,
+      "corrected prompt could not be added after a capacity rejection",
+    );
+    root.querySelector<HTMLButtonElement>(".mui-context button")?.click();
+    passed.push("context capacity errors stay visible and preserve editable prompt arguments");
+    button(root, "添加上下文").click();
+    await waitFor(
+      () => !!root.querySelector(".mui-context-picker"),
+      "context picker did not reopen",
+    );
+    button(root, "alpha").click();
+    await waitFor(
+      () => root.querySelector(".mui-context")?.textContent?.includes("alpha") === true,
+      "selected Skill did not stay in the draft",
+    );
+    editor.value = "%m";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => !!root.querySelector(".mui-completions button"),
+      "command completion did not appear",
+    ).catch(async (error) => {
+      throw new Error(
+        `${error}; state=${
+          JSON.stringify(await (await fetch("/fixture/state")).json())
+        }; caret=${editor.selectionStart},${editor.selectionEnd}; text=${editor.value}; notice=${
+          root.textContent?.slice(-1000)
+        }`,
+      );
+    });
+    button(root, "%model").click();
+    await waitFor(
+      () => editor.value === "%model",
+      "completion ignored the UTF-16 replacement range",
+    );
+    equal(document.activeElement, editor, "command completion moved focus away from composer");
+    editor.value = "%-encoded URLs [example](skill://literal)";
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    editor.value = "newer draft";
+    editor.value = "%-encoded newer draft";
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     await waitFor(
       () => root.textContent?.includes("运行中") === true,
       "turn admission never published running state",
     );
-    equal(editor.value, "newer draft", "admission acknowledgement erased newer typing");
+    equal(editor.value, "%-encoded newer draft", "admission acknowledgement erased newer typing");
+    const admitted = await (await fetch("/fixture/state")).json();
+    equal(
+      admitted.lastInput.text,
+      "%-encoded URLs [example](skill://literal)",
+      "structured submission rewrote marker-shaped authored text",
+    );
+    equal(
+      admitted.lastInput.context[0].name,
+      "alpha",
+      "selected Skill was flattened instead of submitted explicitly",
+    );
     await fetch("/fixture/request");
     await waitFor(
       () => root.textContent?.includes("为交付填写姓名") === true,
@@ -226,8 +319,34 @@ export async function runBrowserConformance(): Promise<string[]> {
     );
     button(root, "队列 1").click();
     await waitFor(
-      () => root.textContent?.includes("newer draft") === true,
+      () => root.textContent?.includes("%-encoded newer draft") === true,
       "queue detail failed to recover authoritative item text",
+    );
+    editor.value = "draft typed while admission waits";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await fetch("/fixture/fail-queue");
+    await waitFor(
+      () => root.textContent?.includes("skill_unknown") === true,
+      "queue startup failure disappeared after acknowledgement",
+    );
+    button(root, "恢复草稿").click();
+    await waitFor(
+      () => editor.value === "%-encoded newer draft",
+      "failed queue admission did not restore authored text and context",
+    );
+    assert(
+      root.querySelector(".mui-context")?.textContent?.includes("alpha"),
+      "recovery discarded original Skill selection",
+    );
+    button(root, "恢复保留的较新草稿").click();
+    await waitFor(
+      () => editor.value === "draft typed while admission waits",
+      "recovery overwrote a %-encoded newer draft",
+    );
+    editor.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(
+      () => root.textContent?.includes("队列 1") === true,
+      "restored draft could not explicitly re-enter the queue",
     );
     button(root, "移除等待项").click();
     await waitFor(
@@ -235,6 +354,33 @@ export async function runBrowserConformance(): Promise<string[]> {
       "queue removal failed to refresh server state",
     );
     button(root, "关闭详情").click();
+    const anchorClick = HTMLAnchorElement.prototype.click;
+    let downloads = 0;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.download) downloads++;
+    };
+    try {
+      button(root, "搜索或导出历史").click();
+      await waitFor(
+        () => !!root.querySelector(".mweb-history-actions"),
+        "history dialog did not open",
+      );
+      const firstTurn = root.querySelector<HTMLInputElement>(
+        '.mweb-history-actions input[type="number"]',
+      );
+      assert(firstTurn, "missing optional first-turn field");
+      firstTurn.value = "2";
+      firstTurn.dispatchEvent(new Event("input", { bubbles: true }));
+      button(root, "下载 .maieuticsnb").click();
+      await waitFor(
+        () => root.textContent?.includes("已导出 1 条（durable）历史") === true,
+        "first-turn-only export failed or returned the wrong range",
+      );
+      equal(downloads, 1, "first-turn-only export did not download a portable snapshot");
+      button(root, "关闭").click();
+    } finally {
+      HTMLAnchorElement.prototype.click = anchorClick;
+    }
     await fetch("/fixture/disconnect");
     await waitFor(
       () => root.textContent?.includes("连接中断") === true,

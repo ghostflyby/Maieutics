@@ -6,6 +6,7 @@ import { ConversationView } from "./conversation.ts";
 import { ConversationHistory } from "./history.ts";
 import { ConversationComposer } from "./composer.ts";
 import type {
+  ComposerActions,
   ConversationAnchorRestoration,
   ConversationHost,
   ConversationSubmission,
@@ -35,6 +36,7 @@ export interface ConversationHistoryBinding {
 
 /** Input needs only draft/submission state, independently of history or clipboard capabilities. */
 export interface ConversationComposerBinding {
+  readonly actions?: ComposerActions;
   /** Disable submission while preserving an editable draft. */
   readonly disabled?: boolean;
   /** Optional host-selected action label, for example an explicit server queue admission. */

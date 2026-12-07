@@ -236,6 +236,24 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
                 .ConfigureAwait(false);
         }
 
+        internal override async Task RestoreAsync(IReadOnlyList<string> segments, string? content,
+            string expectedRevision, CancellationToken cancellationToken)
+        {
+            await owner.EnsureCoveredAsync(authority, segments, cancellationToken).ConfigureAwait(false);
+            var parameters = JsonSerializer.SerializeToElement(
+                new FsLocalRestoreParams(PhysicalUri(owner._workspace, segments), content, expectedRevision),
+                BridgeJsonContext.Default.FsLocalRestoreParams);
+            try
+            {
+                await owner.SendAsync(authority, "maieutics/fs/local/restore", parameters, cancellationToken,
+                    tolerateUnsupported: true).ConfigureAwait(false);
+            }
+            catch (IdeMethodUnsupportedException)
+            {
+                throw new WorkspaceException("workspace_review_unavailable", "The attached editor cannot restore tracked edits.");
+            }
+        }
+
         public override async Task<WorkspaceBridgeSearch?> SearchAsync(
             IReadOnlyList<string> segments,
             string query,
@@ -518,6 +536,7 @@ internal sealed class FrontendWorkspaceBridge : IWorkspaceIoBridge
 [JsonSerializable(typeof(FsLocalListParams))]
 [JsonSerializable(typeof(FsLocalWriteParams))]
 [JsonSerializable(typeof(FsLocalDeleteParams))]
+[JsonSerializable(typeof(FsLocalRestoreParams))]
 [JsonSerializable(typeof(FsLocalSearchParams))]
 internal sealed partial class BridgeJsonContext : JsonSerializerContext;
 
@@ -534,6 +553,7 @@ internal sealed record FsLocalWriteParams(
     bool CreateExclusive);
 
 internal sealed record FsLocalDeleteParams(string Uri);
+internal sealed record FsLocalRestoreParams(string Uri, string? Content, string ExpectedRevision);
 
 internal sealed record FsLocalSearchParams(
     string Uri,

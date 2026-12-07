@@ -4,6 +4,8 @@ using System.Text.Json;
 
 namespace Maieutics.Plugins;
 
+internal sealed record PluginDeclarationReviewItem(string Kind, string Name, string? Value = null);
+
 /// <summary>
 ///     Canonical fingerprint of a plugin's security-relevant declaration surface (ADR 0037).
 ///     Approval records persist this fingerprint; a descriptor whose fingerprint no longer
@@ -20,6 +22,88 @@ namespace Maieutics.Plugins;
 /// </remarks>
 internal static class PluginDeclarationFingerprint
 {
+    internal static PluginDeclarationReviewItem[] Describe(PluginDescriptor descriptor)
+    {
+        List<PluginDeclarationReviewItem> items = [.. DescribeGrants(descriptor.Permissions)];
+        items.Add(new("isolation", descriptor.Isolation ?? "default"));
+        items.AddRange(descriptor.Workers.Select(worker => new PluginDeclarationReviewItem(
+            "entrypoint", worker.ExportName, SafeAddress(worker.EntryUrl))));
+        items.AddRange(descriptor.Dependencies.Select(name => new PluginDeclarationReviewItem("dependency", name)));
+        items.AddRange(descriptor.Capabilities.Select(name => new PluginDeclarationReviewItem("capability", name)));
+        items.AddRange(descriptor.Extensions.Select(entry => new PluginDeclarationReviewItem(
+            "extension", entry.Kind, Digest(CanonicalJson(entry.Data)))));
+        items.AddRange(descriptor.DataEntries.Select(entry => new PluginDeclarationReviewItem(
+            "data", entry.Name, entry.Error is null ? Digest(CanonicalJson(entry.Data)) : "unavailable")));
+        items.AddRange(descriptor.McpServers.Select(server => new PluginDeclarationReviewItem(
+            "mcp", server.Id, Digest(server.GenerationKey))));
+        items.AddRange(descriptor.Triggers.Select(trigger => new PluginDeclarationReviewItem(
+            "trigger", trigger.Name, $"{trigger.Kind} → {PluginTrigger.ActionName(trigger.Action)} " +
+                $"({Digest(string.Join("\n", trigger.WatchPaths.Order(StringComparer.Ordinal)) + "|" +
+                    trigger.Depth?.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" +
+                    trigger.CronExpression + "|" +
+                    trigger.IntervalSeconds?.ToString(System.Globalization.CultureInfo.InvariantCulture))})")));
+        if (descriptor.InspectionsContentReadAll) items.Add(new("observation", "contentReadAll"));
+        return items.OrderBy(item => item.Kind, StringComparer.Ordinal)
+            .ThenBy(item => item.Name, StringComparer.Ordinal)
+            .ThenBy(item => item.Value, StringComparer.Ordinal).ToArray();
+    }
+
+    internal static PluginDeclarationReviewItem[] DescribeGrants(PluginPermissionGrants permissions)
+    {
+        List<PluginDeclarationReviewItem> items = [];
+        void Grant(string name, PluginPermissionGrant grant)
+        {
+            if (grant.AllowAll) items.Add(new("permission", name, "*"));
+            foreach (var value in grant.Values)
+                items.Add(new("permission", name, name is "import" or "net" ? SafeAddress(value) : value));
+        }
+        Grant("env", permissions.Env);
+        Grant("ffi", permissions.Ffi);
+        Grant("import", permissions.Import);
+        Grant("net", permissions.Net);
+        Grant("read", permissions.Read);
+        Grant("run", permissions.Run);
+        Grant("sys", permissions.Sys);
+        Grant("write", permissions.Write);
+        return items.ToArray();
+    }
+
+    private static string Digest(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    internal static PluginPermissionGrants RedactAddressGrants(PluginPermissionGrants grants) => grants with
+    {
+        Net = grants.Net with { Values = grants.Net.Values.Select(SafeAddress).ToArray() },
+        Import = grants.Import with { Values = grants.Import.Values.Select(SafeAddress).ToArray() }
+    };
+
+    internal static PluginDeclarationReviewItem RedactReviewItem(PluginDeclarationReviewItem item) =>
+        item.Value is { } value && IsAddressReviewItem(item.Kind, item.Name)
+            ? item with { Value = SafeAddress(value) }
+            : item;
+
+    internal static bool IsAddressReviewItem(string? kind, string? name) =>
+        kind == "entrypoint" || (kind == "permission" && name is "net" or "import");
+
+    internal static string SafeAddress(string value)
+    {
+        var delimiter = value.IndexOf("://", StringComparison.Ordinal);
+        if (delimiter <= 0 || !Uri.CheckSchemeName(value[..delimiter])) return value;
+
+        var address = value.AsSpan(delimiter + 3);
+        if (!address.ContainsAny('@', '?', '#')) return value;
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Host.Length != 0)
+            return uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
+                ? value
+                : uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped);
+
+        // An invalid URL with an apparent userinfo section is still sensitive.
+        var end = address.IndexOfAny('/', '?', '#');
+        var authority = end < 0 ? address : address[..end];
+        if (authority.Contains('@')) return $"sha256 {Digest(value)}";
+        var suffix = value.IndexOfAny(['?', '#'], delimiter + 3);
+        return suffix < 0 ? value : value[..suffix];
+    }
+
     /// <summary>Computes the SHA-256 fingerprint (uppercase hex) of the descriptor's
     /// declaration surface.</summary>
     public static string Compute(PluginDescriptor descriptor)

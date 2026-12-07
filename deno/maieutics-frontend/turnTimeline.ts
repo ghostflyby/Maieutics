@@ -1,4 +1,4 @@
-import type { EventFrame } from "./protocol.ts";
+import type { EventFrame } from "./frontendProtocol.ts";
 
 /** Display order only; reasoning entries reference explicitly permitted summaries. */
 export type TimelineEntry =

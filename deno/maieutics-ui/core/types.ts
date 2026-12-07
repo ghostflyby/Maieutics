@@ -18,6 +18,7 @@ export interface ConversationEntry {
   readonly contentRevision: string;
   readonly preview: string;
   readonly state: "open" | "sealed";
+  readonly branch?: import("../../maieutics-frontend/frontendConversation.ts").BranchTarget;
 }
 
 /** An internal source port snapshot, independent of any future HTTP wire schema. */

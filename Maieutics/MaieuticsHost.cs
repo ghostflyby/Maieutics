@@ -437,6 +437,9 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<FrontendPluginSurfaceAdapter>();
         builder.Services.AddSingleton<IFrontendPluginSurface>(static services =>
             services.GetRequiredService<FrontendPluginSurfaceAdapter>());
+        builder.Services.AddSingleton<FrontendManagement>();
+        builder.Services.AddSingleton<IFrontendPluginManagement>(static services =>
+            services.GetRequiredService<FrontendPluginSurfaceAdapter>());
         builder.Services.AddSingleton<FrontendHost>();
         builder.Services.AddSingleton<FrontendOutputRenderer>();
         builder.Services.AddHostedService<FrontendHostedService>();
@@ -1104,8 +1107,41 @@ public static class MaieuticsHost
 ///     manager, translating the Plugins-side snapshot into Frontend-owned records —
 ///     the dependency direction stays Plugins ⅲ Frontend.
 /// </summary>
-internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : IFrontendPluginSurface
+internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : IFrontendPluginSurface, IFrontendPluginManagement
 {
+    public FrontendPluginStatus[] GetStatus() => manager.ListPluginApprovals().Take(256)
+        .Select(plugin => new FrontendPluginStatus(plugin.PluginId, plugin.Name, plugin.State.ToString(), plugin.WorkerCount))
+        .ToArray();
+
+    public FrontendPluginDeclaration? Review(string pluginId)
+    {
+        static FrontendDeclarationItem Convert(PluginDeclarationReviewItem item) => new(item.Kind, item.Name, item.Value);
+        return manager.ReviewDeclaration(pluginId) is { } review
+            ? new(review.Id, review.Name, review.State.ToString(), review.Fingerprint, review.ApprovedFingerprint,
+                review.Proposed.Select(Convert).ToArray(), review.Approved?.Select(Convert).ToArray())
+            : null;
+    }
+
+    public async Task ApproveAsync(string pluginId, string fingerprint, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await manager.ApproveAsync(pluginId, cancellationToken, fingerprint).ConfigureAwait(false);
+        }
+        catch (PluginDeclarationChangedException exception)
+        {
+            throw new FrontendFailureException("plugin_declaration_changed", exception.Message);
+        }
+        catch (InvalidOperationException)
+        {
+            throw new FrontendFailureException("plugin_approval_unavailable", "The plugin approval could not be applied.");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FrontendFailureException("plugin_approval_unavailable", "The plugin approval could not be saved.");
+        }
+    }
+
     public FrontendPluginGateway? GetHttpGateway()
     {
         var gateway = manager.GetHttpGateway();

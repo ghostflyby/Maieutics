@@ -42,6 +42,7 @@
     <EmbeddedResource Include="Fixtures/conversation-view-v1.json" />
     <EmbeddedResource Include="Fixtures/browser-bootstrap-v1.json" />
     <EmbeddedResource Include="Fixtures/session-metadata-v1.json" />
+    <EmbeddedResource Include="Fixtures/structured-input-v1.json" />
   </ItemGroup>
 
 

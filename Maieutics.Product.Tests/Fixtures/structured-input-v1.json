@@ -1,0 +1,15 @@
+{
+  "legacy": {"text": "[example](skill://absent)", "futureField": true},
+  "structured": {
+    "input": {
+      "text": "[example](skill://absent)",
+      "context": [
+        {"futureField": true, "name": "alpha", "kind": "skill"},
+        {"kind": "prompt", "serverId": "server", "name": "ask", "arguments": {"question": "yes"}},
+        {"kind": "object", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "mediaType": "text/plain", "name": "note.txt"}
+      ],
+      "futureField": true
+    },
+    "futureField": true
+  }
+}

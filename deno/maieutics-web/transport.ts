@@ -1,5 +1,5 @@
-import type { ViewFrame } from "../maieutics-vscode/conversationProtocol.ts";
-import type { EventFrame } from "../maieutics-vscode/protocol.ts";
+import type { ViewFrame } from "../maieutics-frontend/frontendConversation.ts";
+import type { EventFrame } from "../maieutics-frontend/frontendProtocol.ts";
 import {
   PresentationError,
   readRenderDiagnostics,

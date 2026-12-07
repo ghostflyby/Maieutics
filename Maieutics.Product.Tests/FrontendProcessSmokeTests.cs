@@ -649,6 +649,11 @@ public sealed class FrontendProcessSmokeTests
             Path.GetTempPath(),
             $"maieutics-smoke-workspace-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspace);
+        var skillDirectory = Path.Combine(workspace, ".agents", "skills", "smoke");
+        Directory.CreateDirectory(skillDirectory);
+        await File.WriteAllTextAsync(Path.Combine(skillDirectory, "SKILL.md"),
+            "---\nname: smoke\ndescription: Smoke test context\n---\nExplicit smoke context body.\n",
+            TestContext.Current.CancellationToken);
         var provider = new GatedModelProvider(
             ModelApiFlavor.ChatCompletions,
             ProviderGateMode.Scripted,
@@ -674,6 +679,7 @@ public sealed class FrontendProcessSmokeTests
                     "/v1/agent/capabilities", TestContext.Current.CancellationToken);
                 Assert.Equal(1, capabilities.GetProperty("protocolVersion").GetInt32());
                 Assert.Equal(1, capabilities.GetProperty("conversationView").GetProperty("version").GetInt32());
+                Assert.Equal(1, capabilities.GetProperty("structuredInput").GetProperty("version").GetInt32());
                 var session = await client.GetFromJsonAsync<JsonElement>(
                     "/v1/agent/session", TestContext.Current.CancellationToken);
                 var sessionId = session.GetProperty("id").GetString()!;
@@ -688,7 +694,8 @@ public sealed class FrontendProcessSmokeTests
 
                 var turn = await client.PostAsJsonAsync(
                     $"/v1/agent/sessions/{sessionId}/queue",
-                    new { items = new[] { new { text = "write the smoke file" } } },
+                    new { items = new[] { new { input = new { text = "write the smoke file [example](skill://absent)",
+                        context = new[] { new { kind = "skill", name = "smoke" } } } } } },
                     TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.Accepted, turn.StatusCode);
                 var item = Assert.Single((await turn.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
@@ -703,6 +710,8 @@ public sealed class FrontendProcessSmokeTests
                     token,
                     TestContext.Current.CancellationToken);
                 Assert.Equal(runId, transcript.GetProperty("runId").GetString());
+                Assert.Contains("[example](skill://absent)", transcript.GetRawText());
+                Assert.Contains("Explicit smoke context body.", transcript.GetRawText());
                 // The tool flow commits the intermediate tool-call messages, so
                 // the final assistant answer is the transcript's last message.
                 var messages = transcript.GetProperty("messages");
@@ -721,7 +730,7 @@ public sealed class FrontendProcessSmokeTests
                 var viewBody = await client.GetFromJsonAsync<JsonElement>(
                     $"/v1/agent/sessions/{sessionId}/view/blocks/{blockId}?epoch={page.GetProperty("epoch").GetString()}&revision={entry.GetProperty("contentRevision").GetString()}",
                     TestContext.Current.CancellationToken);
-                Assert.Equal("write the smoke file", viewBody.GetProperty("text").GetString());
+                Assert.Equal("write the smoke file [example](skill://absent)", viewBody.GetProperty("text").GetString());
                 Assert.NotEmpty(provider.RequestBodies);
                 Assert.All(provider.RequestBodies, request =>
                     Assert.Contains("VitePress-based Markdown", request.GetRawText()));

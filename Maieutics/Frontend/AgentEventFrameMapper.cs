@@ -28,14 +28,14 @@ internal static class AgentEventFrameMapper
                 RunId: message.RunId.Value.ToString("N"),
                 Sequence: message.Sequence,
                 MessageId: message.AgentMessageId.Value.ToString("N"),
-                AgentMessage: FrontendTranscriptMapper.ToMessage(message.Message)),
+                AgentMessage: FrontendTranscriptMapper.ToMessage(message.Message)) { TranscriptIndex = message.TranscriptIndex },
             AgentToolStarted started => new FrontendEventFrame(
                 "tool.started",
                 RunId: started.RunId.Value.ToString("N"),
                 Sequence: started.Sequence,
                 CallId: started.CallId.Value.ToString("N"),
                 Tool: started.ToolName,
-                Arguments: started.Arguments),
+                Arguments: started.Arguments) { TranscriptCallId = started.TranscriptCallId },
             AgentToolProgress progress => new FrontendEventFrame(
                 "tool.progress",
                 RunId: progress.RunId.Value.ToString("N"),

@@ -4,7 +4,7 @@
     <DenoResourcePrefix>Browser/</DenoResourcePrefix>
   </PropertyGroup>
   <ItemGroup>
-    <DenoSourceDirectory Include="../maieutics-ui;../maieutics-output-client;../maieutics-plugin-sdk/actor-runtime;../maieutics-vscode;../shared" />
+    <DenoSourceDirectory Include="../maieutics-frontend;../maieutics-ui;../maieutics-output-client;../maieutics-plugin-sdk/actor-runtime;../shared" />
   </ItemGroup>
   <Import Project="../../build/Deno.Build.targets" />
 </Project>

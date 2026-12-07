@@ -57,6 +57,12 @@ internal sealed record PluginApprovalInfo(
     PluginPermissionGrants RequestedGrants,
     PluginPermissionGrants? ApprovedGrants,
     int WorkerCount);
+internal sealed record PluginDeclarationReview(
+    string Id, string Name, PluginApprovalState State, string Fingerprint, string? ApprovedFingerprint,
+    PluginDeclarationReviewItem[] Proposed, PluginDeclarationReviewItem[]? Approved);
+
+internal sealed class PluginDeclarationChangedException() : InvalidOperationException(
+    "The plugin declaration changed. Refresh the review before approving it.");
 // ReSharper restore NotAccessedPositionalProperty.Global
 
 internal enum PluginHostState
@@ -1906,7 +1912,7 @@ internal sealed partial class PluginHostManager(
         }
         finally
         {
-            _pendingInvokes.TryRemove(correlationId, out _);
+            _pendingInvokes.TryRemove(KeyValuePair.Create(correlationId, tcs));
         }
     }
 
@@ -2051,7 +2057,7 @@ internal sealed partial class PluginHostManager(
         }
         finally
         {
-            _pendingDerives.TryRemove(key, out _);
+            _pendingDerives.TryRemove(KeyValuePair.Create(key, tcs));
         }
     }
 
@@ -2498,8 +2504,8 @@ internal sealed partial class PluginHostManager(
     // —— Plugin declaration approval (ADR 0037) ——
 
     /// <summary>Loads the approval store once, lazily (constructors stay side-effect
-    /// free). A load error leaves the empty fail-closed store and surfaces visibly; the
-    /// file is not watched, so a mid-run corruption cannot silently approve anything.</summary>
+    /// free). An unusable file leaves the empty fail-closed store. A failed rewrite of
+    /// a readable legacy file keeps the redacted approvals and reports a warning.</summary>
     private void EnsureApprovalStoreLoaded()
     {
         if (_approvalStoreLoaded) return;
@@ -2507,7 +2513,9 @@ internal sealed partial class PluginHostManager(
         {
             if (_approvalStoreLoaded) return;
             _approvalStore = PluginApprovalStore.Load(_approvalsPath, out var error);
-            if (error is { } loadError)
+            if (error is { } rewriteError && _approvalStore.IsUsable)
+                _logger.LogWarning("Plugin approvals loaded with a scrub warning: {Error}", rewriteError);
+            else if (error is { } loadError)
                 _logger.LogError("Plugin approvals are unavailable: {Error}.", loadError);
             _approvalStoreLoaded = true;
         }
@@ -2845,42 +2853,33 @@ internal sealed partial class PluginHostManager(
     /// <exception cref="InvalidOperationException">No discovered plugin matches the id, or
     /// the plugin cannot run in the in-process host.</exception>
     /// <exception cref="IOException">The approval could not be persisted.</exception>
-    public async Task<string> ApproveAsync(string pluginId, CancellationToken cancellationToken)
+    public async Task<string> ApproveAsync(string pluginId, CancellationToken cancellationToken,
+        string? reviewedFingerprint = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         cancellationToken.ThrowIfCancellationRequested();
         EnsureApprovalStoreLoaded();
         PluginDescriptor descriptor;
-        lock (_gate)
-        {
-            descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)
-                         ?? throw new InvalidOperationException($"No discovered plugin matches '{pluginId}'.");
-        }
-
-        if (PluginDeclarationFingerprint.IsApprovalExempt(descriptor))
-            return $"Plugin '{descriptor.Name}' declares nothing that requires approval.";
-
-        if (RequiresProcessIsolation(descriptor))
-            throw new InvalidOperationException(
-                $"Plugin '{pluginId}' requires process isolation (run/ffi grants or isolation=process); " +
-                "the in-process plugin host cannot run it.");
-
         PluginApprovalState finalState;
         await _reconcile.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             lock (_gate)
             {
+                descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)
+                             ?? throw new InvalidOperationException($"No discovered plugin matches '{pluginId}'.");
+                if (reviewedFingerprint is not null && !string.Equals(
+                        _declarationFingerprints.GetValueOrDefault(pluginId), reviewedFingerprint, StringComparison.Ordinal))
+                    throw new PluginDeclarationChangedException();
                 if (_approvalStates.GetValueOrDefault(pluginId) == PluginApprovalState.Approved)
                     return $"Plugin '{descriptor.Name}' declarations are already approved.";
             }
-
-            // Re-read under the reconcile serialization: a watcher reload that replaced
-            // the descriptor while this command ran must be what gets persisted.
-            lock (_gate)
-            {
-                descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId) ?? descriptor;
-            }
+            if (PluginDeclarationFingerprint.IsApprovalExempt(descriptor))
+                return $"Plugin '{descriptor.Name}' declares nothing that requires approval.";
+            if (RequiresProcessIsolation(descriptor))
+                throw new InvalidOperationException(
+                    $"Plugin '{pluginId}' requires process isolation (run/ffi grants or isolation=process); " +
+                    "the in-process plugin host cannot run it.");
 
             var fingerprint = PluginDeclarationFingerprint.Compute(descriptor);
             _approvalStore.Set(
@@ -2889,7 +2888,8 @@ internal sealed partial class PluginHostManager(
                     fingerprint,
                     descriptor.Name,
                     _timeProvider.GetUtcNow(),
-                    descriptor.Permissions));
+                    descriptor.Permissions,
+                    PluginDeclarationFingerprint.Describe(descriptor)));
 
             HashSet<string> previouslyBlocked;
             lock (_gate)
@@ -2916,7 +2916,7 @@ internal sealed partial class PluginHostManager(
                 $"Approved '{descriptor.Name}' — {descriptor.Workers.Count} worker(s) active.",
             PluginApprovalState.BlockedByDependency =>
                 $"Approved '{descriptor.Name}' — its declarations match, but a dependency is still pending approval.",
-            _ => $"The declarations of '{descriptor.Name}' changed while approving; approve again.",
+            _ => throw new PluginDeclarationChangedException(),
         };
     }
 
@@ -2989,12 +2989,29 @@ internal sealed partial class PluginHostManager(
                     state,
                     requested ?? string.Empty,
                     record?.Fingerprint,
-                    descriptor.Permissions,
+                    PluginDeclarationFingerprint.RedactAddressGrants(descriptor.Permissions),
                     record?.Grants,
                     descriptor.Workers.Count));
             }
 
             return result;
+        }
+    }
+
+    internal PluginDeclarationReview? ReviewDeclaration(string pluginId)
+    {
+        EnsureApprovalStoreLoaded();
+        lock (_gate)
+        {
+            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+            if (descriptor is null || !_declarationFingerprints.TryGetValue(pluginId, out var fingerprint))
+                return null;
+            _approvalStore.TryGet(pluginId, out var approval);
+            var proposed = PluginDeclarationFingerprint.Describe(descriptor);
+            var approved = approval is null ? null : approval.Fingerprint == fingerprint
+                ? proposed : approval.Declaration ?? PluginDeclarationFingerprint.DescribeGrants(approval.Grants);
+            return new(pluginId, descriptor.Name, _approvalStates.GetValueOrDefault(pluginId),
+                fingerprint, approval?.Fingerprint, proposed, approved);
         }
     }
 

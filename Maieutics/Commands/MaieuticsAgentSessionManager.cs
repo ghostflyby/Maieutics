@@ -50,6 +50,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly Dictionary<string, SqliteTranscriptStore> _stores = new(StringComparer.Ordinal);
     private IAgentSession _foreground;
     private readonly Dictionary<AgentSessionId, SessionTitleState> _volatileTitles = [];
+    private TaskCompletionSource _profileChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public MaieuticsAgentSessionManager(
         IAgentRunProfileProvider profileProvider,
@@ -252,7 +253,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <exception cref="ArgumentException">Transcript persistence is disabled.</exception>
     /// <exception cref="AgentSessionNotFoundException">No family database holds the source.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The fork point is negative or beyond the source's committed turns.</exception>
-    public AgentSessionId Fork(AgentSessionId sourceId, int forkPointSeq, string? title = null)
+    /// <param name="profileId">An optional model selection prepared before the fork is published.</param>
+    public AgentSessionId Fork(AgentSessionId sourceId, int forkPointSeq, string? title = null, string? profileId = null)
     {
         if (_storeFactory is null)
         {
@@ -271,8 +273,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         var forkId = AgentSessionId.Create();
         var effectiveTitle = title ?? ForkTitle(store, sourceId, forkPointSeq);
-        store.CreateForkSession(forkId, sourceId, forkPointSeq, effectiveTitle, manualTitle: title is not null);
         var wrapper = CreateWrapper();
+        if (profileId is not null)
+        {
+            var runtime = _runtimeConfiguration ?? throw new ArgumentException("Model profiles are not available in this host.");
+            wrapper?.SetOverride(runtime.PrepareProfileOverride(profileId));
+        }
         IAgentSession forked = AgentSession.Fork(
             ProviderFor(wrapper, forkId),
             store,
@@ -281,12 +287,11 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             forkPointSeq,
             objectStore: _objectStore);
         var inherited = GetTitleState(sourceId);
-        var forkTitle = store.GetTitleState(forkId);
-        store.TrySetTitleState(forkId, forkTitle, forkTitle with { Mode = Titles.Mode(inherited),
-            Source = title is null ? "derived" : "manual", Initial = title is null ? "eligible" : "settled" });
         forked = new TitledAgentSession(forked, this);
         lock (_gate)
         {
+            store.CreateForkSession(forkId, sourceId, forkPointSeq, effectiveTitle,
+                manualTitle: title is not null, titleMode: Titles.Mode(inherited));
             _live[forkId.Value.ToString("N")] = new LiveSession(forked, wrapper);
             MoveForegroundLocked(forked);
         }
@@ -312,16 +317,21 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     public void SetProfileOverride(AgentSessionId sessionId, string? profileId)
     {
         var wrapper = RequireWrapper(sessionId);
-        if (profileId is null)
+        var resolved = profileId is null ? null : _runtimeConfiguration?.PrepareProfileOverride(profileId)
+            ?? throw new ArgumentException("Model profiles are not available in this host.");
+        lock (_gate)
         {
-            wrapper.SetOverride(null);
-            return;
+            if (wrapper.Override == resolved) return;
+            wrapper.SetOverride(resolved);
+            var changed = _profileChanged;
+            _profileChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            changed.TrySetResult();
         }
+    }
 
-        if (_runtimeConfiguration is not { } runtime)
-            throw new ArgumentException("Model profiles are not available in this host.");
-
-        wrapper.SetOverride(runtime.PrepareProfileOverride(profileId));
+    internal Task ObserveProfileChanges()
+    {
+        lock (_gate) return _profileChanged.Task;
     }
 
     /// <summary>Gets the addressed session's profile override, or
@@ -483,6 +493,23 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         return RequiredStore(resolved).LoadTranscript(sessionId);
     }
+
+    internal (int KeepCount, AgentAuthoredInput? Input)? FindCommittedTurn(AgentSessionId sessionId, AgentRunId runId) =>
+        _storeFactory is not null && ResolveFamily(sessionId) is { } family
+            ? RequiredStore(family).FindCommittedTurn(sessionId, runId)
+            : null;
+
+    internal Dictionary<AgentRunId, int> FindCommittedTurnBoundaries(
+        AgentSessionId sessionId, IReadOnlyCollection<AgentRunId> runIds) =>
+        _storeFactory is not null && runIds.Count > 0 && ResolveFamily(sessionId) is { } family
+            ? RequiredStore(family).FindCommittedTurnBoundaries(sessionId, runIds)
+            : [];
+
+    internal (long Count, System.Collections.Immutable.ImmutableArray<AgentTranscriptTurn> Turns)? ReadStoredHistory(
+        AgentSessionId sessionId, long offset, int count, long? capturedCount) =>
+        _storeFactory is not null && ResolveFamily(sessionId) is { } family
+            ? RequiredStore(family).ReadHistory(sessionId, offset, count, capturedCount)
+            : null;
 
     public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
 

@@ -477,7 +477,131 @@ export async function runComponentConformance(artifact: Artifact): Promise<strin
   );
   await checkToolGroups(artifact);
   passed.push("adjacent tool calls share a heading and keep independent disclosure across appends");
+  await checkDraftContext(artifact);
+  passed.push(
+    "context-only submissions share draft revisions, cancel pending uploads and preserve editor focus",
+  );
   return passed;
+}
+
+async function checkDraftContext(artifact: Artifact): Promise<void> {
+  const runtime = new ConversationRuntime(
+    "draft-context",
+    new FixtureConversation("draft-context", 1),
+  );
+  const view = runtime.attachView("draft-context");
+  const root = document.createElement("div");
+  document.body.append(root);
+  const submissions: import("../mod.ts").ConversationSubmission[] = [];
+  const mounted = artifact.mountConversationComposer(root, {
+    view,
+    onSubmit: (value) => submissions.push(value),
+    actions: {
+      complete: (text, cursor) =>
+        Promise.resolve({
+          tokenStart: 0,
+          tokenEnd: cursor,
+          matches: text.startsWith("/") ? ["%status"] : ["%model"],
+        }),
+      pickContext: () => {
+        view.input.select({ kind: "skill", name: "alpha" });
+        return Promise.resolve();
+      },
+    },
+  });
+  try {
+    await waitFor(() => !!root.querySelector("textarea"), "context composer did not mount");
+    const editor = root.querySelector<HTMLTextAreaElement>("textarea");
+    const add = root.querySelector<HTMLButtonElement>(".mui-add-context");
+    assert(editor && add, "context host action did not mount");
+    editor.value = "/st";
+    editor.setSelectionRange(3, 3);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelector(".mui-completions button")?.textContent === "%status",
+      "slash discovery completion did not appear",
+    );
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await waitFor(
+      () => !root.querySelector(".mui-completions"),
+      "Escape did not dismiss composer completions",
+    );
+    editor.value = "";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    add.click();
+    await waitFor(
+      () => root.querySelector(".mui-context li")?.textContent?.includes("alpha") === true,
+      "selection did not reach shared context list",
+    );
+    root.querySelector("form")?.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    equal(submissions.length, 1, "context-only draft could not submit");
+    equal(
+      submissions[0].context?.[0].kind,
+      "skill",
+      "submission flattened explicit context to markers",
+    );
+    view.setDraft("[literal](skill://absent)");
+    view.confirmSubmission(submissions[0].revision);
+    equal(view.input.items.length, 1, "old acceptance erased newer context revision");
+    const result = Promise.withResolvers<import("../mod.ts").InputContext>();
+    const started = Promise.withResolvers<AbortSignal>();
+    const task = view.input.upload("pending.bin", (signal) => {
+      started.resolve(signal);
+      return result.promise;
+    });
+    const signal = await started.promise;
+    await waitFor(
+      () => root.querySelector<HTMLButtonElement>(".mui-submit")?.disabled === true,
+      "pending upload did not block submission",
+    );
+    const remove = root.querySelector<HTMLButtonElement>(
+      '.mui-context [data-context-state="pending"] button',
+    );
+    assert(remove, "pending upload cannot be removed");
+    remove.click();
+    assert(signal.aborted, "removal did not cancel upload ownership");
+    result.resolve({ kind: "skill", name: "obsolete" });
+    await task;
+    await waitFor(
+      () => root.querySelectorAll(".mui-context li").length === 1,
+      "late upload reinserted removed context",
+    );
+    equal(root.querySelector("textarea"), editor, "context updates remounted the text editor");
+    equal(
+      editor.value,
+      "[literal](skill://absent)",
+      "context operation changed marker-shaped authored text",
+    );
+    for (const size of [32_001, 64_000]) {
+      editor.value = "x".repeat(size);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector("form")?.requestSubmit();
+      await waitFor(
+        () =>
+          root.querySelector('[role="status"]')?.textContent?.includes("submission exceeds") ===
+            true,
+        "oversized submission disappeared into the host console",
+      );
+      equal(submissions.length, 1, "invalid draft reached the host submission path");
+      equal(view.draft.length, size, "local rejection discarded the recoverable text");
+      equal(view.input.items.length, 1, "local rejection discarded selected context");
+    }
+    editor.value = "valid after correction";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector("form")?.requestSubmit();
+    await waitFor(
+      () => !root.querySelector('[role="status"]'),
+      "valid retry retained stale rejection",
+    );
+    equal(submissions.length, 2, "correcting the draft did not permit an explicit retry");
+  } finally {
+    mounted.unmount();
+    view.dispose();
+    await runtime.dispose();
+    root.remove();
+  }
 }
 
 async function checkPendingPlainRevision(artifact: Artifact): Promise<void> {

@@ -130,6 +130,7 @@ jobs:
         run: |
           deno task test:browser
           deno task test:presentation
+          deno task build
 
       - name: Offline SSR smoke
         working-directory: deno/maieutics-output-renderer

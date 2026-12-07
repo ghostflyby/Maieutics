@@ -4,13 +4,17 @@ import {
   type ConversationPage,
   ConversationRuntime,
   type ConversationSubmission,
+  type DraftSnapshot,
+  QueueDraftRecovery,
+  snapshotFromInput,
 } from "../maieutics-ui/mod.ts";
-import type { ViewFrame } from "../maieutics-vscode/conversationProtocol.ts";
-import type { EventFrame, SessionInfo } from "../maieutics-vscode/protocol.ts";
+import type { ViewFrame } from "../maieutics-frontend/frontendConversation.ts";
+import type { EventFrame, SessionInfo } from "../maieutics-frontend/frontendProtocol.ts";
 import { BrowserConnection, BrowserError } from "./transport.ts";
 import { type Artifact, type QueueState, type RequestItem, type SessionView } from "./contracts.ts";
 import { BrowserPresentation } from "./presentation.ts";
-import { TurnView } from "../maieutics-vscode/turnView.ts";
+import { TurnView } from "../maieutics-frontend/turnView.ts";
+import { isCommandInput, type StructuredInput } from "../maieutics-frontend/frontendInput.ts";
 
 /** Session observer survives route changes. It never owns the accepted Agent run. */
 export class BrowserSession {
@@ -31,12 +35,20 @@ export class BrowserSession {
   private disposal: Promise<void> | undefined;
   private children: TurnView | undefined;
   private childIds: string[] = [];
+  private queueRead = 0;
+  private profileRead = 0;
+  initialDraft?: StructuredInput;
+  readonly savedDrafts: DraftSnapshot[] = [];
+  structured = false;
+  typedProfile = false;
   constructor(
     private readonly connection: BrowserConnection,
     info: SessionInfo,
     private readonly changed: () => void,
     localize?: Localizer,
     localizeShared?: ConversationLocalizer,
+    readonly recovery = new QueueDraftRecovery(),
+    private readonly onProfileChanged?: () => void,
   ) {
     this.presentation = new BrowserPresentation(
       connection,
@@ -72,7 +84,8 @@ export class BrowserSession {
     });
   }
   private async restart() {
-    const draft = this.state.view?.draft ?? "";
+    const draft = this.state.view?.input.snapshot() ??
+      (this.initialDraft ? snapshotFromInput(this.initialDraft) : { text: "", items: [] });
     this.owner.abort();
     await this.pumps;
     await this.runtime?.dispose();
@@ -106,7 +119,7 @@ export class BrowserSession {
     if (this.readyView && this.readyEvents) this.state.connection = "connected";
     this.changed();
   }
-  private async observeView(signal: AbortSignal, draft: string) {
+  private async observeView(signal: AbortSignal, draft: DraftSnapshot) {
     const stream = this.connection.frames<ViewFrame>(this.state.info.id, "view/events", signal);
     try {
       let first = await stream.next();
@@ -145,7 +158,8 @@ export class BrowserSession {
       await runtime.loadPage(undefined, signal);
       signal.throwIfAborted();
       const attachment = runtime.attachView("browser");
-      attachment.setDraft(draft);
+      attachment.input.restore(draft);
+      this.initialDraft = undefined;
       this.state.view = attachment;
       if (first.value.activeRunId) this.active(first.value.activeRunId);
       this.readyView = true;
@@ -235,24 +249,30 @@ export class BrowserSession {
           this.state.info = frame.session;
           this.state.profileId = frame.session.profileId ?? this.state.profileId;
         }
-        const [queue, interaction] = await Promise.all([
-          this.connection.request<QueueState>(
-            `/v1/agent/sessions/${this.state.info.id}/queue`,
-            signal,
-          ),
+        const [, interaction] = await Promise.all([
+          this.refreshQueue(signal),
           this.connection.request<SessionView["interaction"]>(
             `/v1/agent/sessions/${this.state.info.id}/interaction`,
             signal,
           ),
         ]);
         signal.throwIfAborted();
-        this.state.queue = queue;
         this.state.interaction = interaction;
+        if (this.typedProfile) await this.refreshProfile(signal);
         this.readyEvents = true;
         this.ready();
+      } else if (frame.type === "session.profile_changed") {
+        try {
+          await this.refreshProfile(signal);
+          this.onProfileChanged?.();
+        } catch {
+          // Transient profile readback failure must not tear down the live session.
+        }
       } else if (frame.type === "session.updated" && frame.session) {
         this.state.info = frame.session;
-        this.state.profileId = frame.session.profileId ?? this.state.profileId;
+        if (!this.typedProfile) {
+          this.state.profileId = frame.session.profileId ?? this.state.profileId;
+        }
       } else if (frame.type === "input.pending") {
         const pending = frame.requests ?? [];
         if (pending.length > 64 || pending.some((r) => typeof r.requestId !== "string")) {
@@ -280,8 +300,13 @@ export class BrowserSession {
           this.answering.delete(frame.requestId);
           this.answerErrors.delete(frame.requestId);
         }
-      } else if (frame.type === "queue.updated" && frame.queue) await this.refreshQueue();
-      else if (
+      } else if (frame.type === "queue.updated" && frame.queue) {
+        try {
+          await this.refreshQueue();
+        } catch {
+          // Transient queue refresh failure must not tear down the live session.
+        }
+      } else if (
         frame.type === "run.started" && frame.runId && frame.runActive !== false &&
         !this.state.run.runId
       ) this.active(frame.runId);
@@ -340,28 +365,57 @@ export class BrowserSession {
     this.state.pendingAdmission = true;
     this.state.error = undefined;
     this.changed();
-    const queued = ["running", "waiting", "stopping"].includes(this.state.run.state);
+    const command = isCommandInput(submission.text);
+    if (command && submission.context?.length) {
+      this.state.pendingAdmission = false;
+      throw new BrowserError("command_context", { key: "removeContextBeforeCommand" }, 400);
+    }
+    if (!this.structured && submission.context?.length) {
+      this.state.pendingAdmission = false;
+      throw new BrowserError(
+        "structured_input_unavailable",
+        { key: "structuredInputUnavailable" },
+        400,
+      );
+    }
+    const queued = !command && ["running", "waiting", "stopping"].includes(this.state.run.state);
+    const input: StructuredInput = { text: submission.text, context: submission.context ?? [] };
+    const body = this.structured && !command ? { input } : { text: submission.text };
+    const runtime = this.runtime;
+    let acknowledged = false;
+    let destination: string | undefined;
     try {
       const answer = await this.connection.request<{
         runId?: string;
         markdown?: string;
         sessionId?: string;
+        items?: { id: string; position: number }[];
       }>(
         `/v1/agent/sessions/${this.state.info.id}/${queued ? "queue" : "turns"}`,
         this.owner.signal,
         "POST",
-        queued ? { items: [{ text: submission.text }] } : { text: submission.text },
+        queued ? { items: [body] } : body,
       );
+      if (queued) {
+        const itemId = answer.items?.[0]?.id;
+        if (!itemId) throw new BrowserError("protocol_error", { key: "queueAckMissingItemId" });
+        this.recovery.remember(this.state.info.id, itemId, input);
+      }
+      acknowledged = true;
       if (answer.runId) this.active(answer.runId);
       if (answer.markdown) this.state.notice = answer.markdown;
-      this.runtime?.confirmSubmission(submission.viewId, submission.revision);
-      if (queued) await this.refreshQueue();
+      if (runtime === this.runtime) {
+        runtime?.confirmSubmission(submission.viewId, submission.revision);
+      }
       if (!queued && answer.sessionId && answer.sessionId !== this.state.info.id) {
-        return answer.sessionId;
+        destination = answer.sessionId;
       }
     } catch (error) {
       this.state.error = safeError(error);
-      if (!(error instanceof BrowserError) || error.status === 0 || error.status >= 500) {
+      if (
+        !acknowledged &&
+        (!(error instanceof BrowserError) || error.status === 0 || error.status >= 500)
+      ) {
         this.state.admissionUnknown = true;
         this.state.notice = { key: "submissionUnconfirmed" };
       }
@@ -369,12 +423,57 @@ export class BrowserSession {
       this.state.pendingAdmission = false;
       this.changed();
     }
+    if (acknowledged && queued) {
+      try {
+        await this.refreshQueue();
+      } catch {
+        // Queue admission already succeeded; live events and reopen reconcile state.
+      }
+    }
+    return destination;
   }
-  async refreshQueue() {
-    this.state.queue = await this.connection.request(
+  async refreshQueue(signal = this.owner.signal) {
+    const read = ++this.queueRead;
+    const queue = await this.connection.request<QueueState>(
       `/v1/agent/sessions/${this.state.info.id}/queue`,
-      this.owner.signal,
+      signal,
     );
+    if (
+      signal.aborted || read !== this.queueRead ||
+      (queue.version ?? 0) < (this.state.queue?.version ?? 0)
+    ) return;
+    this.state.queue = queue;
+    for (const outcome of queue.outcomes ?? []) {
+      if (outcome.runId || outcome.state === "cancelled") this.recovery.release(outcome.itemId);
+    }
+    this.changed();
+  }
+  restoreQueued(id: string): void {
+    const input = this.recovery.get(this.state.info.id, id), view = this.state.view;
+    if (!input || !view) {
+      throw new BrowserError("queue_item_expired", { key: "draftRecoveryUnavailable" });
+    }
+    if (!view.input.empty) {
+      this.savedDrafts.push(view.input.snapshot());
+      if (this.savedDrafts.length > 8) this.savedDrafts.shift();
+    }
+    view.input.restore({
+      text: input.text,
+      items: (input.context ?? []).map((context) => ({
+        id: crypto.randomUUID(),
+        label: context.name,
+        state: "ready",
+        context,
+      })),
+    });
+    this.recovery.release(id);
+    this.changed();
+  }
+  restoreSaved(): void {
+    const view = this.state.view, saved = this.savedDrafts.pop();
+    if (!view || !saved) return;
+    if (!view.input.empty) this.savedDrafts.unshift(view.input.snapshot());
+    view.input.restore(saved);
     this.changed();
   }
   async removeQueued(id?: string) {
@@ -478,26 +577,48 @@ export class BrowserSession {
     this.state.info = { ...this.state.info, title: answer.title };
     this.changed();
   }
-  async profile(id: string) {
+  async profile(id: string | null) {
     this.requireConnected();
-    if (!/^[\w.\-/:]+$/.test(id)) {
+    if (this.typedProfile) {
+      await this.connection.request(
+        `/v1/agent/sessions/${this.state.info.id}/profile`,
+        this.owner.signal,
+        "PUT",
+        { profileId: id },
+      );
+      await this.refreshProfile(this.owner.signal);
+      return;
+    }
+    if (id !== null && !/^[\w.\-/:]+$/.test(id)) {
       throw new BrowserError("invalid_profile", { key: "invalidModelProfile" });
     }
     await this.connection.request(
       `/v1/agent/sessions/${this.state.info.id}/turns`,
       this.owner.signal,
       "POST",
-      { text: `%model use ${id}` },
+      { text: id === null ? "%model reset" : `%model use ${id}` },
     );
     await this.refreshSettings();
-    if (this.state.profileId !== id) {
+    if (id !== null && this.state.profileId !== id) {
       throw new BrowserError("profile_not_applied", { key: "profileChangeUnconfirmed" });
     }
     this.state.notice = { key: "profileUpdated" };
     this.changed();
   }
+  async refreshProfile(signal: AbortSignal) {
+    const revision = ++this.profileRead;
+    const info = await this.connection.request<SessionInfo>(
+      `/v1/agent/sessions/${this.state.info.id}`,
+      signal,
+    );
+    if (signal.aborted || revision !== this.profileRead) return;
+    this.state.profileId = info.effectiveProfileId ?? info.profileId;
+    this.state.overrideProfileId = info.overrideProfileId;
+    this.changed();
+  }
   async refreshSettings() {
     const signal = this.owner.signal;
+    const revision = ++this.profileRead;
     const [info, interaction] = await Promise.all([
       this.connection.request<SessionInfo>(`/v1/agent/sessions/${this.state.info.id}`, signal),
       this.connection.request<SessionView["interaction"]>(
@@ -507,7 +628,10 @@ export class BrowserSession {
     ]);
     signal.throwIfAborted();
     this.state.info = info;
-    this.state.profileId = info.profileId;
+    if (revision === this.profileRead) {
+      this.state.profileId = info.effectiveProfileId ?? info.profileId;
+      this.state.overrideProfileId = info.overrideProfileId;
+    }
     this.state.interaction = interaction;
     this.changed();
   }

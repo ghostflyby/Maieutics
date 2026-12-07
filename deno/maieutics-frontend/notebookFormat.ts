@@ -11,7 +11,9 @@
  */
 
 import type { ReasoningSummaryView, SubagentSnapshotView } from "./turnView.ts";
-import type { ModelIdentity, UsageSummary } from "./protocol.ts";
+import type { ModelIdentity, UsageSummary } from "./frontendProtocol.ts";
+import type { TranscriptMessage } from "./frontendProtocol.ts";
+import { readStructuredInput, type StructuredInput } from "./frontendInput.ts";
 import {
   MaximumDisplayTools,
   MaximumTimelineCharacters,
@@ -88,6 +90,8 @@ export interface CellSnapshot {
   /** The turn binding of a committed cell; survives clear-output, so the
    * commit frontier never depends on outputs being present. */
   turn?: TurnBinding;
+  /** Passive committed input and expanded messages retained by explicit history export. */
+  recorded?: { authoredInput?: StructuredInput; messages: TranscriptMessage[] };
 }
 
 export interface MaieuticsNotebook {
@@ -141,7 +145,9 @@ export function parseNotebook(bytes: Uint8Array): MaieuticsNotebook {
   return {
     maieutics: NotebookKind,
     version: NotebookVersion,
-    session: isRecord(record.session) ? record.session : undefined,
+    session: isRecord(record.session) && typeof record.session.serverSessionId === "string"
+      ? { serverSessionId: record.session.serverSessionId }
+      : undefined,
     cells: cells.map(parseCell),
   };
 }
@@ -193,7 +199,34 @@ function parseCell(value: unknown): CellSnapshot {
       typeof record.turn.input === "string"
     ? { runId: record.turn.runId, input: record.turn.input }
     : undefined;
-  return { kind, text, output, turn };
+  const recorded = parseRecorded(record.recorded);
+  return { kind, text, output, turn, ...(recorded ? { recorded } : {}) };
+}
+
+function parseRecorded(value: unknown): CellSnapshot["recorded"] {
+  if (!isRecord(value) || !Array.isArray(value.messages)) return undefined;
+  const messages = value.messages.filter(isRecord).map((message): TranscriptMessage => ({
+    role: typeof message.role === "string" ? message.role : "unknown",
+    parts: Array.isArray(message.parts)
+      ? message.parts.filter(isRecord).map((part) => ({
+        kind: part.kind === "text" || part.kind === "data" || part.kind === "tool_call" ||
+            part.kind === "tool_result"
+          ? part.kind
+          : "unknown",
+        ...(typeof part.text === "string" ? { text: part.text } : {}),
+        ...(typeof part.name === "string" ? { name: part.name } : {}),
+        ...(typeof part.callId === "string" ? { callId: part.callId } : {}),
+        ...("value" in part ? { value: part.value } : {}),
+      }))
+      : [],
+  }));
+  let authoredInput: StructuredInput | undefined;
+  if (value.authoredInput) {
+    try {
+      authoredInput = readStructuredInput(value.authoredInput);
+    } catch { /* Historical or future context formats still retain the recorded messages. */ }
+  }
+  return { messages, ...(authoredInput ? { authoredInput } : {}) };
 }
 
 function parseOutput(value: Record<string, unknown>): OutputSnapshot {
@@ -333,7 +366,7 @@ function parseTimeline(value: unknown[]): { entries: TimelineEntry[]; truncated:
 const SubagentStatuses: Set<string> = new Set(["running", "ok", "failed", "cancelled"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Optional additive snapshot member: old files load and malformed summaries are ignored. */

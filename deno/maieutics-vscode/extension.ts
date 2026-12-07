@@ -1,8 +1,9 @@
 import * as vscode from "vscode";
+import { QuickInputCoordinator } from "./quickInput.ts";
 import { ConversationPanels } from "./conversationPanels.ts";
 import { connect, type Connection } from "./connection.ts";
 import { localProjectPaths } from "./projectMounts.ts";
-import { transcriptOutput } from "./transcriptView.ts";
+import { transcriptOutput } from "../maieutics-frontend/transcriptView.ts";
 import { platform } from "node:os";
 import { FrontendClient } from "./client.ts";
 import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.ts";
@@ -10,8 +11,9 @@ import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import { MaieuticsSessionsProvider, type TreeEnvironment } from "./sessionsTree.ts";
 import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPicks.ts";
 import { pluginPageUrl, type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
-import { emptyNotebook } from "./notebookFormat.ts";
+import { emptyNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import { MaieuticsFileSystemProvider, type SessionLens, VfsScheme } from "./vfs.ts";
+import { declarationSummary, managementSummary } from "./managementViews.ts";
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
@@ -31,14 +33,23 @@ const treeEnvironment: TreeEnvironment = {
 };
 
 export function activate(context: vscode.ExtensionContext): void {
+  const quickInputs = new QuickInputCoordinator();
+  context.subscriptions.push(
+    quickInputs,
+    vscode.commands.registerCommand("maieutics.reopenInput", () => quickInputs.reopen()),
+  );
   output = vscode.window.createOutputChannel("Maieutics");
   context.subscriptions.push(output);
   conversations = new ConversationPanels(
     context.extensionUri,
     clientOf,
     (message) => output?.appendLine(message),
+    quickInputs,
   );
-  context.subscriptions.push(conversations);
+  context.subscriptions.push(
+    conversations,
+    vscode.commands.registerCommand("maieutics.selectModel", () => conversations?.selectModel()),
+  );
 
   const fs = new MaieuticsFileSystemProvider({
     listSessions: () => clientOf().then((client) => client.listSessions()),
@@ -139,9 +150,56 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("maieutics.showStatus", async () => {
       const client = await clientOf();
-      const markdown = await client.statusMarkdown();
-      output?.appendLine(markdown);
-      output?.show();
+      const capabilities =
+        await (connection?.client === client ? connection.capabilities() : client.capabilities());
+      if (capabilities.management?.version !== 1) {
+        output?.appendLine(await client.statusMarkdown());
+        output?.show();
+        return;
+      }
+      const owner = new AbortController();
+      try {
+        const management = client.management(
+          conversations?.activeSessionId ?? (await client.session(owner.signal)).id,
+          owner.signal,
+        );
+        const state = await management.status();
+        output?.appendLine(managementSummary(state));
+        output?.show();
+        if (!state.plugins.length) return;
+        const plugin = await quickInputs.pick(
+          state.plugins.map((item) => ({
+            label: item.name,
+            description: item.state,
+            id: item.id,
+          })),
+          { title: "Review plugin declarations" },
+          undefined,
+          { signal: owner.signal },
+        );
+        if (!plugin) return;
+        const declaration = await management.declaration(plugin.id);
+        output?.appendLine(declarationSummary(declaration));
+        output?.show();
+        if (declaration.state !== "PendingApproval") return;
+        const approve = await vscode.window.showWarningMessage(
+          `Approve the reviewed declaration for ${declaration.name}?`,
+          { modal: true },
+          "Approve",
+        );
+        if (approve === "Approve") {
+          const updated = await management.approve(declaration);
+          output?.appendLine(`${updated.name} · ${updated.state}`);
+        }
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
     }),
     vscode.commands.registerCommand("maieutics.listSessions", async () => {
       const client = await clientOf();
@@ -151,7 +209,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      const picked = await vscode.window.showQuickPick(
+      const picked = await quickInputs.pick(
         sessions.map((session) => ({
           label: sessionLabel(session),
           description: pickDescription(session),
@@ -167,7 +225,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("maieutics.listTasks", async () => {
       const client = await clientOf();
-      await runTaskQuickPick(client, conversations?.activeSessionId ?? (await client.session()).id);
+      await runTaskQuickPick(
+        client,
+        conversations?.activeSessionId ?? (await client.session()).id,
+        quickInputs,
+      );
     }),
     vscode.commands.registerCommand("maieutics.listPlugins", async () => {
       const client = await clientOf();
@@ -183,7 +245,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // unapproved plugins (pluginPicks strips their actions).
       let active: PluginPick[] = pluginPicks(plugins);
       while (active.length > 0) {
-        const picked = await vscode.window.showQuickPick(active, {
+        const picked = await quickInputs.pick(active, {
           placeHolder: "Maieutics plugins — pick a form to open or a page to view",
           ignoreFocusOut: false,
         });
@@ -208,11 +270,16 @@ export function activate(context: vscode.ExtensionContext): void {
       "maieutics.titleSettings",
       async (argument?: CommandArgument) => {
         const client = await clientOf();
-        const target = await pickSession(client, unwrapSessionRef(argument), "Task title settings");
+        const target = await pickSession(
+          client,
+          unwrapSessionRef(argument),
+          "Task title settings",
+          quickInputs,
+        );
         if (target === undefined) return;
         const id = target.session.id;
         const metadata = await client.sessionInfo(id);
-        const choice = await vscode.window.showQuickPick([
+        const choice = await quickInputs.pick([
           { label: "Rename", description: "Set and lock a manual title", action: "rename" },
           {
             label: "Title mode",
@@ -237,7 +304,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         if (choice.action === "unlock") await client.renameSession(id, "");
         if (choice.action === "mode") {
-          const mode = await vscode.window.showQuickPick(
+          const mode = await quickInputs.pick(
             [
               {
                 label: "auto",
@@ -267,10 +334,15 @@ export function activate(context: vscode.ExtensionContext): void {
       "maieutics.renameSession",
       async (argument?: CommandArgument) => {
         const client = await clientOf();
-        const target = await pickSession(client, unwrapSessionRef(argument), "Rename a session");
+        const target = await pickSession(
+          client,
+          unwrapSessionRef(argument),
+          "Rename a session",
+          quickInputs,
+        );
         if (target === undefined) return;
 
-        const title = await vscode.window.showInputBox({
+        const title = await quickInputs.input({
           prompt: `Title for session ${
             target.session.id.slice(0, 12)
           } (empty clears the lock; the selected mode still applies)`,
@@ -287,7 +359,12 @@ export function activate(context: vscode.ExtensionContext): void {
       "maieutics.copySessionId",
       async (argument?: CommandArgument) => {
         const client = await clientOf();
-        const target = await pickSession(client, unwrapSessionRef(argument), "Copy a session id");
+        const target = await pickSession(
+          client,
+          unwrapSessionRef(argument),
+          "Copy a session id",
+          quickInputs,
+        );
         if (target === undefined) return;
         await vscode.env.clipboard.writeText(target.session.id);
         await vscode.window.showInformationMessage("Maieutics: session id copied.");
@@ -296,7 +373,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("maieutics.pruneObjects", async () => {
       const client = await clientOf();
       const active = await client.session();
-      const raw = await vscode.window.showInputBox({
+      const raw = await quickInputs.input({
         prompt: "Object GC grace period in hours",
         value: "24",
         ignoreFocusOut: true,
@@ -413,7 +490,7 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
 
-        const picked = await vscode.window.showQuickPick(picks, {
+        const picked = await quickInputs.pick(picks, {
           placeHolder: `Switch this conversation to another branch (current: ${
             sessionLabel(current)
           })`,
@@ -426,7 +503,7 @@ export function activate(context: vscode.ExtensionContext): void {
       },
     ),
     vscode.commands.registerCommand("maieutics.mountSessionsFolder", async () => {
-      const lens = await vscode.window.showQuickPick(
+      const lens = await quickInputs.pick(
         [
           {
             label: "All Sessions",
@@ -535,7 +612,11 @@ function registerActivitySurface(
  * cancels working ones, and shows settled ones' bounded detail. Every action
  * re-opens the pick so the next screen is a fresh server read, not a local
  * guess; Esc leaves the surface. */
-async function runTaskQuickPick(client: FrontendClient, sessionId: string): Promise<void> {
+async function runTaskQuickPick(
+  client: FrontendClient,
+  sessionId: string,
+  quickInputs: QuickInputCoordinator,
+): Promise<void> {
   while (true) {
     const tasks = await client.listTasks(sessionId).then(
       (found) => found,
@@ -557,7 +638,7 @@ async function runTaskQuickPick(client: FrontendClient, sessionId: string): Prom
       return;
     }
 
-    const picked = await vscode.window.showQuickPick(taskPicks(tasks), {
+    const picked = await quickInputs.pick(taskPicks(tasks), {
       placeHolder: `Active tasks of session ${
         sessionId.slice(0, 12)
       } — pick a working task to cancel it, a settled one for detail`,
@@ -635,6 +716,7 @@ async function pickSession(
   client: FrontendClient,
   sessionId: string | undefined,
   placeHolder: string,
+  quickInputs: QuickInputCoordinator,
 ): Promise<{ session: SessionLike } | undefined> {
   if (sessionId !== undefined) {
     const stored = await client.listSessions().catch(() => []);
@@ -653,7 +735,7 @@ async function pickSession(
     await vscode.window.showInformationMessage("Maieutics: no stored sessions yet.");
     return undefined;
   }
-  const picked = await vscode.window.showQuickPick(
+  const picked = await quickInputs.pick(
     sessions.map((session) => ({
       label: sessionLabel(session),
       description: pickDescription(session),

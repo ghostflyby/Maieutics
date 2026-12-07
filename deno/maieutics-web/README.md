@@ -42,6 +42,18 @@ Theme changes do not remount controls or discard drafts/IME state.
 
 ## Current behavior
 
+The composer sends explicit `{text, context}` on capable kernels. Add context selects a Skill by
+name, collects declared MCP prompt arguments, or uploads a selected file through the binary object
+endpoint. Marker-shaped authored text remains literal. Pending/failed attachments stay removable and
+block Send until resolved. Command completion uses the server's UTF-16 token range and retains
+textarea focus. Older kernels keep the text path and report structured selection unavailable.
+
+The queue inspector displays startup failures and offers **Restore draft** for originating copies.
+Restoration preserves a newer draft behind **Restore saved newer draft** and never resubmits it.
+Recovery is tab-owned (128 items, 30 minutes) and survives conversation observer eviction. Missing
+outcomes and older peers are shown as explicit recovery limitations. Lost admission acknowledgements
+retain the draft and require inspection and an explicit decision before another submission.
+
 - Live addressed sessions, stored titles plus opened volatile sessions, paged history, explicit
   server queue, stop, profile/interaction settings and uncertain-admission guards. Session-changing
   command replies repin to the returned session without overwriting retained drafts. Completed root

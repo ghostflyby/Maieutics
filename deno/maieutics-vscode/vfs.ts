@@ -25,7 +25,7 @@
 
 import * as vscode from "vscode";
 import { FrontendError } from "./protocol.ts";
-import { type MaieuticsNotebook, serializeNotebook } from "./notebookFormat.ts";
+import { type MaieuticsNotebook, serializeNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import type { StoredSession } from "./protocol.ts";
 import {
   isLensDirectory,

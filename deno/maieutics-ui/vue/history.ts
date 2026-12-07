@@ -27,6 +27,7 @@ import { ConversationRuntime, ConversationViewState, isActivity } from "../core/
 import { FrozenScrollLayout } from "../core/scroll_layout.ts";
 import {
   type ConversationEntry,
+  ConversationError,
   type ConversationRow,
   type PageLoadProgress,
   type TextContent,
@@ -182,12 +183,22 @@ const OutputBlockHost = defineComponent({
         "data-entry-id": current.id,
         "data-revision": current.contentRevision,
         "data-ordinal": current.ordinal,
+        tabindex: -1,
       }, [
         !props.joinsPreviousTool || activity || writing
           ? h("header", { class: "mui-block-heading" }, [
             props.joinsPreviousTool
               ? null
               : h("h3", { class: "mui-role" }, props.localize(labels[current.kind])),
+            current.branch && props.host.openBranchActions
+              ? h("button", {
+                type: "button",
+                class: "mui-button mui-history-actions",
+                onClick: () => {
+                  if (current.branch) props.host.openBranchActions?.(current.branch);
+                },
+              }, props.localize(messages.turnActions))
+              : null,
             activity
               ? h("button", {
                 class: "mui-button mui-expand",
@@ -273,6 +284,12 @@ export const ConversationHistory = defineComponent({
         initialSelection ? [initialSelection.anchor.ordinal, initialSelection.focus.ordinal] : [],
       );
       const focused = ref<number>();
+      const reveal = shallowRef(
+        view.revealTarget
+          ? { sequence: view.revealSequence, target: view.revealTarget }
+          : undefined,
+      );
+      const revealFocus = ref<string>();
       const loadErrors = new Map<string, { offset: number; message: string }>();
       const loadVersion = ref(0);
       let viewportReady = false;
@@ -289,9 +306,11 @@ export const ConversationHistory = defineComponent({
       const close = () => {
         rows.value = [];
         status.value = messages.closed;
+        revealFocus.value = undefined;
         if (scanFrame !== undefined) cancelAnimationFrame(scanFrame);
         rangeRequest?.controller.abort();
         frozenLayout.value = undefined;
+        virtual.value.shouldAdjustScrollPositionOnItemSizeChange = undefined;
       };
       signal.addEventListener("abort", close, { once: true });
       let navigation = 0;
@@ -331,6 +350,11 @@ export const ConversationHistory = defineComponent({
         }
       });
       const stopView = signal.aborted ? () => {} : view.subscribe(() => {
+        if (view.revealSequence !== (reveal.value?.sequence ?? 0)) {
+          reveal.value = view.revealTarget
+            ? { sequence: view.revealSequence, target: view.revealTarget }
+            : undefined;
+        }
         const selection = view.selection;
         const next = selection ? [selection.anchor.ordinal, selection.focus.ordinal] : [];
         if (
@@ -401,11 +425,71 @@ export const ConversationHistory = defineComponent({
       }));
       const items = computed(() => virtual.value.getVirtualItems());
       const size = computed(() => frozenLayout.value?.extent ?? virtual.value.getTotalSize());
+      watch(reveal, (pending, _prior, cleanup) => {
+        const target = pending?.target;
+        if (!target) return;
+        view.consumeReveal(pending.sequence);
+        if (!target.available || target.ordinal === undefined || !target.entryId) return;
+        if (target.epoch !== runtime.projection.epoch) {
+          status.value = messages[
+            historyErrorMessageKey(
+              new ConversationError("history_location_unavailable"),
+            )
+          ];
+          return;
+        }
+        const { epoch, ordinal, entryId } = target;
+        const owner = new AbortController();
+        cleanup(() => {
+          owner.abort();
+          revealFocus.value = undefined;
+        });
+        const caller = AbortSignal.any([signal, owner.signal]);
+        void (async () => {
+          if (!runtime.projection.find(entryId)) await runtime.loadPage(ordinal, caller);
+          caller.throwIfAborted();
+          if (runtime.projection.epoch !== epoch) {
+            throw new ConversationError("history_location_unavailable");
+          }
+          const entry = runtime.projection.find(entryId);
+          if (!entry || entry.ordinal !== ordinal) {
+            throw new ConversationError("history_location_unavailable");
+          }
+          navigation++;
+          geometryGeneration++;
+          following.value = false;
+          if (frozenLayout.value) {
+            frozenLayout.value = undefined;
+            virtual.value.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+            virtual.value.measure();
+          }
+          focused.value = ordinal;
+          await nextTick();
+          caller.throwIfAborted();
+          const index = rows.value.findIndex((row) => row.type === "entry" && row.key === entryId);
+          if (index < 0) throw new ConversationError("history_location_unavailable");
+          const position = virtual.value.getOffsetForIndex(index, "center");
+          if (position) virtual.value.scrollToOffset(position[0]);
+          revealFocus.value = entryId;
+        })().catch((error) => {
+          if (!caller.aborted) status.value = messages[historyErrorMessageKey(error)];
+        });
+      }, { immediate: true });
+      watch([revealFocus, items], () => {
+        if (!revealFocus.value || signal.aborted) return;
+        const node = root.value?.querySelector<HTMLElement>(
+          `[data-entry-id="${CSS.escape(revealFocus.value)}"]`,
+        );
+        if (!node) return;
+        node.focus({ preventScroll: true });
+        revealFocus.value = undefined;
+      }, { flush: "post" });
       const beginScrollGesture = () => {
         if (frozenLayout.value || signal.aborted || !viewportReady) return;
         navigation++;
         geometryGeneration++;
         following.value = false;
+        revealFocus.value = undefined;
         virtual.value.cancelScroll();
         const measured = new Map(
           virtual.value.takeSnapshot().map((item) => [String(item.key), item.size]),
@@ -513,6 +597,7 @@ export const ConversationHistory = defineComponent({
       }, { immediate: true });
       const latest = async () => {
         try {
+          revealFocus.value = undefined;
           await runtime.loadPage(undefined, signal);
           await nextTick();
           if (signal.aborted) return;
@@ -691,7 +776,9 @@ export const ConversationHistory = defineComponent({
         globalThis.addEventListener("blur", finishScrollGesture, { signal });
         await nextTick();
         if (signal.aborted) return;
-        virtual.value.scrollToOffset(virtual.value.getTotalSize(), { align: "end" });
+        if (!reveal.value && !revealFocus.value) {
+          virtual.value.scrollToOffset(virtual.value.getTotalSize(), { align: "end" });
+        }
         lastScrollTop = viewport.value?.scrollTop ?? 0;
         viewportReady = true;
         requestRangeScan();
@@ -699,6 +786,7 @@ export const ConversationHistory = defineComponent({
       }, { flush: "post", once: true });
       onScopeDispose(() => {
         lifetime.abort(new DOMException("History unmounted", "AbortError"));
+        revealFocus.value = undefined;
         document.removeEventListener("selectionchange", selectionChanged);
         globalThis.removeEventListener("pointerup", releasePointer, true);
         globalThis.removeEventListener("pointercancel", releasePointer, true);

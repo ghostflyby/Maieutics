@@ -1,0 +1,88 @@
+import { assertEquals, assertRejects } from "@std/assert";
+import { parseNotebook } from "./notebookFormat.ts";
+import { SnapshotConversation } from "./snapshotConversation.ts";
+import {
+  exportHistory,
+  HistoryExportCapacityError,
+  type HistoryReader,
+  MaximumPortableHistoryTurns,
+} from "./frontendHistory.ts";
+import type { HistoryPage } from "./frontendConversation.ts";
+import type { TranscriptTurn } from "./frontendProtocol.ts";
+
+const id = "1".repeat(32);
+const sha256 = "a".repeat(64);
+const turns: TranscriptTurn[] = [
+  {
+    runId: "2".repeat(32),
+    truncated: false,
+    authoredInput: {
+      text: "authored",
+      context: [
+        { kind: "skill", name: "reference" },
+        { kind: "object", name: "attachment", sha256, mediaType: "text/plain" },
+      ],
+    },
+    messages: [
+      { role: "user", parts: [{ kind: "text", text: "expanded context" }] },
+      { role: "assistant", parts: [{ kind: "text", text: "reply" }] },
+    ],
+  },
+  {
+    runId: "3".repeat(32),
+    truncated: false,
+    authoredInput: { text: "", context: [{ kind: "skill", name: "context-only" }] },
+    messages: [{ role: "user", parts: [{ kind: "text", text: "expanded reference" }] }],
+  },
+];
+
+const read: HistoryReader = <T>(path: string): Promise<T> => {
+  const params = new URL(path, "http://localhost").searchParams;
+  const start = Number(params.get("start") ?? params.get("cursor") ?? "0");
+  const page: HistoryPage = { coverage: "durable", total: 2, offset: start, turns: [turns[start]] };
+  if (start === 0) page.cursor = "1";
+  return Promise.resolve(page as T);
+};
+
+Deno.test("portable history keeps authored context, reopens offline, and exports explicit ranges", async () => {
+  const owner = new AbortController();
+  const result = await exportHistory(read, id, owner.signal);
+  const notebook = parseNotebook(result.bytes);
+  assertEquals(notebook.cells.map(({ text }) => text), ["authored", ""]);
+  assertEquals(
+    notebook.cells.map((cell) => cell.recorded?.messages),
+    turns.map((turn) => turn.messages),
+  );
+  assertEquals(result.summary, {
+    coverage: "durable",
+    turns: 2,
+    omittedObjects: 1,
+    liveOnlyOmitted: true,
+  });
+  const view = new SnapshotConversation(id, notebook);
+  assertEquals(
+    view.page(0, 40).entries.some((entry) => entry.preview.includes("context-only")),
+    true,
+  );
+  const limited = await exportHistory(read, id, owner.signal, { start: 1, count: 1 });
+  assertEquals(
+    parseNotebook(limited.bytes).cells[0].recorded?.authoredInput,
+    turns[1].authoredInput,
+  );
+  const remaining = await exportHistory(read, id, owner.signal, { start: 1 });
+  assertEquals(parseNotebook(remaining.bytes).cells.map((cell) => cell.text), [""]);
+  const countOnly = await exportHistory(read, id, owner.signal, { start: 0, count: 1 });
+  assertEquals(parseNotebook(countOnly.bytes).cells.map((cell) => cell.text), ["authored"]);
+  await assertRejects(() => exportHistory(read, id, owner.signal, { start: 0, count: 0 }));
+});
+
+Deno.test("portable history requires an explicit range when its reader limit would be exceeded", async () => {
+  const read: HistoryReader = <T>(): Promise<T> =>
+    Promise.resolve(
+      { coverage: "durable", total: MaximumPortableHistoryTurns + 1, offset: 0, turns: [] } as T,
+    );
+  await assertRejects(
+    () => exportHistory(read, id, new AbortController().signal),
+    HistoryExportCapacityError,
+  );
+});

@@ -27,7 +27,36 @@ internal sealed record FrontendCapabilities(
     [property: JsonPropertyName("rendering")] FrontendRenderingCapability? Rendering = null,
     FrontendConversationCapability? ConversationView = null,
     FrontendInputRequestsCapability? InputRequests = null,
-    FrontendOutputMediaCapability? OutputMedia = null);
+    FrontendOutputMediaCapability? OutputMedia = null,
+    FrontendStructuredInputCapability? StructuredInput = null,
+    FrontendSessionProfileCapability? SessionProfile = null,
+    FrontendHistoryCapability? History = null,
+    FrontendManagementCapability? Management = null);
+
+internal sealed record FrontendManagementCapability(int Version);
+internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, string ReloadOutcome, long ReloadAttempt,
+    FrontendSessionProfile Profile, string WorkspaceRoot, FrontendProject[] Projects, FrontendMcpStatus[] Mcp,
+    FrontendPermissionStatus[] Permissions, string PluginHostState, FrontendPluginStatus[] Plugins);
+internal sealed record FrontendProject(string Name, string Path, string State);
+internal sealed record FrontendMcpStatus(string Id, string Transport, string State, int AvailableTools, int TotalTools);
+internal sealed record FrontendPermissionStatus(string Kind, bool AllowAll, bool DenyAll, int Allows, int Denies);
+internal sealed record FrontendPluginStatus(string Id, string Name, string State, int Workers);
+internal sealed record FrontendDeclarationItem(string Kind, string Name, string? Value);
+internal sealed record FrontendPluginDeclaration(string Id, string Name, string State, string Fingerprint,
+    string? ApprovedFingerprint, FrontendDeclarationItem[] Proposed, FrontendDeclarationItem[]? Approved);
+internal sealed record FrontendPluginApprovalRequest([property: JsonRequired] string Fingerprint);
+internal sealed record FrontendFileChange(string Id, string RunId, string Path, string BeforeRevision,
+    string AfterRevision, bool CanRevert, bool Reverted);
+internal sealed record FrontendFileReview(FrontendFileChange File, string? Diff, bool DiffTruncated,
+    string BeforePreview, string AfterPreview, bool PreviewTruncated);
+internal sealed record FrontendFileRevertRequest([property: JsonRequired] string ExpectedRevision);
+
+internal sealed record FrontendHistoryCapability(int Version);
+
+internal sealed record FrontendSessionProfileCapability(int Version);
+
+/// <summary>The explicit context submission contract, shared by turns and queue items.</summary>
+internal sealed record FrontendStructuredInputCapability(int Version, int MaxContextItems);
 
 /// <summary>The independently versioned passive conversation projection capability.</summary>
 internal sealed record FrontendConversationCapability(int Version);
@@ -37,7 +66,17 @@ internal sealed record FrontendOutputMediaCapability(int Version, string[] Media
 
 /// <summary>A bounded, independently addressable conversation output block.</summary>
 internal sealed record FrontendViewEntry(string Id, int Ordinal, string InteractionId, string Kind,
-    string ContentRevision, string Preview, string State);
+    string ContentRevision, string Preview, string State, FrontendBranchTarget? Branch = null);
+
+internal sealed record FrontendBranchTarget(string RunId, int KeepCount, bool HasAuthoredInput);
+internal sealed record FrontendCommittedInput(FrontendBranchTarget Target, FrontendStructuredInput? Input);
+internal sealed record FrontendHistoryPage(string Coverage, long Total, long Offset, FrontendTranscriptTurn[] Turns, string? Cursor);
+internal sealed record FrontendHistoryHit(string RunId, int MessageIndex, string Role, string Excerpt);
+internal sealed record FrontendHistorySearchPage(string Coverage, FrontendHistoryHit[] Hits, string? Cursor);
+internal sealed record FrontendHistoryCursor(string SessionId, string? Query, int Limit, long Offset, int MessageIndex,
+    long Total, long Version, bool Durable, long Expires);
+internal sealed record FrontendHistoryLocation(bool Available, string? Epoch = null, string? EntryId = null,
+    int? Ordinal = null, string? Revision = null);
 
 /// <summary>An atomic index page; revision belongs to the projection, not an Agent run.</summary>
 internal sealed record FrontendViewPage(string SessionId, string Epoch, string Revision, int Total,
@@ -119,7 +158,14 @@ internal sealed record FrontendSessionInfo(
     [property: JsonPropertyName("titleMode")] string TitleMode = "manual",
     [property: JsonPropertyName("titleLocked")] bool TitleLocked = false,
     [property: JsonPropertyName("titleSource")] string TitleSource = "preview",
-    [property: JsonPropertyName("profileId")] string? ProfileId = null);
+    [property: JsonPropertyName("profileId")] string? ProfileId = null,
+    string? OverrideProfileId = null,
+    string? EffectiveProfileId = null);
+
+internal sealed record FrontendSessionProfileRequest([property: JsonRequired] string? ProfileId);
+internal sealed record FrontendSessionProfile(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? OverrideProfileId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? EffectiveProfileId);
 
 /// <summary>Describes one stored (persisted) session.</summary>
 internal sealed record FrontendStoredSession(
@@ -171,7 +217,27 @@ internal sealed record FrontendForkResponse(
     [property: JsonPropertyName("title")] string? Title);
 
 /// <summary>A turn submission body.</summary>
-internal sealed record FrontendTurnRequest([property: JsonPropertyName("text")] string Text);
+internal sealed record FrontendTurnRequest(string? Text = null, FrontendStructuredInput? Input = null);
+
+/// <summary>Authored text stays literal; only explicitly selected context is expanded.</summary>
+internal sealed record FrontendStructuredInput(string Text, IReadOnlyList<FrontendInputContext>? Context = null);
+
+/// <summary>A selected context reference; no provider values or binary payloads cross this contract.</summary>
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+[JsonDerivedType(typeof(FrontendSkillContext), "skill")]
+[JsonDerivedType(typeof(FrontendPromptContext), "prompt")]
+[JsonDerivedType(typeof(FrontendObjectContext), "object")]
+internal record FrontendInputContext;
+
+/// <summary>A skill resolved by name when the turn starts.</summary>
+internal sealed record FrontendSkillContext(string Name) : FrontendInputContext;
+
+/// <summary>An MCP prompt identity and its authored arguments.</summary>
+internal sealed record FrontendPromptContext(string ServerId, string Name,
+    IReadOnlyDictionary<string, string>? Arguments = null) : FrontendInputContext;
+
+/// <summary>An uploaded object's address and presentation metadata; size comes from the store.</summary>
+internal sealed record FrontendObjectContext(string Sha256, string MediaType, string Name) : FrontendInputContext;
 
 /// <summary>A turn acceptance body.</summary>
 internal sealed record FrontendTurnAccepted([property: JsonPropertyName("runId")] string RunId);
@@ -189,7 +255,8 @@ internal sealed record FrontendQueueItem(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("text")] string? Text = null,
     [property: JsonPropertyName("enqueuedAt")]
-    DateTimeOffset? EnqueuedAt = null);
+    DateTimeOffset? EnqueuedAt = null,
+    FrontendStructuredInput? Input = null);
 
 /// <summary>The queue item a worker is currently running, with the run id serving it.</summary>
 internal sealed record FrontendQueueRunningItem(
@@ -223,7 +290,7 @@ internal sealed record FrontendQueueEnqueueRequest(
     [property: JsonPropertyName("items")] IReadOnlyList<FrontendQueueItemRequest>? Items);
 
 /// <summary>One turn text inside a queue enqueue request.</summary>
-internal sealed record FrontendQueueItemRequest([property: JsonPropertyName("text")] string Text);
+internal sealed record FrontendQueueItemRequest(string? Text = null, FrontendStructuredInput? Input = null);
 
 /// <summary>A queue enqueue answer: the assigned ids with 1-based positions in run order.</summary>
 internal sealed record FrontendQueueEnqueueResponse(
@@ -380,7 +447,8 @@ internal sealed record FrontendTranscriptTurn(
     bool Truncated,
     [property: JsonPropertyName("model")] FrontendModelIdentity? Model,
     [property: JsonPropertyName("messages")]
-    IReadOnlyList<FrontendMessage> Messages);
+    IReadOnlyList<FrontendMessage> Messages,
+    FrontendStructuredInput? AuthoredInput = null);
 
 /// <summary>The authoritative committed history of one session.</summary>
 internal sealed record FrontendTranscript(
@@ -456,6 +524,8 @@ internal sealed record FrontendEventFrame(
     FrontendImageAttachment[]? Images = null)
 {
     internal bool SupportsImageDelivery { get; init; }
+    internal int? TranscriptIndex { get; init; }
+    internal string? TranscriptCallId { get; init; }
 }
 
 internal sealed record FrontendImageAttachment(string Sha256, long Size, string MediaType, string Href, string? Uri);
@@ -508,6 +578,7 @@ internal sealed record FrontendPromptList(
 /// <summary>Source-generated JSON binding for the frontend wire (NativeAOT path).</summary>
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    AllowOutOfOrderMetadataProperties = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(FrontendCapabilities))]
 [JsonSerializable(typeof(FrontendViewPage))]
@@ -520,6 +591,20 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendSkillList))]
 [JsonSerializable(typeof(FrontendPromptList))]
 [JsonSerializable(typeof(FrontendSessionInfo))]
+[JsonSerializable(typeof(FrontendSessionProfileRequest))]
+[JsonSerializable(typeof(FrontendSessionProfile))]
+[JsonSerializable(typeof(FrontendCommittedInput))]
+[JsonSerializable(typeof(FrontendHistoryPage))]
+[JsonSerializable(typeof(FrontendHistorySearchPage))]
+[JsonSerializable(typeof(FrontendHistoryCursor))]
+[JsonSerializable(typeof(FrontendHistoryLocation))]
+[JsonSerializable(typeof(FrontendManagementSnapshot))]
+[JsonSerializable(typeof(FrontendPluginDeclaration))]
+[JsonSerializable(typeof(FrontendPluginApprovalRequest))]
+[JsonSerializable(typeof(FrontendFileChange[]))]
+[JsonSerializable(typeof(FrontendFileReview))]
+[JsonSerializable(typeof(FrontendFileRevertRequest))]
+[JsonSerializable(typeof(FrontendTranscriptTurn))]
 [JsonSerializable(typeof(FrontendStoredSession))]
 [JsonSerializable(typeof(FrontendSessionInfo[]))]
 [JsonSerializable(typeof(FrontendTurnRequest))]

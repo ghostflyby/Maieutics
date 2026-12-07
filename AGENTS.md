@@ -228,6 +228,13 @@ Configuration -> Agent, Execution, Mcp, Plugins, Providers, Terminal
 - Comment only non-obvious protocol or lifecycle assumptions.
 - Keep changes scoped to the owning layer and its tests.
 
+## Frontend UI
+
+- Prefer native VS Code controls. Expose kernel operations through the shared web API and host capabilities through a typed public bridge.
+- Export independently mountable Web UI components. Compose them in each host and use the same component in the browser and VS Code webview.
+- Use semantic HTML and keep the DOM shallow. Add wrappers only for semantics, layout, or isolation that needs them.
+- Make appearance configurable through theme tokens and stable CSS hooks. Load host stylesheets externally and let the browser and VS Code supply their own themes.
+
 ## Scoped instructions
 
 Rules apply cumulatively from this file down to the nearest child `AGENTS.md`.

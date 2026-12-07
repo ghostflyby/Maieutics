@@ -1,7 +1,15 @@
+import type { CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
+import { managementClient } from "../maieutics-frontend/frontendManagement.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
 import { readRenderedMarkdown } from "../maieutics-output-client/renderProtocol.ts";
 import { readRenderDiagnostics } from "./protocol.ts";
 import type { ViewContent, ViewFrame, ViewPage } from "./conversationProtocol.ts";
+import type {
+  CommandCompletion,
+  PromptChoice,
+  SkillChoice,
+  StructuredInput,
+} from "../maieutics-frontend/frontendInput.ts";
 /**
  * HTTP + WebSocket client for the Maieutics frontend protocol (version 1).
  * Web platform standards only — `fetch` and `WebSocket` — so the module runs
@@ -23,7 +31,9 @@ import type {
   CommMessage,
   EventFrame,
   PluginsResponse,
+  QueueState,
   SessionInfo,
+  SessionProfile,
   StoredSession,
   TaskListEntry,
   TaskSnapshot,
@@ -47,7 +57,8 @@ export type CommandAnswer = {
   sessionId?: string;
 };
 export type TurnAnswer = { kind: "turn"; runId: string };
-export type SubmitAnswer = CommandAnswer | TurnAnswer;
+export type QueueAnswer = { kind: "queue"; itemId: string };
+export type SubmitAnswer = CommandAnswer | TurnAnswer | QueueAnswer;
 
 /** The session comms socket (ADR 0024). The hello carries the live-comm
  * snapshot; `messages` yields sequenced comm frames and typed errors until
@@ -385,11 +396,15 @@ export class FrontendClient {
    * Submits one cell. Command cells answer inline with markdown; agent cells
    * start a run and answer with its identifier.
    */
-  async submitTurn(sessionId: string, text: string, signal?: AbortSignal): Promise<SubmitAnswer> {
+  async submitTurn(
+    sessionId: string,
+    text: string | StructuredInput,
+    signal?: AbortSignal,
+  ): Promise<SubmitAnswer> {
     const response = await this.fetchJson(
       "POST",
       `/v1/agent/sessions/${sessionId}/turns`,
-      { text },
+      typeof text === "string" ? { text } : { input: text },
       signal,
     );
     if (response.status === 200) {
@@ -408,6 +423,91 @@ export class FrontendClient {
       return { kind: "turn", runId: body.runId };
     }
     throw await this.errorOf(response);
+  }
+
+  async profiles(signal?: AbortSignal): Promise<{ id: string; provider: string; model: string }[]> {
+    return await this.get("/v1/model/profiles", signal);
+  }
+  async selectProfile(
+    sessionId: string,
+    profileId: string | null,
+    signal?: AbortSignal,
+  ): Promise<SessionProfile> {
+    const response = await this.fetchJson("PUT", `/v1/agent/sessions/${sessionId}/profile`, {
+      profileId,
+    }, signal);
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async committedInput(
+    sessionId: string,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<CommittedInput> {
+    return await this.get(
+      `/v1/agent/sessions/${sessionId}/turns/${encodeURIComponent(runId)}/input`,
+      signal,
+    );
+  }
+  async fork(
+    sessionId: string,
+    boundary: { seq: number } | { runId: string; profileId?: string },
+    signal?: AbortSignal,
+  ): Promise<{ id: string; title?: string }> {
+    return await this.post(`/v1/agent/sessions/${sessionId}/fork`, boundary, signal);
+  }
+
+  async skills(signal?: AbortSignal): Promise<{ skills: SkillChoice[] }> {
+    return await this.get("/v1/skills", signal);
+  }
+  async uploadObject(
+    sessionId: string,
+    bytes: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<{ sha256: string; byteLength: number }> {
+    const response = await fetch(`${this.baseUrl}/v1/agent/sessions/${sessionId}/objects`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        "Content-Type": "application/octet-stream",
+      },
+      body: new Blob([bytes as Uint8Array<ArrayBuffer>]),
+      signal,
+    });
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async prompts(signal?: AbortSignal): Promise<{ prompts: PromptChoice[] }> {
+    return await this.get("/v1/prompts", signal);
+  }
+  async complete(text: string, cursor: number, signal?: AbortSignal): Promise<CommandCompletion> {
+    return await this.post("/v1/agent/complete", { text, cursor }, signal);
+  }
+  async queue(sessionId: string, signal?: AbortSignal): Promise<QueueState> {
+    return await this.get(`/v1/agent/sessions/${sessionId}/queue`, signal);
+  }
+  async enqueue(
+    sessionId: string,
+    input: StructuredInput | string,
+    signal?: AbortSignal,
+  ): Promise<QueueAnswer> {
+    const answer = await this.post<{ items: { id: string }[] }>(
+      `/v1/agent/sessions/${sessionId}/queue`,
+      { items: [typeof input === "string" ? { text: input } : { input }] },
+      signal,
+    );
+    const itemId = answer.items?.[0]?.id;
+    if (!itemId) throw new FrontendError("protocol_error", 0, "Missing queue item identity");
+    return { kind: "queue", itemId };
+  }
+  async removeQueued(sessionId: string, itemId?: string, signal?: AbortSignal): Promise<void> {
+    const response = await this.fetchJson(
+      "DELETE",
+      `/v1/agent/sessions/${sessionId}/queue${itemId ? `/${encodeURIComponent(itemId)}` : ""}`,
+      undefined,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
   }
 
   /** Answers a pending input request announced by an `input.request` frame.
@@ -665,10 +765,19 @@ export class FrontendClient {
     return { socket, opened, messages };
   }
 
-  private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  async get<T>(path: string, signal?: AbortSignal): Promise<T> {
     const response = await this.fetchJson("GET", path, undefined, signal);
     if (!response.ok) throw await this.errorOf(response);
     return await response.json() as T;
+  }
+
+  management(sessionId: string, signal: AbortSignal) {
+    return managementClient(
+      <T>(path: string, owner: AbortSignal, method?: "POST", body?: unknown) =>
+        method === "POST" ? this.post<T>(path, body, owner) : this.get<T>(path, owner),
+      sessionId,
+      signal,
+    );
   }
 
   /** POSTs without a body and unwraps the `{markdown}` answer the gc/repair
@@ -691,7 +800,7 @@ export class FrontendClient {
   }
 
   private fetchJson(
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
     body: unknown,
     signal?: AbortSignal,

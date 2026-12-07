@@ -5,8 +5,8 @@ import type {
   QueueState,
   SessionInfo,
   UsageSummary,
-} from "../maieutics-vscode/protocol.ts";
-import type { SubagentSnapshotView } from "../maieutics-vscode/turnView.ts";
+} from "../maieutics-frontend/frontendProtocol.ts";
+import type { SubagentSnapshotView } from "../maieutics-frontend/turnView.ts";
 import type { BrowserMessage, MessageKey } from "./localize.ts";
 export type { QueueState, SessionInfo };
 export type RunState =
@@ -61,6 +61,7 @@ export interface SessionView {
   notice?: BrowserMessage;
   uploading: number;
   profileId?: string;
+  overrideProfileId?: string;
   interaction: { humanRequests: boolean; imageOutput: boolean };
 }
 export const runLabels: Record<RunState, MessageKey> = {
@@ -112,6 +113,12 @@ export interface RequestListModel {
   onAnswer(request: RequestItem, action: string, value: string): void;
 }
 export interface QueueModel {
+  recoveries?: readonly {
+    itemId: string;
+    input: import("../maieutics-frontend/frontendInput.ts").StructuredInput;
+  }[];
+  onRestore?(id: string): void;
+  onDismiss?(id: string): void;
   queue?: QueueState;
   disabled?: boolean;
   onRemove(id: string): void;
@@ -139,7 +146,9 @@ export interface SettingsModel {
   interaction: SessionView["interaction"];
   disabled?: boolean;
   profileId?: string;
+  overrideProfileId?: string;
+  typedProfile?: boolean;
   profiles: readonly { id: string; model: string; provider: string }[];
   onChange(value: Partial<SessionView["interaction"]>): void;
-  onProfile(id: string): void;
+  onProfile(id: string | null): void;
 }

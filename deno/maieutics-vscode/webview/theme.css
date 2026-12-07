@@ -66,7 +66,7 @@ body:has(#sessions-app) {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  padding: 8px 8px 6px;
+  padding: 8px 0 6px;
   box-sizing: border-box;
 }
 body.vscode-dark #app,
@@ -75,12 +75,39 @@ body.vscode-dark #sessions-app,
 body.vscode-high-contrast #sessions-app {
   --mui-color-scheme: dark;
 }
+.vscode-sessions {
+  gap: 0;
+}
 .vscode-sessions .mui-session-create {
+  inline-size: calc(100% - 16px);
+  margin-inline: 8px;
+  margin-block-end: 6px;
   font-size: 12.5px;
   padding: 3px 10px;
 }
+.vscode-sessions .mui-session-search {
+  padding-inline: 8px;
+  margin-block-end: 6px;
+}
+.vscode-sessions .mui-session-group-toggle {
+  padding: 5px 12px;
+  margin-block-start: 4px;
+}
+.vscode-sessions .mui-session-row {
+  border-inline: 0;
+}
 .vscode-sessions .mui-session-item {
-  padding: 5px 8px;
+  padding: 5px 12px 5px 22px;
+}
+.vscode-sessions :where(.mui-session-group-toggle, .mui-session-item):focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, var(--mui-focus));
+  outline-offset: -1px;
+}
+.vscode-sessions .mui-session-empty {
+  margin-inline: 12px;
+}
+.vscode-sessions .mui-session-footer {
+  padding-inline: 8px;
 }
 .vscode-sessions .mui-session-row[data-active="true"] {
   background: var(--vscode-list-inactiveSelectionBackground, var(--mui-hover));
@@ -101,7 +128,8 @@ body.vscode-high-contrast #sessions-app {
   display: flex;
   align-items: center;
   gap: 4px;
-  margin-block-end: 2px;
+  padding-inline: 8px;
+  margin-block-end: 4px;
 }
 .vscode-filter-pill {
   font-size: 11.5px;

@@ -360,7 +360,7 @@ export async function runBrowserConformance(): Promise<string[]> {
       if (this.download) downloads++;
     };
     try {
-      button(root, "Search or export history").click();
+      button(root, "搜索或导出历史").click();
       await waitFor(
         () => !!root.querySelector(".mweb-history-actions"),
         "history dialog did not open",
@@ -371,13 +371,13 @@ export async function runBrowserConformance(): Promise<string[]> {
       assert(firstTurn, "missing optional first-turn field");
       firstTurn.value = "2";
       firstTurn.dispatchEvent(new Event("input", { bubbles: true }));
-      button(root, "Download .maieuticsnb").click();
+      button(root, "下载 .maieuticsnb").click();
       await waitFor(
-        () => root.textContent?.includes("Exported 1 durable turns") === true,
+        () => root.textContent?.includes("已导出 1 条（durable）历史") === true,
         "first-turn-only export failed or returned the wrong range",
       );
       equal(downloads, 1, "first-turn-only export did not download a portable snapshot");
-      button(root, "Close").click();
+      button(root, "关闭").click();
     } finally {
       HTMLAnchorElement.prototype.click = anchorClick;
     }

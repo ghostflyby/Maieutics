@@ -158,11 +158,11 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const owner = new AbortController();
-      const management = client.management(
-        conversations?.activeSessionId ?? (await client.session(owner.signal)).id,
-        owner.signal,
-      );
       try {
+        const management = client.management(
+          conversations?.activeSessionId ?? (await client.session(owner.signal)).id,
+          owner.signal,
+        );
         const state = await management.status();
         output?.appendLine(managementSummary(state));
         output?.show();
@@ -192,7 +192,11 @@ export function activate(context: vscode.ExtensionContext): void {
           output?.appendLine(`${updated.name} · ${updated.state}`);
         }
       } catch (error) {
-        void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
       } finally {
         owner.abort();
       }

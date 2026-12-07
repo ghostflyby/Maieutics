@@ -634,9 +634,13 @@ async function executeIdeFsLocal(
         { code: "fs_conflict" },
       );
     }
-    if (typeof content === "string") {
-      await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(content));
-    } else await vscode.workspace.fs.delete(target, { recursive: false });
+    try {
+      if (typeof content === "string") {
+        await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(content));
+      } else await vscode.workspace.fs.delete(target, { recursive: false });
+    } catch (error) {
+      throw localFsError(error);
+    }
     return {};
   }
 

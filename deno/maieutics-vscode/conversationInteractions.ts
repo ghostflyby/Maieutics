@@ -23,7 +23,10 @@ export class ConversationInteractions {
   private runId: string | undefined;
   private readonly completed = new Set<string>();
   private readonly pending = new Set<Promise<void>>();
-  private readonly scopedInputs = new Map<string, AbortController>();
+  private readonly requestControllers = new Map<
+    string,
+    { controller: AbortController; scoped: boolean }
+  >();
   private inputLifetime = new AbortController();
   private inputs = 0;
   private admission: Promise<SubmitAnswer> | undefined;
@@ -171,31 +174,32 @@ export class ConversationInteractions {
         if (frame.type === "input.pending") {
           const requests = frame.requests ?? [];
           const ids = new Set(requests.map((request) => request.requestId));
-          for (const [id, controller] of this.scopedInputs) {
-            if (!ids.has(id)) controller.abort();
+          for (const [id, entry] of this.requestControllers) {
+            if (entry.scoped && !ids.has(id)) entry.controller.abort();
           }
           for (const request of requests) {
-            this.presentScoped({ ...request, type: "input.request" }, client, signal);
+            this.presentRequest({ ...request, type: "input.request" }, client, signal, true);
           }
           continue;
         }
         if (frame.type === "input.resolved") {
-          if (frame.requestId) this.scopedInputs.get(frame.requestId)?.abort();
+          if (frame.requestId) this.requestControllers.get(frame.requestId)?.controller.abort();
           continue;
         }
-        if (frame.type === "input.request" && (frame.scoped === true || frame.kind === "request")) {
-          this.presentScoped(frame, client, signal);
+        if (frame.type === "input.request") {
+          this.presentRequest(
+            frame,
+            client,
+            signal,
+            frame.scoped === true || frame.kind === "request",
+          );
           continue;
         }
-        const input = frame.type === "input.request";
         const ide = extractIdeRequest(frame);
-        if ((input || ide) && this.pending.size >= 64) {
+        if (ide && this.pending.size >= 64) {
           throw new FrontendError("input_capacity", 503, "Too many pending native operations.");
         }
-        const requestSignal = input ? AbortSignal.any([signal, this.inputLifetime.signal]) : signal;
-        const operation = input
-          ? presentFrontendInput(frame, client, requestSignal, undefined, this.quickInputs)
-          : ide
+        const operation = ide
           ? client.ideRequests.respond(ide, {
             execute: executeIdeMethod,
             submit: (id, answer, cancellation) => client.submitIdeAnswer(id, answer, cancellation),
@@ -203,16 +207,12 @@ export class ConversationInteractions {
           }, signal)
           : undefined;
         if (operation) {
-          if (input) this.inputs++;
           const task = operation.catch((error) => {
-            if (
-              !requestSignal.aborted && !(error instanceof FrontendError && error.status === 404)
-            ) {
+            if (!signal.aborted && !(error instanceof FrontendError && error.status === 404)) {
               this.log(`Conversation input failed: ${String(error)}`);
             }
           }).finally(() => {
             this.pending.delete(task);
-            if (input) this.inputs--;
             this.releaseWhenIdle();
           });
           this.pending.add(task);
@@ -226,21 +226,44 @@ export class ConversationInteractions {
     }
   }
 
-  private presentScoped(frame: EventFrame, client: FrontendClient, stream: AbortSignal): void {
+  private presentRequest(
+    frame: EventFrame,
+    client: FrontendClient,
+    stream: AbortSignal,
+    scoped: boolean,
+  ): void {
     const id = frame.requestId;
-    if (!id || this.scopedInputs.has(id)) return;
+    if (!id) return;
+    const existing = this.requestControllers.get(id);
+    if (existing) {
+      if (scoped) existing.scoped = true;
+      return;
+    }
     if (this.pending.size >= 64) {
       throw new FrontendError("input_capacity", 503, "Too many pending native requests.");
     }
     const controller = new AbortController();
-    this.scopedInputs.set(id, controller);
+    const entry = { controller, scoped };
+    this.requestControllers.set(id, entry);
     this.inputs++;
-    const signal = AbortSignal.any([stream, controller.signal]);
-    const task = presentFrontendInput(frame, client, signal, this.sessionId, this.quickInputs)
+    const signal = scoped
+      ? AbortSignal.any([stream, controller.signal])
+      : AbortSignal.any([stream, this.inputLifetime.signal, controller.signal]);
+    const task = presentFrontendInput(
+      frame,
+      client,
+      signal,
+      scoped ? this.sessionId : undefined,
+      this.quickInputs,
+    )
       .catch((error) => {
-        if (!signal.aborted) this.log(`Conversation input failed: ${String(error)}`);
+        if (!signal.aborted && !(error instanceof FrontendError && error.status === 404)) {
+          this.log(`Conversation input failed: ${String(error)}`);
+        }
       }).finally(() => {
-        this.scopedInputs.delete(id);
+        if (this.requestControllers.get(id)?.controller === controller) {
+          this.requestControllers.delete(id);
+        }
         this.pending.delete(task);
         this.inputs--;
         this.releaseWhenIdle();

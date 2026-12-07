@@ -145,7 +145,9 @@ export function parseNotebook(bytes: Uint8Array): MaieuticsNotebook {
   return {
     maieutics: NotebookKind,
     version: NotebookVersion,
-    session: isRecord(record.session) ? record.session : undefined,
+    session: isRecord(record.session) && typeof record.session.serverSessionId === "string"
+      ? { serverSessionId: record.session.serverSessionId }
+      : undefined,
     cells: cells.map(parseCell),
   };
 }
@@ -364,7 +366,7 @@ function parseTimeline(value: unknown[]): { entries: TimelineEntry[]; truncated:
 const SubagentStatuses: Set<string> = new Set(["running", "ok", "failed", "cancelled"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Optional additive snapshot member: old files load and malformed summaries are ignored. */

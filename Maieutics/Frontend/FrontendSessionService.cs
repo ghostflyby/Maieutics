@@ -90,7 +90,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 if (!ReferenceEquals(before, CheckViewCanOpen(sessionId))) continue;
                 if (_views.Count >= 16)
                 {
-                    var victim = _views.First(pair => pair.Value.CanEvict);
+                    var victim = _views.FirstOrDefault(pair => pair.Value.CanEvict);
+                    if (victim.Value is null)
+                        throw new FrontendFailureException("view_capacity", "All sixteen view projections are in use.");
                     _views.Remove(victim.Key);
                 }
                 _views.Add(sessionId, candidate);
@@ -259,8 +261,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         }
     }
 
+    private static readonly Task NeverProfileChange =
+        new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+
     internal (Task Session, Task Runtime) ObserveProfileChanges() =>
-        (_sessionManager.ObserveProfileChanges(), _runtimeConfiguration?.ObserveProfileChanges() ?? Task.CompletedTask);
+        (_sessionManager.ObserveProfileChanges(), _runtimeConfiguration?.ObserveProfileChanges() ?? NeverProfileChange);
 
     internal Task WaitForTitleChangeAsync(string sessionId, long revision, CancellationToken token) =>
         _sessionManager.Titles.WaitForChangeAsync(ParseSessionId(sessionId), revision, token);

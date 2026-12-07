@@ -497,6 +497,12 @@ async function checkDraftContext(artifact: Artifact): Promise<void> {
     view,
     onSubmit: (value) => submissions.push(value),
     actions: {
+      complete: (text, cursor) =>
+        Promise.resolve({
+          tokenStart: 0,
+          tokenEnd: cursor,
+          matches: text.startsWith("/") ? ["%status"] : ["%model"],
+        }),
       pickContext: () => {
         view.input.select({ kind: "skill", name: "alpha" });
         return Promise.resolve();
@@ -508,6 +514,20 @@ async function checkDraftContext(artifact: Artifact): Promise<void> {
     const editor = root.querySelector<HTMLTextAreaElement>("textarea");
     const add = root.querySelector<HTMLButtonElement>(".mui-add-context");
     assert(editor && add, "context host action did not mount");
+    editor.value = "/st";
+    editor.setSelectionRange(3, 3);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelector(".mui-completions button")?.textContent === "%status",
+      "slash discovery completion did not appear",
+    );
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await waitFor(
+      () => !root.querySelector(".mui-completions"),
+      "Escape did not dismiss composer completions",
+    );
+    editor.value = "";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
     add.click();
     await waitFor(
       () => root.querySelector(".mui-context li")?.textContent?.includes("alpha") === true,

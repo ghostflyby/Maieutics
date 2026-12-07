@@ -6,7 +6,7 @@ namespace Maieutics.Agent;
 /// <summary>Original user input kept alongside the committed turn for editing and export.</summary>
 internal sealed record AgentAuthoredInput(string Text, ImmutableArray<AgentAuthoredContext> Context)
 {
-    internal long ByteEstimate => 4L * (Text.Length + Context.Sum(static item => item.CharacterCount));
+    internal long ByteEstimate => 4L * (Text.Length + (Context.IsDefault ? 0 : Context.Sum(static item => item.CharacterCount)));
 }
 
 /// <summary>A reference selected by the author. Expanded content belongs to the transcript messages.</summary>

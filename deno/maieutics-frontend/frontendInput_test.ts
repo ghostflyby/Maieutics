@@ -30,6 +30,46 @@ Deno.test("oversized recoverable drafts have a recognizable local rejection", ()
   for (const size of [32_001, 64_000]) {
     assertThrows(() => readStructuredInput({ text: "x".repeat(size) }), InputCapacityError);
   }
+  assertThrows(
+    () =>
+      readStructuredInput({
+        text: "x".repeat(25_000),
+        context: [{
+          kind: "prompt",
+          serverId: "srv",
+          name: "ask",
+          arguments: { body: "y".repeat(7_000) },
+        }],
+      }),
+    InputCapacityError,
+  );
+  assertEquals(
+    readStructuredInput({
+      text: "x",
+      context: [{
+        kind: "prompt",
+        serverId: "s",
+        name: "p",
+        arguments: { escaped: '"'.repeat(31_000) },
+      }],
+    }).context?.length,
+    1,
+  );
+  assertEquals(
+    readStructuredInput({ text: "hi", context: null as unknown as undefined }).context,
+    [],
+  );
+  assertThrows(() =>
+    readStructuredInput({
+      text: "hi",
+      context: [{
+        kind: "object",
+        sha256: { toString: () => "a".repeat(64) },
+        mediaType: "text/plain",
+        name: "a.txt",
+      }],
+    })
+  );
 });
 
 Deno.test("command token whitespace agrees with the kernel for NEL and BOM", () => {

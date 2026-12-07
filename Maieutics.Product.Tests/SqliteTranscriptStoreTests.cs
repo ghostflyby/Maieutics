@@ -221,6 +221,65 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
     }
 
     [Fact]
+    public void MigratesVersionSixDatabasesToSevenAndRecoversPendingTitles()
+    {
+        Directory.CreateDirectory(_databaseDirectory);
+        var sessionId = AgentSessionId.Create();
+        var runId = AgentRunId.Create();
+        var encoded = AgentTranscriptEncoding.Encode([
+            new ChatMessage(ChatRole.User, "v6 question"),
+            new ChatMessage(ChatRole.Assistant, "v6 answer")
+        ]);
+        using (var v6 = new SqliteConnection($"Data Source={_databasePath};Pooling=False"))
+        {
+            v6.Open();
+            using var script = v6.CreateCommand();
+            script.CommandText = $"""
+                CREATE TABLE sessions (id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+                    last_activity_at TEXT NOT NULL, turn_count INTEGER NOT NULL, title TEXT,
+                    preview TEXT, workspace_root TEXT, parent_session_id TEXT, fork_point_seq INTEGER,
+                    title_manual INTEGER NOT NULL DEFAULT 0, title_revision INTEGER NOT NULL DEFAULT 0,
+                    title_mode TEXT, title_control INTEGER NOT NULL DEFAULT 0,
+                    title_initial TEXT NOT NULL DEFAULT 'eligible', title_source TEXT NOT NULL DEFAULT 'preview');
+                CREATE TABLE turns (session_id TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL,
+                    run_id TEXT NOT NULL, truncated INTEGER NOT NULL, profile_id TEXT, model_provider TEXT,
+                    model_name TEXT, messages BLOB NOT NULL, byte_count INTEGER NOT NULL,
+                    created_at TEXT NOT NULL, PRIMARY KEY (session_id, seq));
+                CREATE TABLE blob_refs (session_id TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL, PRIMARY KEY (session_id, seq, sha256));
+                INSERT INTO sessions VALUES('{sessionId.Value:N}', '2026-01-01T00:00:00.0000000+00:00',
+                    '2026-01-02T00:00:00.0000000+00:00', 1, 'Pending v6', NULL, NULL, NULL, NULL,
+                    0, 2, 'initial', 1, 'pending', 'preview');
+                INSERT INTO turns VALUES('{sessionId.Value:N}', 0, '{runId}', 0, NULL, NULL, NULL,
+                    $messages, {encoded.Length}, '2026-01-02T00:00:00.0000000+00:00');
+                PRAGMA user_version=6;
+                """;
+            script.Parameters.AddWithValue("$messages", encoded);
+            script.ExecuteNonQuery();
+        }
+
+        using var store = new SqliteTranscriptStore(_databasePath);
+        var title = store.GetTitleState(sessionId);
+        Assert.Equal("settled", title.Initial);
+        Assert.Equal(3, title.Revision);
+        Assert.Equal(2, title.ControlRevision);
+        var loaded = Assert.IsType<AgentTranscript>(store.LoadTranscript(sessionId));
+        var turn = Assert.Single(loaded.Turns);
+        Assert.Null(turn.AuthoredInput);
+        var boundary = store.FindCommittedTurn(sessionId, runId);
+        Assert.Equal(1, boundary?.KeepCount);
+        Assert.Null(boundary?.Input);
+
+        var zeroFork = AgentSessionId.Create();
+        store.CreateForkSession(zeroFork, sessionId, forkPointSeq: 0, title: null);
+        Assert.Null(store.FindCommittedTurn(zeroFork, runId));
+        var zeroHistory = store.ReadHistory(zeroFork, 0, 10, null);
+        Assert.True(zeroHistory.HasValue);
+        Assert.Equal(0, zeroHistory.Value.Count);
+        Assert.Empty(zeroHistory.Value.Turns);
+    }
+
+    [Fact]
     public void FirstTurnStampsPreviewAndWorkspaceRootWriteOnce()
     {
         var sessionId = AgentSessionId.Create();

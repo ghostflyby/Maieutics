@@ -21,6 +21,7 @@ import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import {
   MaximumSnapshotEntries,
   SnapshotConversation,
+  SnapshotEntryCapacityError,
 } from "../maieutics-frontend/snapshotConversation.ts";
 import { boundedBytes, boundedJson, BrowserConnection, BrowserError } from "./transport.ts";
 import { BrowserSession, safeError } from "./session.ts";
@@ -115,6 +116,7 @@ export class BrowserApplication {
   private creationUnknown = false;
   private preview: ArtifactPreviewModel = {};
   private previewOwner: AbortController | undefined;
+  private downloadCleanup: { timer: ReturnType<typeof setTimeout>; url: string } | undefined;
   private snapshot: {
     id: string;
     runtime: ConversationRuntime;
@@ -253,6 +255,7 @@ export class BrowserApplication {
         this.localize,
         this.localizeShared,
         this.recovery,
+        () => void this.refreshProfiles(),
       );
       session.structured = this.capabilities?.structuredInput?.version === 1;
       session.typedProfile = this.capabilities?.sessionProfile?.version === 1;
@@ -269,8 +272,27 @@ export class BrowserApplication {
     this.inspector = false;
     this.clearPreview();
     document.title = `${session.state.info.title ?? this.localize("newConversation")} · Maieutics`;
-    if (settings) await session.refreshSettings();
+    if (settings) {
+      await Promise.all([session.refreshSettings(), this.refreshProfiles()]);
+    }
     this.changed();
+  }
+  private async refreshProfiles() {
+    if (!this.connection) return;
+    try {
+      const profiles = await this.connection.request<
+        { id: string; provider: string; model: string }[]
+      >(
+        "/v1/model/profiles",
+        this.owner.signal,
+      );
+      if (Array.isArray(profiles)) {
+        this.profiles = profiles;
+        this.changed();
+      }
+    } catch {
+      // Transient profile catalog readback failure keeps existing list.
+    }
   }
   /** Navigate and observe settlement without giving a region ownership of the router. */
   navigate(path: string): Promise<unknown> {
@@ -330,7 +352,9 @@ export class BrowserApplication {
       !connection || this.creating || this.creationUnknown || this.current() !== action.session ||
       action.session.state.view !== action.view || action.view.signal.aborted
     ) return;
-    if (this.sessions.size >= 8) throw new BrowserError("view_capacity", "会话观察器已达到上限。");
+    if (this.sessions.size >= 8) {
+      throw new BrowserError("view_capacity", { key: "sessionObserverCapacity" });
+    }
     const path = `/v1/agent/sessions/${action.session.state.info.id}`;
     let input: StructuredInput | undefined;
     if (mode === "edit") {
@@ -339,7 +363,11 @@ export class BrowserApplication {
         action.view.signal,
       );
       if (!source.input) {
-        throw new BrowserError("authored_input_unavailable", "这个回合没有可编辑的原始输入。", 404);
+        throw new BrowserError(
+          "authored_input_unavailable",
+          { key: "authoredInputUnavailable" },
+          404,
+        );
       }
       input = source.input;
     }
@@ -382,7 +410,7 @@ export class BrowserApplication {
       if (acknowledged) throw error;
       if (error instanceof BrowserError && error.status >= 400 && error.status < 500) throw error;
       this.creationUnknown = true;
-      this.message = "创建分支的结果未确认。请核对会话列表后再决定是否重试。";
+      this.message = { key: "branchCreationUnconfirmed" };
       await this.refreshSessionCatalog().catch(() => {});
     } finally {
       this.creating = false;
@@ -395,7 +423,7 @@ export class BrowserApplication {
       this.owner.signal,
     );
     if (!result || result.length > 2000) {
-      throw new BrowserError("catalog_capacity", "会话列表不可用或超过容量。");
+      throw new BrowserError("catalog_capacity", { key: "sessionCatalogCapacity" });
     }
     this.catalog = result;
     this.changed();
@@ -489,7 +517,7 @@ export class BrowserApplication {
     if (!session.structured) {
       throw new BrowserError(
         "structured_input_unavailable",
-        "当前内核不支持结构化附件，请升级内核。",
+        { key: "structuredInputUnavailable" },
         400,
       );
     }
@@ -522,7 +550,7 @@ export class BrowserApplication {
     if (!session.structured || !this.connection) {
       throw new BrowserError(
         "structured_input_unavailable",
-        "当前内核不支持结构化上下文，请升级内核。",
+        { key: "structuredInputUnavailable" },
         400,
       );
     }
@@ -564,7 +592,15 @@ export class BrowserApplication {
       throw new BrowserError("snapshot_capacity", { key: "snapshotCellCapacity" });
     }
     const id = `snapshot-${++this.snapshotSequence}`;
-    const source = new SnapshotConversation(id, notebook);
+    let source: SnapshotConversation;
+    try {
+      source = new SnapshotConversation(id, notebook);
+    } catch (error) {
+      if (error instanceof SnapshotEntryCapacityError) {
+        throw new BrowserError("snapshot_capacity", { key: "snapshotEntryCapacity" });
+      }
+      throw error;
+    }
     if (source.page(0, 1).total > MaximumSnapshotEntries) {
       throw new BrowserError("snapshot_capacity", { key: "snapshotEntryCapacity" });
     }
@@ -843,6 +879,7 @@ export class BrowserApplication {
                 sessionId: current.state.info.id,
                 request: this.managementRequest,
                 mode: "status",
+                localize: this.localize,
               })
               : null,
             this.selected
@@ -926,8 +963,7 @@ export class BrowserApplication {
                   ) ?? Promise.reject(new Error("disconnected")),
               },
               localize: this.localizeShared,
-              disabled: disabled || state.pendingAdmission || state.admissionUnknown ||
-                state.uploading > 0,
+              disabled: disabled || state.pendingAdmission || state.admissionUnknown,
               submitLabel: ["running", "waiting", "stopping"].includes(state.run.state)
                 ? this.localize("queueTurn")
                 : this.localize("send"),
@@ -965,7 +1001,7 @@ export class BrowserApplication {
               ? this.renderBranchActions(this.branchAction)
               : null,
             this.capabilities?.history?.version === 1
-              ? action("Search or export history", () => {
+              ? action(this.localize("searchOrExportHistory"), () => {
                 this.historyPanel = { session: current, query: "", start: "", count: "" };
                 this.changed();
               }, disabled)
@@ -974,35 +1010,32 @@ export class BrowserApplication {
               ? this.renderHistoryPanel(this.historyPanel)
               : null,
             this.capabilities?.management?.version === 1
-              ? action("Review file changes", () => {
+              ? action(this.localize("reviewFileChanges"), () => {
                 this.fileReview = { session: current };
                 this.changed();
               }, disabled)
               : null,
             this.fileReview?.session === current
               ? h("section", { class: "mweb-file-review" }, [
-                action("Close file review", () => {
+                action(this.localize("closeFileReview"), () => {
                   this.fileReview = undefined;
                   this.changed();
                 }),
                 h(ManagementPanel, {
-                  key: this.fileReview.runId ?? "all",
+                  key: `${current.state.info.id}:${this.fileReview.runId ?? "all"}`,
                   sessionId: current.state.info.id,
                   request: this.managementRequest,
                   mode: "changes",
                   runId: this.fileReview.runId,
+                  localize: this.localize,
                 }),
               ])
               : null,
             this.creationUnknown
-              ? action("Refresh sessions and allow a new branch", () =>
+              ? action(this.localize("refreshSessionsAllowBranch"), () =>
                 this.act(async () => {
                   await this.refreshSessionCatalog();
-                  if (
-                    confirm(
-                      "I inspected session history. Allow a new branch even if the previous request succeeded?",
-                    )
-                  ) this.creationUnknown = false;
+                  if (confirm(this.localize("confirmAllowNewBranch"))) this.creationUnknown = false;
                 }))
               : null,
             current.savedDrafts.length
@@ -1081,7 +1114,8 @@ export class BrowserApplication {
                   onRemove: (id: string) => this.act(() => current.removeQueued(id)),
                   onClear: () => this.act(() => current.removeQueued()),
                   recoveries: this.recovery.entries(current.state.info.id),
-                  onRestore: (id: string) => current.restoreQueued(id),
+                  onRestore: (id: string) =>
+                    this.act(() => Promise.resolve(current.restoreQueued(id))),
                   onDismiss: (id: string) => {
                     this.recovery.release(id);
                     this.changed();
@@ -1106,23 +1140,23 @@ export class BrowserApplication {
     return h("section", {
       role: "dialog",
       class: "mweb-branch-actions",
-      "aria-label": "Turn actions",
+      "aria-label": this.localize("turnActions"),
     }, [
       action(
-        "Branch after this turn",
+        this.localize("branchAfterTurn"),
         () => this.act(() => this.fork(selection, "after")),
         this.creating || this.creationUnknown,
       ),
       selection.target.hasAuthoredInput
         ? action(
-          "Edit in a new branch",
+          this.localize("editInNewBranch"),
           () => this.act(() => this.fork(selection, "edit")),
           this.creating || this.creationUnknown,
         )
         : null,
       selection.target.hasAuthoredInput
         ? h("label", [
-          "Try another model",
+          this.localize("tryAnotherModel"),
           h("select", {
             disabled: this.creating || this.creationUnknown,
             value: "",
@@ -1131,23 +1165,29 @@ export class BrowserApplication {
               if (id) this.act(() => this.fork(selection, "edit", id));
             },
           }, [
-            h("option", { value: "" }, "Select a model"),
+            h("option", { value: "" }, this.localize("selectModel")),
             ...this.profiles.map((profile) => h("option", { value: profile.id }, profile.id)),
           ]),
         ])
         : null,
       this.capabilities?.management?.version === 1
-        ? action("Review this run’s files", () => {
+        ? action(this.localize("reviewRunFiles"), () => {
           this.fileReview = { session: selection.session, runId: selection.target.runId };
           this.branchAction = undefined;
           this.changed();
         })
         : null,
-      action("Close", () => {
+      action(this.localize("close"), () => {
         this.branchAction = undefined;
         this.changed();
       }),
     ]);
+  }
+  private clearDownload() {
+    if (!this.downloadCleanup) return;
+    clearTimeout(this.downloadCleanup.timer);
+    URL.revokeObjectURL(this.downloadCleanup.url);
+    this.downloadCleanup = undefined;
   }
   private closeHistory() {
     this.historyPanel?.request?.abort();
@@ -1206,8 +1246,7 @@ export class BrowserApplication {
             return;
           }
         }
-        panel.notice =
-          "The message is outside the current view. Its excerpt is still available here.";
+        panel.notice = { key: "messageOutsideView" };
       });
     const download = () =>
       this.historyRequest(panel, async (read, signal) => {
@@ -1219,24 +1258,30 @@ export class BrowserApplication {
           : undefined;
         const result = await exportHistory(read, sessionId, signal, range);
         signal.throwIfAborted();
+        this.clearDownload();
         const url = URL.createObjectURL(
           new Blob([result.bytes as Uint8Array<ArrayBuffer>], { type: "application/json" }),
         );
+        const timer = setTimeout(() => {
+          if (this.downloadCleanup?.url === url) this.clearDownload();
+        }, 60_000);
+        this.downloadCleanup = { timer, url };
         const link = document.createElement("a");
         link.href = url;
         link.download = `${sessionId}.maieuticsnb`;
         link.click();
-        queueMicrotask(() => URL.revokeObjectURL(url));
         const { turns, coverage, omittedObjects } = result.summary;
-        panel.notice =
-          `Exported ${turns} ${coverage} turns. ${omittedObjects} object payloads and live-only output were omitted.`;
+        panel.notice = {
+          key: "exportedSummary",
+          args: [turns, coverage, omittedObjects],
+        };
       });
     return h("section", {
       class: "mweb-history-actions",
       role: "dialog",
-      "aria-label": "Committed history",
+      "aria-label": this.localize("committedHistory"),
     }, [
-      action("Close", () => {
+      action(this.localize("close"), () => {
         this.closeHistory();
         this.changed();
       }),
@@ -1247,7 +1292,7 @@ export class BrowserApplication {
         },
       }, [
         h("label", [
-          "Search committed history",
+          this.localize("searchCommittedHistory"),
           h("input", {
             type: "search",
             required: true,
@@ -1258,10 +1303,15 @@ export class BrowserApplication {
             },
           }),
         ]),
-        h("button", { type: "submit", disabled: !!panel.request }, "Search"),
+        h("button", { type: "submit", disabled: !!panel.request }, this.localize("search")),
       ]),
       panel.results
-        ? h("p", panel.results.coverage === "durable" ? "Stored history" : "Retained history")
+        ? h(
+          "p",
+          this.localize(
+            panel.results.coverage === "durable" ? "storedHistory" : "retainedHistory",
+          ),
+        )
         : null,
       h(
         "ul",
@@ -1274,7 +1324,7 @@ export class BrowserApplication {
         ),
       ),
       panel.results?.cursor
-        ? action("More results", () => search(panel.results?.cursor), !!panel.request)
+        ? action(this.localize("moreResults"), () => search(panel.results?.cursor), !!panel.request)
         : null,
       h("form", {
         onSubmit: (event: SubmitEvent) => {
@@ -1283,7 +1333,7 @@ export class BrowserApplication {
         },
       }, [
         h("label", [
-          "First turn (optional)",
+          this.localize("firstTurnOptional"),
           h("input", {
             type: "number",
             min: 1,
@@ -1294,7 +1344,7 @@ export class BrowserApplication {
           }),
         ]),
         h("label", [
-          "Number of turns (optional)",
+          this.localize("numberOfTurnsOptional"),
           h("input", {
             type: "number",
             min: 1,
@@ -1305,7 +1355,11 @@ export class BrowserApplication {
             },
           }),
         ]),
-        h("button", { type: "submit", disabled: !!panel.request }, "Download .maieuticsnb"),
+        h(
+          "button",
+          { type: "submit", disabled: !!panel.request },
+          this.localize("downloadSnapshot"),
+        ),
       ]),
       panel.notice ? h("p", { role: "status" }, formatMessage(this.localize, panel.notice)) : null,
     ]);
@@ -1320,6 +1374,7 @@ export class BrowserApplication {
   }
   private async close() {
     this.closeHistory();
+    this.clearDownload();
     this.contextPicker?.finish();
     this.owner.abort();
     removeEventListener("popstate", this.popstate);

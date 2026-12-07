@@ -43,7 +43,8 @@ internal sealed class WorkspaceChangeJournal
         {
             _entries.AddLast(change);
             _bytes += change.RetainedBytes;
-            while ((_bytes > MaximumBytes || _entries.Count > MaximumEntries) && _entries.First is { } oldest)
+            while ((_bytes > MaximumBytes || _entries.Count > MaximumEntries) &&
+                   _entries.Count > 1 && _entries.First is { } oldest)
             {
                 _bytes -= oldest.Value.RetainedBytes;
                 _entries.RemoveFirst();
@@ -76,7 +77,24 @@ internal sealed class WorkspaceChangeJournal
 
     private static string Preview(byte[]? bytes, out bool truncated)
     {
-        truncated = bytes is { Length: > PreviewCharacters };
-        return bytes is null ? "" : Encoding.UTF8.GetString(bytes.AsSpan(0, Math.Min(bytes.Length, PreviewCharacters)));
+        if (bytes is null)
+        {
+            truncated = false;
+            return "";
+        }
+        truncated = bytes.Length > PreviewCharacters;
+        var span = bytes.AsSpan(0, Math.Min(bytes.Length, PreviewCharacters));
+        // Trim any incomplete trailing UTF-8 sequence when slicing by byte budget.
+        if (truncated && span.Length > 0)
+        {
+            var start = span.Length - 1;
+            while (start > Math.Max(0, span.Length - 4) && (span[start] & 0b1100_0000) == 0b1000_0000) start--;
+            var expected = (span[start] & 0b1110_0000) == 0b1100_0000 ? 2
+                : (span[start] & 0b1111_0000) == 0b1110_0000 ? 3
+                : (span[start] & 0b1111_1000) == 0b1111_0000 ? 4
+                : 1;
+            if (span.Length - start < expected) span = span[..start];
+        }
+        return Encoding.UTF8.GetString(span);
     }
 }

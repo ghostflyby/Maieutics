@@ -187,7 +187,7 @@ public sealed class FrontendApiIntegrationTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(45));
         var token = deadline.Token;
-        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Gated, answer: Answer);
+        var provider = new GatedModelProvider(answer: Answer);
         await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false,
             configureBuilder: builder => RegisterVolatileManager(builder));
         var sessionId = harness.SessionManager.Id.ToString();
@@ -239,7 +239,7 @@ public sealed class FrontendApiIntegrationTests
         Assert.Equal(1, next.GetProperty("offset").GetInt32());
         var tampered = $"{(cursor[0] == 'A' ? 'B' : 'A')}{cursor[1..]}";
 
-        async Task AssertExpiredAsync(string value)
+        static async Task AssertExpiredAsync(FrontendHarness harness, string path, string value, CancellationToken token)
         {
             using var response = await harness.Client.GetAsync($"{path}&cursor={value}", token);
             Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
@@ -247,10 +247,10 @@ public sealed class FrontendApiIntegrationTests
                 (await response.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
         }
 
-        await AssertExpiredAsync(tampered);
+        await AssertExpiredAsync(harness, path, tampered, token);
         var last = await harness.SubmitTurnAsync(sessionId, "third", token);
         await harness.WaitForTurnCommittedAsync(sessionId, token, last);
-        await AssertExpiredAsync(cursor);
+        await AssertExpiredAsync(harness, path, cursor, token);
     }
 
     [Fact(Timeout = 60_000)]

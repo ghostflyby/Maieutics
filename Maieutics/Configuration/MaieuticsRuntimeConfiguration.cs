@@ -472,9 +472,12 @@ internal sealed class MaieuticsRuntimeConfiguration :
         lock (_gate)
         {
             var snapshot = GetCurrent();
-            if (overrideProfileId is { } id &&
-                (snapshot.Profiles.ContainsKey(id) || SelectRegisteredAutomaticProfileLocked(snapshot, id) is not null))
-                return id;
+            if (overrideProfileId is { } id)
+            {
+                if (snapshot.Profiles.TryGetValue(id, out var configured)) return configured.Id;
+                if (SelectRegisteredAutomaticProfileLocked(snapshot, id) is { } automatic)
+                    return automatic.Identity.ProfileId.Value;
+            }
             return CreateModelProfileSelectionLocked(snapshot).SelectedProfileId;
         }
     }
@@ -760,12 +763,12 @@ internal sealed class MaieuticsRuntimeConfiguration :
                    automatic.MaxBuiltinToolCalls);
     }
 
-    private void RemoveAutomaticOverrideLocked(AutomaticProfileOverride automatic)
+    private void RemoveAutomaticOverrideLocked(AutomaticProfileOverride automatic, bool notify = true)
     {
         _automaticOverrides.Remove(automatic.Selector);
         _automaticOverrideOrder.Remove(automatic.Selector);
         TrackRetirementLocked(automatic.Generation);
-        NotifyProfileChangeLocked();
+        if (notify) NotifyProfileChangeLocked();
     }
 
     public async ValueTask<IReadOnlyList<DiscoveredModelGroup>> GetDiscoveredModelsAsync(
@@ -1229,7 +1232,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                 previous = GetCurrent();
                 _current = replacement;
-                NotifyProfileChangeLocked();
                 committed = true;
                 switch (_sessionOverride)
                 {
@@ -1254,10 +1256,12 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 {
                     if (!_automaticOverrides.TryGetValue(selector, out var registered) ||
                         AutomaticOverrideValidLocked(replacement, registered)) continue;
-                    RemoveAutomaticOverrideLocked(registered);
+                    RemoveAutomaticOverrideLocked(registered, notify: false);
                     removedRegistered ??= [];
                     removedRegistered.Add(selector);
                 }
+
+                NotifyProfileChangeLocked();
 
                 var retained = replacement.Profiles.Values
                     .Select(static profile => profile.Generation)

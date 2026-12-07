@@ -103,3 +103,31 @@ Deno.test("upload failure remains editable and owner abort joins its operation",
   owner.abort();
   await draft.settled();
 });
+
+Deno.test("restore is atomic on invalid input and upload truncates long labels safely", async () => {
+  const draft = new ConversationDraft(new AbortController().signal, () => {});
+  draft.setText("keep");
+  draft.select({ kind: "skill", name: "alpha" });
+  const uploadSignal = Promise.withResolvers<AbortSignal>();
+  const pending = draft.upload("file.txt", (signal) => {
+    uploadSignal.resolve(signal);
+    return new Promise((_, reject) =>
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+    );
+  });
+  const signal = await uploadSignal.promise;
+  assertThrows(() =>
+    draft.restore({
+      text: "bad",
+      items: [{ id: "1", label: "x", state: "ready", context: { kind: "future" } as never }],
+    })
+  );
+  assertEquals(draft.text, "keep");
+  assertEquals(draft.items.length, 2);
+  assertEquals(signal.aborted, false);
+  draft.remove(draft.items[1].id);
+  await pending;
+
+  await draft.upload("n".repeat(2048), () => Promise.resolve({ kind: "skill", name: "beta" }));
+  assertEquals(readDraftSnapshot(draft.snapshot()).items.length, 2);
+});

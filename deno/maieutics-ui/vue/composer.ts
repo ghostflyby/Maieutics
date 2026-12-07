@@ -38,10 +38,19 @@ export const ConversationComposer = defineComponent({
         completion?.abort();
         suggestions.value = undefined;
       };
+      const showError = (error: unknown) => {
+        notice.value = error && typeof error === "object" && "code" in error &&
+            error.code === "input_capacity"
+          ? props.localize(messages.inputCapacity, MaximumInputCharacters)
+          : props.localize(messages.invalidSubmission);
+      };
       const complete = () => {
         invalidate();
         const element = editor.value;
-        if (!element || !props.actions?.complete || !/^\s*%/.test(view.draft)) return;
+        if (
+          !element || !props.actions?.complete ||
+          element.selectionStart !== element.selectionEnd || !/^\s*[%/]/.test(view.draft)
+        ) return;
         completion = new AbortController();
         const signal = AbortSignal.any([completion.signal, view.signal]);
         const revision = view.input.revision, caret = element.selectionStart;
@@ -71,7 +80,13 @@ export const ConversationComposer = defineComponent({
         const value = view.draft.slice(0, answer.tokenStart) + text +
           view.draft.slice(answer.tokenEnd);
         invalidate();
-        view.setDraft(value);
+        try {
+          view.setDraft(value);
+          notice.value = "";
+        } catch (error) {
+          showError(error);
+          return;
+        }
         void nextTick(() => {
           element.focus();
           element.setSelectionRange(
@@ -93,6 +108,8 @@ export const ConversationComposer = defineComponent({
       const close = () => {
         closed.value = true;
         draft.value = "";
+        items.value = [];
+        invalidate();
       };
       view.signal.addEventListener("abort", close, { once: true });
       onScopeDispose(() => {
@@ -115,10 +132,7 @@ export const ConversationComposer = defineComponent({
               notice.value = "";
               if (!view.input.empty && view.input.ready) emit("submit", submission);
             } catch (error) {
-              notice.value = error && typeof error === "object" && "code" in error &&
-                  error.code === "input_capacity"
-                ? props.localize(messages.inputCapacity, MaximumInputCharacters)
-                : props.localize(messages.invalidSubmission);
+              showError(error);
             }
           },
         }, [
@@ -131,6 +145,28 @@ export const ConversationComposer = defineComponent({
             placeholder: props.localize(messages.placeholder),
             "aria-label": props.localize(messages.messageInput),
             onKeydown: (event: KeyboardEvent) => {
+              if (event.key === "Escape" && suggestions.value?.matches.length) {
+                event.preventDefault();
+                invalidate();
+                return;
+              }
+              if (
+                (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+                suggestions.value?.matches.length
+              ) {
+                const buttons = event.currentTarget instanceof HTMLTextAreaElement
+                  ? Array.from(
+                    event.currentTarget.form?.querySelectorAll<HTMLButtonElement>(
+                      ".mui-completions button",
+                    ) ?? [],
+                  )
+                  : [];
+                if (buttons.length) {
+                  event.preventDefault();
+                  buttons[event.key === "ArrowDown" ? 0 : buttons.length - 1]?.focus();
+                  return;
+                }
+              }
               if (
                 event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
                 // WebKit can emit compositionend before the IME-confirming Enter.
@@ -145,9 +181,10 @@ export const ConversationComposer = defineComponent({
             onInput: (event: Event) => {
               if (!view.signal.aborted && event.target instanceof HTMLTextAreaElement) {
                 view.setDraft(event.target.value);
-                complete();
+                if (!("isComposing" in event && event.isComposing)) complete();
               }
             },
+            onClick: complete,
             onSelect: complete,
             onKeyup: (event: KeyboardEvent) => {
               if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) complete();
@@ -156,7 +193,27 @@ export const ConversationComposer = defineComponent({
           suggestions.value?.matches.length
             ? h(
               "ul",
-              { class: "mui-completions", "aria-label": props.localize(messages.completions) },
+              {
+                class: "mui-completions",
+                "aria-label": props.localize(messages.completions),
+                onKeydown: (event: KeyboardEvent) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    invalidate();
+                    editor.value?.focus();
+                    return;
+                  }
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                  const list = event.currentTarget as HTMLElement;
+                  const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>("button"));
+                  const index = buttons.indexOf(event.target as HTMLButtonElement);
+                  if (index < 0 || !buttons.length) return;
+                  event.preventDefault();
+                  const next = (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) %
+                    buttons.length;
+                  buttons[next]?.focus();
+                },
+              },
               suggestions.value.matches.map((text) =>
                 h(
                   "li",
@@ -182,6 +239,7 @@ export const ConversationComposer = defineComponent({
                 item.error ? h("span", { role: "alert" }, item.error) : null,
                 h("button", {
                   type: "button",
+                  disabled: closed.value || props.disabled,
                   onClick: () => view.input.remove(item.id),
                   "aria-label": props.localize(messages.removeContext, item.label),
                 }, "×"),

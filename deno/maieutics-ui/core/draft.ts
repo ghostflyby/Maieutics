@@ -87,10 +87,7 @@ export class ConversationDraft {
   restore(snapshot: DraftSnapshot): void {
     this.signal.throwIfAborted();
     if (snapshot.text.length > 64_000 || snapshot.items.length > 64) throw new Error("draft_limit");
-    for (const controller of this.#uploads.values()) controller.abort();
-    this.#uploads.clear();
-    this.text = snapshot.text;
-    this.items = Object.freeze(
+    const items = Object.freeze(
       snapshot.items.map((item) =>
         Object.freeze(
           item.state === "ready" && item.context
@@ -109,6 +106,10 @@ export class ConversationDraft {
         )
       ),
     );
+    for (const controller of this.#uploads.values()) controller.abort();
+    this.#uploads.clear();
+    this.text = snapshot.text;
+    this.items = items;
     this.#change();
   }
   select(context: InputContext): void {
@@ -134,21 +135,27 @@ export class ConversationDraft {
     operation: (signal: AbortSignal, itemId: string, attempt: string) => Promise<InputContext>,
   ): Promise<void> {
     this.signal.throwIfAborted();
+    const safeLabel = label.slice(0, 1024);
     const id = crypto.randomUUID(), attempt = crypto.randomUUID();
     const owner = new AbortController();
-    this.#append({ id, attempt, label, state: "pending" });
     this.#uploads.set(id, owner);
+    try {
+      this.#append({ id, attempt, label: safeLabel, state: "pending" });
+    } catch (error) {
+      this.#uploads.delete(id);
+      throw error;
+    }
     const signal = AbortSignal.any([this.signal, owner.signal]);
     const task = Promise.resolve().then(() => operation(signal, id, attempt)).then((context) => {
       signal.throwIfAborted();
       const captured = readStructuredInput({ text: "", context: [context] }).context?.[0];
       if (!captured) throw new Error("invalid_context");
-      this.#complete(id, attempt, { id, label, state: "ready", context: captured });
+      this.#complete(id, attempt, { id, label: safeLabel, state: "ready", context: captured });
     }).catch((error) => {
       if (!signal.aborted) {
         this.#complete(id, attempt, {
           id,
-          label,
+          label: safeLabel,
           state: "failed",
           error: error instanceof Error ? error.message.slice(0, 256) : "Upload failed",
         });

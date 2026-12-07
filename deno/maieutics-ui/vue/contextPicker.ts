@@ -1,6 +1,6 @@
 import messages from "../locales/en.json" with { type: "json" };
 import { type ConversationLocalizer, formatConversationMessage } from "../localization.ts";
-import { defineComponent, h, type PropType, ref, shallowRef } from "vue";
+import { defineComponent, h, nextTick, onMounted, type PropType, ref, shallowRef } from "vue";
 import type {
   InputContext,
   PromptChoice,
@@ -26,6 +26,13 @@ export const ConversationContextPicker = defineComponent({
     const prompt = shallowRef<PromptChoice>();
     const arguments_ = ref<Record<string, string>>({});
     const notice = ref("");
+    const dialog = ref<HTMLElement>();
+    const focusFirst = () => {
+      void nextTick(() => {
+        dialog.value?.querySelector<HTMLElement>("input, button")?.focus();
+      });
+    };
+    onMounted(focusFirst);
     const select = (context: InputContext) => {
       try {
         props.onSelect(context);
@@ -34,11 +41,31 @@ export const ConversationContextPicker = defineComponent({
         notice.value = props.localize(messages.contextSelectionFailed);
       }
     };
-    return () =>
-      h("section", {
+    return () => {
+      const needle = query.value.toLowerCase();
+      const matchingSkills = props.skills.filter((item) =>
+        `${item.name} ${item.description}`.toLowerCase().includes(needle)
+      );
+      const matchingPrompts = props.prompts.filter((item) =>
+        item.referencable &&
+        `${item.serverId} ${item.name} ${item.description ?? ""}`.toLowerCase().includes(needle)
+      );
+      return h("section", {
+        ref: dialog,
         class: "mui-context-picker",
         role: "dialog",
         "aria-label": props.localize(messages.addContext),
+        onKeydown: (event: KeyboardEvent) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          if (prompt.value) {
+            prompt.value = undefined;
+            notice.value = "";
+            focusFirst();
+          } else {
+            props.onClose();
+          }
+        },
       }, [
         h(
           "button",
@@ -81,7 +108,11 @@ export const ConversationContextPicker = defineComponent({
             h("button", { type: "submit" }, props.localize(messages.addPrompt)),
             h("button", {
               type: "button",
-              onClick: () => prompt.value = undefined,
+              onClick: () => {
+                prompt.value = undefined;
+                notice.value = "";
+                focusFirst();
+              },
             }, props.localize(messages.backContext)),
           ])
           : [
@@ -100,12 +131,11 @@ export const ConversationContextPicker = defineComponent({
               { type: "button", onClick: props.onFile },
               props.localize(messages.selectFile),
             ),
-            h(
-              "ul",
-              props.skills.filter((item) =>
-                `${item.name} ${item.description}`.toLowerCase().includes(query.value.toLowerCase())
-              )
-                .map((item) =>
+            matchingSkills.length
+              ? h(
+                "ul",
+                { "aria-label": props.localize(messages.skillsList) },
+                matchingSkills.map((item) =>
                   h(
                     "li",
                     { key: `skill:${item.name}` },
@@ -115,16 +145,13 @@ export const ConversationContextPicker = defineComponent({
                     }, [item.name, h("small", item.description)]),
                   )
                 ),
-            ),
-            h(
-              "ul",
-              props.prompts.filter((item) =>
-                item.referencable &&
-                `${item.serverId} ${item.name} ${item.description ?? ""}`.toLowerCase().includes(
-                  query.value.toLowerCase(),
-                )
               )
-                .map((item) =>
+              : h("p", props.localize(messages.emptySkills)),
+            matchingPrompts.length
+              ? h(
+                "ul",
+                { "aria-label": props.localize(messages.promptsList) },
+                matchingPrompts.map((item) =>
                   h(
                     "li",
                     { key: `prompt:${item.serverId}:${item.name}` },
@@ -133,12 +160,16 @@ export const ConversationContextPicker = defineComponent({
                       onClick: () => {
                         prompt.value = item;
                         arguments_.value = {};
+                        notice.value = "";
+                        focusFirst();
                       },
                     }, `${item.serverId} / ${item.name}`),
                   )
                 ),
-            ),
+              )
+              : h("p", props.localize(messages.emptyPrompts)),
           ],
       ]);
+    };
   },
 });

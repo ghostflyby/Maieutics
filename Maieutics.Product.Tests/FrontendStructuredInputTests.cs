@@ -187,7 +187,7 @@ public sealed class FrontendStructuredInputTests
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(45));
-        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Gated, answer: "seen");
+        var provider = new GatedModelProvider(answer: "seen");
         SkillCatalog? catalog = null;
         await using var harness = await StartHostAsync(budget.Token, provider, value => catalog = value);
         Assert.NotNull(catalog);

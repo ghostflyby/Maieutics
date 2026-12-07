@@ -26,6 +26,8 @@ export function historyErrorMessageKey(error: unknown) {
       return "rangeCapacity";
     case "stream_wait_timeout":
       return "streamTimeout";
+    case "history_location_unavailable":
+      return "historyLocationUnavailable";
     default:
       return "readFailure";
   }

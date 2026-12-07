@@ -11,12 +11,17 @@ import {
   serializeNotebook,
 } from "./notebookFormat.ts";
 import { transcriptOutput } from "./transcriptView.ts";
-import { MaximumSnapshotEntries, SnapshotConversation } from "./snapshotConversation.ts";
+import {
+  MaximumSnapshotEntries,
+  SnapshotConversation,
+  SnapshotEntryCapacityError,
+} from "./snapshotConversation.ts";
 import type { TranscriptTurn } from "./frontendProtocol.ts";
 
 export const MaximumPortableHistoryBytes = 8 * 1024 * 1024;
 export const MaximumPortableHistoryTurns = 10_000;
 export type HistoryReader = <T>(path: string, signal: AbortSignal) => Promise<T>;
+const encoder = new TextEncoder();
 
 export function readSearch(
   read: HistoryReader,
@@ -27,7 +32,7 @@ export function readSearch(
 ): Promise<HistorySearchPage> {
   const params = new URLSearchParams({ q: query, limit: "16" });
   if (cursor) params.set("cursor", cursor);
-  return read(`/v1/agent/sessions/${sessionId}/search?${params}`, signal);
+  return read(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/search?${params}`, signal);
 }
 
 export function locateHit(
@@ -37,7 +42,7 @@ export function locateHit(
   signal: AbortSignal,
 ): Promise<HistoryLocation> {
   const params = new URLSearchParams({ runId: hit.runId, messageIndex: String(hit.messageIndex) });
-  return read(`/v1/agent/sessions/${sessionId}/view/locate?${params}`, signal);
+  return read(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/view/locate?${params}`, signal);
 }
 
 interface ExportSummary {
@@ -81,7 +86,7 @@ export async function exportHistory(
     if (cursor) params.set("cursor", cursor);
     else if (offset) params.set("start", String(offset));
     const page = await read<HistoryPage>(
-      `/v1/agent/sessions/${sessionId}/history?${params}`,
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/history?${params}`,
       signal,
     );
     signal.throwIfAborted();
@@ -97,7 +102,7 @@ export async function exportHistory(
     for (const turn of page.turns) {
       if (range && notebook.cells.length === range.count) break;
       const cell = materialize(turn, objects);
-      bytesUsed += new TextEncoder().encode(JSON.stringify(cell)).length;
+      bytesUsed += encoder.encode(JSON.stringify(cell)).length;
       if (bytesUsed > MaximumPortableHistoryBytes) throw new HistoryExportCapacityError();
       notebook.cells.push(cell);
     }
@@ -113,8 +118,13 @@ export async function exportHistory(
   }
   const reopened = parseNotebook(bytes);
   if (reopened.cells.length !== notebook.cells.length) throw new Error("invalid_export");
-  if (new SnapshotConversation(sessionId, reopened).page(0, 1).total > MaximumSnapshotEntries) {
-    throw new HistoryExportCapacityError();
+  try {
+    if (new SnapshotConversation(sessionId, reopened).page(0, 1).total > MaximumSnapshotEntries) {
+      throw new HistoryExportCapacityError();
+    }
+  } catch (error) {
+    if (error instanceof SnapshotEntryCapacityError) throw new HistoryExportCapacityError();
+    throw error;
   }
   return {
     bytes,

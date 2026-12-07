@@ -544,20 +544,27 @@ export class ConversationPanel {
       } catch {
         throw new FrontendError("invalid_request", 400, "The submitted input is invalid.");
       }
+      let answer: import("./client.ts").SubmitAnswer | undefined;
       try {
-        const answer = await this.native?.submit(client, input, this.structured);
-        if (answer?.kind === "queue") {
-          const queue = await client.queue(this.sessionId, signal);
-          const outcome = queue.outcomes?.find((item) => item.itemId === answer.itemId);
-          if (outcome?.runId) this.native?.recovery.release(answer.itemId);
-        }
-        return answer;
+        answer = await this.native?.submit(client, input, this.structured);
       } catch (error) {
         if (!(error instanceof FrontendError) || error.status === 0 || error.status >= 500) {
           this.admissionUnknown = true;
         }
         throw error;
       }
+      if (answer?.kind === "queue") {
+        try {
+          const queue = await client.queue(this.sessionId, signal);
+          const outcome = queue.outcomes?.find((item) => item.itemId === answer.itemId);
+          if (outcome?.runId || outcome?.state === "cancelled") {
+            this.native?.recovery.release(answer.itemId);
+          }
+        } catch {
+          // The queue acknowledgement already succeeded; live events and reopen reconcile outcomes.
+        }
+      }
+      return answer;
     }
     if (request.method === "complete") {
       return await client.complete(text(params.text, 64_000), Number(params.cursor), signal);
@@ -666,7 +673,7 @@ export class ConversationPanel {
       cursor = page.cursor;
       const rows: { label: string; description?: string; hit?: HistoryHit; more?: boolean }[] = page
         .hits.map((hit) => ({
-          label: hit.excerpt.replaceAll("$(", "\u0024("),
+          label: hit.excerpt.replaceAll("$(", "\\u0024("),
           description: hit.role,
           hit,
         }));
@@ -735,8 +742,11 @@ export class ConversationPanel {
       result = await exportHistory(read, this.sessionId, signal, { start: start - 1, count });
     }
     signal.throwIfAborted();
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
     const destination = await vscode.window.showSaveDialog({
-      defaultUri: vscode.Uri.file(`${this.sessionId}.maieuticsnb`),
+      ...(folder
+        ? { defaultUri: vscode.Uri.joinPath(folder, `${this.sessionId}.maieuticsnb`) }
+        : {}),
       filters: { "Maieutics snapshot": ["maieuticsnb"] },
       title: "Export committed history",
     });
@@ -990,18 +1000,27 @@ export class ConversationPanel {
     const ui = this.native.quickInputs;
     const rows: { label: string; description?: string; action: string; id?: string }[] = [
       ...queue.items.map((item) => ({
-        label: item.input?.text ||
+        label: (item.input?.text ||
           item.input?.context?.map((selection) => selection.name).join(", ") || item.text ||
-          item.id,
+          item.id).replaceAll("$(", "\\u0024("),
         action: "remove",
         id: item.id,
       })),
-      ...queue.outcomes?.filter((item) => item.state === "failed" && !item.runId).map((item) => ({
-        label: item.error?.message ?? item.itemId,
-        description: `${item.error?.code ?? "failed"} — Restore draft`,
-        action: "restore",
-        id: item.itemId,
-      })) ?? [],
+      ...(queue.outcomes === undefined
+        ? [{
+          label: "queue_recovery_unavailable: upgrade executable and inspect history",
+          action: "noop",
+        }]
+        : queue.outcomes.filter((item) => item.state === "failed" && !item.runId).map((item) => ({
+          label: (item.error?.message ?? item.itemId).replaceAll("$(", "\\u0024("),
+          description: `${item.error?.code ?? "failed"} — ${
+            this.native?.recovery.get(this.sessionId, item.itemId)
+              ? "Restore draft"
+              : "Draft unavailable"
+          }`,
+          action: "restore",
+          id: item.itemId,
+        }))),
       { label: "Clear waiting items", action: "clear" },
       ...(this.savedDrafts.length ? [{ label: "Restore saved newer draft", action: "saved" }] : []),
       ...(this.admissionUnknown

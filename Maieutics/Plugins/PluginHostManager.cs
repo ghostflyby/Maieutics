@@ -1912,7 +1912,7 @@ internal sealed partial class PluginHostManager(
         }
         finally
         {
-            _pendingInvokes.TryRemove(correlationId, out _);
+            _pendingInvokes.TryRemove(KeyValuePair.Create(correlationId, tcs));
         }
     }
 
@@ -2057,7 +2057,7 @@ internal sealed partial class PluginHostManager(
         }
         finally
         {
-            _pendingDerives.TryRemove(key, out _);
+            _pendingDerives.TryRemove(KeyValuePair.Create(key, tcs));
         }
     }
 
@@ -2916,7 +2916,7 @@ internal sealed partial class PluginHostManager(
                 $"Approved '{descriptor.Name}' — {descriptor.Workers.Count} worker(s) active.",
             PluginApprovalState.BlockedByDependency =>
                 $"Approved '{descriptor.Name}' — its declarations match, but a dependency is still pending approval.",
-            _ => $"The declarations of '{descriptor.Name}' changed while approving; approve again.",
+            _ => throw new PluginDeclarationChangedException(),
         };
     }
 

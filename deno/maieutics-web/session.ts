@@ -48,6 +48,7 @@ export class BrowserSession {
     localize?: Localizer,
     localizeShared?: ConversationLocalizer,
     readonly recovery = new QueueDraftRecovery(),
+    private readonly onProfileChanged?: () => void,
   ) {
     this.presentation = new BrowserPresentation(
       connection,
@@ -261,7 +262,12 @@ export class BrowserSession {
         this.readyEvents = true;
         this.ready();
       } else if (frame.type === "session.profile_changed") {
-        await this.refreshProfile(signal);
+        try {
+          await this.refreshProfile(signal);
+          this.onProfileChanged?.();
+        } catch {
+          // Transient profile readback failure must not tear down the live session.
+        }
       } else if (frame.type === "session.updated" && frame.session) {
         this.state.info = frame.session;
         if (!this.typedProfile) {
@@ -294,8 +300,13 @@ export class BrowserSession {
           this.answering.delete(frame.requestId);
           this.answerErrors.delete(frame.requestId);
         }
-      } else if (frame.type === "queue.updated" && frame.queue) await this.refreshQueue();
-      else if (
+      } else if (frame.type === "queue.updated" && frame.queue) {
+        try {
+          await this.refreshQueue();
+        } catch {
+          // Transient queue refresh failure must not tear down the live session.
+        }
+      } else if (
         frame.type === "run.started" && frame.runId && frame.runActive !== false &&
         !this.state.run.runId
       ) this.active(frame.runId);
@@ -357,13 +368,13 @@ export class BrowserSession {
     const command = isCommandInput(submission.text);
     if (command && submission.context?.length) {
       this.state.pendingAdmission = false;
-      throw new BrowserError("command_context", "执行命令前请移除已选上下文。", 400);
+      throw new BrowserError("command_context", { key: "removeContextBeforeCommand" }, 400);
     }
     if (!this.structured && submission.context?.length) {
       this.state.pendingAdmission = false;
       throw new BrowserError(
         "structured_input_unavailable",
-        "当前内核不支持结构化上下文，请升级内核。",
+        { key: "structuredInputUnavailable" },
         400,
       );
     }
@@ -371,6 +382,8 @@ export class BrowserSession {
     const input: StructuredInput = { text: submission.text, context: submission.context ?? [] };
     const body = this.structured && !command ? { input } : { text: submission.text };
     const runtime = this.runtime;
+    let acknowledged = false;
+    let destination: string | undefined;
     try {
       const answer = await this.connection.request<{
         runId?: string;
@@ -385,21 +398,24 @@ export class BrowserSession {
       );
       if (queued) {
         const itemId = answer.items?.[0]?.id;
-        if (!itemId) throw new BrowserError("protocol_error", "队列回执缺少项目标识。");
+        if (!itemId) throw new BrowserError("protocol_error", { key: "queueAckMissingItemId" });
         this.recovery.remember(this.state.info.id, itemId, input);
       }
+      acknowledged = true;
       if (answer.runId) this.active(answer.runId);
       if (answer.markdown) this.state.notice = answer.markdown;
       if (runtime === this.runtime) {
         runtime?.confirmSubmission(submission.viewId, submission.revision);
       }
-      if (queued) await this.refreshQueue();
       if (!queued && answer.sessionId && answer.sessionId !== this.state.info.id) {
-        return answer.sessionId;
+        destination = answer.sessionId;
       }
     } catch (error) {
       this.state.error = safeError(error);
-      if (!(error instanceof BrowserError) || error.status === 0 || error.status >= 500) {
+      if (
+        !acknowledged &&
+        (!(error instanceof BrowserError) || error.status === 0 || error.status >= 500)
+      ) {
         this.state.admissionUnknown = true;
         this.state.notice = { key: "submissionUnconfirmed" };
       }
@@ -407,6 +423,14 @@ export class BrowserSession {
       this.state.pendingAdmission = false;
       this.changed();
     }
+    if (acknowledged && queued) {
+      try {
+        await this.refreshQueue();
+      } catch {
+        // Queue admission already succeeded; live events and reopen reconcile state.
+      }
+    }
+    return destination;
   }
   async refreshQueue(signal = this.owner.signal) {
     const read = ++this.queueRead;
@@ -427,7 +451,7 @@ export class BrowserSession {
   restoreQueued(id: string): void {
     const input = this.recovery.get(this.state.info.id, id), view = this.state.view;
     if (!input || !view) {
-      throw new BrowserError("queue_item_expired", "原草稿已过期或不属于此浏览器标签页。");
+      throw new BrowserError("queue_item_expired", { key: "draftRecoveryUnavailable" });
     }
     if (!view.input.empty) {
       this.savedDrafts.push(view.input.snapshot());

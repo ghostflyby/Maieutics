@@ -57,7 +57,7 @@ async function present(
   coordinator?: QuickInputCoordinator,
 ): Promise<void> {
   const ui = coordinator ?? new QuickInputCoordinator();
-  const priority = { priority: true, pendingOnHide: true, signal };
+  const priority = { priority: true, pendingOnHide: true, cancelButton: true, signal };
   const owner = new vscode.CancellationTokenSource();
   const abort = () => owner.cancel();
   signal?.addEventListener("abort", abort, { once: true });

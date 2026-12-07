@@ -315,7 +315,12 @@ document.getElementById("search-history")?.addEventListener("click", () => {
   void request<
     import("../../maieutics-frontend/frontendConversation.ts").HistoryLocation | undefined
   >("search", undefined, current.signal).then((target) => {
-    if (target?.available && view === current && !current.signal.aborted) current.reveal(target);
+    if (!target?.available || view !== current || current.signal.aborted) return;
+    if (target.epoch !== current.runtime.projection.epoch) {
+      notice.textContent = "This message is outside the current view.";
+      return;
+    }
+    current.reveal(target);
   }).catch(fail);
 }, { signal: owner.signal });
 document.getElementById("export-history")?.addEventListener(

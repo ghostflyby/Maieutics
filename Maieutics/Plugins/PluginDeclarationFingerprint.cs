@@ -39,7 +39,9 @@ internal static class PluginDeclarationFingerprint
         items.AddRange(descriptor.Triggers.Select(trigger => new PluginDeclarationReviewItem(
             "trigger", trigger.Name, $"{trigger.Kind} → {PluginTrigger.ActionName(trigger.Action)} " +
                 $"({Digest(string.Join("\n", trigger.WatchPaths.Order(StringComparer.Ordinal)) + "|" +
-                    trigger.Depth + "|" + trigger.CronExpression + "|" + trigger.IntervalSeconds)})")));
+                    trigger.Depth?.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" +
+                    trigger.CronExpression + "|" +
+                    trigger.IntervalSeconds?.ToString(System.Globalization.CultureInfo.InvariantCulture))})")));
         if (descriptor.InspectionsContentReadAll) items.Add(new("observation", "contentReadAll"));
         return items.OrderBy(item => item.Kind, StringComparer.Ordinal)
             .ThenBy(item => item.Name, StringComparer.Ordinal)

@@ -164,3 +164,80 @@ export async function testPendingFormCancellation(): Promise<void> {
     probe.dispose();
   }
 }
+
+export async function testInputResolvedAndQuickPickEmptyEnter(): Promise<void> {
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]);
+  const probe = await openWorkbenchProbe(signal);
+  const resolved = Promise.withResolvers<void>();
+  const answers: string[] = [];
+  const client = {
+    async *events(_id: string, { signal: streamSignal }: { signal: AbortSignal }) {
+      yield { type: "hello" };
+      yield { type: "run.started", runId: "active-run", runActive: true };
+      yield {
+        type: "input.request",
+        kind: "approval",
+        requestId: "unscoped-approval-1",
+        runId: "active-run",
+        prompt: "Approve resolved test",
+        tool: "read_file",
+      };
+      await waitForStartup(resolved.promise, streamSignal);
+      yield { type: "input.resolved", requestId: "unscoped-approval-1" };
+      await waitForStartup(new Promise<void>(() => {}), streamSignal);
+    },
+    submitInput(id: string) {
+      answers.push(id);
+      return Promise.resolve();
+    },
+  } as unknown as FrontendClient;
+  const interactions = new ConversationInteractions(
+    "b".repeat(32),
+    console.log,
+    () => {},
+    () => {},
+    () => {},
+  );
+  interactions.attach({ visible: () => true, title: () => {} });
+  try {
+    await interactions.ready(client, signal);
+    await waitForQuickPick(probe, "Approve resolved test");
+    // Filtering to zero items and pressing Enter must not dismiss/cancel the priority QuickPick.
+    await probe.inspect(
+      `(() => {
+        if (location.protocol !== "vscode-file:") return null;
+        const input = document.querySelector(".quick-input-widget input");
+        if (!input) throw new Error("Missing QuickPick filter input");
+        input.value = "zzzxxyyzz_no_match";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true }));
+        return true;
+      })()`,
+      (value): value is true => value === true,
+    );
+    if (answers.length > 0 || interactions.quickInputs.pending !== 1) {
+      throw new Error("Pressing Enter with zero QuickPick matches cancelled the pending approval");
+    }
+    resolved.resolve();
+    await probe.inspect(
+      `new Promise(resolve => {
+        if (location.protocol !== "vscode-file:") return resolve(null);
+        const check = () => {
+          const widget = document.querySelector(".quick-input-widget");
+          if (!widget?.getBoundingClientRect().height) resolve(true);
+          else requestAnimationFrame(check);
+        };
+        check();
+      })`,
+      (value): value is true => value === true,
+    );
+    if (answers.length > 0) {
+      throw new Error("input.resolved triggered an answer instead of retiring the QuickPick");
+    }
+  } finally {
+    lifetime.abort();
+    await interactions.stop();
+    probe.dispose();
+  }
+}

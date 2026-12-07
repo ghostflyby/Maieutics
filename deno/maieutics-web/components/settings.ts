@@ -81,10 +81,16 @@ export function modelSelection(
       h(
         "option",
         { value: "", disabled: !m.typedProfile },
-        m.profileId ? `Default · ${m.profileId}` : t("chooseModelProfile"),
+        m.profileId ? t("defaultProfileWithId", m.profileId) : t("chooseModelProfile"),
       ),
       ...(value && !m.profiles.some((profile) => profile.id === value)
-        ? [h("option", { value }, `${value} → ${m.profileId ?? "Default"}`)]
+        ? [
+          h(
+            "option",
+            { value },
+            t("profileFallbackOption", value, m.profileId ?? t("defaultProfile")),
+          ),
+        ]
         : []),
       ...m.profiles.map((profile) =>
         h("option", { value: profile.id }, `${profile.id} · ${profile.provider}/${profile.model}`)

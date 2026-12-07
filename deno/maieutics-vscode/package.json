@@ -140,7 +140,8 @@
       },
       {
         "command": "maieutics.reopenInput",
-        "title": "Maieutics: Reopen Pending Input"
+        "title": "Reopen Pending Input",
+        "category": "Maieutics"
       },
       {
         "command": "maieutics.selectModel",

@@ -43,7 +43,15 @@ export class QuickInputCoordinator implements vscode.Disposable {
     input.ignoreFocusOut = options.ignoreFocusOut ?? true;
     input.matchOnDescription = options.matchOnDescription ?? true;
     input.matchOnDetail = options.matchOnDetail ?? true;
-    return this.own(input, () => input.selectedItems[0], input.onDidAccept, token, priority);
+    return this.own(
+      input,
+      () => input.selectedItems[0],
+      input.onDidAccept,
+      token,
+      priority,
+      undefined,
+      () => input.selectedItems.length > 0,
+    );
   }
   input(
     options: vscode.InputBoxOptions = {},
@@ -73,6 +81,7 @@ export class QuickInputCoordinator implements vscode.Disposable {
     token: vscode.CancellationToken | undefined,
     priority: InputPriority,
     validate?: vscode.InputBoxOptions["validateInput"],
+    canAccept?: () => boolean,
   ): Promise<T | undefined> {
     if (this.tickets.length >= 64) {
       input.dispose();
@@ -80,7 +89,7 @@ export class QuickInputCoordinator implements vscode.Disposable {
     }
     if (this.closed || priority.signal?.aborted || token?.isCancellationRequested) {
       input.dispose();
-      return Promise.resolve(undefined);
+      return Promise.reject(new DOMException("Input retired", "AbortError"));
     }
     return new Promise<T | undefined>((resolve, reject) => {
       const listeners: vscode.Disposable[] = [];
@@ -116,7 +125,13 @@ export class QuickInputCoordinator implements vscode.Disposable {
         input,
         cancel: () => finish(undefined, new DOMException("Input owner disposed", "AbortError")),
       };
+      if (validate) {
+        listeners.push((input as vscode.InputBox).onDidChangeValue(() => {
+          (input as vscode.InputBox).validationMessage = undefined;
+        }));
+      }
       listeners.push(accepted(async () => {
+        if (canAccept && !canAccept()) return;
         const result = value();
         if (validate && typeof result === "string") {
           try {
@@ -169,6 +184,7 @@ export class QuickInputCoordinator implements vscode.Disposable {
       this.active.input.hide();
     }
     this.active = next;
+    next.preempted = false;
     next.hiddenNotice?.dispose();
     next.hiddenNotice = undefined;
     next.input.show();

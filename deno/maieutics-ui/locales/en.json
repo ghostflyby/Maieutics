@@ -52,5 +52,10 @@
   "turnActions": "Turn actions",
   "inputCapacity": "The submission exceeds its limits (up to {0} text characters). Shorten the message or remove selected context. Your draft is preserved.",
   "invalidSubmission": "The message or selected context is invalid. Your draft is preserved; review it before sending again.",
-  "contextSelectionFailed": "Could not add this context. Shorten prompt arguments or remove selected items, then try again."
+  "contextSelectionFailed": "Could not add this context. Shorten prompt arguments or remove selected items, then try again.",
+  "historyLocationUnavailable": "The target message is outside the current view.",
+  "skillsList": "Skills",
+  "promptsList": "MCP prompts",
+  "emptySkills": "No matching skills.",
+  "emptyPrompts": "No matching prompts."
 }

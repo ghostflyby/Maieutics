@@ -570,40 +570,44 @@ internal sealed class WorkspaceEditFunctions
     internal async Task<WorkspaceChange> RevertAsync(AgentSessionId sessionId, Guid id, string expectedRevision,
         CancellationToken cancellationToken)
     {
-        var change = Changes.Find(sessionId, id) ??
+        var initial = Changes.Find(sessionId, id) ??
             throw new WorkspaceException("workspace_change_not_found", "This file change is no longer retained.");
-        if (!change.CanRevert || change.Reverted || change.AfterRevision != expectedRevision)
+        if (!initial.CanRevert || initial.Reverted || initial.AfterRevision != expectedRevision)
             throw ReviewConflict();
-        var snapshot = _workspace.Capture();
-        var path = snapshot.ResolveLogical(change.Uri, allowRoot: false);
-        if (snapshot.Version != change.WorkspaceVersion || snapshot.ToPhysicalPath(path.Segments) != change.PhysicalPath)
-            throw ReviewConflict();
-        _ = snapshot.ResolveWriteTarget(change.Uri);
-        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, WorkspaceRelativePath(change.Uri) ?? "", sessionId);
-        WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Write,
-            change.PhysicalPath, change.Path, sessionId);
-        WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Read,
-            change.PhysicalPath, change.Path, sessionId);
 
-        if (_bridge?.Acquire(sessionId.Value.ToString("N")) is { } channel)
-        {
-            try
-            {
-                await channel.RestoreAsync(path.Segments, change.Before is { } before ? StrictUtf8.GetString(before) : null,
-                    change.AfterRevision, cancellationToken).ConfigureAwait(false);
-                Changes.MarkReverted(change);
-                return change with { Reverted = true };
-            }
-            catch (WorkspaceBridgeCoverageException) { }
-        }
-        if (change.Bridged)
-            throw new WorkspaceException("workspace_review_unavailable", "Reconnect the covering editor to restore this edit.");
-
-        var gate = DiskGate(change.PhysicalPath);
+        var gate = DiskGate(initial.PhysicalPath);
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (Changes.Find(sessionId, id) != change) throw ReviewConflict();
+            var change = Changes.Find(sessionId, id) ??
+                throw new WorkspaceException("workspace_change_not_found", "This file change is no longer retained.");
+            if (!change.CanRevert || change.Reverted || change.AfterRevision != expectedRevision)
+                throw ReviewConflict();
+            var snapshot = _workspace.Capture();
+            var path = snapshot.ResolveLogical(change.Uri, allowRoot: false);
+            if (snapshot.Version != change.WorkspaceVersion || snapshot.ToPhysicalPath(path.Segments) != change.PhysicalPath)
+                throw ReviewConflict();
+            _ = snapshot.ResolveWriteTarget(change.Uri);
+            WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, WorkspaceRelativePath(change.Uri) ?? "", sessionId);
+            WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Write,
+                change.PhysicalPath, change.Path, sessionId);
+            WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Read,
+                change.PhysicalPath, change.Path, sessionId);
+
+            if (_bridge?.Acquire(sessionId.Value.ToString("N")) is { } channel)
+            {
+                try
+                {
+                    await channel.RestoreAsync(path.Segments, change.Before is { } before ? StrictUtf8.GetString(before) : null,
+                        change.AfterRevision, cancellationToken).ConfigureAwait(false);
+                    Changes.MarkReverted(change);
+                    return change with { Reverted = true };
+                }
+                catch (WorkspaceBridgeCoverageException) { }
+            }
+            if (change.Bridged)
+                throw new WorkspaceException("workspace_review_unavailable", "Reconnect the covering editor to restore this edit.");
+
             var target = snapshot.ResolveWriteTarget(change.Uri);
             byte[]? current = null;
             if (target.Exists)

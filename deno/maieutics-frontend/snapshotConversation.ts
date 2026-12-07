@@ -4,6 +4,14 @@ import { timelineOutputSnapshots } from "./timelineOutputs.ts";
 
 export const MaximumSnapshotEntries = 100_000;
 
+export class SnapshotEntryCapacityError extends Error {
+  readonly code = "snapshot_entry_capacity";
+  constructor() {
+    super("The snapshot contains too many display entries.");
+    this.name = "SnapshotEntryCapacityError";
+  }
+}
+
 /** A fixed, local catalog. It never resolves file-authored ids against the kernel. */
 export class SnapshotConversation {
   private readonly entries: ViewEntry[] = [];
@@ -109,6 +117,7 @@ export class SnapshotConversation {
     presentation?: ViewContent["presentation"],
   ): void {
     const ordinal = this.entries.length;
+    if (ordinal >= MaximumSnapshotEntries) throw new SnapshotEntryCapacityError();
     const id = String(ordinal);
     const contentRevision = "1";
     const bounded = text.slice(0, 200_000);

@@ -173,8 +173,9 @@ export async function testConversationRenderingAsync(): Promise<void> {
       message.method === "draft" &&
       String(message.params?.snapshot?.text ?? message.params?.text).startsWith("TEST_FAILED:")
     ) {
-      done.reject(new Error(message.params.text));
-      for (const reply of themeReplies.values()) reply.reject(new Error(message.params.text));
+      const failure = String(message.params?.snapshot?.text ?? message.params?.text);
+      done.reject(new Error(failure));
+      for (const reply of themeReplies.values()) reply.reject(new Error(failure));
     }
   });
   try {

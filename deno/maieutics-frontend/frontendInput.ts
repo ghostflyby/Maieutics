@@ -53,17 +53,20 @@ export function readStructuredInput(value: unknown): StructuredInput {
   const input = value as StructuredInput;
   if (
     typeof input.text !== "string" ||
-    (input.context !== undefined && (!Array.isArray(input.context) || input.context.length > 64))
+    (input.context != null && (!Array.isArray(input.context) || input.context.length > 64))
   ) {
     throw new Error("invalid_input");
   }
-  if (input.text.length > MaximumInputCharacters) throw new InputCapacityError();
+  let characters = input.text.length;
+  if (characters > MaximumInputCharacters) throw new InputCapacityError();
   const context = (input.context ?? []).map((item): InputContext => {
     if (!item || typeof item !== "object") throw new Error("invalid_context");
     if (
       item.kind === "skill" && typeof item.name === "string" &&
       /^[a-z0-9][a-z0-9-]{0,63}$/.test(item.name)
     ) {
+      characters += item.name.length;
+      if (characters > MaximumInputCharacters) throw new InputCapacityError();
       return Object.freeze({ kind: "skill", name: item.name });
     }
     if (
@@ -76,6 +79,11 @@ export function readStructuredInput(value: unknown): StructuredInput {
         typeof args !== "object" || Array.isArray(args) || Object.keys(args).length > 64 ||
         Object.entries(args).some(([key, val]) => !key || typeof val !== "string")
       ) throw new Error("invalid_arguments");
+      characters += item.serverId.length + item.name.length;
+      for (const [key, val] of Object.entries(args)) {
+        characters += key.length + (val as string).length;
+      }
+      if (characters > MaximumInputCharacters) throw new InputCapacityError();
       return Object.freeze({
         kind: "prompt",
         serverId: item.serverId,
@@ -84,11 +92,14 @@ export function readStructuredInput(value: unknown): StructuredInput {
       });
     }
     if (
-      item.kind === "object" && /^[a-f0-9]{64}$/.test(item.sha256) &&
+      item.kind === "object" && typeof item.sha256 === "string" &&
+      /^[a-f0-9]{64}$/.test(item.sha256) &&
       typeof item.mediaType === "string" && item.mediaType.length <= 256 &&
       /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/.test(item.mediaType) &&
       typeof item.name === "string" && item.name.length <= 1024 && !/\p{Cc}/u.test(item.name)
     ) {
+      characters += item.sha256.length + item.mediaType.length + item.name.length;
+      if (characters > MaximumInputCharacters) throw new InputCapacityError();
       return Object.freeze({
         kind: "object",
         sha256: item.sha256,
@@ -98,7 +109,7 @@ export function readStructuredInput(value: unknown): StructuredInput {
     }
     throw new Error("invalid_context");
   });
-  if (JSON.stringify(context).length + input.text.length > 64_000) {
+  if (characters > MaximumInputCharacters) {
     throw new InputCapacityError();
   }
   return Object.freeze({ text: input.text, context: Object.freeze(context) });

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text.Json;
 using Maieutics.Agent;
 using Microsoft.Data.Sqlite;
@@ -333,12 +334,15 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     internal (long Count, ImmutableArray<AgentTranscriptTurn> Turns)? ReadHistory(
         AgentSessionId sessionId, long offset, int count, long? capturedCount)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
         lock (_gate)
         {
             if (ReadLineage(sessionId.ToString()) is not { } segments) return null;
             var total = segments.Sum(static segment => segment.Count);
             var upper = Math.Min(total, capturedCount ?? total);
-            var end = Math.Min(upper, offset + count);
+            var remaining = Math.Max(0L, upper - offset);
+            var end = offset + Math.Min(remaining, count);
             var builder = ImmutableArray.CreateBuilder<AgentTranscriptTurn>();
             var segmentStart = 0L;
             foreach (var segment in segments)
@@ -361,6 +365,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             var offset = 0L;
             foreach (var segment in segments)
             {
+                if (segment.Count == 0) continue;
                 using var command = _connection.CreateCommand();
                 command.CommandText = """
                     SELECT seq, authored_input FROM turns
@@ -517,20 +522,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
         try
         {
             var input = JsonSerializer.Deserialize(bytes, AuthoredInputJsonContext.Default.AgentAuthoredInput);
-            if (input is not { Text: not null } || input.Context.IsDefault) return null;
-            foreach (var item in input.Context)
-            {
-                if (item switch
-                    {
-                        AgentAuthoredSkill skill => skill.Name is not null,
-                        AgentAuthoredPrompt prompt => prompt.ServerId is not null && prompt.Name is not null &&
-                            prompt.Arguments is not null && prompt.Arguments.Values.All(static value => value is not null),
-                        AgentAuthoredObject itemObject => itemObject.Sha256 is not null &&
-                            itemObject.MediaType is not null && itemObject.Name is not null,
-                        _ => false
-                    }) continue;
-                return null;
-            }
+            if (input is null || input.Context.IsDefault) return null;
             return input;
         }
         catch (JsonException)
@@ -557,8 +549,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             {
                 sessions.Add(new AgentSessionDescriptor(
                     new AgentSessionId(Guid.ParseExact(reader.GetString(0), "N")),
-                    DateTimeOffset.Parse(reader.GetString(1)),
-                    DateTimeOffset.Parse(reader.GetString(2)),
+                    DateTimeOffset.Parse(reader.GetString(1), CultureInfo.InvariantCulture),
+                    DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture),
                     reader.GetInt32(3),
                     reader.IsDBNull(4) ? null : reader.GetString(4),
                     reader.IsDBNull(5) ? null : reader.GetString(5),
@@ -713,7 +705,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     WHERE title IS NOT NULL;
                 """;
 
-            if (current < 7) script += """
+            // Always runs for versions < 7 since current >= 7 returned or threw above.
+            script += """
                 ALTER TABLE turns ADD COLUMN authored_input BLOB;
                 CREATE INDEX turns_by_run ON turns(session_id, run_id);
                 """;
@@ -721,6 +714,13 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             script += $"PRAGMA user_version={CurrentSchemaVersion};";
             migrate.CommandText = script;
             migrate.ExecuteNonQuery();
+            using var recoverPending = _connection.CreateCommand();
+            recoverPending.Transaction = transaction;
+            recoverPending.CommandText = """
+                UPDATE sessions SET title_initial = 'settled', title_revision = title_revision + 1,
+                    title_control = title_control + 1 WHERE title_initial = 'pending';
+                """;
+            recoverPending.ExecuteNonQuery();
             transaction.Commit();
         }
     }

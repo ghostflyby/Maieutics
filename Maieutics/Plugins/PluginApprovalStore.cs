@@ -119,8 +119,13 @@ internal sealed class PluginApprovalStore
             if (approval["declaration"] is not JsonArray items) continue;
             foreach (var item in items.OfType<JsonObject>())
             {
-                if (!PluginDeclarationFingerprint.IsAddressReviewItem(
-                        item["kind"]?.GetValue<string>(), item["name"]?.GetValue<string>()) ||
+                var kind = item["kind"] is JsonValue kindValue && kindValue.TryGetValue<string>(out var kindText)
+                    ? kindText
+                    : null;
+                var name = item["name"] is JsonValue nameValue && nameValue.TryGetValue<string>(out var nameText)
+                    ? nameText
+                    : null;
+                if (!PluginDeclarationFingerprint.IsAddressReviewItem(kind, name) ||
                     RedactedAddress(item["value"]) is not { } replacement) continue;
                 item["value"] = replacement;
                 changed = true;

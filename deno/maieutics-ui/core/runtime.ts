@@ -391,7 +391,8 @@ export class ConversationViewState {
   #visible: readonly number[] = [];
   readonly input = new ConversationDraft(this.signal, () => this.#changed());
   #selection: ConversationSelection | undefined;
-  #reveal: HistoryLocation | undefined;
+  #reveal: { readonly sequence: number; readonly target: HistoryLocation } | undefined;
+  #revealSequence = 0;
   readonly #release: () => void;
   constructor(readonly id: string, readonly runtime: ConversationRuntime, release: () => void) {
     this.#release = release;
@@ -406,12 +407,18 @@ export class ConversationViewState {
     return this.#selection;
   }
   get revealTarget(): HistoryLocation | undefined {
-    return this.#reveal;
+    return this.#reveal?.target;
+  }
+  get revealSequence(): number {
+    return this.#reveal?.sequence ?? 0;
   }
   reveal(target: HistoryLocation): void {
     this.signal.throwIfAborted();
-    this.#reveal = target;
+    this.#reveal = { sequence: ++this.#revealSequence, target };
     this.#changed();
+  }
+  consumeReveal(sequence: number): void {
+    if (this.#reveal?.sequence === sequence) this.#reveal = undefined;
   }
   get pins(): ReadonlySet<number> {
     const points = this.#selection
@@ -475,6 +482,7 @@ export class ConversationViewState {
   dispose(): void {
     if (this.signal.aborted) return;
     this.#owner.abort(new DOMException("View closed", "AbortError"));
+    this.#reveal = undefined;
     this.#visible = [];
     this.#selection = undefined;
     this.#expanded.clear();

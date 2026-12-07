@@ -439,7 +439,7 @@ public static class MaieuticsHost
             services.GetRequiredService<FrontendPluginSurfaceAdapter>());
         builder.Services.AddSingleton<FrontendManagement>();
         builder.Services.AddSingleton<IFrontendPluginManagement>(static services =>
-            new FrontendPluginSurfaceAdapter(services.GetRequiredService<PluginHostManager>()));
+            services.GetRequiredService<FrontendPluginSurfaceAdapter>());
         builder.Services.AddSingleton<FrontendHost>();
         builder.Services.AddSingleton<FrontendOutputRenderer>();
         builder.Services.AddHostedService<FrontendHostedService>();

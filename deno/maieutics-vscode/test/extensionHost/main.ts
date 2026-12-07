@@ -33,6 +33,7 @@ import { testWorkspaceSaving } from "./workspaceSaving.ts";
 import { testConversationRenderingAsync } from "./conversationRendering.ts";
 import { testConversationPanelAsync } from "./conversation.ts";
 import {
+  testInputResolvedAndQuickPickEmptyEnter,
   testNativeImageSubmission,
   testPendingFormCancellation,
 } from "./interactionRegressions.ts";
@@ -500,6 +501,10 @@ const tests: HostTest[] = [
   {
     name: "pending native form fields explain hiding and offer explicit cancellation",
     run: testPendingFormCancellation,
+  },
+  {
+    name: "input.resolved retires unscoped approvals and empty QuickPick Enter does not cancel",
+    run: testInputResolvedAndQuickPickEmptyEnter,
   },
   { name: "extension is installed and activates", run: testActivationAsync },
   {

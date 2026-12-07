@@ -29,6 +29,19 @@ compiler commands live in `build:dist` or named worker/style/media phases; there
 stylesheet and runtime compilation in its own task; the output client builds both its browser and
 Form Actor entries. Test bundling and VSIX packaging are separate operations.
 
+Vite builds the browser-facing entries for the Web UI, the UI demo and component library, the
+output client, and the VS Code conversation webview. Each module owns a thin `vite.config.ts`,
+with shared browser settings in `deno/vite.ts`. The Deno tasks lock the build tooling through
+`deno.lock` and enable a local `node_modules` only for Vite. Deno's resolution plugin uses the
+workspace import mappings for the shared source graph. Vite builds on Deno with no separate Node
+installation. Type checks still run through `deno task check`.
+
+Page builds process HTML and CSS in Vite while preserving the host's stable filenames. Libraries
+and the browser component worker remain individually loadable ESM files. The VS Code webview build
+owns `dist/webview/`; language bundles and licenses are staged by the extension's existing tasks.
+Use `deno task demo` from the UI module for the loopback Vite development server. The authenticated
+Web UI is served by the executable from its embedded production build.
+
 Project declarations use:
 
 | Setting                                       | Responsibility                                                                                                                |

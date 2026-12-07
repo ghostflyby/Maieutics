@@ -1,5 +1,6 @@
 <Project DefaultTargets="Build">
   <ItemGroup>
+    <DenoInput Include="../vite.ts" />
     <DenoSourceDirectory Include="../maieutics-plugin-sdk/actor-runtime" />
   </ItemGroup>
   <Import Project="../../build/Deno.Build.targets" />

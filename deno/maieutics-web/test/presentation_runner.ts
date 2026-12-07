@@ -24,11 +24,7 @@ try {
         `${directory}/test.js`,
         signal,
       );
-      const worker = await bundleBrowserEntry(
-        new URL("../componentWorker.ts", import.meta.url),
-        `${directory}/worker.js`,
-        signal,
-      );
+      const worker = await Deno.readFile(new URL("../dist/component-worker.js", import.meta.url));
       return {
         code,
         policy:

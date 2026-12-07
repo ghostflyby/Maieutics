@@ -94,12 +94,13 @@ Run `deno task test:browser` for shared Markdown, SSR replies, form state, and n
 streaming. The runner needs a Chromium executable, loopback HTTP, and permission to read sources,
 write a temporary browser profile and bundles, and launch Deno and Chromium.
 
-This browser module needs no Deno permissions at runtime. Its build reads source/dependencies and
-writes local `dist/`. `build:host` emits the standalone Form Actor host and metadata in the same
-directory. No new runtime filesystem, environment or process permission is introduced. Plugin Fetch
-requires the browser host to allow its specific gateway connection, or to inject a streaming native
-Fetch adapter. Source-level Deno tests allow NODE_ENV for Vue's Node entry; the bundled browser
-artifact has no environment permission dependency.
+This browser module needs no Deno permissions at runtime. Vite uses build-tool permissions to read
+local sources and dependencies, load its compiler and bundle both standalone ESM files under
+`dist/`. `build:host` emits the standalone Form Actor host and metadata in the same directory. No
+new runtime filesystem, environment or process permission is introduced. Plugin Fetch requires the
+browser host to allow its specific gateway connection, or to inject a streaming native Fetch
+adapter. Source-level Deno tests allow NODE_ENV for Vue's Node entry; the bundled browser artifact
+has no environment permission dependency.
 
 ## Declarative Vue forms
 

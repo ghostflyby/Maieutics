@@ -80,16 +80,17 @@ started with (`maieutics --frontend-discovery <path>`).
 
 ## Development
 
-The conversation bundle compiles [`maieutics-output-client`](../maieutics-output-client/README.md)
-and the history/composer components with one Vue runtime. Native Deno tasks build browser sources,
-styles, message catalogs and licenses into ignored `dist/` before the extension entry. Browser
-JavaScript and the three stylesheets live in `dist/webview/`; native builds remove their four legacy
-paths at the `dist/` root before writing the new assets. Only `dist/webview/` is allowed as a
-webview resource root. Extension-host code, test bundles, licenses, localization and VSIX packages
-stay outside that root. `build`, `package` and editor tests use those tasks; `build:media` is an
-optional targeted entry. MSBuild invokes the same tasks when building the frontend graph from .NET.
-CI checks behavior and the browser dependency graph. The real-editor suite covers saved files,
-addressed paging, submission, SSR, live forms, and native IDE interactions.
+Vite builds the conversation webview and compiles
+[`maieutics-output-client`](../maieutics-output-client/README.md) and the history/composer
+components with one Vue runtime. Deno tasks stage message catalogs and licenses under ignored
+`dist/` and invoke the webview and extension host builds. Browser JavaScript and the three
+stylesheets live in `dist/webview/`; native builds remove their four legacy paths at the `dist/`
+root before writing the new assets. Only `dist/webview/` is allowed as a webview resource root.
+Extension-host code, test bundles, licenses, localization and VSIX packages stay outside that root.
+`build`, `package` and editor tests use those tasks; `build:media` is an optional targeted entry.
+MSBuild invokes the same tasks when building the frontend graph from .NET. CI checks behavior and
+the browser dependency graph. The real-editor suite covers saved files, addressed paging,
+submission, SSR, live forms, and native IDE interactions.
 
 The extension build requires Deno. Dependencies live in `deno.json` (`package.json` is only the
 extension manifest), and `@vscode/vsce` runs directly under `deno run npm:@vscode/vsce` (the old
@@ -165,11 +166,12 @@ connects to the executable over HTTP and WebSocket, and starts it via Node's chi
 Conversation assets are packaged locally. Kernel-authenticated HTTP/WebSocket activity remains in
 the extension host. For live forms, the webview CSP admits only the resolved origin of the
 extension-owned binary Actor gateway; the browser receives a generation-bound, one-use capability
-instead of kernel credentials. Copy uses the host clipboard only after the user's copy action. The
-browser build needs read/write/run permissions for bundling, copying assets and removing the four
-retired generated paths under `dist/`; it adds no kernel or Deno runtime grants. Build-time license
-staging reads the repository license, Actor LICENSE/NOTICE and authored `licenses/` files, and
-writes only `dist/licenses/`.
+instead of kernel credentials. Copy uses the host clipboard only after the user's copy action. Vite
+uses build-tool permissions to read browser sources and dependencies, load its compiler, and write
+webview assets. The localization step reads the three source catalog directories, writes
+`dist/l10n/`, and removes the four retired generated paths under `dist/`. Build-time license staging
+reads the repository license, Actor LICENSE/NOTICE and authored `licenses/` files, and writes only
+`dist/licenses/`.
 
 The IDE file-system bridge receives standalone requests on the session socket even when no Agent
 turn is active, and serves them through the editor's workspace APIs under the kernel's existing

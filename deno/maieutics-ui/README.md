@@ -13,20 +13,20 @@ From this directory:
 deno task demo
 ```
 
-Open the loopback URL printed on readiness. The application initially loads the latest index page
-and only visible output bodies. Scrolling into an unloaded range requests another bounded page.
-Scrollbar thumb jumps and movement within an already mounted unloaded range use actual viewport
-intersection to request the target page. Moving to a different target cancels obsolete page work;
-loading does not require a wheel, touch, or keyboard event. While dragging, the viewport freezes its
-coordinate system and defers height corrections; page/body loads and eviction cannot move the held
-thumb. Releasing the thumb restores measured heights around the same logical entry and offset.
-Restoration seeds the current bounded rows before committing a new extent, including retained gap
-heights, so even a single tall message keeps its scrollbar. Programmatic anchor writes update the
-virtual window synchronously. The virtualizer's owned idle observer also ends a gesture when the
-browser does not deliver native `scrollend`. Tools remain summaries until expanded. “并排查看” opens
-a second view with its own composer and scroll position. Sending input creates a fixture reply; the
-footer controls append a fragment or seal that output. No Agent run is submitted. Persisted
-`pagehide`/`pageshow` transitions preserve the demo and its runtime for back/forward-cache
+Open the loopback URL printed by the Vite development server. The application initially loads the
+latest index page and only visible output bodies. Scrolling into an unloaded range requests another
+bounded page. Scrollbar thumb jumps and movement within an already mounted unloaded range use actual
+viewport intersection to request the target page. Moving to a different target cancels obsolete page
+work; loading does not require a wheel, touch, or keyboard event. While dragging, the viewport
+freezes its coordinate system and defers height corrections; page/body loads and eviction cannot
+move the held thumb. Releasing the thumb restores measured heights around the same logical entry and
+offset. Restoration seeds the current bounded rows before committing a new extent, including
+retained gap heights, so even a single tall message keeps its scrollbar. Programmatic anchor writes
+update the virtual window synchronously. The virtualizer's owned idle observer also ends a gesture
+when the browser does not deliver native `scrollend`. Tools remain summaries until expanded.
+“并排查看” opens a second view with its own composer and scroll position. Sending input creates a
+fixture reply; the footer controls append a fragment or seal that output. No Agent run is submitted.
+Persisted `pagehide`/`pageshow` transitions preserve the demo and its runtime for back/forward-cache
 restoration. A final non-persisted `pagehide` unmounts the application and disposes owned work.
 Wheel, touch and keyboard input leave live following only when the viewport actually scrolls away.
 Attempting to scroll down at the live end keeps the latest-output button hidden and continues to
@@ -303,16 +303,15 @@ Browser modules start no network, filesystem, process, or clipboard work merely 
 Mounting uses the injected source and explicit clipboard capability. Text is rendered as inert text;
 the prototype never selects executable output or needs `unsafe-eval`/remote assets.
 
-Build reads local sources and cached dependencies and writes `dist/`. The fixture host permits only
-loopback networking and reads the known files under `dist/`; Ctrl+C closes its owned listener. The
-passive asset step reads `styles.css` and `demo/`, copying the component sheet and separate demo
-sheet to `dist/styles.css` and `dist/demo.css`. Theme installation belongs to the host's normal CSS
-loading; component imports/mounts perform no stylesheet I/O or automatic style injection. Unit tests
-require only `NODE_ENV` environment access through Vue. Browser conformance reads source/browser
-paths, writes a temporary bundle/profile, binds an ephemeral loopback port, and starts owned
-Deno/browser children. Browser environment inheritance is allowlisted, logs are bounded, and
-teardown joins the process, socket server, streams, and profile cleanup under one total shutdown
-budget.
+Vite uses build-tool permissions to read local sources and cached dependencies, load its compiler,
+and write `dist/`. The development server binds to loopback and serves the demo from source; Ctrl+C
+closes it. The production build emits the component and demo sheets separately at `dist/styles.css`
+and `dist/demo.css`. Theme installation belongs to the host's normal CSS loading; component
+imports/mounts perform no stylesheet I/O or automatic style injection. Unit tests require only
+`NODE_ENV` environment access through Vue. Browser conformance reads source/browser paths, writes a
+temporary bundle/profile, binds an ephemeral loopback port, and starts owned Deno/browser children.
+Browser environment inheritance is allowlisted, logs are bounded, and teardown joins the process,
+socket server, streams, and profile cleanup under one total shutdown budget.
 
 This UI workspace member is not a REPL/plugin child and is not embedded by `DenoRuntimeModule`. Its
 assets are built separately; the existing executable resource globs and VS Code output-client

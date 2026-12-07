@@ -1,0 +1,233 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import messages from "../locales/en.json" with { type: "json" };
+import {
+  type ConversationLocalizer,
+  formatConversationMessage,
+  historyErrorMessageKey,
+} from "../localization.ts";
+import { ConversationRuntime, ConversationViewState, isActivity } from "../core/runtime.ts";
+import type { ConversationEntry, TextContent } from "../core/types.ts";
+import type { ConversationBlockSurface, ConversationHost } from "./contracts.ts";
+import UiIcon from "./UiIcon.vue";
+
+const labels: Record<ConversationEntry["kind"], string> = {
+  input: messages.user,
+  message: messages.assistant,
+  tool: messages.tool,
+  "reasoning-summary": messages.reasoning,
+  display: messages.display,
+  "child-run": messages.childRun,
+  diagnostic: messages.diagnostic,
+  unavailable: messages.unavailable,
+};
+
+const props = withDefaults(
+  defineProps<{
+    runtime: ConversationRuntime;
+    view: ConversationViewState;
+    entryId: string;
+    index: number;
+    joinsPreviousTool?: boolean;
+    joinsNextTool?: boolean;
+    measure: (element: HTMLElement) => void;
+    host: ConversationHost;
+    localize?: ConversationLocalizer;
+  }>(),
+  {
+    joinsPreviousTool: false,
+    joinsNextTool: false,
+  },
+);
+
+const localize: ConversationLocalizer = (template, ...values) =>
+  (props.localize ?? formatConversationMessage)(template, ...values);
+
+const entry = shallowRef(props.runtime.projection.find(props.entryId));
+const content = shallowRef<TextContent>();
+const body = shallowRef<HTMLElement>();
+const failure = ref("");
+const expanded = ref(props.view.isExpanded(props.entryId));
+
+let surface: ConversationBlockSurface | undefined;
+let factory: ConversationHost["mountBlock"];
+let drawing: AbortController | undefined;
+let request: AbortController | undefined;
+
+const release = () => {
+  drawing?.abort();
+  const previous = surface;
+  surface = undefined;
+  previous?.dispose();
+};
+
+const stopEntry = props.runtime.subscribeEntry(props.entryId, () => {
+  entry.value = props.runtime.projection.find(props.entryId);
+});
+const stopView = props.view.subscribe(() => {
+  expanded.value = props.view.isExpanded(props.entryId);
+});
+
+const load = async () => {
+  request?.abort();
+  request = new AbortController();
+  const signal = AbortSignal.any([request.signal, props.view.signal]);
+  const current = entry.value;
+  // Keep the rendered extent while an open message loads its next revision.
+  if (!surface && (current?.kind !== "message" || current.state !== "open")) {
+    content.value = undefined;
+  }
+  failure.value = "";
+  if (
+    !current || current.kind === "unavailable" ||
+    (!props.host.mountBlock && isActivity(current) && !expanded.value)
+  ) {
+    return;
+  }
+  try {
+    const value = await props.runtime.readContent(current.id, current.contentRevision, signal);
+    if (!signal.aborted) content.value = value;
+  } catch (error) {
+    if (!signal.aborted) failure.value = messages[historyErrorMessageKey(error)];
+  }
+};
+
+watch(() => [entry.value?.contentRevision, entry.value?.kind, expanded.value], load, {
+  immediate: true,
+});
+
+watch(
+  [body, content, entry, () => props.host.mountBlock],
+  async ([element, value, current, mount]) => {
+    if (factory !== mount) {
+      release();
+      factory = mount;
+    }
+    if (!element || !value?.presentation) {
+      release();
+      return;
+    }
+    if (!current || value.revision !== current.contentRevision || !mount) return;
+    drawing?.abort();
+    drawing = new AbortController();
+    const signal = AbortSignal.any([drawing.signal, props.view.signal]);
+    try {
+      surface ??= mount(element);
+      await surface.render(current, value, signal);
+    } catch (error) {
+      if (!signal.aborted) {
+        failure.value = messages[historyErrorMessageKey(error)];
+        content.value = { ...value, presentation: undefined };
+      }
+    }
+  },
+  { flush: "post" },
+);
+
+onBeforeUnmount(() => {
+  try {
+    release();
+  } finally {
+    request?.abort();
+    stopEntry();
+    stopView();
+  }
+});
+
+const activity = computed(() => !!entry.value && !props.host.mountBlock && isActivity(entry.value));
+const collapsed = computed(() => activity.value && !expanded.value);
+const writing = computed(() => entry.value?.state === "open");
+const rich = computed(() =>
+  !!(entry.value && props.host.mountBlock && content.value?.presentation &&
+    entry.value.kind !== "unavailable")
+);
+const textValue = computed(() => {
+  const current = entry.value;
+  if (!current) return undefined;
+  if (current.kind === "unavailable") return current.preview || localize(messages.removed);
+  if (collapsed.value) return current.preview;
+  return content.value?.text;
+});
+const showHeading = computed(() => !props.joinsPreviousTool || activity.value || writing.value);
+
+const measureRef = (element: unknown) => {
+  if (element instanceof HTMLElement) props.measure(element);
+};
+</script>
+
+<template>
+  <article
+    v-if="!entry"
+    :ref="measureRef"
+    :class="[
+      'mui-row',
+      'mui-block',
+      'mui-missing',
+      {
+        'mui-tool-joins-previous': joinsPreviousTool,
+        'mui-tool-joins-next': joinsNextTool,
+      },
+    ]"
+    :data-index="index"
+  >{{ localize(messages.recycled) }}</article>
+  <article
+    v-else
+    :ref="measureRef"
+    :class="[
+      'mui-row',
+      'mui-block',
+      `mui-${entry.kind}`,
+      {
+        'mui-tool-joins-previous': joinsPreviousTool,
+        'mui-tool-joins-next': joinsNextTool,
+      },
+    ]"
+    :aria-label="localize(labels[entry.kind])"
+    :data-index="index"
+    :data-entry-id="entry.id"
+    :data-kind="entry.kind"
+    :data-state="entry.state"
+    :data-revision="entry.contentRevision"
+    :data-ordinal="entry.ordinal"
+    tabindex="-1"
+  >
+    <header v-if="showHeading" class="mui-block-heading">
+      <h3 v-if="!joinsPreviousTool" class="mui-role">{{ localize(labels[entry.kind]) }}</h3>
+      <button
+        v-if="entry.branch && host.openBranchActions"
+        type="button"
+        class="mui-button mui-history-actions"
+        @click="entry.branch && host.openBranchActions?.(entry.branch)"
+      ><UiIcon name="branch" :size="13" />{{ localize(messages.turnActions) }}</button>
+      <button
+        v-if="activity"
+        type="button"
+        class="mui-button mui-expand"
+        :aria-expanded="!collapsed"
+        @click="view.toggle(entry.id)"
+      >{{ collapsed ? localize(messages.expand) : localize(messages.collapse) }}</button>
+      <span
+        v-if="writing"
+        class="mui-writing"
+        :aria-label="localize(messages.writing)"
+      >{{ localize(messages.writing) }}</span>
+    </header>
+    <div v-if="rich" ref="body" class="mui-rendered" />
+    <div
+      v-else-if="textValue !== undefined"
+      class="mui-text"
+      :data-text-entry="entry.id"
+      :data-text-revision="collapsed ? undefined : content?.revision"
+    >{{ textValue }}</div>
+    <div
+      v-else-if="!failure"
+      class="mui-loading"
+      :aria-label="localize(messages.loadingContent)"
+    >{{ localize(messages.loading) }}</div>
+    <div v-if="failure" role="status" class="mui-error">{{ localize(failure) }}<button
+        type="button"
+        class="mui-button mui-retry"
+        @click="load"
+      >{{ localize(messages.retry) }}</button></div>
+  </article>
+</template>

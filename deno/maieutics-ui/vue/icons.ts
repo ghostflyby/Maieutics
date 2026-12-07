@@ -1,0 +1,93 @@
+import { h, type VNode } from "vue";
+
+export type IconName =
+  | "plus"
+  | "send"
+  | "stop"
+  | "paperclip"
+  | "sidebar"
+  | "panelRight"
+  | "settings"
+  | "search"
+  | "diff"
+  | "queue"
+  | "branch"
+  | "refresh"
+  | "close"
+  | "chevronDown"
+  | "file"
+  | "edit"
+  | "download"
+  | "check"
+  | "alert"
+  | "sparkles"
+  | "arrowDown";
+
+export const iconPaths: Record<IconName, readonly string[]> = {
+  plus: ["M12 5v14", "M5 12h14"],
+  send: ["M12 19V5", "M5 12l7-7 7 7"],
+  stop: ["M6 6h12v12H6z"],
+  paperclip: [
+    "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48",
+  ],
+  sidebar: ["M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z", "M9 3v18"],
+  panelRight: [
+    "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z",
+    "M15 3v18",
+  ],
+  settings: [
+    "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+    "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+  ],
+  search: ["M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z", "M21 21l-4.35-4.35"],
+  diff: ["M12 3v18", "M5 9h4", "M7 7v4", "M15 15h4"],
+  queue: ["M4 6h16", "M4 12h16", "M4 18h10"],
+  branch: [
+    "M6 3v12",
+    "M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+    "M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+    "M18 9a9 9 0 0 1-9 9",
+  ],
+  refresh: ["M21 12a9 9 0 1 1-2.64-6.36", "M21 3v6h-6"],
+  close: ["M18 6L6 18", "M6 6l12 12"],
+  chevronDown: ["M6 9l6 6 6-6"],
+  file: [
+    "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z",
+    "M14 2v6h6",
+  ],
+  edit: [
+    "M12 20h9",
+    "M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z",
+  ],
+  download: ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "M7 10l5 5 5-5", "M12 15V3"],
+  check: ["M20 6L9 17l-5-5"],
+  alert: [
+    "M12 9v4",
+    "M12 17h.01",
+    "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z",
+  ],
+  sparkles: [
+    "M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z",
+  ],
+  arrowDown: ["M12 5v14", "M19 12l-7 7-7-7"],
+};
+
+/** Decorative inline SVG icon; produces no text nodes so accessible button labels remain exact. */
+export function uiIcon(name: IconName, size = 15): VNode {
+  return h(
+    "svg",
+    {
+      class: "mui-icon",
+      viewBox: "0 0 24 24",
+      width: size,
+      height: size,
+      fill: name === "stop" ? "currentColor" : "none",
+      stroke: "currentColor",
+      "stroke-width": 1.8,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    },
+    iconPaths[name].map((d) => h("path", { d })),
+  );
+}

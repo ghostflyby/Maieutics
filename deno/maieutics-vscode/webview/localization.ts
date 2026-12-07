@@ -1,4 +1,7 @@
-import { type ConversationLocalizer, formatConversationMessage } from "../../maieutics-ui/mod.ts";
+import {
+  type ConversationLocalizer,
+  formatConversationMessage,
+} from "../../maieutics-ui/localization.ts";
 
 const element = document.getElementById("localization");
 if (!element) throw new Error("missing_localization_bundle");

@@ -4,24 +4,89 @@
   font: var(--mui-body-font-size)/var(--mui-body-line-height) var(--mui-font-family);
   overflow-wrap: anywhere;
 }
+:host > :first-child {
+  margin-block-start: 0;
+}
+:host > :last-child {
+  margin-block-end: 0;
+}
+:host :is(h1, h2, h3, h4) {
+  line-height: 1.35;
+  font-weight: 650;
+  margin-block: 1.15em .45em;
+}
+:host h1 {
+  font-size: 1.3em;
+}
+:host h2 {
+  font-size: 1.15em;
+}
+:host h3 {
+  font-size: 1.03em;
+}
+:host p {
+  margin-block: .65em;
+}
+:host :is(ul, ol) {
+  margin-block: .55em;
+  padding-inline-start: 1.45em;
+}
+:host li + li {
+  margin-block-start: .25em;
+}
+:host blockquote {
+  margin-block: .75em;
+  margin-inline: 0;
+  padding-inline-start: 14px;
+  border-inline-start: 3px solid var(--mui-accent);
+  color: var(--mui-muted);
+}
+:host hr {
+  border: 0;
+  border-block-start: 1px solid var(--mui-border);
+  margin-block: 1.1em;
+}
 :host :is(pre, code) {
   font-family: var(--mui-font-family-mono);
 }
+:host :not(pre) > code {
+  font-size: .88em;
+  padding: .12em .4em;
+  border-radius: 5px;
+  background: var(--mui-code-surface);
+  border: 1px solid var(--mui-border-subtle);
+}
 :host pre {
   overflow: auto;
-  padding: var(--mui-space-3);
+  margin-block: .8em;
+  padding: 12px 14px;
+  font-size: .86em;
+  line-height: 1.55;
   background: var(--mui-code-surface);
+  border: 1px solid var(--mui-border-subtle);
   border-radius: var(--mui-control-radius);
+}
+:host table {
+  border-collapse: collapse;
+  inline-size: 100%;
+  margin-block: .8em;
+  font-size: .92em;
 }
 :host :is(table, img) {
   max-inline-size: 100%;
 }
 :host :is(th, td) {
   border-block-end: 1px solid var(--mui-border);
-  padding: var(--mui-space-2);
+  padding: 7px 10px;
+  text-align: start;
+}
+:host th {
+  font-weight: 600;
+  color: var(--mui-muted);
 }
 :host a {
   color: var(--mui-accent);
+  text-underline-offset: 2px;
 }
 :host .maieutics-tool {
   border-inline-start: 2px solid var(--mui-border);

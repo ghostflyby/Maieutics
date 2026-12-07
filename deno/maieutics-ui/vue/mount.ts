@@ -1,10 +1,11 @@
+/// <reference path="../../vue-shims.d.ts" />
 import type { ConversationLocalizer } from "../localization.ts";
 import { createApp, h, shallowRef, type VNode } from "vue";
 import { ConversationError } from "../core/types.ts";
 import type { ConversationRuntime, ConversationViewState } from "../core/runtime.ts";
-import { ConversationView } from "./conversation.ts";
-import { ConversationHistory } from "./history.ts";
-import { ConversationComposer } from "./composer.ts";
+import ConversationView from "./ConversationView.vue";
+import ConversationHistory from "./ConversationHistory.vue";
+import ConversationComposer from "./ConversationComposer.vue";
 import type {
   ComposerActions,
   ConversationAnchorRestoration,

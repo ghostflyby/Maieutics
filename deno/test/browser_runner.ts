@@ -234,22 +234,22 @@ export async function runInBrowser(options: {
   return passed;
 }
 
-/** Bundle a browser entry in its owning workspace configuration. */
+/** Bundle a browser entry through Vite in the workspace configuration. */
 export async function bundleBrowserEntry(
   entry: URL,
   output: string,
   signal: AbortSignal,
 ): Promise<Uint8Array<ArrayBuffer>> {
+  const bundler = new URL("../vite_bundle.ts", import.meta.url);
   const result = await new Deno.Command(Deno.execPath(), {
     args: [
-      "bundle",
-      "--platform=browser",
-      "--format=esm",
-      "--minify",
-      "--frozen-lockfile",
-      "-o",
-      output,
+      "run",
+      "-A",
+      "--frozen",
+      "--node-modules-dir=auto",
+      bundler.href,
       entry.href,
+      output,
     ],
     stdout: "piped",
     stderr: "piped",

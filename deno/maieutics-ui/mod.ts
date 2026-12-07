@@ -1,8 +1,12 @@
+/// <reference path="../vue-shims.d.ts" />
 /** Standalone conversation component and framework-neutral runtime. Importing opens no I/O. */
-export { ConversationView } from "./vue/conversation.ts";
-export { ConversationHistory } from "./vue/history.ts";
-export { ConversationComposer } from "./vue/composer.ts";
-export { ConversationContextPicker } from "./vue/contextPicker.ts";
+export { default as ConversationView } from "./vue/ConversationView.vue";
+export { default as ConversationHistory } from "./vue/ConversationHistory.vue";
+export { default as ConversationComposer } from "./vue/ConversationComposer.vue";
+export { default as ConversationContextPicker } from "./vue/ConversationContextPicker.vue";
+export { default as ConversationToolbar } from "./vue/ConversationToolbar.vue";
+export { default as UiIcon } from "./vue/UiIcon.vue";
+export { type IconName, uiIcon } from "./vue/icons.ts";
 export type {
   ComposerActions,
   ConversationAnchorRestoration,

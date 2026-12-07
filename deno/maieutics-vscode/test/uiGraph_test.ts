@@ -20,15 +20,16 @@ for (
       const output = join(directory, "probe.js");
       const command = await new Deno.Command(Deno.execPath(), {
         args: [
-          "bundle",
-          "--platform=browser",
-          "--minify",
-          "--sourcemap=external",
-          "-o",
-          output,
+          "run",
+          "-A",
+          "--frozen",
+          "--node-modules-dir=auto",
+          new URL("vite_bundle.ts", deno).href,
           new URL(entry, deno).href,
+          output,
+          "--sourcemap",
         ],
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(30_000),
       }).output();
       assertEquals(command.success, true, new TextDecoder().decode(command.stderr));
       const map = JSON.parse(await Deno.readTextFile(output + ".map")) as { sources: string[] };

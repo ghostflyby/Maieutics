@@ -14,10 +14,14 @@ body {
   --mui-body-line-height: 1.6;
   --mui-text: var(--vscode-foreground, #333);
   --mui-surface: var(--vscode-editor-background, #fff);
+  --mui-surface-subtle: var(--vscode-sideBar-background, var(--vscode-editor-background, #f6f6f6));
+  --mui-surface-elevated: var(--vscode-editorWidget-background, var(--vscode-editor-background, #fff));
   --mui-border: var(--vscode-panel-border, transparent);
+  --mui-border-subtle: var(--vscode-panel-border, transparent);
   --mui-muted: var(--vscode-descriptionForeground, #666);
   --mui-accent: var(--vscode-button-background, #0078d4);
   --mui-accent-text: var(--vscode-button-foreground, #fff);
+  --mui-accent-soft: color-mix(in srgb, var(--mui-accent) 16%, transparent);
   --mui-hover: var(--vscode-list-hoverBackground, #8882);
   --mui-focus: var(--vscode-focusBorder, #0078d4);
   --mui-input-surface: var(--vscode-textBlockQuote-background, #8881);
@@ -25,13 +29,16 @@ body {
   --mui-activity-border: var(--vscode-panel-border, transparent);
   --mui-code-surface: var(--vscode-textCodeBlock-background, #8881);
   --mui-error: var(--vscode-errorForeground, #c33);
+  --mui-error-surface: var(--vscode-inputValidation-errorBackground, color-mix(in srgb, var(--mui-error) 12%, transparent));
   --mui-editor-surface: var(--vscode-input-background, #8881);
   --mui-editor-border: var(--vscode-input-border, var(--vscode-panel-border, #8885));
-  --mui-shadow: transparent;
-  --mui-radius: 0;
-  --mui-control-radius: 6px;
+  --mui-shadow: none;
+  --mui-shadow-lg: 0 6px 20px var(--vscode-widget-shadow, rgb(0 0 0 / 24%));
+  --mui-radius: 8px;
+  --mui-control-radius: 5px;
   --conversation-width: 56rem;
   --conversation-gutter: clamp(12px, 3vw, 24px);
+  --mui-content-max-width: var(--conversation-width);
   --mui-block-inset: var(--conversation-gutter);
   block-size: 100vh;
   block-size: 100dvh;
@@ -55,27 +62,60 @@ body.vscode-high-contrast #app {
 .conversation-toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 8px 0;
-  min-block-size: 44px;
+  min-block-size: 42px;
   font-size: 12px;
+  border-block-end: 1px solid var(--vscode-panel-border, transparent);
+  background: transparent;
+}
+.conversation-toolbar .mui-toolbar-actions {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
 }
 #status {
   flex: 1;
   min-inline-size: 0;
   color: var(--mui-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#status[data-running="true"] {
+  color: var(--mui-text);
+  font-weight: 500;
+}
+#status[data-running="true"]::before {
+  content: "";
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: var(--mui-accent);
 }
 .conversation-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .conversation-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font: inherit;
   cursor: pointer;
+  color: var(--mui-text);
+  background: transparent;
   border: 1px solid var(--vscode-contrastBorder, transparent);
   border-radius: 4px;
-  padding: 4px 10px;
+  padding: 4px 9px;
+}
+.conversation-actions button:hover:not(:disabled) {
+  background: var(--mui-hover);
+}
+.conversation-actions button[hidden] {
+  display: none;
 }
 #reload {
   color: var(--vscode-button-secondaryForeground, var(--mui-text));
@@ -129,21 +169,23 @@ body.vscode-high-contrast #app {
   min-block-size: 0;
 }
 #history .mui-row:not(.mui-tool) {
-  padding-block: 16px;
+  padding-block: 14px;
 }
 #history .mui-input {
   border: 1px solid var(--vscode-contrastBorder, transparent);
+  border-radius: 6px;
 }
 #history .mui-block-heading {
-  margin-block-end: 8px;
+  margin-block-end: 6px;
 }
 #history .mui-role {
-  font-size: 12px;
+  font-size: 11.5px;
   letter-spacing: normal;
 }
 #history :is(.mui-tool, .mui-reasoning-summary, .mui-child-run) {
   background: transparent;
   border-color: transparent;
+  border-radius: 0;
 }
 #history .mui-rendered {
   min-inline-size: 0;
@@ -154,23 +196,27 @@ body.vscode-high-contrast #app {
   padding-block: 8px 12px;
 }
 #composer .mui-composer {
+  inline-size: 100%;
+  max-inline-size: none;
   margin: 0;
   gap: 6px;
   border-radius: 8px;
+  box-shadow: none;
 }
 #composer .mui-composer:focus-within {
   border-color: var(--mui-focus);
+  box-shadow: none;
 }
 #composer .mui-editor:focus-visible {
   outline: none;
 }
 #composer .mui-editor {
   box-sizing: border-box;
-  min-block-size: 72px;
+  min-block-size: 64px;
   max-block-size: 180px;
   field-sizing: content;
   resize: none;
-  padding: 12px;
+  padding: 6px 6px 8px;
   line-height: var(--mui-body-line-height);
 }
 #composer .mui-composer-hint {

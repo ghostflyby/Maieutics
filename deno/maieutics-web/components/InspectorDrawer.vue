@@ -1,0 +1,82 @@
+<script setup lang="ts">
+import { ref, toRef } from "vue";
+import { UiIcon } from "../../maieutics-ui/mod.ts";
+import { defaultLocalizer, type Localizer } from "../localize.ts";
+import type {
+  ArtifactListModel,
+  ArtifactPreviewModel,
+  QueueModel,
+  RunDetailsModel,
+} from "../contracts.ts";
+import { useFocusTrap } from "./focus.ts";
+import RunDetails from "./RunDetails.vue";
+import QueuePanel from "./QueuePanel.vue";
+import ArtifactList from "./ArtifactList.vue";
+import ArtifactPreview from "./ArtifactPreview.vue";
+
+export type InspectorTab = "run" | "queue" | "artifacts";
+
+const props = defineProps<{
+  localize?: Localizer;
+  tab: InspectorTab;
+  modal: boolean;
+  runDetails: RunDetailsModel;
+  queueModel: QueueModel;
+  artifactList: ArtifactListModel;
+  artifactPreview?: ArtifactPreviewModel;
+  onSelectTab: (tab: InspectorTab) => void;
+  onClose: () => void;
+}>();
+
+const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key, ...args);
+
+const root = ref<HTMLElement>();
+const { onKeydown } = useFocusTrap(root, toRef(props, "modal"), () => props.onClose());
+</script>
+
+<template>
+  <aside
+    ref="root"
+    class="mweb-inspector"
+    :aria-label="t('sessionDetails')"
+    :role="modal ? 'dialog' : undefined"
+    :aria-modal="modal ? 'true' : undefined"
+    :tabindex="modal ? -1 : undefined"
+    @keydown="onKeydown"
+  >
+    <header class="mweb-inspector-header">
+      <h2>{{ t("sessionDetails") }}</h2>
+      <button
+        type="button"
+        class="mweb-ghost"
+        @click="onClose"
+      ><UiIcon name="close" :size="14" />{{ t("closeDetails") }}</button>
+    </header>
+    <nav class="mweb-tabs" :aria-label="t('detailCategories')">
+      <button
+        type="button"
+        :aria-pressed="tab === 'run'"
+        :data-active="tab === 'run' ? 'true' : undefined"
+        @click="onSelectTab('run')"
+      >{{ t("run") }}</button>
+      <button
+        type="button"
+        :aria-pressed="tab === 'queue'"
+        :data-active="tab === 'queue' ? 'true' : undefined"
+        @click="onSelectTab('queue')"
+      >{{ t("queue") }}</button>
+      <button
+        type="button"
+        :aria-pressed="tab === 'artifacts'"
+        :data-active="tab === 'artifacts' ? 'true' : undefined"
+        @click="onSelectTab('artifacts')"
+      >{{ t("attachments") }}</button>
+    </nav>
+    <RunDetails v-if="tab === 'run'" :localize="t" :model="runDetails" />
+    <QueuePanel v-else-if="tab === 'queue'" :localize="t" :model="queueModel" />
+    <template v-else>
+      <ArtifactList :localize="t" :model="artifactList" />
+      <ArtifactPreview v-if="artifactPreview?.artifact" :localize="t" :model="artifactPreview" />
+    </template>
+  </aside>
+</template>

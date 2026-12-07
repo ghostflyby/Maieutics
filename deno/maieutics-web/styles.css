@@ -1,50 +1,74 @@
 @layer maieutics-web {
   :root {
-    --mui-text: #25332d;
-    --mui-surface: #fff;
-    --mui-border: #dfe5df;
-    --mui-muted: #626f66;
-    --mui-accent: #28664f;
-    --mui-accent-text: #fff;
-    --mui-hover: #edf2ed;
-    --mui-focus: #28664f;
-    --mui-input-surface: #f8faf7;
-    --mui-activity-surface: #f3f6f1;
-    --mui-editor-surface: #fff;
-    --mui-editor-border: #dfe5df;
-    --mui-error: #a13c35;
-    --mui-body-font-size: 16px;
+    --mui-text: #1c1f1d;
+    --mui-surface: #fbfbfa;
+    --mui-surface-subtle: #f3f3ef;
+    --mui-surface-elevated: #ffffff;
+    --mui-border: #e3e4de;
+    --mui-border-subtle: #ecece7;
+    --mui-muted: #656e68;
+    --mui-accent: #1f5f49;
+    --mui-accent-text: #ffffff;
+    --mui-accent-soft: #e6f2ec;
+    --mui-hover: #eaeae4;
+    --mui-focus: #277358;
+    --mui-input-surface: #f1f3ee;
+    --mui-activity-surface: #f6f6f2;
+    --mui-activity-border: #e6e7e1;
+    --mui-code-surface: #f2f3ee;
+    --mui-editor-surface: #ffffff;
+    --mui-editor-border: #d5d9d2;
+    --mui-error: #b43c32;
+    --mui-error-surface: #fdf1f0;
+    --mui-warning: #9a5b13;
+    --mui-warning-surface: #fef7eb;
+    --mui-success: #1f7a53;
+    --mui-body-font-size: 15px;
     --mui-body-line-height: 1.65;
     --mui-space-1: 4px;
     --mui-space-2: 8px;
     --mui-space-3: 12px;
     --mui-space-4: 16px;
+    --mui-space-5: 20px;
     --mui-space-6: 24px;
     --mui-space-8: 32px;
-    --mui-shell-sidebar-size: 248px;
-    --mui-shell-inspector-size: 340px;
-    --mui-shell-content-measure: 760px;
-    --mui-control-size: 44px;
+    --mui-shell-sidebar-size: 264px;
+    --mui-shell-inspector-size: 356px;
+    --mui-shell-content-measure: 780px;
+    --mui-content-max-width: var(--mui-shell-content-measure);
+    --mui-control-size: 32px;
   }
+
   .mweb-application[data-theme="dark"] {
     --mui-color-scheme: dark;
-    --mui-text: #e5ece6;
-    --mui-surface: #202b25;
-    --mui-border: #39473d;
-    --mui-muted: #abb9ae;
-    --mui-accent: #a5d4b6;
-    --mui-accent-text: #14251c;
-    --mui-hover: #304036;
-    --mui-focus: #a5d4b6;
-    --mui-input-surface: #18211d;
-    --mui-activity-surface: #27352b;
-    --mui-editor-surface: #202b25;
-    --mui-editor-border: #39473d;
-    --mui-code-surface: #18211d;
-    --mui-activity-border: #39473d;
-    --mui-error: #ffb0a7;
+    --mui-text: #e8ede9;
+    --mui-surface: #141716;
+    --mui-surface-subtle: #1a1e1c;
+    --mui-surface-elevated: #1f2422;
+    --mui-border: #2c3330;
+    --mui-border-subtle: #242a27;
+    --mui-muted: #98a39b;
+    --mui-accent: #6fc39c;
+    --mui-accent-text: #0f1d16;
+    --mui-accent-soft: #1c3127;
+    --mui-hover: #262d2a;
+    --mui-focus: #7bd0a8;
+    --mui-input-surface: #1d2320;
+    --mui-activity-surface: #1b201e;
+    --mui-activity-border: #2b322f;
+    --mui-code-surface: #191e1c;
+    --mui-editor-surface: #1d2220;
+    --mui-editor-border: #333c38;
+    --mui-error: #f2948a;
+    --mui-error-surface: #2e1b1a;
+    --mui-warning: #eab668;
+    --mui-warning-surface: #2b2316;
+    --mui-success: #6fc39c;
+    --mui-shadow: 0 2px 12px rgb(0 0 0 / 28%);
+    --mui-shadow-lg: 0 12px 32px rgb(0 0 0 / 46%);
   }
-  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-run-controls, .mweb-connection, .mweb-request, .mweb-run-details, .mweb-queue, .mweb-artifacts, .mweb-artifact-preview, .mweb-settings, .mweb-authorize, .mweb-composer-actions) {
+
+  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-run-controls, .mweb-connection, .mweb-request, .mweb-run-details, .mweb-queue, .mweb-artifacts, .mweb-artifact-preview, .mweb-settings, .mweb-authorize, .mweb-composer-actions, .mweb-dialog, .mweb-management) {
     box-sizing: border-box;
     color-scheme: var(--mui-color-scheme, light);
     color: var(--mui-text);
@@ -53,52 +77,125 @@
     min-inline-size: 0;
     overflow-wrap: anywhere;
   }
+
   .mweb-application :where(*, *::before, *::after) {
     box-sizing: border-box;
   }
-  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details) :where(button, input, select, textarea) {
+
+  .mweb-sr-only {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .mweb-muted,
+  .mweb-detail-meta {
+    color: var(--mui-muted);
+    font-size: 12.5px;
+    margin: 0;
+  }
+
+  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details, .mweb-dialog, .mweb-management) :where(button, input, select, textarea) {
     font: inherit;
+    font-size: 13px;
+    line-height: 1.3;
     color: inherit;
     min-block-size: var(--mui-control-size);
     border: 1px solid var(--mui-border);
     border-radius: var(--mui-control-radius);
-    background: var(--mui-editor-surface);
-    padding: var(--mui-space-2) var(--mui-space-3);
+    background: var(--mui-surface-elevated);
+    padding: 5px 11px;
     max-inline-size: 100%;
   }
-  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details) button {
+
+  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details, .mweb-dialog, .mweb-management) button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-weight: 500;
     cursor: pointer;
   }
-  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details) button:disabled {
-    cursor: not-allowed;
-    opacity: .55;
+
+  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details, .mweb-dialog, .mweb-management) button:hover:not(:disabled) {
+    background: var(--mui-hover);
   }
-  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details) :focus-visible {
-    outline: 3px solid var(--mui-focus);
+
+  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details, .mweb-dialog, .mweb-management) button:disabled {
+    cursor: not-allowed;
+    opacity: .48;
+  }
+
+  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details, .mweb-dialog, .mweb-management) :focus-visible {
+    outline: 2px solid var(--mui-focus);
     outline-offset: 2px;
   }
-  :where(.mweb-application, .mweb-request, .mweb-sessions) .mweb-primary {
+
+  :where(.mweb-application, .mweb-request, .mweb-sessions, .mweb-authorize, .mweb-dialog, .mweb-management) .mweb-primary {
     background: var(--mui-accent);
     color: var(--mui-accent-text);
+    border-color: transparent;
   }
-  .mweb-stop,
+  :where(.mweb-application, .mweb-request, .mweb-sessions, .mweb-authorize, .mweb-dialog, .mweb-management) .mweb-primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--mui-accent) 88%, var(--mui-text));
+  }
+
+  :where(.mweb-application, .mweb-header, .mweb-request, .mweb-queue, .mweb-artifacts, .mweb-dialog, .mweb-management) .mweb-ghost {
+    background: transparent;
+    border-color: transparent;
+    color: inherit;
+  }
+  :where(.mweb-application, .mweb-header, .mweb-request, .mweb-queue, .mweb-artifacts, .mweb-dialog, .mweb-management) .mweb-ghost:hover:not(:disabled) {
+    background: var(--mui-hover);
+    color: var(--mui-text);
+  }
+
+  .mweb-stop {
+    color: var(--mui-error);
+    border-color: color-mix(in srgb, var(--mui-error) 35%, var(--mui-border));
+    background: var(--mui-error-surface);
+  }
+  .mweb-stop:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--mui-error) 14%, var(--mui-error-surface));
+  }
+
   .mweb-error {
     color: var(--mui-error);
-  }
-  .mweb-application h1 {
-    font-size: 1.15em;
+    font-size: 13px;
     margin: 0;
   }
-  :where(.mweb-request, .mweb-settings, .mweb-run-details, .mweb-queue, .mweb-artifacts, .mweb-artifact-preview) h2 {
-    font-size: 1em;
+
+  .mweb-application h1 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0;
+    line-height: 1.3;
+  }
+  :where(.mweb-request, .mweb-settings, .mweb-run-details, .mweb-queue, .mweb-artifacts, .mweb-artifact-preview, .mweb-dialog, .mweb-management) h2 {
+    font-size: 14px;
+    font-weight: 600;
     margin: 0 0 var(--mui-space-3);
   }
-  :where(.mweb-request, .mweb-run-details, .mweb-application) pre {
+  :where(.mweb-request, .mweb-run-details, .mweb-application, .mweb-management) pre {
     overflow: auto;
     white-space: pre-wrap;
     font-family: var(--mui-font-family-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    padding: 10px 12px;
+    border-radius: var(--mui-control-radius);
+    background: var(--mui-code-surface);
+    border: 1px solid var(--mui-border-subtle);
     max-block-size: 40dvh;
+    margin: 0;
   }
+
   .mweb-application {
     block-size: 100dvh;
     overflow: hidden;
@@ -106,197 +203,754 @@
   body:has(> .mweb-application) {
     margin: 0;
   }
+
+  /* ── Workspace shell grid ── */
   .mweb-shell {
     block-size: 100%;
     display: grid;
     grid-template-columns: var(--mui-shell-sidebar-size) minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr) auto auto;
-    grid-template-areas: "navigation header" "navigation connection" "navigation history"
-      "navigation requests" "navigation composer";
+    grid-template-areas:
+      "navigation header"
+      "navigation connection"
+      "navigation history"
+      "navigation requests"
+      "navigation composer";
   }
   .mweb-shell.mweb-inspector-open {
-    grid-template-columns: var(--mui-shell-sidebar-size) minmax(0, 1fr)
-      var(--mui-shell-inspector-size);
-    grid-template-areas: "navigation header inspector" "navigation connection inspector"
-      "navigation history inspector" "navigation requests inspector"
+    grid-template-columns:
+      var(--mui-shell-sidebar-size) minmax(0, 1fr) var(--mui-shell-inspector-size);
+    grid-template-areas:
+      "navigation header inspector"
+      "navigation connection inspector"
+      "navigation history inspector"
+      "navigation requests inspector"
       "navigation composer inspector";
   }
+  .mweb-shell.mweb-sidebar-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "header"
+      "connection"
+      "history"
+      "requests"
+      "composer";
+  }
+  .mweb-shell.mweb-sidebar-collapsed.mweb-inspector-open {
+    grid-template-columns: minmax(0, 1fr) var(--mui-shell-inspector-size);
+    grid-template-areas:
+      "header inspector"
+      "connection inspector"
+      "history inspector"
+      "requests inspector"
+      "composer inspector";
+  }
+  .mweb-shell.mweb-sidebar-collapsed .mweb-sidebar {
+    display: none;
+  }
+
+  /* ── Sidebar ── */
   .mweb-sidebar {
     grid-area: navigation;
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    padding: var(--mui-space-4);
-    gap: var(--mui-space-4);
-    background: var(--mui-activity-surface);
+    padding: 14px 12px 12px;
+    gap: 10px;
+    background: var(--mui-surface-subtle);
     border-inline-end: 1px solid var(--mui-border);
   }
+  .mweb-sidebar-brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-inline: 4px;
+  }
   .mweb-brand {
-    font-size: 1.3em;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -.01em;
+    color: var(--mui-text);
   }
   .mweb-workspace {
-    font-size: .75em;
+    font-size: 11.5px;
     color: var(--mui-muted);
-    margin: 0;
+    margin: -4px 4px 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .mweb-sidebar input {
+  .mweb-sidebar-search {
+    display: block;
+  }
+  .mweb-sidebar-search input {
     inline-size: 100%;
+    min-block-size: 32px;
+    font-size: 12.5px;
+    background: var(--mui-surface-elevated);
   }
+
   .mweb-sessions {
-    display: grid;
-    gap: var(--mui-space-2);
+    flex: 1;
+    min-block-size: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
     overflow: auto;
     background: transparent;
   }
-  .mweb-sessions button {
+  .mweb-new-session {
+    justify-content: center;
+    margin-block-end: 6px;
+    font-size: 13px;
+  }
+  .mweb-sessions-group {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--mui-muted);
+    letter-spacing: .03em;
+    margin: 10px 8px 2px;
+  }
+  .mweb-session-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 1px;
     text-align: start;
     border-color: transparent;
-  }
-  .mweb-sessions button:not(.mweb-primary) {
     background: transparent;
+    padding: 7px 10px;
+    min-block-size: 0;
+    inline-size: 100%;
   }
-  .mweb-sessions strong,
-  .mweb-sessions small {
+  .mweb-session-item strong {
     display: block;
+    font-size: 13px;
+    font-weight: 500;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .mweb-sessions small {
+  .mweb-session-item small {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
     color: var(--mui-muted);
+  }
+  .mweb-session-item[data-run-state="running"] small::before,
+  .mweb-session-item[data-run-state="waiting"] small::before {
+    content: "";
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 50%;
+    background: var(--mui-accent);
   }
   .mweb-sessions [aria-current="page"] {
-    background: var(--mui-hover);
+    background: var(--mui-surface-elevated);
+    border-color: var(--mui-border);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
   }
+  .mweb-sessions [aria-current="page"] strong {
+    font-weight: 600;
+  }
+  .mweb-sessions-footer {
+    margin-block-start: auto;
+    padding-block-start: 10px;
+    border-block-start: 1px solid var(--mui-border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .mweb-session-utility {
+    justify-content: flex-start;
+    border-color: transparent;
+    background: transparent;
+    color: var(--mui-muted);
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
+  .mweb-session-utility:hover:not(:disabled) {
+    color: var(--mui-text);
+  }
+
+  /* ── Header toolbar ── */
   .mweb-header {
     grid-area: header;
-    padding: var(--mui-space-4) var(--mui-space-6);
-    border-block-end: 1px solid var(--mui-border);
     display: flex;
-    gap: var(--mui-space-2);
     align-items: center;
+    gap: 6px;
+    min-block-size: 52px;
+    padding: 8px 18px;
+    border-block-end: 1px solid var(--mui-border-subtle);
+    background: var(--mui-surface);
+  }
+  .mweb-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-inline-size: 0;
+  }
+  .mweb-rename {
+    padding: 4px 8px;
+    font-size: 12px;
+    min-block-size: 28px;
+  }
+  .mweb-desktop-sidebar-toggle {
+    padding: 4px 8px;
+    min-block-size: 30px;
+  }
+  .mweb-header .mui-toolbar-actions {
+    margin-inline-start: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     flex-wrap: wrap;
   }
-  .mweb-header h1 {
-    flex: 1;
-  }
-  .mweb-run-controls {
-    display: flex;
+  .mweb-header .mui-toolbar-leading {
+    display: inline-flex;
     align-items: center;
-    gap: var(--mui-space-2);
-    font-size: .85em;
+    gap: 4px;
   }
+
+  /* ── Run status pill & stop ── */
+  .mweb-run-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+  }
+  .mweb-run-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: var(--mui-radius-pill);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--mui-muted);
+    background: var(--mui-surface-subtle);
+    border: 1px solid var(--mui-border-subtle);
+  }
+  .mweb-run-badge::before {
+    content: "";
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 50%;
+    background: var(--mui-muted);
+  }
+  .mweb-run-badge[data-state="running"],
+  .mweb-run-badge[data-state="waiting"] {
+    color: var(--mui-accent);
+    background: var(--mui-accent-soft);
+    border-color: transparent;
+  }
+  .mweb-run-badge[data-state="running"]::before,
+  .mweb-run-badge[data-state="waiting"]::before {
+    background: var(--mui-accent);
+  }
+  .mweb-run-badge[data-state="failed"] {
+    color: var(--mui-error);
+    background: var(--mui-error-surface);
+    border-color: transparent;
+  }
+  .mweb-run-badge[data-state="failed"]::before {
+    background: var(--mui-error);
+  }
+
+  /* ── Connection & status strip ── */
   .mweb-notices {
     grid-area: connection;
-    padding: var(--mui-space-2) var(--mui-space-6);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 4px 18px;
+    background: var(--mui-surface);
   }
-  .mweb-notices p {
-    margin: var(--mui-space-1) 0;
+  .mweb-notices:empty {
+    display: none;
   }
   .mweb-connection {
-    font-size: .8em;
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--mui-muted);
+    background: transparent;
+  }
+  .mweb-connection-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .mweb-connection-label::before {
+    content: "";
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 50%;
+    background: var(--mui-success);
+  }
+  .mweb-connection[data-state="connecting"] .mweb-connection-label::before {
+    background: var(--mui-warning);
+  }
+  .mweb-connection[data-state="offline"] {
+    inline-size: 100%;
+    padding: 8px 12px;
+    border-radius: var(--mui-control-radius);
+    background: var(--mui-error-surface);
+    border: 1px solid color-mix(in srgb, var(--mui-error) 28%, var(--mui-border));
+    color: var(--mui-error);
+    font-size: 12.5px;
+  }
+  .mweb-connection[data-state="offline"] .mweb-connection-label::before {
+    background: var(--mui-error);
+  }
+  .mweb-notice-banner {
+    margin: 0;
+    font-size: 12px;
     color: var(--mui-muted);
   }
-  .mweb-connection p {
-    color: var(--mui-error);
-  }
+
+  /* ── History column ── */
   .mweb-shell > .mui-history {
     grid-area: history;
     min-block-size: 0;
   }
   .mweb-shell .mui-history-heading {
-    font-size: .85em;
-    color: var(--mui-muted);
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
   }
+
+  /* ── Pending approval / human-in-the-loop cards ── */
   .mweb-requests {
     grid-area: requests;
-    max-block-size: 34dvh;
+    max-block-size: 38dvh;
     overflow: auto;
-    padding-inline: max(var(--mui-space-4), calc((100% - var(--mui-shell-content-measure))/2));
+    padding: 6px max(16px, calc((100% - var(--mui-shell-content-measure)) / 2));
   }
   .mweb-requests:empty {
     display: none;
   }
   .mweb-request {
     border: 1px solid var(--mui-border);
+    border-inline-start: 3px solid var(--mui-accent);
     border-radius: var(--mui-radius);
-    background: var(--mui-activity-surface);
-    padding: var(--mui-space-4);
-    margin-block-end: var(--mui-space-2);
+    background: var(--mui-surface-elevated);
+    box-shadow: var(--mui-shadow);
+    padding: 16px 18px;
+    margin-block-end: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mweb-request h2 {
+    margin: 0;
+  }
+  .mweb-request-prompt {
+    margin: 0;
+    font-size: 14px;
+  }
+  .mweb-request-tool {
+    margin: 0;
+    font-size: 12px;
+    font-family: var(--mui-font-family-mono);
+    color: var(--mui-muted);
   }
   .mweb-request label {
     display: grid;
-    gap: var(--mui-space-1);
-    margin-block: var(--mui-space-3);
+    gap: 5px;
+    font-size: 13px;
   }
-  .mweb-request button {
-    margin-inline-end: var(--mui-space-2);
+  .mweb-request small {
+    color: var(--mui-muted);
+    font-size: 12px;
+  }
+  .mweb-request-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-block-start: 4px;
   }
   .mweb-request input[type="checkbox"],
   .mweb-settings input[type="checkbox"] {
     min-block-size: auto;
-    inline-size: 20px;
-    block-size: 20px;
+    inline-size: 18px;
+    block-size: 18px;
+    padding: 0;
+    accent-color: var(--mui-accent);
   }
+
+  /* ── Composer dock ── */
   .mweb-compose-area {
     grid-area: composer;
-    padding: var(--mui-space-2) max(var(--mui-space-4), calc((100% -
-      var(--mui-shell-content-measure))/2)) max(var(--mui-space-3), env(safe-area-inset-bottom));
-  }
-  .mweb-compose-area > button {
-    font-size: .8em;
-    margin-inline-end: var(--mui-space-2);
-  }
-  .mweb-composer-actions {
+    position: relative;
     display: flex;
-    gap: var(--mui-space-2);
-    font-size: .8em;
-    margin-block-start: var(--mui-space-2);
+    flex-direction: column;
+    gap: 8px;
+    padding: 6px max(16px, calc((100% - var(--mui-shell-content-measure)) / 2))
+      max(14px, env(safe-area-inset-bottom));
   }
   .mweb-compose-area .mui-composer {
+    inline-size: 100%;
+    margin: 0;
     border-radius: var(--mui-radius);
   }
+  .mweb-composer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+  }
+  .mweb-queue-pill {
+    border-color: transparent;
+    background: transparent;
+    color: var(--mui-muted);
+    min-block-size: 30px;
+    padding: 4px 9px;
+    font-size: 12.5px;
+  }
+  .mweb-queue-pill[data-has-items="true"] {
+    background: var(--mui-accent-soft);
+    color: var(--mui-accent);
+  }
+  .mweb-profile {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--mui-muted);
+  }
+  .mweb-compose-area .mweb-profile-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .mweb-compose-area .mweb-profile select {
+    min-block-size: 30px;
+    padding: 3px 8px;
+    font-size: 12.5px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--mui-muted);
+    max-inline-size: 220px;
+  }
+  .mweb-compose-area .mweb-profile select:hover:not(:disabled) {
+    background: var(--mui-hover);
+    color: var(--mui-text);
+  }
+
+  /* ── Floating composer dialogs (context picker, branch, history, file review) ── */
+  .mweb-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px;
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-radius);
+    background: var(--mui-surface-elevated);
+    box-shadow: var(--mui-shadow-lg);
+    max-block-size: min(46dvh, 34rem);
+    overflow: auto;
+  }
+  .mweb-dialog-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mweb-dialog-header h2 {
+    margin: 0;
+  }
+  .mweb-dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .mweb-dialog-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px;
+  }
+  .mweb-dialog-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1 1 160px;
+    font-size: 12.5px;
+    color: var(--mui-muted);
+  }
+  .mweb-history-hits {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .mweb-history-hits button {
+    inline-size: 100%;
+    justify-content: flex-start;
+    text-align: start;
+  }
+
+  /* ── Inspector drawer ── */
   .mweb-inspector {
     grid-area: inspector;
-    padding: var(--mui-space-4);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 14px 16px;
     border-inline-start: 1px solid var(--mui-border);
     overflow: auto;
-    background: var(--mui-activity-surface);
+    background: var(--mui-surface-subtle);
   }
-  .mweb-inspector > nav {
+  .mweb-inspector-header {
     display: flex;
-    gap: var(--mui-space-2);
-    margin-block: var(--mui-space-3);
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mweb-inspector-header h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .mweb-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 3px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--mui-hover);
+  }
+  .mweb-tabs button {
+    border-color: transparent;
+    background: transparent;
+    color: var(--mui-muted);
+    min-block-size: 30px;
+    padding: 4px 8px;
+    font-size: 12.5px;
+    border-radius: 7px;
+  }
+  .mweb-tabs button[data-active="true"] {
+    background: var(--mui-surface-elevated);
+    color: var(--mui-text);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
+  }
+
+  .mweb-run-details,
+  .mweb-queue,
+  .mweb-artifacts,
+  .mweb-artifact-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    background: transparent;
+  }
+  .mweb-detail-state {
+    margin: 0;
+    font-weight: 600;
+    font-size: 13.5px;
+  }
+  .mweb-detail-note {
+    margin: 0;
+    font-size: 13px;
+  }
+  .mweb-disclosure {
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-control-radius);
+    background: var(--mui-surface-elevated);
+    padding: 8px 10px;
+  }
+  .mweb-disclosure summary {
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .mweb-disclosure pre {
+    margin-block-start: 8px;
+  }
+  .mweb-queue-list,
+  .mweb-queue-outcomes,
+  .mweb-artifact-items {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .mweb-queue-list:empty,
+  .mweb-queue-outcomes:empty,
+  .mweb-artifact-items:empty {
+    display: none;
+  }
+  .mweb-queue-list li,
+  .mweb-queue-outcomes li {
+    padding: 10px 12px;
+    border-radius: var(--mui-control-radius);
+    border: 1px solid var(--mui-border);
+    background: var(--mui-surface-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .mweb-queue-list p,
+  .mweb-queue-outcomes p {
+    margin: 0;
+    font-size: 13px;
+  }
+  .mweb-artifact-items button {
+    inline-size: 100%;
+    justify-content: flex-start;
+    text-align: start;
   }
   .mweb-artifact-preview img {
     max-inline-size: 100%;
     max-block-size: 40dvh;
     object-fit: contain;
+    border-radius: var(--mui-control-radius);
+    border: 1px solid var(--mui-border);
   }
+
+  /* ── Settings & management ── */
   .mweb-settings-page,
   .mweb-empty {
     grid-area: history;
     overflow: auto;
-    padding: var(--mui-space-6);
+    padding: 24px max(20px, calc((100% - 680px) / 2));
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
   }
   .mweb-settings {
-    margin-block-end: var(--mui-space-6);
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-radius);
+    background: var(--mui-surface-elevated);
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .mweb-settings h2 {
+    margin: 0;
   }
   .mweb-settings label {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: var(--mui-space-4);
-    margin-block: var(--mui-space-4);
+    gap: 16px;
+    padding-block: 6px;
+    border-block-start: 1px solid var(--mui-border-subtle);
+    font-size: 13.5px;
   }
-  .mweb-authorize {
-    padding: var(--mui-space-8);
-    block-size: 100%;
+  .mweb-settings h2 + label {
+    border-block-start: 0;
+    padding-block-start: 2px;
+  }
+  .mweb-management {
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-radius);
+    background: var(--mui-surface-elevated);
+    padding: 16px 18px;
     display: flex;
     flex-direction: column;
-    align-items: start;
-    overflow: auto;
+    gap: 10px;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
   }
-  .mweb-authorize > .mui-history {
-    inline-size: 100%;
-    min-block-size: 400px;
+  .mweb-dialog .mweb-management {
+    border: 0;
+    padding: 0;
+    background: transparent;
+  }
+  .mweb-management-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mweb-management-header h2 {
+    margin: 0;
+  }
+  .mweb-management-group h3,
+  .mweb-management-review h3 {
+    font-size: 13px;
+    font-weight: 600;
+    margin: 0 0 6px;
+  }
+  .mweb-management ul {
+    margin: 0;
+    padding-inline-start: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+  }
+  .mweb-file-list {
+    list-style: none;
+    padding-inline-start: 0;
+  }
+  .mweb-management pre {
+    max-block-size: 16rem;
+  }
+
+  /* ── Authorization & offline snapshot ── */
+  .mweb-authorize {
+    padding: 32px 20px;
+    block-size: 100%;
+    display: grid;
+    place-items: center;
+    overflow: auto;
+    background: var(--mui-surface-subtle);
+  }
+  .mweb-authorize-card {
+    inline-size: min(100%, 440px);
+    padding: 32px 28px;
+    border-radius: 18px;
+    border: 1px solid var(--mui-border);
+    background: var(--mui-surface-elevated);
+    box-shadow: var(--mui-shadow-lg);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .mweb-authorize-card h1 {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -.02em;
+    margin: 0;
+  }
+  .mweb-authorize-lead {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 500;
+  }
+  .mweb-authorize-hint {
+    margin: 0;
+    font-size: 13px;
+    color: var(--mui-muted);
+  }
+  .mweb-authorize-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-block-start: 8px;
   }
   .mweb-offline-snapshot {
     block-size: 100%;
@@ -304,35 +958,62 @@
     grid-template-rows: auto minmax(0, 1fr);
   }
   .mweb-offline-snapshot > header {
-    padding: var(--mui-space-4);
+    padding: 12px 18px;
+    border-block-end: 1px solid var(--mui-border);
     display: flex;
-    gap: var(--mui-space-4);
+    gap: 12px;
     align-items: center;
     flex-wrap: wrap;
   }
+
   .mweb-mobile {
     display: none;
   }
+
+  /* ── Responsive tablet: floating inspector ── */
   @media (max-width: 1279px) {
     .mweb-shell.mweb-inspector-open {
       grid-template-columns: var(--mui-shell-sidebar-size) minmax(0, 1fr);
-      grid-template-areas: "navigation header" "navigation connection" "navigation history"
-        "navigation requests" "navigation composer";
+      grid-template-areas:
+        "navigation header"
+        "navigation connection"
+        "navigation history"
+        "navigation requests"
+        "navigation composer";
+    }
+    .mweb-shell.mweb-sidebar-collapsed.mweb-inspector-open {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas:
+        "header"
+        "connection"
+        "history"
+        "requests"
+        "composer";
     }
     .mweb-inspector {
       position: fixed;
       inset-block: 0;
       inset-inline-end: 0;
       inline-size: min(100%, var(--mui-shell-inspector-size));
-      z-index: 5;
-      box-shadow: 0 0 var(--mui-space-8) var(--mui-border);
+      z-index: 25;
+      box-shadow: var(--mui-shadow-lg);
     }
   }
+
+  /* ── Responsive mobile: slide-over navigation & larger touch targets ── */
   @media (max-width: 767px) {
+    :root {
+      --mui-control-size: 40px;
+    }
     .mweb-shell,
-    .mweb-shell.mweb-inspector-open {
+    .mweb-shell.mweb-inspector-open,
+    .mweb-shell.mweb-sidebar-collapsed,
+    .mweb-shell.mweb-sidebar-collapsed.mweb-inspector-open {
       grid-template-columns: minmax(0, 1fr);
       grid-template-areas: "header" "connection" "history" "requests" "composer";
+    }
+    .mweb-desktop-sidebar-toggle {
+      display: none;
     }
     .mweb-sidebar {
       display: none;
@@ -342,29 +1023,19 @@
       position: fixed;
       inset-block: 0;
       inset-inline-start: 0;
-      inline-size: min(90%, var(--mui-shell-sidebar-size));
-      z-index: 6;
-      box-shadow: 0 0 var(--mui-space-8) var(--mui-border);
+      inline-size: min(88%, var(--mui-shell-sidebar-size));
+      z-index: 30;
+      box-shadow: var(--mui-shadow-lg);
     }
     .mweb-mobile {
-      display: inline-block;
-    }
-    .mweb-menu {
-      position: fixed;
-      inset-block-start: var(--mui-space-2);
-      inset-inline-start: var(--mui-space-2);
-      z-index: 2;
+      display: inline-flex;
     }
     .mweb-header {
-      padding-inline-start: 104px;
-      padding-block: var(--mui-space-2);
-      padding-inline-end: var(--mui-space-2);
-    }
-    .mweb-header button {
-      font-size: .8em;
+      padding: 8px 12px;
+      flex-wrap: wrap;
     }
     .mweb-requests {
-      max-block-size: 30dvh;
+      max-block-size: 32dvh;
     }
     .mweb-compose-area .mui-editor {
       min-block-size: 44px;
@@ -392,17 +1063,6 @@
   }
   .maieutics-object img {
     max-inline-size: 100%;
-  }
-  .mweb-file-review {
-    max-height: min(45vh, 32rem);
-    overflow: auto;
-  }
-  .mweb-management {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .mweb-management pre {
-    max-height: 16rem;
-    overflow: auto;
+    border-radius: var(--mui-control-radius);
   }
 }

@@ -517,6 +517,16 @@ export async function runBrowserConformance(): Promise<string[]> {
       () => !!root.querySelector(".mweb-settings select"),
       "settings route did not load the addressed session",
     );
+    equal(
+      root.querySelector(".mweb-compose-area"),
+      null,
+      "settings page still rendered the conversation composer",
+    );
+    equal(
+      root.querySelector("textarea"),
+      null,
+      "settings page still rendered a conversation editor",
+    );
     const profile = [...root.querySelectorAll<HTMLSelectElement>("select")].find((select) =>
       !!select.querySelector('option[value="alternate"]')
     );

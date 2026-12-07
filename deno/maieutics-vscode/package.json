@@ -219,18 +219,28 @@
       "webview/context": [
         {
           "command": "maieutics.openSessionConversation",
-          "group": "navigation",
-          "when": "webview == maieutics.sessions && webviewSection == session"
+          "group": "navigation@1",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
         },
         {
           "command": "maieutics.renameSession",
           "group": "1_session@1",
-          "when": "webview == maieutics.sessions && webviewSection == session"
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
+        },
+        {
+          "command": "maieutics.titleSettings",
+          "group": "1_session@2",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
+        },
+        {
+          "command": "maieutics.switchBranch",
+          "group": "1_session@3",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
         },
         {
           "command": "maieutics.copySessionId",
-          "group": "1_session@2",
-          "when": "webview == maieutics.sessions && webviewSection == session"
+          "group": "2_copy@1",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
         }
       ]
     }

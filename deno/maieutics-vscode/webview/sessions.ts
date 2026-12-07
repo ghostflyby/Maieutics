@@ -96,8 +96,6 @@ const app = createApp({
       },
       onNew: () => send("new"),
       onSelect: (id: string, stored: boolean) => send(stored ? "resume" : "open", id),
-      onRename: (id: string) => send("rename", id),
-      onCopyId: (id: string) => send("copyId", id),
       onToggleCurrentOnly: () => send("toggleCurrentOnly"),
       onRefresh: () => send("refresh"),
       onOpenTasks: () => send("openTasks"),

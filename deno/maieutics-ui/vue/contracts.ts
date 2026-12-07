@@ -1,5 +1,6 @@
 import type { ConversationEntry, TextContent } from "../core/types.ts";
 import type { CommandCompletion, InputContext } from "../../maieutics-frontend/frontendInput.ts";
+import type { IconName } from "./icons.ts";
 
 /** A host-owned surface survives revisions, and is released with its virtual row. */
 export interface ConversationBlockSurface {
@@ -38,6 +39,13 @@ export interface ConversationAnchorRestoration {
 }
 
 export type UiButtonVariant = "default" | "primary" | "ghost" | "danger" | "composer";
+
+export interface ActionMenuItem {
+  readonly id: string;
+  readonly label: string;
+  readonly icon?: IconName;
+  readonly disabled?: boolean;
+}
 
 export type StatusTone = "neutral" | "active" | "success" | "warning" | "error";
 

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import {
+  type ActionMenuItem,
   SessionExplorer,
   type SessionExplorerGroup,
   type SessionExplorerItem,
+  UiActionMenu,
   UiButton,
 } from "../../maieutics-ui/mod.ts";
 import { defaultLocalizer, type Localizer } from "../localize.ts";
@@ -37,6 +39,27 @@ const groups = computed<SessionExplorerGroup[]>(() => {
       .map(toItem),
   }));
 });
+
+const openMenuId = ref<string | null>(null);
+
+const menuItems = computed<ActionMenuItem[]>(() => {
+  const items: ActionMenuItem[] = [
+    { id: "open", label: t("openConversation"), icon: "file" },
+  ];
+  if (props.model.onRename) {
+    items.push({ id: "rename", label: t("renameSession"), icon: "edit" });
+  }
+  if (props.model.onCopyId) {
+    items.push({ id: "copyId", label: t("copySessionId"), icon: "copy" });
+  }
+  return items;
+});
+
+const handleMenuAction = (sessionId: string, actionId: string) => {
+  if (actionId === "open") props.model.onSelect(sessionId);
+  else if (actionId === "rename") props.model.onRename?.(sessionId);
+  else if (actionId === "copyId") props.model.onCopyId?.(sessionId);
+};
 </script>
 
 <template>
@@ -50,6 +73,15 @@ const groups = computed<SessionExplorerGroup[]>(() => {
     @create="model.onCreate"
     @select="model.onSelect($event.id)"
   >
+    <template #item-actions="{ item }">
+      <UiActionMenu
+        :label="t('sessionActions')"
+        :items="menuItems"
+        :open="openMenuId === item.id"
+        @update:open="(open) => (openMenuId = open ? item.id : openMenuId === item.id ? null : openMenuId)"
+        @select="(actionId) => handleMenuAction(item.id, actionId)"
+      />
+    </template>
     <template #footer>
       <UiButton
         variant="ghost"

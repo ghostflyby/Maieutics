@@ -774,5 +774,78 @@ export async function runBrowserConformance(): Promise<string[]> {
   passed.push(
     "expected cancel rejections retain live streams and late terminal correlation while ambiguous failures go offline",
   );
+  {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const events: string[] = [];
+    const mounted = components.mountComponent(host, components.SessionList, {
+      sessions: [
+        { id: "s1", title: "First session", turns: 2, lastActivityAt: "" },
+        { id: "s2", title: "Second session", turns: 4, lastActivityAt: "" },
+      ],
+      selected: "s1",
+      onSelect: (id: string) => events.push(`select:${id}`),
+      onCreate: () => events.push("create"),
+      onSnapshot: () => events.push("snapshot"),
+      onSettings: () => events.push("settings"),
+      onRename: (id: string) => events.push(`rename:${id}`),
+      onCopyId: (id: string) => events.push(`copy:${id}`),
+    });
+    try {
+      await waitFor(
+        () => host.querySelectorAll(".mui-menu-trigger").length === 2,
+        "session list did not render row menu triggers",
+      );
+      const triggers = [...host.querySelectorAll<HTMLButtonElement>(".mui-menu-trigger")];
+      triggers[0].click();
+      await waitFor(() => host.querySelectorAll('[role="menu"]').length === 1, "menu did not open");
+      equal(events.length, 0, "opening row menu selected the session");
+
+      triggers[1].click();
+      await waitFor(
+        () =>
+          host.querySelectorAll('[role="menu"]').length === 1 &&
+          triggers[1].getAttribute("aria-expanded") === "true" &&
+          triggers[0].getAttribute("aria-expanded") === "false",
+        "opening a second row menu did not close the first",
+      );
+      button(host, "重命名").click();
+      await waitFor(
+        () => host.querySelectorAll('[role="menu"]').length === 0,
+        "choosing a menu item did not close the menu",
+      );
+      equal(events[0], "rename:s2", "rename menu action targeted the wrong session");
+
+      triggers[1].click();
+      await waitFor(
+        () => host.querySelectorAll('[role="menu"]').length === 1,
+        "menu did not reopen",
+      );
+      button(host, "复制会话 ID").click();
+      await waitFor(
+        () => host.querySelectorAll('[role="menu"]').length === 0,
+        "copy action did not close the menu",
+      );
+      equal(events[1], "copy:s2", "copy menu action targeted the wrong session");
+
+      triggers[0].click();
+      await waitFor(
+        () => host.querySelectorAll('[role="menu"]').length === 1,
+        "menu did not open for escape",
+      );
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await waitFor(
+        () => host.querySelectorAll('[role="menu"]').length === 0,
+        "Escape did not close the session action menu",
+      );
+      equal(document.activeElement, triggers[0], "Escape did not return focus to the trigger");
+      passed.push(
+        "session list menu button opens per-session actions and manages focus and dismissal",
+      );
+    } finally {
+      mounted.unmount();
+      host.remove();
+    }
+  }
   return passed;
 }

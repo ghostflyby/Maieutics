@@ -9,6 +9,7 @@ export type IconName =
   | "panelLeft"
   | "panelRight"
   | "menu"
+  | "more"
   | "layers"
   | "folder"
   | "filter"
@@ -49,6 +50,11 @@ export const iconPaths: Record<IconName, readonly string[]> = {
     "M15 3v18",
   ],
   menu: ["M4 6h16", "M4 12h16", "M4 18h16"],
+  more: [
+    "M5.5 12a.5.5 0 1 0 1 0 .5.5 0 1 0-1 0",
+    "M11.5 12a.5.5 0 1 0 1 0 .5.5 0 1 0-1 0",
+    "M17.5 12a.5.5 0 1 0 1 0 .5.5 0 1 0-1 0",
+  ],
   layers: ["M12 2L2 7l10 5 10-5-10-5z", "M2 17l10 5 10-5", "M2 12l10 5 10-5"],
   folder: ["M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"],
   filter: ["M22 3H2l8 9.46V19l4 2v-8.54L22 3z"],

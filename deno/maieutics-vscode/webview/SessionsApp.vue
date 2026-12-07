@@ -16,8 +16,6 @@ const props = defineProps<{
   onToggleGroup: (key: string, expanded: boolean) => void;
   onNew: () => void;
   onSelect: (id: string, stored: boolean) => void;
-  onRename: (id: string) => void;
-  onCopyId: (id: string) => void;
   onToggleCurrentOnly: () => void;
   onRefresh: () => void;
   onOpenTasks: () => void;
@@ -109,24 +107,6 @@ const handleSelect = (item: SessionExplorerItem) => {
           @click="onToggleCurrentOnly"
         >Current workspace</UiButton>
       </div>
-    </template>
-    <template #item-actions="{ item }">
-      <UiButton
-        variant="ghost"
-        icon="edit"
-        :icon-size="12"
-        aria-label="Rename Session"
-        title="Rename Session"
-        @click.stop="onRename(item.id)"
-      />
-      <UiButton
-        variant="ghost"
-        icon="copy"
-        :icon-size="12"
-        aria-label="Copy Session Id"
-        title="Copy Session Id"
-        @click.stop="onCopyId(item.id)"
-      />
     </template>
     <template #empty>
       <template v-if="state.loading">

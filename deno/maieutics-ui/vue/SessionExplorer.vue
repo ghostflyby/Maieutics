@@ -95,41 +95,19 @@ const hasAnyItems = computed(() => props.groups.some((group) => group.items.leng
         {{ group.label }}
       </h2>
       <template v-if="isExpanded(group)">
-        <template v-for="item in group.items" :key="item.id">
-          <div
-            v-if="$slots['item-actions']"
-            class="mui-session-row"
-            :data-active="item.active ? 'true' : undefined"
-            :data-vscode-context="item.context"
-          >
-            <button
-              type="button"
-              class="mui-session-item"
-              :title="item.tooltip"
-              :data-run-state="item.state"
-              :data-busy="item.busy ? 'true' : undefined"
-              :aria-current="item.active ? 'page' : undefined"
-              @click="emit('select', item)"
-            >
-              <strong class="mui-session-title"><UiIcon
-                v-if="item.branch"
-                name="branch"
-                :size="12"
-              />{{ item.title }}</strong>
-              <small class="mui-session-subtitle">{{ item.subtitle }}</small>
-            </button>
-            <span class="mui-session-row-actions">
-              <slot name="item-actions" :item="item" />
-            </span>
-          </div>
+        <div
+          v-for="item in group.items"
+          :key="item.id"
+          class="mui-session-row"
+          :data-active="item.active ? 'true' : undefined"
+          :data-vscode-context="item.context"
+        >
           <button
-            v-else
             type="button"
             class="mui-session-item"
             :title="item.tooltip"
             :data-run-state="item.state"
             :data-busy="item.busy ? 'true' : undefined"
-            :data-vscode-context="item.context"
             :aria-current="item.active ? 'page' : undefined"
             @click="emit('select', item)"
           >
@@ -140,7 +118,10 @@ const hasAnyItems = computed(() => props.groups.some((group) => group.items.leng
             />{{ item.title }}</strong>
             <small class="mui-session-subtitle">{{ item.subtitle }}</small>
           </button>
-        </template>
+          <span v-if="$slots['item-actions']" class="mui-session-row-actions">
+            <slot name="item-actions" :item="item" />
+          </span>
+        </div>
       </template>
     </template>
     <footer v-if="$slots.footer" class="mui-session-footer">

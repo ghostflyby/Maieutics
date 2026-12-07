@@ -1,10 +1,14 @@
 /* Host theme mapping VS Code workbench variables onto shared --mui-* tokens. */
 body {
   margin: 0;
+  padding: 0;
   color: var(--vscode-foreground, #333);
   background: var(--vscode-editor-background, #fff);
   font-family: var(--vscode-font-family, system-ui, sans-serif);
   font-size: var(--vscode-font-size, 13px);
+}
+body:has(#sessions-app) {
+  background: transparent;
 }
 #app,
 #sessions-app {
@@ -55,7 +59,7 @@ body {
 #sessions-app {
   --mui-surface: var(--vscode-sideBar-background, var(--vscode-editor-background, #f3f3f3));
   --mui-surface-elevated: var(--vscode-list-inactiveSelectionBackground, var(--mui-hover));
-  background: var(--mui-surface);
+  background: transparent;
   color: var(--vscode-sideBar-foreground, var(--mui-text));
   block-size: 100vh;
   block-size: 100dvh;

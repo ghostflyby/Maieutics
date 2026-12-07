@@ -164,12 +164,10 @@ async function apply(frame: ViewFrame): Promise<void> {
     const host = markRaw({
       writeText: (text: string) => request<void>("copy", { text }),
       mountBlock: surfaces.mountBlock,
-      openBranchActions: config.readonly
-        ? undefined
-        : (target: { runId: string }) => {
-          const signal = view?.signal;
-          if (signal) void request("branch", { runId: target.runId }, signal).catch(fail);
-        },
+      openBranchActions: config.readonly ? undefined : (target: { runId: string }) => {
+        const signal = view?.signal;
+        if (signal) void request("branch", { runId: target.runId }, signal).catch(fail);
+      },
     });
     if (!config.readonly) {
       localView.input.restore(draft);

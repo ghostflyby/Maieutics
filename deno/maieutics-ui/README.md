@@ -78,9 +78,9 @@ export async function openConversation(
 }
 ```
 
-`deno task build` produces `dist/conversation.js`, a self-contained ESM with no external runtime
-imports. The separate mount handles accept new plain bindings through `update()` and support
-terminal, idempotent `unmount()`. Unmounting history cancels its requests, releases
+Consuming hosts (`maieutics-web`, `maieutics-vscode`) compile `mod.ts` directly from source into
+their own browser bundles. The separate mount handles accept new plain bindings through `update()`
+and support terminal, idempotent `unmount()`. Unmounting history cancels its requests, releases
 visible/selection pins and stops its listeners; input and draft stay alive. Unmounting input
 preserves the draft and history. Replacing the supplied view detaches the component from its old
 state without disposing that caller-owned attachment. `view.dispose()` closes both mounted
@@ -100,9 +100,9 @@ its own attachment on unmount/session replacement. The shell still owns the runt
 adapters use the bundle's own Vue runtime; do not pass its component definitions into a separately
 bundled Vue application.
 
-Include `dist/styles.css` or equivalent component styles and give the mount target a definite height
-for history (or the combined view). Input has its own natural height; scrolling stays inside the
-history viewport.
+Include `styles.css` (compiled into each host's stylesheet assets) or equivalent component styles
+and give the mount target a definite height for history (or the combined view). Input has its own
+natural height; scrolling stays inside the history viewport.
 
 ## DOM and external themes
 
@@ -303,18 +303,18 @@ Browser modules start no network, filesystem, process, or clipboard work merely 
 Mounting uses the injected source and explicit clipboard capability. Text is rendered as inert text;
 the prototype never selects executable output or needs `unsafe-eval`/remote assets.
 
-Vite uses build-tool permissions to read local sources and cached dependencies, load its compiler,
-and write `dist/`. The development server binds to loopback and serves the demo from source; Ctrl+C
-closes it. The production build emits the component and demo sheets separately at `dist/styles.css`
-and `dist/demo.css`. Theme installation belongs to the host's normal CSS loading; component
-imports/mounts perform no stylesheet I/O or automatic style injection. Unit tests require only
-`NODE_ENV` environment access through Vue. Browser conformance reads source/browser paths, writes a
-temporary bundle/profile, binds an ephemeral loopback port, and starts owned Deno/browser children.
-Browser environment inheritance is allowlisted, logs are bounded, and teardown joins the process,
-socket server, streams, and profile cleanup under one total shutdown budget.
+This module emits no standalone `dist/` build; consuming hosts (`maieutics-web`, `maieutics-vscode`)
+compile its TypeScript and `styles.css` directly. `deno task demo` runs Vite's development server
+with build-tool permissions (`-A`) on loopback to serve the demo from source; Ctrl+C closes it.
+Theme installation belongs to the host's normal CSS loading; component imports/mounts perform no
+stylesheet I/O or automatic style injection. Unit tests require only `NODE_ENV` environment access
+through Vue. Browser conformance reads source/browser paths, writes a temporary bundle/profile,
+binds an ephemeral loopback port, and starts owned Deno/browser children. Browser environment
+inheritance is allowlisted, logs are bounded, and teardown joins the process, socket server,
+streams, and profile cleanup under one total shutdown budget.
 
-This UI workspace member is not a REPL/plugin child and is not embedded by `DenoRuntimeModule`. Its
-assets are built separately; the existing executable resource globs and VS Code output-client
-artifacts are unchanged. Dependencies add TanStack Vue Virtual 3.13.52 and Virtual Core 3.19.11,
-sharing the existing Vue 3.5.13 dependency. Future backend wire/capability/persistence work must add
-its own protocol fixtures and product integration coverage before live-kernel support is claimed.
+This UI workspace member is not a REPL/plugin child and is not embedded by `DenoRuntimeModule`; the
+existing executable resource globs and VS Code artifacts compile it from source directly.
+Dependencies add TanStack Vue Virtual 3.13.52 and Virtual Core 3.19.11, sharing the existing Vue
+3.5.13 dependency. Future backend wire/capability/persistence work must add its own protocol
+fixtures and product integration coverage before live-kernel support is claimed.

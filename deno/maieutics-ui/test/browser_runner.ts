@@ -4,29 +4,45 @@ import { bundleBrowserEntry, runInBrowser } from "../../test/browser_runner.ts";
 const passed = await runInBrowser({
   executable: Deno.env.get("MAIEUTICS_UI_BROWSER"),
   async prepare(directory, signal) {
-    const code = await bundleBrowserEntry(
-      new URL("browser_conformance.ts", import.meta.url),
-      `${directory}/test.js`,
-      signal,
-    );
-    const dist = new URL("../dist/", import.meta.url);
-    const assets = {
-      "/conversation.js": ["conversation.js", "text/javascript"],
-      "/demo.js": ["demo.js", "text/javascript"],
-      "/demo": ["index.html", "text/html"],
-      "/styles.css": ["styles.css", "text/css"],
-      "/demo.css": ["demo.css", "text/css"],
-    } as const;
+    const bundle = (entry: string, output: string) =>
+      bundleBrowserEntry(
+        new URL(entry, import.meta.url),
+        `${directory}/${output}`,
+        signal,
+      );
+    const code = await bundle("browser_conformance.ts", "test.js");
+    const conversationCode = await bundle("../mod.ts", "conversation.js");
+    const demoCode = await bundle("../demo/main.ts", "demo.js");
+    const style = await Deno.readFile(new URL("../styles.css", import.meta.url));
+    const demoStyle = await Deno.readFile(new URL("../demo.css", import.meta.url));
     return {
       code,
       head: '<link rel="stylesheet" href="/styles.css">',
-      async route(request) {
+      route(request) {
         const path = new URL(request.url).pathname;
-        const asset = Object.hasOwn(assets, path) ? assets[path as keyof typeof assets] : undefined;
-        if (!asset) return new Response("not found", { status: 404 });
-        return new Response(await Deno.readFile(new URL(asset[0], dist)), {
-          headers: { "content-type": asset[1] },
-        });
+        if (path === "/conversation.js") {
+          return new Response(conversationCode, {
+            headers: { "content-type": "text/javascript" },
+          });
+        }
+        if (path === "/demo.js") {
+          return new Response(demoCode, { headers: { "content-type": "text/javascript" } });
+        }
+        if (path === "/demo") {
+          return new Response(
+            '<!doctype html><html><head><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/demo.css"></head><body><div id="app"></div><script type="module" src="/demo.js"></script></body></html>',
+            {
+              headers: { "content-type": "text/html" },
+            },
+          );
+        }
+        if (path === "/styles.css") {
+          return new Response(style, { headers: { "content-type": "text/css" } });
+        }
+        if (path === "/demo.css") {
+          return new Response(demoStyle, { headers: { "content-type": "text/css" } });
+        }
+        return new Response("not found", { status: 404 });
       },
     };
   },

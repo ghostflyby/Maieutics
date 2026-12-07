@@ -19,31 +19,6 @@ import { checkBottomFollowing, checkShortScroll } from "./scroll_recovery_confor
 export async function runBrowserConformance(): Promise<string[]> {
   const artifact = await import(new URL("/conversation.js", location.href).href) as Artifact;
   const passed: string[] = [];
-  const demo = document.createElement("iframe");
-  const loaded = new Promise<void>((resolve) =>
-    demo.addEventListener("load", () => resolve(), { once: true })
-  );
-  demo.src = "/demo";
-  document.body.append(demo);
-  try {
-    await guarded(loaded, "built demo document did not finish loading");
-    const loadedDocument = demo.contentDocument;
-    assert(loadedDocument, "built demo document is inaccessible");
-    await waitFor(
-      () => !!loadedDocument.querySelector(".demo-conversations .mui-history"),
-      "built demo HTML did not load its browser entry",
-      loadedDocument,
-    );
-    const sheets = [...loadedDocument.styleSheets];
-    equal(
-      sheets.filter((sheet) => sheet.href && sheet.cssRules.length).length,
-      2,
-      "built demo did not load both external stylesheets",
-    );
-    passed.push("built demo loads its browser entry and external sheets");
-  } finally {
-    demo.remove();
-  }
   passed.push(...await checkFollowing());
   passed.push(...await checkShortScroll(artifact));
   passed.push(...await checkBottomFollowing(artifact));

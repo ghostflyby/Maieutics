@@ -948,9 +948,10 @@ history restoration through the real host pipeline.
 
 ## Standalone browser ESM client (implemented 2026-11-11)
 
-The browser implementation now lives in deno/maieutics-output-client rather than in the notebook
-entrypoint. Its single dist/outputClient.js bundles the pinned Vue runtime, passive Markdown-it and
-all existing DOM/SSR/progressive-component logic; accompanying declarations describe the public API.
+The browser implementation now lives in `deno/maieutics-output-client` rather than in the notebook
+entrypoint. Consuming hosts (`maieutics-web` and `maieutics-vscode`) compile its `mod.ts` directly
+from source with the pinned Vue runtime, passive Markdown-it, and all existing DOM/SSR/progressive-
+component logic; accompanying declarations describe the public API.
 There are no external runtime imports, VS Code APIs, transport credentials or automatic I/O. This
 is the shared presentation implementation, not a second Markdown compiler or a move of SSR to the
 browser. Compilation, highlighting, math and initial SSR remain in the executable-owned Deno service.
@@ -979,11 +980,11 @@ renderer. Product labels and diagnostics come from message catalogs. VS Code cho
 language, and the browser receives only the selected strings. Standalone hosts can supply their
 own translation function, with English as the default.
 
-The standalone output client builds `dist/outputClient.js` and its declarations. CI loads that
-built ESM in a real browser to exercise passive Markdown, SSR ordering, Vue, forms, and streaming
-fetch. The extension webview compiles the shared source with the conversation components and a
-single Vue runtime. CI verifies the committed conversation bundle, styles, translation catalogs
-and Form Actor host assets. `build:media` regenerates those extension assets.
+CI bundles `deno/maieutics-output-client/mod.ts` in the browser test runner and loads it in a real
+browser to exercise passive Markdown, SSR ordering, Vue, forms, and streaming fetch. The browser
+application and extension webview compile the shared source directly with the conversation
+components and a single Vue runtime. CI verifies the generated conversation bundle, styles,
+translation catalogs and Form Actor host assets. `build:media` regenerates those extension assets.
 
 Real VS Code tests exercise the registered snapshot editor, webview routing, Actor actions, and
 live theme tokens. The conversation shell also runs in Chromium at actual editor viewport widths.

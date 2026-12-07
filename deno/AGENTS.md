@@ -34,13 +34,12 @@
   self-contained. The conversation webview compiles the shared output client and conversation
   components into `dist/webview/conversation.js` with one Vue runtime. `package.json` is the
   extension manifest. Dependencies live in `deno.json`.
-- `maieutics-output-client/` — standalone browser ESM output renderer. Owns timeline DOM, SSR
+- `maieutics-output-client/` — shared browser output renderer source module. Owns timeline DOM, SSR
   snapshot application, progressive Vue hydration/state, built-in data-only Vue forms and disposal.
-  Hosts supply message delivery, optional Markdown and action handling. The standalone build emits
-  `dist/outputClient.js` and declarations. The conversation browser build consumes the same source
-  entry. Form Actor attachments expose source to the extension host and build a standalone
-  ESM/declaration pair under `dist/`. Native Deno tasks own compilation and package staging; MSBuild
-  invokes them for .NET builds. Never commit generated files.
+  Hosts supply message delivery, optional Markdown and action handling. The browser application and
+  VS Code conversation webview compile its source directly into their own bundles, and the VS Code
+  extension host compiles `formActorHost.ts` from source; no standalone `dist/` build is maintained.
+  Never commit generated files.
 - `maieutics-output-renderer/` — executable-owned passive Markdown, explicit data-template and Vue
   SSR primitives for `docs/streaming-output-rendering-design.md`. Owns offline content rendering and
   highlighter lifetime. MSBuild generates `dist/runtime/service.js` and `dist/runtime/styles.css`
@@ -48,12 +47,14 @@
   generated files are ignored. Worker permissions constrain I/O but do not prevent a self-signal
   from terminating the shared renderer; the kernel owns generation recovery (see the design). Update
   the design document as integration lands.
-- `maieutics-ui/` — standalone Vue conversation frontend prototype. Owns its framework-neutral
-  projection/cache/request core, bounded virtual viewport, per-view drafts/selection, passive text
-  surfaces, and fixture browser host. The shell supplies addressed source/host capabilities; this
-  module contains no VS Code API or kernel credentials. Its browser assets are built separately, not
-  embedded as REPL/plugin modules. Keep design status explicit until the proposed backend
-  conversation projection, rich renderer integration, and iframe/native adapters are implemented.
+- `maieutics-ui/` — shared Vue conversation frontend source module and demo prototype. Owns its
+  framework-neutral projection/cache/request core, bounded virtual viewport, per-view
+  drafts/selection, passive text surfaces, and Vite dev-server demo. The shell supplies addressed
+  source/host capabilities; this module contains no VS Code API or kernel credentials. The browser
+  application and VS Code webview compile its source directly; it emits no standalone `dist/` build
+  and is not embedded as a REPL/plugin module. Keep design status explicit until the proposed
+  backend conversation projection, rich renderer integration, and iframe/native adapters are
+  implemented.
 - `maieutics-web/` — local browser application over the executable's existing frontend APIs (ADR
   0058). Owns the authorized transport, bounded session observers, routes and independently exported
   page regions. Reuse `maieutics-ui` history/composer and the shared output-client presentation

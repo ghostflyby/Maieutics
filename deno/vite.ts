@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import deno from "@deno/vite-plugin";
-import { build, type BuildOptions, type UserConfig } from "vite";
+import { build, type UserConfig } from "vite";
 
 /** Stable URLs for assets loaded directly by a host or a standalone consumer. */
 export const assetOutput = { entryFileNames: "[name].js", assetFileNames: "[name][extname]" };
@@ -25,32 +25,23 @@ export function browserConfig(directory: URL): UserConfig {
   };
 }
 
-/** Keep independent browser entries self-contained, with their public exports intact. */
-export function moduleConfig(
-  directory: URL,
-  entry: string,
-  name: string,
-  options: BuildOptions = {},
-): UserConfig {
+/** Build a self-contained browser module with its public exports intact. */
+export async function buildModule(directory: URL, entry: string, name: string): Promise<void> {
   const config = browserConfig(directory);
-  return {
+  await build({
     ...config,
-    // Vite leaves NODE_ENV dynamic in library mode. These libraries run in browsers.
+    configFile: false,
+    // Keep standalone browser builds independent of caller NODE_ENV or custom Vite modes.
     define: { ...config.define, "process.env.NODE_ENV": JSON.stringify("production") },
     build: {
       ...config.build,
       emptyOutDir: false,
-      lib: {
-        entry: fileURLToPath(new URL(entry, directory)),
-        formats: ["es"],
-        fileName: () => `${name}.js`,
+      // Avoid Vite's ES library mode so Oxc minifies whitespace and strips bundler comments.
+      rolldownOptions: {
+        preserveEntrySignatures: "strict",
+        input: { [name]: fileURLToPath(new URL(entry, directory)) },
+        output: { ...assetOutput, codeSplitting: false },
       },
-      rolldownOptions: { output: { codeSplitting: false } },
-      ...options,
     },
-  };
-}
-
-export async function buildModule(directory: URL, entry: string, name: string): Promise<void> {
-  await build({ ...moduleConfig(directory, entry, name), configFile: false });
+  });
 }

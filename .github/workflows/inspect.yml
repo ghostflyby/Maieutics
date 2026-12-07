@@ -39,6 +39,21 @@ jobs:
       - name: Restore
         run: dotnet restore Maieutics.slnx
 
+      # InspectCode keeps the outcome of its per-file analysis in one directory of its own
+      # (v262 is the 2026.2 tool line; the name goes with the tool version pinned below).
+      # A run that finds the directory of an earlier run analyses only the files that
+      # changed since and reports the same findings; the step keeps the directory again
+      # when the job ends. The key carries the commit; the restore prefix takes the newest
+      # entry of the tool line among those a run may see — its own branch's or pull
+      # request's and the default branch's. A pull request is therefore warm from its
+      # first run once main holds an entry.
+      - name: Restore the InspectCode caches
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/share/JetBrains/Transient/InspectCode/v262
+          key: inspectcode-${{ runner.os }}-v262-${{ github.sha }}
+          restore-keys: inspectcode-${{ runner.os }}-v262-
+
       # Pinned: the rule set changes between releases and would flip the gate.
       # Warnings and errors only: code scanning turns every result into an alert.
       - name: Run InspectCode

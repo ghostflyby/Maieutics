@@ -341,16 +341,12 @@
   :where(.mui-tool, .mui-reasoning-summary, .mui-child-run) {
     padding: 10px 14px;
     border: 1px solid var(--mui-activity-border);
-    border-block: 4px solid transparent;
     background: var(--mui-activity-surface);
-    background-clip: padding-box;
-    box-shadow: inset 0 0 0 1px var(--mui-activity-border);
-    border-radius: calc(var(--mui-control-radius) + 3px);
+    border-radius: var(--mui-control-radius);
   }
   .mui-tool {
     min-block-size: 0;
     padding-block: 6px;
-    border-inline-start: 2px solid var(--mui-border);
   }
   .mui-tool-joins-previous {
     padding-block-start: 2px;

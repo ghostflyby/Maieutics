@@ -255,10 +255,12 @@ export class BrowserApplication {
     this.inspector = false;
     this.clearPreview();
     document.title = `${session.state.info.title ?? this.localize("newConversation")} · Maieutics`;
+    this.changed();
     if (settings) {
       await Promise.all([session.refreshSettings(), this.refreshProfiles()]);
+      if (generation !== this.navGeneration) return;
+      this.changed();
     }
-    this.changed();
   }
   private async refreshProfiles() {
     if (!this.connection) return;

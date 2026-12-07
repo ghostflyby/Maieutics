@@ -225,5 +225,9 @@
   "runLabel": "Run {0}",
   "diffPreviewTruncated": "Diff preview is truncated.",
   "revertChange": "Revert this change",
-  "confirmRevertChange": "Restore the reviewed change to {0}?"
+  "confirmRevertChange": "Restore the reviewed change to {0}?",
+  "sessionActions": "Session actions",
+  "openConversation": "Open conversation",
+  "copySessionId": "Copy session ID",
+  "sessionIdCopied": "Session ID copied."
 }

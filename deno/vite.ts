@@ -27,7 +27,12 @@ export function browserConfig(directory: URL): UserConfig {
 }
 
 /** Build a self-contained browser module with its public exports intact. */
-export async function buildModule(directory: URL, entry: string, name: string): Promise<void> {
+export async function buildModule(
+  directory: URL,
+  entry: string,
+  name: string,
+  outDir?: string,
+): Promise<void> {
   const config = browserConfig(directory);
   await build({
     ...config,
@@ -36,6 +41,7 @@ export async function buildModule(directory: URL, entry: string, name: string): 
     define: { ...config.define, "process.env.NODE_ENV": JSON.stringify("production") },
     build: {
       ...config.build,
+      ...(outDir ? { outDir } : {}),
       emptyOutDir: false,
       // Avoid Vite's ES library mode so Oxc minifies whitespace and strips bundler comments.
       rolldownOptions: {

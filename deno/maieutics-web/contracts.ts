@@ -82,6 +82,8 @@ export interface SessionListModel {
   onCreate(): void;
   onSnapshot(): void;
   onSettings(): void;
+  onRename?(id: string): void;
+  onCopyId?(id: string): void;
   busy?: boolean;
 }
 export interface RunControlsModel {

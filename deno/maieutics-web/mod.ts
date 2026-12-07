@@ -38,6 +38,7 @@ export {
   ConversationToolbar,
   mountConversationComposer,
   mountConversationHistory,
+  SessionExplorer,
   StatusBadge,
   UiButton,
   UiIcon,

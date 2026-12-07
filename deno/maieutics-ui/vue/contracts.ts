@@ -1,5 +1,6 @@
 import type { ConversationEntry, TextContent } from "../core/types.ts";
 import type { CommandCompletion, InputContext } from "../../maieutics-frontend/frontendInput.ts";
+import type { IconName } from "./icons.ts";
 
 /** A host-owned surface survives revisions, and is released with its virtual row. */
 export interface ConversationBlockSurface {
@@ -39,4 +40,34 @@ export interface ConversationAnchorRestoration {
 
 export type UiButtonVariant = "default" | "primary" | "ghost" | "danger" | "composer";
 
+export interface ActionMenuItem {
+  readonly id: string;
+  readonly label: string;
+  readonly icon?: IconName;
+  readonly disabled?: boolean;
+}
+
 export type StatusTone = "neutral" | "active" | "success" | "warning" | "error";
+
+export interface SessionExplorerItem {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly tooltip?: string;
+  readonly active?: boolean;
+  readonly busy?: boolean;
+  readonly state?: string;
+  readonly branch?: boolean;
+  readonly context?: string;
+}
+
+export interface SessionExplorerGroup {
+  readonly key: string;
+  readonly label?: string;
+  readonly tooltip?: string;
+  readonly count?: number;
+  readonly collapsible?: boolean;
+  readonly defaultExpanded?: boolean;
+  readonly current?: boolean;
+  readonly items: readonly SessionExplorerItem[];
+}

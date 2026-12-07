@@ -66,7 +66,7 @@
 }
 :host :not(pre) > code {
   padding: .12em .4em;
-  border-radius: 5px;
+  border-radius: min(5px, var(--mui-control-radius));
   background: var(--mui-code-surface);
   border: 1px solid var(--mui-border-subtle);
 }

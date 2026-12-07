@@ -343,6 +343,46 @@ export class BrowserApplication {
       this.changed();
     }
   }
+  private async renameSession(id: string, title: string) {
+    const open = this.sessions.get(id);
+    if (open) {
+      await open.rename(title);
+      this.catalog = this.catalog.map((info) =>
+        info.id === id ? { ...info, title: open.state.info.title } : info
+      );
+      if (this.capabilities?.session.id === id) {
+        this.capabilities = {
+          ...this.capabilities,
+          session: { ...this.capabilities.session, title: open.state.info.title },
+        };
+      }
+      this.changed();
+      return;
+    }
+    if (!this.connection) throw new BrowserError("offline", { key: "restoreConnectionFirst" });
+    const answer = await this.connection.request<{ title?: string }>(
+      `/v1/agent/sessions/${id}/rename`,
+      this.owner.signal,
+      "POST",
+      { title },
+    );
+    this.catalog = this.catalog.map((info) =>
+      info.id === id ? { ...info, title: answer.title } : info
+    );
+    if (this.capabilities?.session.id === id) {
+      this.capabilities = {
+        ...this.capabilities,
+        session: { ...this.capabilities.session, title: answer.title },
+      };
+    }
+    this.changed();
+  }
+  private async copySessionId(id: string) {
+    if (!navigator.clipboard?.writeText) return;
+    await navigator.clipboard.writeText(id);
+    this.message = { key: "sessionIdCopied" };
+    this.changed();
+  }
   private async fork(
     action: NonNullable<BrowserApplication["branchAction"]>,
     mode: "after" | "edit",
@@ -758,6 +798,11 @@ export class BrowserApplication {
             onCreate: () => this.act(() => this.createSession()),
             onSettings: () => this.navigate("/ui/settings"),
             onSnapshot: () => this.filePicker(".maieuticsnb", (file) => this.openSnapshot(file)),
+            onRename: (id: string) => {
+              const title = prompt(this.localize("sessionTitle"), sessions.get(id)?.title ?? "");
+              if (title !== null) this.act(() => this.renameSession(id, title));
+            },
+            onCopyId: (id: string) => this.act(() => this.copySessionId(id)),
           },
         }),
       header: () =>
@@ -779,7 +824,7 @@ export class BrowserApplication {
             onRename: () => {
               if (!current) return;
               const title = prompt(this.localize("sessionTitle"), state?.info.title ?? "");
-              if (title !== null) this.act(() => current.rename(title));
+              if (title !== null) this.act(() => this.renameSession(current.state.info.id, title));
             },
           },
         }, {

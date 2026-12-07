@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import { UiIcon } from "../../maieutics-ui/mod.ts";
+import { computed, ref } from "vue";
+import {
+  type ActionMenuItem,
+  SessionExplorer,
+  type SessionExplorerGroup,
+  type SessionExplorerItem,
+  UiActionMenu,
+  UiButton,
+} from "../../maieutics-ui/mod.ts";
 import { defaultLocalizer, type Localizer } from "../localize.ts";
 import { runLabels, type SessionListModel } from "../contracts.ts";
 
@@ -11,53 +18,85 @@ const props = defineProps<{
 
 const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key, ...args);
 
-const groups = computed(() => {
+const toItem = (session: SessionListModel["sessions"][number]): SessionExplorerItem => ({
+  id: session.id,
+  title: session.title || t("untitledSession", session.id.slice(0, 8)),
+  subtitle: session.state ? t(runLabels[session.state]) : t("turnCount", session.turns),
+  active: props.model.selected === session.id,
+  state: session.state,
+});
+
+const groups = computed<SessionExplorerGroup[]>(() => {
   const openIds = props.model.openSessionIds;
   if (!openIds) {
-    return [{ key: "all", heading: undefined, items: props.model.sessions }];
+    return [{ key: "all", items: props.model.sessions.map(toItem) }];
   }
   return [true, false].map((open) => ({
     key: open ? "open" : "recent",
-    heading: t(open ? "openInThisTab" : "recentSessions"),
-    items: props.model.sessions.filter((session) => openIds.includes(session.id) === open),
+    label: t(open ? "openInThisTab" : "recentSessions"),
+    items: props.model.sessions
+      .filter((session) => openIds.includes(session.id) === open)
+      .map(toItem),
   }));
 });
+
+const openMenuId = ref<string | null>(null);
+
+const menuItems = computed<ActionMenuItem[]>(() => {
+  const items: ActionMenuItem[] = [
+    { id: "open", label: t("openConversation"), icon: "file" },
+  ];
+  if (props.model.onRename) {
+    items.push({ id: "rename", label: t("renameSession"), icon: "edit" });
+  }
+  if (props.model.onCopyId) {
+    items.push({ id: "copyId", label: t("copySessionId"), icon: "copy" });
+  }
+  return items;
+});
+
+const handleMenuAction = (sessionId: string, actionId: string) => {
+  if (actionId === "open") props.model.onSelect(sessionId);
+  else if (actionId === "rename") props.model.onRename?.(sessionId);
+  else if (actionId === "copyId") props.model.onCopyId?.(sessionId);
+};
 </script>
 
 <template>
-  <nav class="mweb-sessions" :aria-label="t('sessionList')">
-    <button
-      type="button"
-      class="mweb-primary mweb-new-session"
-      :disabled="model.busy"
-      @click="model.onCreate"
-    >{{ t("createConversation") }}</button>
-    <template v-for="group in groups" :key="group.key">
-      <h2 v-if="group.heading" class="mweb-sessions-group">{{ group.heading }}</h2>
-      <button
-        v-for="session in group.items"
-        :key="session.id"
-        type="button"
-        class="mweb-session-item"
-        :data-run-state="session.state"
-        :aria-current="model.selected === session.id ? 'page' : undefined"
-        @click="model.onSelect(session.id)"
-      >
-        <strong>{{ session.title || t("untitledSession", session.id.slice(0, 8)) }}</strong>
-        <small>{{ session.state ? t(runLabels[session.state]) : t("turnCount", session.turns) }}</small>
-      </button>
+  <SessionExplorer
+    class="mweb-sessions"
+    :aria-label="t('sessionList')"
+    :groups="groups"
+    :create-label="t('createConversation')"
+    create-class="mweb-primary mweb-new-session"
+    :create-busy="model.busy"
+    @create="model.onCreate"
+    @select="model.onSelect($event.id)"
+  >
+    <template #item-actions="{ item }">
+      <UiActionMenu
+        :label="t('sessionActions')"
+        :items="menuItems"
+        :open="openMenuId === item.id"
+        @update:open="(open) => (openMenuId = open ? item.id : openMenuId === item.id ? null : openMenuId)"
+        @select="(actionId) => handleMenuAction(item.id, actionId)"
+      />
     </template>
-    <footer class="mweb-sessions-footer">
-      <button
-        type="button"
+    <template #footer>
+      <UiButton
+        variant="ghost"
+        icon="file"
+        :icon-size="14"
         class="mweb-session-utility"
         @click="model.onSnapshot"
-      ><UiIcon name="file" :size="14" />{{ t("openLocalSnapshot") }}</button>
-      <button
-        type="button"
+      >{{ t("openLocalSnapshot") }}</UiButton>
+      <UiButton
+        variant="ghost"
+        icon="settings"
+        :icon-size="14"
         class="mweb-session-utility"
         @click="model.onSettings"
-      ><UiIcon name="settings" :size="14" />{{ t("settings") }}</button>
-    </footer>
-  </nav>
+      >{{ t("settings") }}</UiButton>
+    </template>
+  </SessionExplorer>
 </template>

@@ -128,6 +128,18 @@ export async function runBrowserConformance(): Promise<string[]> {
       assert(editorColumn.width <= 900, "Wide view has an unbounded message column");
       const historyBox = history.getBoundingClientRect();
       assert(
+        historyBox.top >= controls.bottom + 10,
+        `History viewport (${historyBox.top}) touches toolbar (${controls.bottom})`,
+      );
+      const firstRow = doc.querySelector<HTMLElement>("#history .mui-row");
+      if (firstRow && width >= 1200) {
+        const rowBox = firstRow.getBoundingClientRect();
+        assert(
+          Math.abs(rowBox.left - controls.left) < 1 && Math.abs(rowBox.right - controls.right) < 1,
+          `History rows (${rowBox.left}..${rowBox.right}) do not align with toolbar (${controls.left}..${controls.right})`,
+        );
+      }
+      assert(
         historyBox.height > 0 && historyBox.bottom <= editorColumn.top + 1,
         "History overlaps input",
       );

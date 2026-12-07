@@ -176,6 +176,7 @@
     "views": {
       "maieutics": [
         {
+          "type": "webview",
           "id": "maieutics.sessions",
           "name": "Sessions",
           "when": "true"
@@ -215,21 +216,31 @@
           "when": "view == maieutics.sessions"
         }
       ],
-      "view/item/context": [
+      "webview/context": [
         {
           "command": "maieutics.openSessionConversation",
-          "group": "navigation",
-          "when": "view == maieutics.sessions && (viewItem == maieutics.storedSession || viewItem == maieutics.activeSession)"
+          "group": "navigation@1",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
         },
         {
           "command": "maieutics.renameSession",
           "group": "1_session@1",
-          "when": "view == maieutics.sessions && (viewItem == maieutics.storedSession || viewItem == maieutics.activeSession)"
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
+        },
+        {
+          "command": "maieutics.titleSettings",
+          "group": "1_session@2",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
+        },
+        {
+          "command": "maieutics.switchBranch",
+          "group": "1_session@3",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
         },
         {
           "command": "maieutics.copySessionId",
-          "group": "1_session@2",
-          "when": "view == maieutics.sessions && (viewItem == maieutics.storedSession || viewItem == maieutics.activeSession)"
+          "group": "2_copy@1",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
         }
       ]
     }

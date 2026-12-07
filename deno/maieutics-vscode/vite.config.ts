@@ -1,7 +1,8 @@
-import { assetOutput, browserConfig } from "../vite.ts";
+import { assetOutput, browserConfig, buildModule } from "../vite.ts";
 import type { UserConfig } from "vite";
 
-const config = browserConfig(new URL("./", import.meta.url));
+const directory = new URL("./", import.meta.url);
+const config = browserConfig(directory);
 
 export default {
   ...config,
@@ -16,6 +17,12 @@ export default {
         conversationOutput: "webview/output.css",
       },
       output: { ...assetOutput, entryFileNames: "conversation.js" },
+    },
+  },
+  builder: {
+    async buildApp(builder) {
+      await builder.build(builder.environments.client);
+      await buildModule(directory, "webview/sessions.ts", "sessions", "dist/webview");
     },
   },
 } satisfies UserConfig;

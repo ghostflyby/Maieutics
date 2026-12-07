@@ -225,5 +225,9 @@
   "runLabel": "运行 {0}",
   "diffPreviewTruncated": "差异预览已截断。",
   "revertChange": "还原此更改",
-  "confirmRevertChange": "确认将 {0} 还原为审查前的版本？"
+  "confirmRevertChange": "确认将 {0} 还原为审查前的版本？",
+  "sessionActions": "会话操作",
+  "openConversation": "打开对话",
+  "copySessionId": "复制会话 ID",
+  "sessionIdCopied": "已复制会话 ID。"
 }

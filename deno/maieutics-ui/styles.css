@@ -34,6 +34,7 @@
     --mui-radius: 14px;
     --mui-control-radius: 8px;
     --mui-radius-pill: 999px;
+    --mui-session-item-radius: var(--mui-control-radius);
     --mui-control-height: 32px;
     --mui-content-max-width: 780px;
     --mui-block-inset: 20px;
@@ -108,7 +109,7 @@
     background: var(--mui-error-surface);
     border-color: color-mix(in srgb, var(--mui-error) 35%, var(--mui-border));
     border-radius: var(--mui-radius-pill);
-    min-block-size: 30px;
+    min-block-size: var(--mui-control-height);
     padding: 4px 11px;
     font-weight: 600;
   }
@@ -119,7 +120,7 @@
     border-color: transparent;
     background: transparent;
     color: var(--mui-muted);
-    min-block-size: 30px;
+    min-block-size: var(--mui-control-height);
     padding: 4px 9px;
     font-size: 12.5px;
   }
@@ -516,7 +517,7 @@
     border-color: transparent;
     color: var(--mui-muted);
     padding: 4px 9px;
-    min-block-size: 30px;
+    min-block-size: var(--mui-control-height);
     font-size: 12.5px;
   }
   .mui-add-context:hover:not(:disabled) {
@@ -529,8 +530,8 @@
     user-select: none;
   }
   .mui-submit {
-    min-block-size: 32px;
-    padding: 5px 14px;
+    min-block-size: var(--mui-control-height);
+    padding: 4px 14px;
     background: var(--mui-accent);
     color: var(--mui-accent-text);
     border-color: transparent;
@@ -625,7 +626,7 @@
     inline-size: 100%;
     text-align: start;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--mui-control-radius);
     background: transparent;
     color: var(--mui-text);
     font: inherit;
@@ -788,14 +789,14 @@
   }
   .mui-session-search input {
     inline-size: 100%;
-    min-block-size: 30px;
+    min-block-size: var(--mui-control-height);
     font: inherit;
     font-size: 12.5px;
     color: var(--mui-text);
     background: var(--mui-editor-surface);
     border: 1px solid var(--mui-editor-border);
     border-radius: var(--mui-control-radius);
-    padding: 4px 10px;
+    padding: 3px 8px;
   }
   .mui-session-search input:focus-visible {
     outline: 2px solid var(--mui-focus);
@@ -821,7 +822,7 @@
     color: var(--mui-muted);
     background: transparent;
     border: 0;
-    border-radius: var(--mui-control-radius);
+    border-radius: var(--mui-session-item-radius, var(--mui-control-radius));
     padding: 6px 6px 4px;
     margin-block-start: 6px;
   }
@@ -852,8 +853,9 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    border-radius: var(--mui-control-radius);
+    border-radius: var(--mui-session-item-radius, var(--mui-control-radius));
     border: 1px solid transparent;
+    color: var(--mui-text);
   }
   .mui-session-row:hover {
     background: var(--mui-hover);
@@ -862,16 +864,6 @@
     background: var(--mui-surface-elevated);
     border-color: var(--mui-border);
     box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
-  }
-  .mui-session-row > .mui-session-item {
-    flex: 1;
-    min-inline-size: 0;
-    border: 0;
-    background: transparent;
-    box-shadow: none;
-  }
-  .mui-session-row > .mui-session-item:hover {
-    background: transparent;
   }
   .mui-session-row-actions {
     display: inline-flex;
@@ -886,12 +878,13 @@
     opacity: 1;
   }
   .mui-session-row-actions .mui-button {
-    min-block-size: 24px;
-    padding: 3px 5px;
-    color: var(--mui-muted);
+    min-block-size: 22px;
+    padding: 2px 4px;
+    color: inherit;
+    opacity: .78;
   }
   .mui-session-row-actions .mui-button:hover:not(:disabled) {
-    color: var(--mui-text);
+    opacity: 1;
   }
   .mui-session-item {
     display: flex;
@@ -902,9 +895,9 @@
     text-align: start;
     cursor: pointer;
     font: inherit;
-    color: var(--mui-text);
+    color: inherit;
     border: 1px solid transparent;
-    border-radius: var(--mui-control-radius);
+    border-radius: var(--mui-session-item-radius, var(--mui-control-radius));
     background: transparent;
     padding: 7px 10px;
     min-block-size: 0;
@@ -920,6 +913,15 @@
   }
   .mui-session-item[aria-current="page"] .mui-session-title {
     font-weight: 600;
+  }
+  .mui-session-row > .mui-session-item,
+  .mui-session-row > .mui-session-item:hover,
+  .mui-session-row > .mui-session-item[aria-current="page"] {
+    flex: 1;
+    min-inline-size: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
   }
   .mui-session-title {
     display: inline-flex;

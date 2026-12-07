@@ -186,6 +186,7 @@
   .mui-toolbar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--mui-space-2);
     min-block-size: 46px;
     padding: var(--mui-space-2) var(--mui-space-4);
@@ -198,6 +199,10 @@
     align-items: center;
     gap: var(--mui-space-1);
     flex-wrap: wrap;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+  .mui-toolbar-leading {
     flex-shrink: 0;
   }
   .mui-toolbar-main {

@@ -245,7 +245,7 @@
       "requests inspector"
       "composer inspector";
   }
-  .mweb-shell.mweb-sidebar-collapsed .mweb-sidebar {
+  .mweb-shell.mweb-sidebar-collapsed:not(.mweb-navigation-open) .mweb-sidebar {
     display: none;
   }
 
@@ -945,7 +945,7 @@
     .mweb-sidebar {
       display: none;
     }
-    .mweb-navigation-open .mweb-sidebar {
+    .mweb-shell.mweb-navigation-open .mweb-sidebar {
       display: flex;
       position: fixed;
       inset-block: 0;

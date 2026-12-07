@@ -8,7 +8,6 @@ import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import type { FrontendClient } from "./client.ts";
 import { escapeHtml } from "./conversationChrome.ts";
-import type { SessionInfo, StoredSession } from "./protocol.ts";
 import { groupSessions, sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import {
   readSessionsRequest,
@@ -134,47 +133,54 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
         break;
       }
       case "new":
-        void vscode.commands.executeCommand("maieutics.newSession");
+        this.runCommand("maieutics.newSession");
         break;
       case "open":
         if (request.sessionId) {
-          void vscode.commands.executeCommand(
-            "maieutics.openSessionConversation",
-            request.sessionId,
-          );
+          this.runCommand("maieutics.openSessionConversation", request.sessionId);
         }
         break;
       case "resume":
         if (request.sessionId) {
-          void vscode.commands.executeCommand("maieutics.resumeSessionFromTree", request.sessionId);
+          this.runCommand("maieutics.resumeSessionFromTree", request.sessionId);
         }
         break;
       case "rename":
         if (request.sessionId) {
-          void vscode.commands.executeCommand("maieutics.renameSession", request.sessionId);
+          this.runCommand("maieutics.renameSession", request.sessionId);
         }
         break;
       case "copyId":
         if (request.sessionId) {
-          void vscode.commands.executeCommand("maieutics.copySessionId", request.sessionId);
+          this.runCommand("maieutics.copySessionId", request.sessionId);
         }
         break;
       case "toggleCurrentOnly":
-        void vscode.commands.executeCommand("maieutics.toggleCurrentWorkspaceFilter");
+        this.runCommand("maieutics.toggleCurrentWorkspaceFilter");
         break;
       case "refresh":
         this.refresh();
         break;
       case "openTasks":
-        void vscode.commands.executeCommand("maieutics.listTasks");
+        this.runCommand("maieutics.listTasks");
         break;
       case "openPlugins":
-        void vscode.commands.executeCommand("maieutics.listPlugins");
+        this.runCommand("maieutics.listPlugins");
         break;
       case "mountFolder":
-        void vscode.commands.executeCommand("maieutics.mountSessionsFolder");
+        this.runCommand("maieutics.mountSessionsFolder");
         break;
     }
+  }
+
+  private runCommand(command: string, ...args: unknown[]): void {
+    void Promise.resolve(vscode.commands.executeCommand(command, ...args)).catch((error) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      void Promise.resolve(
+        vscode.window.showErrorMessage(`Maieutics: ${detail}`),
+      ).catch(() => {});
+      this.refresh();
+    });
   }
 
   private postSnapshot(
@@ -214,9 +220,9 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       };
     }
 
-    const [active, stored] = await Promise.all([
-      client.session(signal).catch(() => undefined as SessionInfo | undefined),
-      client.listSessions(signal).catch(() => [] as StoredSession[]),
+    const [activeResult, storedResult] = await Promise.allSettled([
+      client.session(signal),
+      client.listSessions(signal),
     ]);
     if (signal.aborted) {
       return {
@@ -227,11 +233,25 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       };
     }
 
+    const active = activeResult.status === "fulfilled" ? activeResult.value : undefined;
+    const stored = storedResult.status === "fulfilled" ? storedResult.value : [];
+    const failure = storedResult.status === "rejected"
+      ? storedResult.reason
+      : activeResult.status === "rejected"
+      ? activeResult.reason
+      : undefined;
+    const error = failure === undefined
+      ? undefined
+      : failure instanceof Error
+      ? failure.message
+      : String(failure);
+
     if (active === undefined && stored.length === 0) {
       return {
         workspaceRoot: env.workspaceRoot,
         currentOnly: env.currentOnly,
         loading: false,
+        ...(error !== undefined ? { error } : {}),
         groups: [],
       };
     }
@@ -310,6 +330,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       workspaceRoot: env.workspaceRoot,
       currentOnly: env.currentOnly,
       loading: false,
+      ...(error !== undefined ? { error } : {}),
       groups,
     };
   }

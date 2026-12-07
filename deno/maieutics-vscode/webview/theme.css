@@ -141,6 +141,13 @@ body.vscode-high-contrast #sessions-app {
   background: var(--vscode-list-inactiveSelectionBackground, var(--mui-accent-soft));
   color: var(--mui-text);
 }
+.vscode-sidebar-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+}
 .vscode-sidebar-error {
   color: var(--mui-error);
   font-size: 12px;

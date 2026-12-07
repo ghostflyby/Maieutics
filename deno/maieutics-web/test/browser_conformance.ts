@@ -827,6 +827,11 @@ export async function runBrowserConformance(): Promise<string[]> {
         "copy action did not close the menu",
       );
       equal(events[1], "copy:s2", "copy menu action targeted the wrong session");
+      equal(
+        document.activeElement,
+        triggers[1],
+        "choosing copy did not return focus to the trigger",
+      );
 
       triggers[0].click();
       await waitFor(

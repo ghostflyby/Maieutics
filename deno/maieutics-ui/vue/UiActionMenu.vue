@@ -126,6 +126,7 @@ const toggle = () => {
 const choose = (item: ActionMenuItem) => {
   if (item.disabled) return;
   setOpen(false);
+  focusTrigger();
   emit("select", item.id);
 };
 

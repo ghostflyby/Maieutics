@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   SessionExplorer,
   type SessionExplorerGroup,
@@ -70,10 +70,27 @@ const groups = computed<SessionExplorerGroup[]>(() => {
   });
 });
 
+const searchCollapsed = ref<ReadonlySet<string>>(new Set());
+
+watch(needle, () => {
+  searchCollapsed.value = new Set();
+});
+
 const effectiveCollapsed = computed<ReadonlySet<string> | undefined>(() => {
-  if (needle.value) return new Set<string>();
+  if (needle.value) return searchCollapsed.value;
   return props.collapsed;
 });
+
+const handleToggleGroup = (key: string, expanded: boolean) => {
+  if (needle.value) {
+    const next = new Set(searchCollapsed.value);
+    if (expanded) next.delete(key);
+    else next.add(key);
+    searchCollapsed.value = next;
+    return;
+  }
+  props.onToggleGroup(key, expanded);
+};
 
 const handleSelect = (item: SessionExplorerItem) => {
   props.onSelect(item.id, itemStoredMap.value.get(item.id) === true);
@@ -94,10 +111,10 @@ const handleSelect = (item: SessionExplorerItem) => {
     @create="onNew"
     @select="handleSelect"
     @update:filter="onFilter"
-    @toggle-group="onToggleGroup"
+    @toggle-group="handleToggleGroup"
   >
-    <template v-if="state.workspaceRoot" #toolbar>
-      <div class="vscode-sidebar-filters">
+    <template v-if="state.workspaceRoot || (state.error && groups.length > 0)" #toolbar>
+      <div v-if="state.workspaceRoot" class="vscode-sidebar-filters">
         <UiButton
           variant="composer"
           icon="filter"
@@ -106,6 +123,10 @@ const handleSelect = (item: SessionExplorerItem) => {
           :data-active="state.currentOnly ? 'true' : undefined"
           @click="onToggleCurrentOnly"
         >Current workspace</UiButton>
+      </div>
+      <div v-if="state.error && groups.length > 0" class="vscode-sidebar-alert" role="alert">
+        <span class="vscode-sidebar-error">{{ state.error }}</span>
+        <UiButton variant="ghost" icon="refresh" :icon-size="12" @click="onRefresh">Retry</UiButton>
       </div>
     </template>
     <template #empty>

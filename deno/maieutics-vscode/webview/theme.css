@@ -172,6 +172,7 @@ body.vscode-high-contrast #sessions-app {
 .conversation-toolbar {
   padding-inline: 0;
   min-block-size: 40px;
+  border-block-end: 0;
   background: transparent;
 }
 .conversation-actions {
@@ -193,6 +194,8 @@ body.vscode-high-contrast #sessions-app {
   min-block-size: 0;
   min-inline-size: 0;
   display: flex;
+  border-block-start: 1px solid var(--mui-border-subtle);
+  padding-block-start: 12px;
 }
 #history > .mui-history {
   flex: 1;
@@ -213,7 +216,7 @@ body.vscode-high-contrast #sessions-app {
 }
 #history .mui-viewport {
   min-block-size: 0;
-  scrollbar-gutter: auto;
+  scrollbar-gutter: stable both-edges;
 }
 #history .mui-status:empty {
   display: none;

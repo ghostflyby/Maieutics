@@ -394,6 +394,10 @@
   .mweb-shell > .mui-history {
     grid-area: history;
     min-block-size: 0;
+    padding-block-start: 10px;
+  }
+  .mweb-shell .mui-viewport {
+    scrollbar-gutter: stable both-edges;
   }
   .mweb-shell .mui-history-heading {
     position: absolute;

@@ -1,38 +1,47 @@
 <script setup lang="ts">
-import { ConversationToolbar, UiIcon } from "../../maieutics-ui/mod.ts";
+import { ConversationToolbar, UiButton } from "../../maieutics-ui/mod.ts";
 import { defaultLocalizer, type Localizer } from "../localize.ts";
 import type { HeaderModel } from "../contracts.ts";
 import RunControls from "./RunControls.vue";
 
-const props = defineProps<{
-  localize?: Localizer;
-  model: HeaderModel;
-}>();
+const props = withDefaults(
+  defineProps<{
+    localize?: Localizer;
+    model: HeaderModel;
+    showStop?: boolean;
+  }>(),
+  {
+    showStop: true,
+  },
+);
 
 const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key, ...args);
 </script>
 
 <template>
   <ConversationToolbar class="mweb-header">
-    <template #leading>
+    <template v-if="$slots.leading" #leading>
       <slot name="leading" />
     </template>
     <h1 class="mweb-title">{{ model.title }}</h1>
-    <button
+    <UiButton
       v-if="!model.readonly"
-      type="button"
+      variant="ghost"
+      icon="edit"
       class="mweb-ghost mweb-rename"
       @click="model.onRename"
-    ><UiIcon name="edit" :size="13" />{{ t("renameSession") }}</button>
+    >{{ t("renameSession") }}</UiButton>
     <template #actions>
-      <RunControls v-if="!model.readonly" :model="model" :localize="t" />
+      <RunControls v-if="!model.readonly" :model="model" :localize="t" :show-stop="showStop" />
       <slot name="actions" />
-      <button
+      <UiButton
         v-if="!model.readonly"
-        type="button"
+        variant="ghost"
+        icon="panelRight"
+        :icon-size="14"
         class="mweb-ghost mweb-details-toggle"
         @click="model.onDetails"
-      ><UiIcon name="panelRight" :size="14" />{{ t("details") }}</button>
+      >{{ t("details") }}</UiButton>
     </template>
   </ConversationToolbar>
 </template>

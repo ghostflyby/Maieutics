@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import {
   ConversationComposer,
+  ConversationDock,
   ConversationHistory,
   type ConversationLocalizer,
   type ConversationSubmission,
   ConversationToolbar,
-  UiIcon,
+  StatusBadge,
+  UiButton,
 } from "../../maieutics-ui/mod.ts";
 import type { ConversationAppState, ConversationLabels } from "./contracts.ts";
 
@@ -27,43 +29,44 @@ defineProps<{
 
 <template>
   <ConversationToolbar class="conversation-toolbar">
-    <span id="status" role="status" :data-running="state.running ? 'true' : undefined">{{ state.status }}</span>
+    <StatusBadge id="status" :tone="state.running ? 'active' : 'neutral'">{{ state.status }}</StatusBadge>
     <template v-if="!state.readonly" #actions>
       <div class="conversation-actions" role="group" :aria-label="labels.actions">
-        <button id="reload" type="button" @click="onReload"><UiIcon name="refresh" :size="13" />{{ labels.reload }}</button>
-        <button
+        <UiButton
+          id="search-history"
+          variant="ghost"
+          icon="search"
+          :hidden="!state.historyEnabled"
+          @click="onSearchHistory"
+        >Search history</UiButton>
+        <UiButton
+          id="export-history"
+          variant="ghost"
+          :hidden="!state.historyEnabled"
+          @click="onExportHistory"
+        >Export history</UiButton>
+        <UiButton
+          id="file-changes"
+          variant="ghost"
+          icon="file"
+          :hidden="!state.managementEnabled"
+          @click="onFileChanges"
+        >Review file changes</UiButton>
+        <UiButton
+          id="reload"
+          variant="ghost"
+          icon="refresh"
+          @click="onReload"
+        >{{ labels.reload }}</UiButton>
+        <UiButton
+          v-if="!state.view"
           id="cancel"
-          type="button"
+          variant="danger"
+          icon="stop"
           :hidden="!state.running"
           :disabled="!state.running"
           @click="onCancel"
-        ><UiIcon name="stop" :size="13" />{{ labels.stop }}</button>
-        <button id="queue" type="button" @click="onQueue"><UiIcon name="layers" :size="13" />{{ labels.queue }}</button>
-        <button id="reopen-input" type="button" @click="onReopenInput">{{ labels.pendingInput }}</button>
-        <button
-          id="profile"
-          type="button"
-          :hidden="!state.profileVisible"
-          @click="onProfile"
-        >{{ state.profileText }}</button>
-        <button
-          id="search-history"
-          type="button"
-          :hidden="!state.historyEnabled"
-          @click="onSearchHistory"
-        ><UiIcon name="search" :size="13" />Search history</button>
-        <button
-          id="export-history"
-          type="button"
-          :hidden="!state.historyEnabled"
-          @click="onExportHistory"
-        >Export history</button>
-        <button
-          id="file-changes"
-          type="button"
-          :hidden="!state.managementEnabled"
-          @click="onFileChanges"
-        ><UiIcon name="file" :size="13" />Review file changes</button>
+        >{{ labels.stop }}</UiButton>
       </div>
     </template>
   </ConversationToolbar>
@@ -75,7 +78,10 @@ defineProps<{
       :localize="localize"
     />
   </div>
-  <div v-if="!state.readonly" id="composer">
+  <ConversationDock v-if="!state.readonly" id="composer">
+    <template #before>
+      <p id="notice" role="alert">{{ state.notice }}</p>
+    </template>
     <ConversationComposer
       v-if="state.view"
       :view="state.view"
@@ -84,7 +90,37 @@ defineProps<{
       :submit-label="state.running ? localize('Queue') : undefined"
       :actions="state.composerActions"
       @submit="onSubmit"
-    />
-  </div>
-  <p id="notice" role="alert">{{ state.notice }}</p>
+    >
+      <template #leading-actions>
+        <UiButton
+          id="profile"
+          variant="composer"
+          :hidden="!state.profileVisible"
+          @click="onProfile"
+        >{{ state.profileText }}</UiButton>
+        <UiButton
+          id="queue"
+          variant="composer"
+          icon="layers"
+          @click="onQueue"
+        >{{ labels.queue }}</UiButton>
+        <UiButton
+          id="reopen-input"
+          variant="composer"
+          @click="onReopenInput"
+        >{{ labels.pendingInput }}</UiButton>
+      </template>
+      <template #trailing-actions>
+        <UiButton
+          id="cancel"
+          variant="danger"
+          icon="stop"
+          :hidden="!state.running"
+          :disabled="!state.running"
+          @click="onCancel"
+        >{{ labels.stop }}</UiButton>
+      </template>
+    </ConversationComposer>
+  </ConversationDock>
+  <p v-else id="notice" role="alert">{{ state.notice }}</p>
 </template>

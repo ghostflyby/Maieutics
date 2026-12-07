@@ -377,16 +377,11 @@
     color: var(--mui-text);
   }
 
-  /* ── Header toolbar ── */
+  /* ── Header toolbar (layout inherited from shared .mui-toolbar) ── */
   .mweb-header {
     grid-area: header;
-    display: flex;
-    align-items: center;
-    gap: 6px;
     min-block-size: 52px;
     padding: 8px 18px;
-    border-block-end: 1px solid var(--mui-border-subtle);
-    background: var(--mui-surface);
   }
   .mweb-title {
     overflow: hidden;
@@ -403,62 +398,13 @@
     padding: 4px 8px;
     min-block-size: 30px;
   }
-  .mweb-header .mui-toolbar-actions {
-    margin-inline-start: auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-  .mweb-header .mui-toolbar-leading {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
 
-  /* ── Run status pill & stop ── */
+  /* ── Run controls (status badge & stop button come from maieutics-ui) ── */
   .mweb-run-controls {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     background: transparent;
-  }
-  .mweb-run-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 10px;
-    border-radius: var(--mui-radius-pill);
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--mui-muted);
-    background: var(--mui-surface-subtle);
-    border: 1px solid var(--mui-border-subtle);
-  }
-  .mweb-run-badge::before {
-    content: "";
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: 50%;
-    background: var(--mui-muted);
-  }
-  .mweb-run-badge[data-state="running"],
-  .mweb-run-badge[data-state="waiting"] {
-    color: var(--mui-accent);
-    background: var(--mui-accent-soft);
-    border-color: transparent;
-  }
-  .mweb-run-badge[data-state="running"]::before,
-  .mweb-run-badge[data-state="waiting"]::before {
-    background: var(--mui-accent);
-  }
-  .mweb-run-badge[data-state="failed"] {
-    color: var(--mui-error);
-    background: var(--mui-error-surface);
-    border-color: transparent;
-  }
-  .mweb-run-badge[data-state="failed"]::before {
-    background: var(--mui-error);
   }
 
   /* ── Connection & status strip ── */
@@ -592,34 +538,15 @@
     accent-color: var(--mui-accent);
   }
 
-  /* ── Composer dock ── */
+  /* ── Composer dock (geometry inherited from shared .mui-dock) ── */
   .mweb-compose-area {
     grid-area: composer;
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 6px max(16px, calc((100% - var(--mui-shell-content-measure)) / 2))
-      max(14px, env(safe-area-inset-bottom));
-  }
-  .mweb-compose-area .mui-composer {
-    inline-size: 100%;
-    margin: 0;
-    border-radius: var(--mui-radius);
   }
   .mweb-composer-actions {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     background: transparent;
-  }
-  .mweb-queue-pill {
-    border-color: transparent;
-    background: transparent;
-    color: var(--mui-muted);
-    min-block-size: 30px;
-    padding: 4px 9px;
-    font-size: 12.5px;
   }
   .mweb-queue-pill[data-has-items="true"] {
     background: var(--mui-accent-soft);

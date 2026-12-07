@@ -36,3 +36,7 @@ export interface ConversationAnchorRestoration {
   readonly entryId?: string;
   readonly offset: number;
 }
+
+export type UiButtonVariant = "default" | "primary" | "ghost" | "danger" | "composer";
+
+export type StatusTone = "neutral" | "active" | "success" | "warning" | "error";

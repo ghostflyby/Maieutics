@@ -3,13 +3,14 @@ import {
   type CommandCompletion,
   ConversationComposer,
   ConversationContextPicker,
+  ConversationDock,
   ConversationHistory,
   ConversationRuntime,
   type ConversationViewState,
   type PromptChoice,
   QueueDraftRecovery,
   type SkillChoice,
-  UiIcon,
+  UiButton,
 } from "../maieutics-ui/mod.ts";
 import {
   type BrowserMessage,
@@ -763,6 +764,7 @@ export class BrowserApplication {
         h(ConversationHeader, {
           localize: this.localize,
           inert,
+          showStop: this.page !== "conversation" || !state?.view,
           model: {
             readonly: this.page === "snapshot",
             title: this.page === "settings"
@@ -782,8 +784,10 @@ export class BrowserApplication {
           },
         }, {
           leading: () => [
-            h("button", {
-              type: "button",
+            h(UiButton, {
+              variant: "ghost",
+              icon: "menu",
+              iconSize: 15,
               class: "mweb-mobile mweb-menu mweb-ghost",
               "aria-expanded": this.navigation,
               onClick: () => {
@@ -791,9 +795,11 @@ export class BrowserApplication {
                 this.navigation = !this.navigation;
                 this.changed();
               },
-            }, [h(UiIcon, { name: "menu", size: 15 }), this.localize("sessionNavigation")]),
-            h("button", {
-              type: "button",
+            }, () => this.localize("sessionNavigation")),
+            h(UiButton, {
+              variant: "ghost",
+              icon: "panelLeft",
+              iconSize: 15,
               class: "mweb-desktop-sidebar-toggle mweb-ghost",
               "aria-label": this.localize("sessionNavigation"),
               "aria-expanded": !this.sidebarCollapsed,
@@ -801,35 +807,36 @@ export class BrowserApplication {
                 this.sidebarCollapsed = !this.sidebarCollapsed;
                 this.changed();
               },
-            }, [h(UiIcon, { name: "panelLeft", size: 15 })]),
+            }),
           ],
           actions: () =>
             this.page === "conversation" && current
               ? [
                 this.capabilities?.history?.version === 1
-                  ? h("button", {
-                    type: "button",
+                  ? h(UiButton, {
+                    variant: "ghost",
+                    icon: "search",
+                    iconSize: 14,
                     class: "mweb-ghost",
                     disabled,
                     onClick: () => {
                       this.historyPanel = { session: current, query: "", start: "", count: "" };
                       this.changed();
                     },
-                  }, [
-                    h(UiIcon, { name: "search", size: 14 }),
-                    this.localize("searchOrExportHistory"),
-                  ])
+                  }, () => this.localize("searchOrExportHistory"))
                   : null,
                 this.capabilities?.management?.version === 1
-                  ? h("button", {
-                    type: "button",
+                  ? h(UiButton, {
+                    variant: "ghost",
+                    icon: "file",
+                    iconSize: 14,
                     class: "mweb-ghost",
                     disabled,
                     onClick: () => {
                       this.fileReview = { session: current };
                       this.changed();
                     },
-                  }, [h(UiIcon, { name: "file", size: 14 }), this.localize("reviewFileChanges")])
+                  }, () => this.localize("reviewFileChanges"))
                   : null,
               ]
               : [],
@@ -986,121 +993,138 @@ export class BrowserApplication {
           : null,
       composer: () =>
         this.page === "conversation" && state?.view && current
-          ? h("section", {
+          ? h(ConversationDock, {
             class: "mweb-compose-area",
             inert,
-            "aria-label": this.localize("inputAndQueue"),
-          }, [
-            this.creationUnknown
-              ? action(this.localize("refreshSessionsAllowBranch"), () =>
-                this.act(async () => {
-                  await this.refreshSessionCatalog();
-                  if (confirm(this.localize("confirmAllowNewBranch"))) this.creationUnknown = false;
-                }))
-              : null,
-            current.savedDrafts.length
-              ? action(this.localize("restoreSavedDraft"), () => current.restoreSaved())
-              : null,
-            this.branchAction?.session === current
-              ? this.renderBranchActions(this.branchAction)
-              : null,
-            this.historyPanel?.session === current
-              ? this.renderHistoryPanel(this.historyPanel)
-              : null,
-            this.fileReview?.session === current
-              ? h(FileReviewDialog, {
-                localize: this.localize,
-                sessionId: current.state.info.id,
-                runId: this.fileReview.runId,
-                request: this.managementRequest,
-                onClose: () => {
-                  this.fileReview = undefined;
-                  this.changed();
-                },
-              })
-              : null,
-            this.contextPicker && this.contextPicker.session === current &&
-              this.contextPicker.view === state.view
-              ? h(ConversationContextPicker, {
-                skills: this.contextPicker.skills,
-                prompts: this.contextPicker.prompts,
-                localize: this.localizeShared,
-                onClose: () => {
-                  this.contextPicker?.finish();
-                },
-                onSelect: (
-                  context: import("../maieutics-frontend/frontendInput.ts").InputContext,
-                ) => {
-                  const picker = this.contextPicker;
-                  if (
-                    picker && !picker.view.signal.aborted && picker.view === current.state.view &&
-                    current === this.current()
-                  ) picker.view.input.select(context);
-                  picker?.finish();
-                },
-                onFile: () => {
-                  const picker = this.contextPicker;
-                  picker?.finish();
-                  if (picker) {
-                    this.filePicker("", (file) => this.upload(file, picker.session, picker.view));
-                  }
-                },
-              })
-              : null,
-            h(ConversationComposer, {
-              view: state.view,
-              actions: {
-                pickContext: () => this.pickContext(current, state.view as ConversationViewState),
-                complete: (text: string, cursor: number, signal: AbortSignal) =>
-                  this.connection?.request<CommandCompletion>(
-                    "/v1/agent/complete",
-                    signal,
-                    "POST",
-                    { text, cursor },
-                  ) ?? Promise.reject(new Error("disconnected")),
-              },
-              localize: this.localizeShared,
-              disabled: disabled || state.pendingAdmission || state.admissionUnknown,
-              submitLabel: ["running", "waiting", "stopping"].includes(state.run.state)
-                ? this.localize("queueTurn")
-                : this.localize("send"),
-              onSubmit: (submission: Parameters<BrowserSession["submit"]>[0]) =>
-                this.act(async () => {
-                  const generation = this.navGeneration;
-                  const destination = await current?.submit(submission);
-                  if (
-                    current && destination && generation === this.navGeneration &&
-                    current === this.current() && this.page === "conversation"
-                  ) {
-                    this.message = current.state.notice ?? "";
-                    await this.navigate(`/ui/sessions/${destination}`);
-                  }
-                }),
-            }, {
-              "leading-actions": () => [
-                h(ComposerActions, {
+            label: this.localize("inputAndQueue"),
+          }, {
+            before: () => [
+              this.creationUnknown
+                ? action(this.localize("refreshSessionsAllowBranch"), () =>
+                  this.act(async () => {
+                    await this.refreshSessionCatalog();
+                    if (confirm(this.localize("confirmAllowNewBranch"))) {
+                      this.creationUnknown = false;
+                    }
+                  }))
+                : null,
+              current.savedDrafts.length
+                ? action(this.localize("restoreSavedDraft"), () => current.restoreSaved())
+                : null,
+              this.branchAction?.session === current
+                ? this.renderBranchActions(this.branchAction)
+                : null,
+              this.historyPanel?.session === current
+                ? this.renderHistoryPanel(this.historyPanel)
+                : null,
+              this.fileReview?.session === current
+                ? h(FileReviewDialog, {
                   localize: this.localize,
-                  model: {
-                    queueCount: state.queue?.items.length ?? 0,
-                    onQueue: () => this.openDetails("queue"),
+                  sessionId: current.state.info.id,
+                  runId: this.fileReview.runId,
+                  request: this.managementRequest,
+                  onClose: () => {
+                    this.fileReview = undefined;
+                    this.changed();
                   },
-                }),
-                current.typedProfile
-                  ? h(ModelProfileSelect, {
+                })
+                : null,
+              this.contextPicker && this.contextPicker.session === current &&
+                this.contextPicker.view === state.view
+                ? h(ConversationContextPicker, {
+                  skills: this.contextPicker.skills,
+                  prompts: this.contextPicker.prompts,
+                  localize: this.localizeShared,
+                  onClose: () => {
+                    this.contextPicker?.finish();
+                  },
+                  onSelect: (
+                    context: import("../maieutics-frontend/frontendInput.ts").InputContext,
+                  ) => {
+                    const picker = this.contextPicker;
+                    if (
+                      picker && !picker.view.signal.aborted && picker.view === current.state.view &&
+                      current === this.current()
+                    ) picker.view.input.select(context);
+                    picker?.finish();
+                  },
+                  onFile: () => {
+                    const picker = this.contextPicker;
+                    picker?.finish();
+                    if (picker) {
+                      this.filePicker("", (file) => this.upload(file, picker.session, picker.view));
+                    }
+                  },
+                })
+                : null,
+            ],
+            default: () =>
+              h(ConversationComposer, {
+                view: state.view as ConversationViewState,
+                actions: {
+                  pickContext: () => this.pickContext(current, state.view as ConversationViewState),
+                  complete: (text: string, cursor: number, signal: AbortSignal) =>
+                    this.connection?.request<CommandCompletion>(
+                      "/v1/agent/complete",
+                      signal,
+                      "POST",
+                      { text, cursor },
+                    ) ?? Promise.reject(new Error("disconnected")),
+                },
+                localize: this.localizeShared,
+                disabled: disabled || state.pendingAdmission || state.admissionUnknown,
+                submitLabel: ["running", "waiting", "stopping"].includes(state.run.state)
+                  ? this.localize("queueTurn")
+                  : this.localize("send"),
+                onSubmit: (submission: Parameters<BrowserSession["submit"]>[0]) =>
+                  this.act(async () => {
+                    const generation = this.navGeneration;
+                    const destination = await current?.submit(submission);
+                    if (
+                      current && destination && generation === this.navGeneration &&
+                      current === this.current() && this.page === "conversation"
+                    ) {
+                      this.message = current.state.notice ?? "";
+                      await this.navigate(`/ui/sessions/${destination}`);
+                    }
+                  }),
+              }, {
+                "leading-actions": () => [
+                  h(ComposerActions, {
                     localize: this.localize,
                     model: {
-                      profileId: state.profileId,
-                      overrideProfileId: state.overrideProfileId,
-                      typedProfile: true,
-                      profiles: this.profiles,
-                      disabled,
-                      onProfile: (id: string | null) => this.act(() => current.profile(id)),
+                      queueCount: state.queue?.items.length ?? 0,
+                      onQueue: () => this.openDetails("queue"),
                     },
-                  })
-                  : null,
-              ],
-            }),
-          ])
+                  }),
+                  current.typedProfile
+                    ? h(ModelProfileSelect, {
+                      localize: this.localize,
+                      model: {
+                        profileId: state.profileId,
+                        overrideProfileId: state.overrideProfileId,
+                        typedProfile: true,
+                        profiles: this.profiles,
+                        disabled,
+                        onProfile: (id: string | null) => this.act(() => current.profile(id)),
+                      },
+                    })
+                    : null,
+                ],
+                "trailing-actions": () =>
+                  state.run.runId && ["running", "waiting", "stopping"].includes(state.run.state)
+                    ? [
+                      h(UiButton, {
+                        variant: "danger",
+                        icon: "stop",
+                        class: "mweb-stop",
+                        disabled: disabled || state.run.state === "stopping",
+                        onClick: () => this.act(() => current.stop()),
+                      }, () => this.localize("stopRun")),
+                    ]
+                    : [],
+              }),
+          })
           : null,
       inspector: () =>
         this.inspector && state && current

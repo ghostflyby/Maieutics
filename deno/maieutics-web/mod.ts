@@ -33,10 +33,13 @@ export {
 } from "./localize.ts";
 export {
   ConversationComposer,
+  ConversationDock,
   ConversationHistory,
   ConversationToolbar,
   mountConversationComposer,
   mountConversationHistory,
+  StatusBadge,
+  UiButton,
   UiIcon,
 } from "../maieutics-ui/mod.ts";
 export type * from "./contracts.ts";

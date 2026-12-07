@@ -6,8 +6,14 @@ defineProps<{
 
 <template>
   <header class="mui-toolbar" :aria-label="label">
-    <slot name="leading" />
-    <slot />
-    <slot name="actions" />
+    <div v-if="$slots.leading" class="mui-toolbar-leading">
+      <slot name="leading" />
+    </div>
+    <div class="mui-toolbar-main">
+      <slot />
+    </div>
+    <div v-if="$slots.actions" class="mui-toolbar-actions">
+      <slot name="actions" />
+    </div>
   </header>
 </template>

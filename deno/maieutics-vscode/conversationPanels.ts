@@ -391,6 +391,12 @@ export class ConversationPanel {
   private dispatch(request: ViewRequest): void {
     const address = this.address;
     if (this.owner.signal.aborted) return;
+    // Moving a visible WebviewPanel across editor groups reloads its iframe in place with the same
+    // generation and resets client request IDs back to 1.
+    if (request.method === "ready" && request.id === 1 && this.ready && !this.suspended) {
+      this.reload();
+      return;
+    }
     if (request.id <= this.lastRequestId) return;
     this.lastRequestId = request.id;
     if (request.method === "reload") {

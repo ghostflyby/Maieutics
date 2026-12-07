@@ -1,0 +1,118 @@
+/* Shared Shadow DOM stylesheet for rendered Markdown and output blocks. */
+:host,
+:host .maieutics-output.vp-doc {
+  display: block;
+  font-family: var(--mui-font-family);
+  font-size: var(--mui-body-font-size);
+  line-height: var(--mui-body-line-height);
+  color: var(--mui-text);
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+:host :is(p, ul, ol, blockquote, pre, table) {
+  margin-block: 0 12px;
+}
+:host :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.4;
+  margin-block: 20px 10px;
+  padding: 0;
+  border: 0;
+  letter-spacing: normal;
+  font-weight: 600;
+}
+:host h1 {
+  font-size: 1.4em;
+}
+:host h2 {
+  font-size: 1.25em;
+}
+:host h3 {
+  font-size: 1.1em;
+}
+:host :is(h4, h5, h6) {
+  font-size: 1em;
+}
+:host > :nth-child(1 of :not(style, link)),
+:host .maieutics-output > :first-child {
+  margin-block-start: 0;
+}
+:host > :nth-last-child(1 of :not(style, link)),
+:host .maieutics-output > :last-child {
+  margin-block-end: 0;
+}
+:host :is(ul, ol) {
+  padding-inline-start: 24px;
+}
+:host li + li {
+  margin-block-start: 4px;
+}
+:host li > :is(p, ul, ol) {
+  margin-block: 4px;
+}
+:host hr {
+  border: 0;
+  border-block-start: 1px solid var(--mui-border);
+  margin-block: 16px;
+}
+:host blockquote {
+  margin-inline: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--mui-accent);
+  color: var(--mui-muted);
+}
+:host :is(code, pre, kbd) {
+  font-family: var(--mui-font-family-mono);
+  font-size: .9em;
+}
+:host :not(pre) > code {
+  padding: .12em .4em;
+  border-radius: 5px;
+  background: var(--mui-code-surface);
+  border: 1px solid var(--mui-border-subtle);
+}
+:host pre {
+  max-inline-size: 100%;
+  overflow: auto;
+  padding: 12px 14px;
+  line-height: 1.55;
+  background: var(--mui-code-surface);
+  border: 1px solid var(--mui-border-subtle);
+  border-radius: var(--mui-control-radius);
+}
+:host pre code {
+  font-size: inherit;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+:host table {
+  display: block;
+  max-inline-size: 100%;
+  overflow: auto;
+  border-collapse: collapse;
+  font-size: .94em;
+}
+:host :is(th, td) {
+  border-block-end: 1px solid var(--mui-border);
+  padding: 6px 10px;
+  text-align: start;
+}
+:host th {
+  font-weight: 600;
+  color: var(--mui-muted);
+}
+:host a {
+  color: var(--mui-accent);
+  text-underline-offset: 2px;
+}
+:host a:focus-visible {
+  outline: 2px solid var(--mui-focus);
+  outline-offset: 2px;
+}
+:host :is(img, video, svg) {
+  max-inline-size: 100%;
+}
+:host .maieutics-tool {
+  border-inline-start: 2px solid var(--mui-border);
+  padding-inline-start: var(--mui-space-3);
+}

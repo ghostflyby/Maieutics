@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import deno from "@deno/vite-plugin";
+import vue from "@vitejs/plugin-vue";
 import { build, type UserConfig } from "vite";
 
 /** Stable URLs for assets loaded directly by a host or a standalone consumer. */
@@ -11,7 +12,7 @@ export function browserConfig(directory: URL): UserConfig {
     cacheDir: "node_modules/.vite",
     envDir: false,
     publicDir: false,
-    plugins: [deno({ workspaceOptions: { platform: "browser" } })],
+    plugins: [vue(), deno({ workspaceOptions: { platform: "browser" } })],
     define: {
       __VUE_OPTIONS_API__: true,
       __VUE_PROD_DEVTOOLS__: false,

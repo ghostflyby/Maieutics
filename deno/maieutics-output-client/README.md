@@ -197,15 +197,15 @@ An explicitly compiled component uses the virtual import linked by the kernel co
 
 ```vue
 <script setup>
-import { onMounted, ref } from 'vue'
-import { useFetch } from '@maieutics/output-client'
-const fetch = useFetch()
-const items = ref([])
+import { onMounted, ref } from "vue";
+import { useFetch } from "@maieutics/output-client";
+const fetch = useFetch();
+const items = ref([]);
 onMounted(async () => {
-  const response = await fetch('/api/items')
-  if (!response.ok) throw new Error(`HTTP ${response.status}`)
-  items.value = await response.json()
-})
+  const response = await fetch("/api/items");
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  items.value = await response.json();
+});
 </script>
 ```
 

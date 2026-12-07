@@ -3,12 +3,14 @@ import {
   type CommandCompletion,
   ConversationComposer,
   ConversationContextPicker,
+  ConversationDock,
   ConversationHistory,
   ConversationRuntime,
   type ConversationViewState,
   type PromptChoice,
   QueueDraftRecovery,
   type SkillChoice,
+  UiButton,
 } from "../maieutics-ui/mod.ts";
 import {
   type BrowserMessage,
@@ -26,28 +28,26 @@ import {
 import { boundedBytes, boundedJson, BrowserConnection, BrowserError } from "./transport.ts";
 import { BrowserSession, safeError } from "./session.ts";
 import { passiveHost } from "./presentation.ts";
-import { action } from "./components/binding.ts";
 import {
   AppearanceSettings,
-  ArtifactList,
-  ArtifactPreview,
   AuthorizationView,
+  BranchActionDialog,
   BrowserShell,
   ComposerActions,
   ConnectionInfo,
   ConnectionNotice,
   ConversationHeader,
+  FileReviewDialog,
+  HistorySearchDialog,
+  InspectorDrawer,
+  ManagementPanel,
+  ModelProfileSelect,
   PendingRequestList,
-  QueuePanel,
-  RunDetails,
-  SessionList,
   SessionSettings,
   SnapshotReader,
+  WorkspaceSidebar,
 } from "./mod.ts";
-import { focusBoundary } from "./components/focus.ts";
 import type { Artifact, ArtifactPreviewModel } from "./contracts.ts";
-import { modelSelection } from "./components/settings.ts";
-import { ManagementPanel } from "./components/management.ts";
 import type { ManagementRequest } from "../maieutics-frontend/frontendManagement.ts";
 import type { BranchTarget, CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
 import type { HistoryHit, HistorySearchPage } from "../maieutics-frontend/frontendConversation.ts";
@@ -111,6 +111,7 @@ export class BrowserApplication {
   private creating = false;
   private message: BrowserMessage = "";
   private navigation = false;
+  private sidebarCollapsed = false;
   private authorizationBusy = false;
   private navGeneration = 0;
   private creationUnknown = false;
@@ -649,6 +650,8 @@ export class BrowserApplication {
     input.click();
   }
   private render() {
+    const action = (label: string, onClick: () => void, disabledAction = false, kind = "") =>
+      h("button", { type: "button", onClick, disabled: disabledAction, class: kind }, label);
     if (!this.connection && this.page === "snapshot") {
       return h("section", { class: "mweb-offline-snapshot" }, [
         h("header", [
@@ -725,65 +728,43 @@ export class BrowserApplication {
     const details = () => this.openDetails();
     return h(BrowserShell, {
       localize: this.localize,
-      class: { "mweb-navigation-open": this.navigation, "mweb-inspector-open": this.inspector },
+      class: {
+        "mweb-navigation-open": this.navigation,
+        "mweb-sidebar-collapsed": this.sidebarCollapsed,
+        "mweb-inspector-open": this.inspector,
+      },
     }, {
       navigation: () =>
-        h("aside", {
-          class: "mweb-sidebar",
-          "aria-label": this.localize("sessionNavigation"),
+        h(WorkspaceSidebar, {
+          localize: this.localize,
+          workspace: this.capabilities?.workspaceRoot ?? this.localize("localWorkspace"),
+          filter: this.filter,
+          modal: navigationModal,
           inert: inspectorModal,
-          ...focusBoundary(navigationModal, this.closeNavigation),
-        }, [
-          h("strong", { class: "mweb-brand" }, "maieutics ·"),
-          h(
-            "p",
-            { class: "mweb-workspace" },
-            this.capabilities?.workspaceRoot ?? this.localize("localWorkspace"),
-          ),
-          action(this.localize("closeNavigation"), this.closeNavigation, false, "mweb-mobile"),
-          h("label", [
-            this.localize("searchLoadedTitles"),
-            h("input", {
-              type: "search",
-              value: this.filter,
-              onInput: (e: Event) => {
-                this.filter = (e.target as HTMLInputElement).value;
-                this.changed();
-              },
-            }),
-          ]),
-          h(SessionList, {
-            localize: this.localize,
-            model: {
-              sessions: visible.map((info) => ({
-                ...info,
-                state: this.sessions.get(info.id)?.state.run.state,
-              })),
-              selected: this.selected,
-              openSessionIds: [...this.sessions.keys()],
-              busy: this.creating || this.creationUnknown,
-              onSelect: (id: string) => this.navigate(`/ui/sessions/${id}`),
-              onCreate: () => this.act(() => this.createSession()),
-              onSettings: () => this.navigate("/ui/settings"),
-              onSnapshot: () => this.filePicker(".maieuticsnb", (file) => this.openSnapshot(file)),
-            },
-          }),
-        ]),
-      header: () => [
-        h("button", {
-          type: "button",
-          class: "mweb-mobile mweb-menu",
-          inert,
-          "aria-expanded": this.navigation,
-          onClick: () => {
-            this.inspector = false;
-            this.navigation = !this.navigation;
+          onFilter: (value: string) => {
+            this.filter = value;
             this.changed();
           },
-        }, this.localize("sessionNavigation")),
+          onClose: this.closeNavigation,
+          sessionList: {
+            sessions: visible.map((info) => ({
+              ...info,
+              state: this.sessions.get(info.id)?.state.run.state,
+            })),
+            selected: this.selected,
+            openSessionIds: [...this.sessions.keys()],
+            busy: this.creating || this.creationUnknown,
+            onSelect: (id: string) => this.navigate(`/ui/sessions/${id}`),
+            onCreate: () => this.act(() => this.createSession()),
+            onSettings: () => this.navigate("/ui/settings"),
+            onSnapshot: () => this.filePicker(".maieuticsnb", (file) => this.openSnapshot(file)),
+          },
+        }),
+      header: () =>
         h(ConversationHeader, {
           localize: this.localize,
           inert,
+          showStop: this.page !== "conversation" || !state?.view,
           model: {
             readonly: this.page === "snapshot",
             title: this.page === "settings"
@@ -801,8 +782,65 @@ export class BrowserApplication {
               if (title !== null) this.act(() => current.rename(title));
             },
           },
+        }, {
+          leading: () => [
+            h(UiButton, {
+              variant: "ghost",
+              icon: "menu",
+              iconSize: 15,
+              class: "mweb-mobile mweb-menu mweb-ghost",
+              "aria-expanded": this.navigation,
+              onClick: () => {
+                this.inspector = false;
+                this.navigation = !this.navigation;
+                this.changed();
+              },
+            }, () => this.localize("sessionNavigation")),
+            h(UiButton, {
+              variant: "ghost",
+              icon: "panelLeft",
+              iconSize: 15,
+              class: "mweb-desktop-sidebar-toggle mweb-ghost",
+              "aria-label": this.localize("sessionNavigation"),
+              "aria-expanded": !this.sidebarCollapsed,
+              onClick: () => {
+                this.sidebarCollapsed = !this.sidebarCollapsed;
+                this.changed();
+              },
+            }),
+          ],
+          actions: () =>
+            this.page === "conversation" && current
+              ? [
+                this.capabilities?.history?.version === 1
+                  ? h(UiButton, {
+                    variant: "ghost",
+                    icon: "search",
+                    iconSize: 14,
+                    class: "mweb-ghost",
+                    disabled,
+                    onClick: () => {
+                      this.historyPanel = { session: current, query: "", start: "", count: "" };
+                      this.changed();
+                    },
+                  }, () => this.localize("searchOrExportHistory"))
+                  : null,
+                this.capabilities?.management?.version === 1
+                  ? h(UiButton, {
+                    variant: "ghost",
+                    icon: "file",
+                    iconSize: 14,
+                    class: "mweb-ghost",
+                    disabled,
+                    onClick: () => {
+                      this.fileReview = { session: current };
+                      this.changed();
+                    },
+                  }, () => this.localize("reviewFileChanges"))
+                  : null,
+              ]
+              : [],
         }),
-      ],
       connection: () =>
         h("section", { class: "mweb-notices", inert }, [
           state
@@ -815,7 +853,13 @@ export class BrowserApplication {
               },
             })
             : null,
-          notice ? h("p", { role: "status" }, formatMessage(this.localize, notice)) : null,
+          notice
+            ? h(
+              "p",
+              { role: "status", class: "mweb-notice-banner" },
+              formatMessage(this.localize, notice),
+            )
+            : null,
           state?.admissionUnknown
             ? action(this.localize("allowSubmissionAfterChecking"), () => {
               if (
@@ -886,6 +930,8 @@ export class BrowserApplication {
               ? action(
                 this.localize("returnToConversation"),
                 () => this.navigate(`/ui/sessions/${this.selected}`),
+                false,
+                "mweb-primary",
               )
               : null,
           ])
@@ -903,6 +949,8 @@ export class BrowserApplication {
               action(
                 this.localize("chooseLocalSnapshot"),
                 () => this.filePicker(".maieuticsnb", (file) => this.openSnapshot(file)),
+                false,
+                "mweb-primary",
               ),
             ])
           : state?.view
@@ -937,251 +985,204 @@ export class BrowserApplication {
               errors: current.answerErrors,
               onAnswer: (
                 request: Parameters<BrowserSession["answer"]>[0],
-                action: string,
+                actionName: string,
                 value: string,
-              ) => this.act(() => current.answer(request, action, value)),
+              ) => this.act(() => current.answer(request, actionName, value)),
             },
           })
           : null,
       composer: () =>
         this.page === "conversation" && state?.view && current
-          ? h("section", {
+          ? h(ConversationDock, {
             class: "mweb-compose-area",
             inert,
-            "aria-label": this.localize("inputAndQueue"),
-          }, [
-            h(ConversationComposer, {
-              view: state.view,
-              actions: {
-                pickContext: () => this.pickContext(current, state.view as ConversationViewState),
-                complete: (text: string, cursor: number, signal: AbortSignal) =>
-                  this.connection?.request<CommandCompletion>(
-                    "/v1/agent/complete",
-                    signal,
-                    "POST",
-                    { text, cursor },
-                  ) ?? Promise.reject(new Error("disconnected")),
-              },
-              localize: this.localizeShared,
-              disabled: disabled || state.pendingAdmission || state.admissionUnknown,
-              submitLabel: ["running", "waiting", "stopping"].includes(state.run.state)
-                ? this.localize("queueTurn")
-                : this.localize("send"),
-              onSubmit: (submission: Parameters<BrowserSession["submit"]>[0]) =>
-                this.act(async () => {
-                  const generation = this.navGeneration;
-                  const destination = await current?.submit(submission);
-                  if (
-                    current && destination && generation === this.navGeneration &&
-                    current === this.current() && this.page === "conversation"
-                  ) {
-                    this.message = current.state.notice ?? "";
-                    await this.navigate(`/ui/sessions/${destination}`);
-                  }
-                }),
-            }),
-            h(ComposerActions, {
-              localize: this.localize,
-              model: {
-                queueCount: state.queue?.items.length ?? 0,
-                onQueue: () => this.openDetails("queue"),
-              },
-            }),
-            current.typedProfile
-              ? modelSelection({
-                profileId: state.profileId,
-                overrideProfileId: state.overrideProfileId,
-                typedProfile: true,
-                profiles: this.profiles,
-                disabled,
-                onProfile: (id) => this.act(() => current.profile(id)),
-              }, this.localize)
-              : null,
-            this.branchAction?.session === current
-              ? this.renderBranchActions(this.branchAction)
-              : null,
-            this.capabilities?.history?.version === 1
-              ? action(this.localize("searchOrExportHistory"), () => {
-                this.historyPanel = { session: current, query: "", start: "", count: "" };
-                this.changed();
-              }, disabled)
-              : null,
-            this.historyPanel?.session === current
-              ? this.renderHistoryPanel(this.historyPanel)
-              : null,
-            this.capabilities?.management?.version === 1
-              ? action(this.localize("reviewFileChanges"), () => {
-                this.fileReview = { session: current };
-                this.changed();
-              }, disabled)
-              : null,
-            this.fileReview?.session === current
-              ? h("section", { class: "mweb-file-review" }, [
-                action(this.localize("closeFileReview"), () => {
-                  this.fileReview = undefined;
-                  this.changed();
-                }),
-                h(ManagementPanel, {
-                  key: `${current.state.info.id}:${this.fileReview.runId ?? "all"}`,
-                  sessionId: current.state.info.id,
-                  request: this.managementRequest,
-                  mode: "changes",
-                  runId: this.fileReview.runId,
+            label: this.localize("inputAndQueue"),
+          }, {
+            before: () => [
+              this.creationUnknown
+                ? action(this.localize("refreshSessionsAllowBranch"), () =>
+                  this.act(async () => {
+                    await this.refreshSessionCatalog();
+                    if (confirm(this.localize("confirmAllowNewBranch"))) {
+                      this.creationUnknown = false;
+                    }
+                  }))
+                : null,
+              current.savedDrafts.length
+                ? action(this.localize("restoreSavedDraft"), () => current.restoreSaved())
+                : null,
+              this.branchAction?.session === current
+                ? this.renderBranchActions(this.branchAction)
+                : null,
+              this.historyPanel?.session === current
+                ? this.renderHistoryPanel(this.historyPanel)
+                : null,
+              this.fileReview?.session === current
+                ? h(FileReviewDialog, {
                   localize: this.localize,
-                }),
-              ])
-              : null,
-            this.creationUnknown
-              ? action(this.localize("refreshSessionsAllowBranch"), () =>
-                this.act(async () => {
-                  await this.refreshSessionCatalog();
-                  if (confirm(this.localize("confirmAllowNewBranch"))) this.creationUnknown = false;
-                }))
-              : null,
-            current.savedDrafts.length
-              ? action(this.localize("restoreSavedDraft"), () => current.restoreSaved())
-              : null,
-            this.contextPicker && this.contextPicker.session === current &&
-              this.contextPicker.view === state.view
-              ? h(ConversationContextPicker, {
-                skills: this.contextPicker.skills,
-                prompts: this.contextPicker.prompts,
+                  sessionId: current.state.info.id,
+                  runId: this.fileReview.runId,
+                  request: this.managementRequest,
+                  onClose: () => {
+                    this.fileReview = undefined;
+                    this.changed();
+                  },
+                })
+                : null,
+              this.contextPicker && this.contextPicker.session === current &&
+                this.contextPicker.view === state.view
+                ? h(ConversationContextPicker, {
+                  skills: this.contextPicker.skills,
+                  prompts: this.contextPicker.prompts,
+                  localize: this.localizeShared,
+                  onClose: () => {
+                    this.contextPicker?.finish();
+                  },
+                  onSelect: (
+                    context: import("../maieutics-frontend/frontendInput.ts").InputContext,
+                  ) => {
+                    const picker = this.contextPicker;
+                    if (
+                      picker && !picker.view.signal.aborted && picker.view === current.state.view &&
+                      current === this.current()
+                    ) picker.view.input.select(context);
+                    picker?.finish();
+                  },
+                  onFile: () => {
+                    const picker = this.contextPicker;
+                    picker?.finish();
+                    if (picker) {
+                      this.filePicker("", (file) => this.upload(file, picker.session, picker.view));
+                    }
+                  },
+                })
+                : null,
+            ],
+            default: () =>
+              h(ConversationComposer, {
+                view: state.view as ConversationViewState,
+                actions: {
+                  pickContext: () => this.pickContext(current, state.view as ConversationViewState),
+                  complete: (text: string, cursor: number, signal: AbortSignal) =>
+                    this.connection?.request<CommandCompletion>(
+                      "/v1/agent/complete",
+                      signal,
+                      "POST",
+                      { text, cursor },
+                    ) ?? Promise.reject(new Error("disconnected")),
+                },
                 localize: this.localizeShared,
-                onClose: () => {
-                  this.contextPicker?.finish();
-                },
-                onSelect: (
-                  context: import("../maieutics-frontend/frontendInput.ts").InputContext,
-                ) => {
-                  const picker = this.contextPicker;
-                  if (
-                    picker && !picker.view.signal.aborted && picker.view === current.state.view &&
-                    current === this.current()
-                  ) picker.view.input.select(context);
-                  picker?.finish();
-                },
-                onFile: () => {
-                  const picker = this.contextPicker;
-                  picker?.finish();
-                  if (picker) {
-                    this.filePicker("", (file) => this.upload(file, picker.session, picker.view));
-                  }
-                },
-              })
-              : null,
-          ])
+                disabled: disabled || state.pendingAdmission || state.admissionUnknown,
+                submitLabel: ["running", "waiting", "stopping"].includes(state.run.state)
+                  ? this.localize("queueTurn")
+                  : this.localize("send"),
+                onSubmit: (submission: Parameters<BrowserSession["submit"]>[0]) =>
+                  this.act(async () => {
+                    const generation = this.navGeneration;
+                    const destination = await current?.submit(submission);
+                    if (
+                      current && destination && generation === this.navGeneration &&
+                      current === this.current() && this.page === "conversation"
+                    ) {
+                      this.message = current.state.notice ?? "";
+                      await this.navigate(`/ui/sessions/${destination}`);
+                    }
+                  }),
+              }, {
+                "leading-actions": () => [
+                  h(ComposerActions, {
+                    localize: this.localize,
+                    model: {
+                      queueCount: state.queue?.items.length ?? 0,
+                      onQueue: () => this.openDetails("queue"),
+                    },
+                  }),
+                  current.typedProfile
+                    ? h(ModelProfileSelect, {
+                      localize: this.localize,
+                      model: {
+                        profileId: state.profileId,
+                        overrideProfileId: state.overrideProfileId,
+                        typedProfile: true,
+                        profiles: this.profiles,
+                        disabled,
+                        onProfile: (id: string | null) => this.act(() => current.profile(id)),
+                      },
+                    })
+                    : null,
+                ],
+                "trailing-actions": () =>
+                  state.run.runId && ["running", "waiting", "stopping"].includes(state.run.state)
+                    ? [
+                      h(UiButton, {
+                        variant: "danger",
+                        icon: "stop",
+                        class: "mweb-stop",
+                        disabled: disabled || state.run.state === "stopping",
+                        onClick: () => this.act(() => current.stop()),
+                      }, () => this.localize("stopRun")),
+                    ]
+                    : [],
+              }),
+          })
           : null,
       inspector: () =>
         this.inspector && state && current
-          ? h("aside", {
-            class: "mweb-inspector",
-            "aria-label": this.localize("sessionDetails"),
-            ...focusBoundary(inspectorModal, this.closeDetails),
-          }, [
-            action(this.localize("closeDetails"), this.closeDetails),
-            h(
-              "nav",
-              { "aria-label": this.localize("detailCategories") },
-              (["run", "queue", "artifacts"] as const).map((tab, index) =>
-                action(
-                  [
-                    this.localize("run"),
-                    this.localize("queue"),
-                    this.localize("attachments"),
-                  ][index],
-                  () => {
-                    this.tab = tab;
-                    this.changed();
-                  },
-                )
-              ),
-            ),
-            this.tab === "run"
-              ? h(RunDetails, {
-                localize: this.localize,
-                model: {
-                  ...state.run,
-                  disabled,
-                  onCancelChild: (id: string) => this.act(() => current.stopChild(id)),
-                },
-              })
-              : this.tab === "queue"
-              ? h(QueuePanel, {
-                localize: this.localize,
-                model: {
-                  queue: state.queue,
-                  disabled,
-                  onRemove: (id: string) => this.act(() => current.removeQueued(id)),
-                  onClear: () => this.act(() => current.removeQueued()),
-                  recoveries: this.recovery.entries(current.state.info.id),
-                  onRestore: (id: string) =>
-                    this.act(() => Promise.resolve(current.restoreQueued(id))),
-                  onDismiss: (id: string) => {
-                    this.recovery.release(id);
-                    this.changed();
-                  },
-                },
-              })
-              : h(ArtifactList, {
-                localize: this.localize,
-                model: {
-                  artifacts: state.artifacts,
-                  onSelect: (artifact: Artifact) => this.act(() => this.previewArtifact(artifact)),
-                },
-              }),
-            this.tab === "artifacts" && this.preview.artifact
-              ? h(ArtifactPreview, { localize: this.localize, model: this.preview })
-              : null,
-          ])
+          ? h(InspectorDrawer, {
+            localize: this.localize,
+            tab: this.tab,
+            modal: inspectorModal,
+            runDetails: {
+              ...state.run,
+              disabled,
+              onCancelChild: (id: string) => this.act(() => current.stopChild(id)),
+            },
+            queueModel: {
+              queue: state.queue,
+              disabled,
+              onRemove: (id: string) => this.act(() => current.removeQueued(id)),
+              onClear: () => this.act(() => current.removeQueued()),
+              recoveries: this.recovery.entries(current.state.info.id),
+              onRestore: (id: string) => this.act(() => Promise.resolve(current.restoreQueued(id))),
+              onDismiss: (id: string) => {
+                this.recovery.release(id);
+                this.changed();
+              },
+            },
+            artifactList: {
+              artifacts: state.artifacts,
+              onSelect: (artifact: Artifact) => this.act(() => this.previewArtifact(artifact)),
+            },
+            artifactPreview: this.preview,
+            onSelectTab: (tab: "run" | "queue" | "artifacts") => {
+              this.tab = tab;
+              this.changed();
+            },
+            onClose: this.closeDetails,
+          })
           : null,
     });
   }
   private renderBranchActions(selection: NonNullable<BrowserApplication["branchAction"]>) {
-    return h("section", {
-      role: "dialog",
-      class: "mweb-branch-actions",
-      "aria-label": this.localize("turnActions"),
-    }, [
-      action(
-        this.localize("branchAfterTurn"),
-        () => this.act(() => this.fork(selection, "after")),
-        this.creating || this.creationUnknown,
-      ),
-      selection.target.hasAuthoredInput
-        ? action(
-          this.localize("editInNewBranch"),
-          () => this.act(() => this.fork(selection, "edit")),
-          this.creating || this.creationUnknown,
-        )
-        : null,
-      selection.target.hasAuthoredInput
-        ? h("label", [
-          this.localize("tryAnotherModel"),
-          h("select", {
-            disabled: this.creating || this.creationUnknown,
-            value: "",
-            onChange: (event: Event) => {
-              const id = (event.target as HTMLSelectElement).value;
-              if (id) this.act(() => this.fork(selection, "edit", id));
-            },
-          }, [
-            h("option", { value: "" }, this.localize("selectModel")),
-            ...this.profiles.map((profile) => h("option", { value: profile.id }, profile.id)),
-          ]),
-        ])
-        : null,
-      this.capabilities?.management?.version === 1
-        ? action(this.localize("reviewRunFiles"), () => {
-          this.fileReview = { session: selection.session, runId: selection.target.runId };
-          this.branchAction = undefined;
-          this.changed();
-        })
-        : null,
-      action(this.localize("close"), () => {
+    return h(BranchActionDialog, {
+      localize: this.localize,
+      hasAuthoredInput: selection.target.hasAuthoredInput,
+      disabled: this.creating || this.creationUnknown,
+      canReviewFiles: this.capabilities?.management?.version === 1,
+      profiles: this.profiles,
+      onBranchAfter: () => this.act(() => this.fork(selection, "after")),
+      onEditInNewBranch: () => this.act(() => this.fork(selection, "edit")),
+      onTryModel: (id: string) => this.act(() => this.fork(selection, "edit", id)),
+      onReviewFiles: () => {
+        this.fileReview = { session: selection.session, runId: selection.target.runId };
         this.branchAction = undefined;
         this.changed();
-      }),
-    ]);
+      },
+      onClose: () => {
+        this.branchAction = undefined;
+        this.changed();
+      },
+    });
   }
   private clearDownload() {
     if (!this.downloadCleanup) return;
@@ -1276,93 +1277,31 @@ export class BrowserApplication {
           args: [turns, coverage, omittedObjects],
         };
       });
-    return h("section", {
-      class: "mweb-history-actions",
-      role: "dialog",
-      "aria-label": this.localize("committedHistory"),
-    }, [
-      action(this.localize("close"), () => {
+    return h(HistorySearchDialog, {
+      localize: this.localize,
+      query: panel.query,
+      start: panel.start,
+      count: panel.count,
+      busy: !!panel.request,
+      results: panel.results,
+      notice: panel.notice,
+      onQuery: (value: string) => {
+        panel.query = value;
+      },
+      onStart: (value: string) => {
+        panel.start = value;
+      },
+      onCount: (value: string) => {
+        panel.count = value;
+      },
+      onSearch: search,
+      onReveal: reveal,
+      onDownload: download,
+      onClose: () => {
         this.closeHistory();
         this.changed();
-      }),
-      h("form", {
-        onSubmit: (event: SubmitEvent) => {
-          event.preventDefault();
-          search();
-        },
-      }, [
-        h("label", [
-          this.localize("searchCommittedHistory"),
-          h("input", {
-            type: "search",
-            required: true,
-            maxlength: 256,
-            value: panel.query,
-            onInput: (event: Event) => {
-              panel.query = (event.target as HTMLInputElement).value;
-            },
-          }),
-        ]),
-        h("button", { type: "submit", disabled: !!panel.request }, this.localize("search")),
-      ]),
-      panel.results
-        ? h(
-          "p",
-          this.localize(
-            panel.results.coverage === "durable" ? "storedHistory" : "retainedHistory",
-          ),
-        )
-        : null,
-      h(
-        "ul",
-        (panel.results?.hits ?? []).map((hit) =>
-          h(
-            "li",
-            { key: `${hit.runId}:${hit.messageIndex}` },
-            action(`${hit.role} · ${hit.excerpt}`, () => reveal(hit), !!panel.request),
-          )
-        ),
-      ),
-      panel.results?.cursor
-        ? action(this.localize("moreResults"), () => search(panel.results?.cursor), !!panel.request)
-        : null,
-      h("form", {
-        onSubmit: (event: SubmitEvent) => {
-          event.preventDefault();
-          download();
-        },
-      }, [
-        h("label", [
-          this.localize("firstTurnOptional"),
-          h("input", {
-            type: "number",
-            min: 1,
-            value: panel.start,
-            onInput: (event: Event) => {
-              panel.start = (event.target as HTMLInputElement).value;
-            },
-          }),
-        ]),
-        h("label", [
-          this.localize("numberOfTurnsOptional"),
-          h("input", {
-            type: "number",
-            min: 1,
-            max: 10000,
-            value: panel.count,
-            onInput: (event: Event) => {
-              panel.count = (event.target as HTMLInputElement).value;
-            },
-          }),
-        ]),
-        h(
-          "button",
-          { type: "submit", disabled: !!panel.request },
-          this.localize("downloadSnapshot"),
-        ),
-      ]),
-      panel.notice ? h("p", { role: "status" }, formatMessage(this.localize, panel.notice)) : null,
-    ]);
+      },
+    });
   }
   get hasDrafts() {
     return [...this.sessions.values()].some((session) =>

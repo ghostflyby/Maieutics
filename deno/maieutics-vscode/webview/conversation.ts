@@ -1,14 +1,15 @@
-import messages from "../locales/en.json" with { type: "json" };
-import { localize } from "./localization.ts";
+/// <reference path="../../vue-shims.d.ts" />
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
+import { createApp, h, markRaw, reactive } from "vue";
+import messages from "../locales/en.json" with { type: "json" };
+import { localize } from "./localization.ts";
 // Browser-only build entry. The extension host imports only its own wire contract.
 import {
+  type ComposerActions,
   ConversationRuntime,
   type ConversationSubmission,
   type ConversationViewState,
-  mountConversationComposer,
-  mountConversationHistory,
 } from "../../maieutics-ui/mod.ts";
 import type {
   ViewAddress,
@@ -18,12 +19,12 @@ import type {
   ViewRequest,
   ViewResponse,
 } from "../conversationProtocol.ts";
-
 import { createConversationSurfaces } from "./presentation.ts";
-
 import { ViewRequests } from "./requests.ts";
 import { type DraftSnapshot, readDraftSnapshot } from "../../maieutics-ui/core/draft.ts";
 import type { InputContext, StructuredInput } from "../../maieutics-frontend/frontendInput.ts";
+import ConversationApp from "./ConversationApp.vue";
+import type { ConversationAppState, ConversationLabels } from "./contracts.ts";
 
 declare function acquireVsCodeApi(): {
   postMessage(value: unknown): void;
@@ -60,77 +61,87 @@ const surfaces = createConversationSurfaces(
   (text) => request("copy", { text }),
 );
 
-const element = (id: string) => document.getElementById(id)!;
-const status = element("status");
-const notice = element("notice");
-const cancel = document.querySelector<HTMLButtonElement>("#cancel");
-const profileButton = document.querySelector<HTMLButtonElement>("#profile");
+const appRoot = document.getElementById("app")!;
+const readLabel = (selector: string, fallback: string) =>
+  appRoot.querySelector(selector)?.textContent?.trim() || fallback;
+
+const labels: ConversationLabels = {
+  actions: appRoot.querySelector(".conversation-actions")?.getAttribute("aria-label") || "Actions",
+  reload: readLabel("#reload", "Reload"),
+  stop: readLabel("#cancel", "Stop"),
+  queue: readLabel("#queue", "Queue"),
+  pendingInput: readLabel("#reopen-input", "Pending input"),
+};
+
+const state = reactive<ConversationAppState>({
+  readonly: Boolean(config.readonly),
+  status: readLabel("#status", localize(messages.connecting)),
+  notice: "",
+  running: false,
+  sending: false,
+  admissionUnknown: false,
+  historyEnabled: false,
+  managementEnabled: false,
+  profileVisible: false,
+  profileText: "Model",
+  view: undefined,
+  host: undefined,
+  composerActions: undefined,
+});
+
 let runtime: ConversationRuntime | undefined;
 let view: ConversationViewState | undefined;
 let draft: DraftSnapshot = { text: "", items: [] };
 let stopDraft: (() => void) | undefined;
-let history: ReturnType<typeof mountConversationHistory> | undefined;
-let composer: ReturnType<typeof mountConversationComposer> | undefined;
-let sending = false;
-let admissionUnknown = false;
 let frameQueue = Promise.resolve();
 let queuedFrames = 0;
-let running = false;
-function composerBinding(localView: ConversationViewState) {
+
+function createComposerActions(localView: ConversationViewState): ComposerActions {
   return {
-    view: localView,
-    localize,
-    disabled: sending || admissionUnknown,
-    submitLabel: running ? localize("Queue") : undefined,
-    actions: {
-      complete: (text: string, cursor: number, signal: AbortSignal) =>
-        request<import("../../maieutics-frontend/frontendInput.ts").CommandCompletion>("complete", {
-          text,
-          cursor,
-        }, signal),
-      pickContext: async () => {
-        const selected = await request<
-          InputContext | { kind: "file"; handle: string; name: string } | undefined
-        >("context", undefined, localView.signal);
-        if (!selected || localView.signal.aborted || view !== localView) return;
-        if (selected.kind === "file") {
-          await localView.input.upload(
-            selected.name,
-            (signal, itemId, attempt) =>
-              request<InputContext>("upload", { handle: selected.handle, itemId, attempt }, signal),
-          );
-        } else localView.input.select(selected);
-      },
+    complete: (text: string, cursor: number, signal: AbortSignal) =>
+      request<import("../../maieutics-frontend/frontendInput.ts").CommandCompletion>("complete", {
+        text,
+        cursor,
+      }, signal),
+    pickContext: async () => {
+      const selected = await request<
+        InputContext | { kind: "file"; handle: string; name: string } | undefined
+      >("context", undefined, localView.signal);
+      if (!selected || localView.signal.aborted || view !== localView) return;
+      if (selected.kind === "file") {
+        await localView.input.upload(
+          selected.name,
+          (signal, itemId, attempt) =>
+            request<InputContext>("upload", { handle: selected.handle, itemId, attempt }, signal),
+        );
+      } else localView.input.select(selected);
     },
-    onSubmit: (submission: ConversationSubmission) => void submit(submission).catch(fail),
   };
 }
 
 function fail(error: unknown): void {
-  notice.textContent = error instanceof Error ? error.message : String(error);
+  state.notice = error instanceof Error ? error.message : String(error);
 }
+
 function clear(): void {
   stopDraft?.();
-  history?.unmount();
-  composer?.unmount();
+  stopDraft = undefined;
+  state.view = undefined;
+  state.host = undefined;
+  state.composerActions = undefined;
   view?.dispose();
   const old = runtime;
   runtime = undefined;
   view = undefined;
   if (old) void old.dispose().catch(fail);
 }
+
 async function apply(frame: ViewFrame): Promise<void> {
   if (owner.signal.aborted) return;
-  running = !!frame.activeRunId;
-  if (view) composer?.update(composerBinding(view));
-  const state = localize(
+  state.running = !!frame.activeRunId;
+  state.status = localize(
     config.readonly ? messages.snapshot : frame.activeRunId ? messages.running : messages.connected,
   );
-  if (status.textContent !== state) status.textContent = state;
-  if (cancel) {
-    cancel.disabled = !frame.activeRunId;
-    cancel.hidden = !frame.activeRunId;
-  }
   if (frame.type === "view.snapshot") {
     clear();
     let first: ViewPage | undefined = frame.page;
@@ -148,40 +159,38 @@ async function apply(frame: ViewFrame): Promise<void> {
     runtime = current;
     await current.loadPage(undefined, owner.signal);
     owner.signal.throwIfAborted();
-    view = current.attachView(config.viewId);
-    history = mountConversationHistory(element("history"), {
-      view,
-      localize,
-      host: {
-        writeText: (text) => request("copy", { text }),
-        mountBlock: surfaces.mountBlock,
-        openBranchActions: config.readonly ? undefined : (target) => {
-          const signal = view?.signal;
-          if (signal) void request("branch", { runId: target.runId }, signal).catch(fail);
-        },
+    const localView = current.attachView(config.viewId);
+    view = localView;
+    const host = markRaw({
+      writeText: (text: string) => request<void>("copy", { text }),
+      mountBlock: surfaces.mountBlock,
+      openBranchActions: config.readonly ? undefined : (target: { runId: string }) => {
+        const signal = view?.signal;
+        if (signal) void request("branch", { runId: target.runId }, signal).catch(fail);
       },
     });
     if (!config.readonly) {
-      view.input.restore(draft);
-      const localView = view;
-      stopDraft = view.subscribe(() => {
+      localView.input.restore(draft);
+      stopDraft = localView.subscribe(() => {
         draft = localView.input.snapshot();
         send("draft", { snapshot: draft });
       });
-      composer = mountConversationComposer(element("composer"), composerBinding(localView));
+      state.composerActions = markRaw(createComposerActions(localView));
     }
+    state.host = host;
+    state.view = markRaw(localView);
   } else {
     if (!runtime) throw new Error(localize(messages.missingSnapshot));
     runtime.apply(frame.change);
   }
 }
+
 async function submit(submission: ConversationSubmission): Promise<void> {
-  if (sending || !runtime) return;
-  sending = true;
+  if (state.sending || !runtime) return;
+  state.sending = true;
   const submittedRuntime = runtime;
   const submittedView = view;
-  if (view) composer?.update(composerBinding(view));
-  notice.textContent = "";
+  state.notice = "";
   try {
     const answer = await request<
       { kind: "turn" | "command" | "queue"; markdown?: string; sessionId?: string }
@@ -190,21 +199,21 @@ async function submit(submission: ConversationSubmission): Promise<void> {
       submittedRuntime.confirmSubmission(submission.viewId, submission.revision);
     }
     if (answer.kind === "command") {
-      notice.textContent = answer.markdown ?? localize(messages.commandComplete);
+      state.notice = answer.markdown ?? localize(messages.commandComplete);
       if (answer.sessionId && answer.sessionId !== config.sessionId) {
-        notice.textContent += "\n" + localize(messages.sessionSwitched);
+        state.notice += "\n" + localize(messages.sessionSwitched);
       }
     }
   } catch (error) {
     const status = (error as { status?: number }).status;
-    if (status === undefined || status === 0 || status >= 500) admissionUnknown = true;
+    if (status === undefined || status === 0 || status >= 500) state.admissionUnknown = true;
     throw error;
   } finally {
-    sending = false;
-    if (view) composer?.update(composerBinding(view));
+    state.sending = false;
   }
 }
-document.getElementById("queue")?.addEventListener("click", () => {
+
+const onQueue = () => {
   const localView = view;
   if (!localView) return;
   void request<
@@ -213,9 +222,8 @@ document.getElementById("queue")?.addEventListener("click", () => {
   >("queue", undefined, localView.signal).then((answer) => {
     if (!answer || view !== localView || localView.signal.aborted) return;
     if (answer.releaseUnknown) {
-      admissionUnknown = false;
-      composer?.update(composerBinding(localView));
-      notice.textContent = "";
+      state.admissionUnknown = false;
+      state.notice = "";
     }
     const recovered = answer.draft ??
       (answer.input
@@ -234,18 +242,42 @@ document.getElementById("queue")?.addEventListener("click", () => {
     localView.input.restore(recovered);
     send("draft", { snapshot: localView.input.snapshot(), saved, recoveredItemId: answer.itemId });
   }).catch(fail);
-}, { signal: owner.signal });
-document.getElementById("reopen-input")?.addEventListener(
-  "click",
-  () => void request("reopenInput").catch(fail),
-  { signal: owner.signal },
-);
-cancel?.addEventListener("click", () => {
-  void request("cancel").catch(fail);
-}, { signal: owner.signal });
-document.getElementById("reload")?.addEventListener("click", () => send("reload"), {
-  signal: owner.signal,
+};
+
+const onSearchHistory = () => {
+  const current = view;
+  if (!current) return;
+  void request<
+    import("../../maieutics-frontend/frontendConversation.ts").HistoryLocation | undefined
+  >("search", undefined, current.signal).then((target) => {
+    if (!target?.available || view !== current || current.signal.aborted) return;
+    if (target.epoch !== current.runtime.projection.epoch) {
+      state.notice = "This message is outside the current view.";
+      return;
+    }
+    current.reveal(target);
+  }).catch(fail);
+};
+
+const app = createApp({
+  render: () =>
+    h(ConversationApp, {
+      state,
+      labels,
+      localize,
+      onReload: () => send("reload"),
+      onCancel: () => void request("cancel").catch(fail),
+      onQueue,
+      onReopenInput: () => void request("reopenInput").catch(fail),
+      onProfile: () => void request("profile").catch(fail),
+      onSearchHistory,
+      onExportHistory: () => void request("exportHistory").catch(fail),
+      onFileChanges: () => void request("fileChanges").catch(fail),
+      onSubmit: (submission: ConversationSubmission) => void submit(submission).catch(fail),
+    }),
 });
+app.mount(appRoot);
+
 globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewEvent>) => {
   const message = event.data;
   if (
@@ -256,12 +288,12 @@ globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewE
     requests.receive(message);
   } else if (message.event === "presentation") {
     void surfaces.receive(message.value).catch(fail);
-  } else if (message.event === "profile" && profileButton) {
+  } else if (message.event === "profile") {
     const profile = message
       .value as import("../../maieutics-frontend/frontendProtocol.ts").SessionProfile;
     const effective = profile.effectiveProfileId ?? "Default";
-    profileButton.hidden = false;
-    profileButton.textContent = profile.overrideProfileId && profile.overrideProfileId !== effective
+    state.profileVisible = true;
+    state.profileText = profile.overrideProfileId && profile.overrideProfileId !== effective
       ? `${profile.overrideProfileId} → ${effective}`
       : effective;
   } else if (message.event === "draft") {
@@ -270,7 +302,7 @@ globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewE
       : readDraftSnapshot(message.value);
     view?.input.restore(draft);
   } else if (message.event === "failure") {
-    status.textContent = localize(messages.interrupted);
+    state.status = localize(messages.interrupted);
     fail((message.value as { message: string }).message);
   } else if (message.event === "frame") {
     if (++queuedFrames > 256) {
@@ -283,53 +315,22 @@ globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewE
     );
   }
 }, { signal: owner.signal });
+
 globalThis.addEventListener("pagehide", () => {
+  app.unmount();
   clear();
   void surfaces.dispose().catch(fail);
   owner.abort();
 }, { once: true });
+
 void request<{ admissionUnknown?: boolean; history?: boolean; management?: boolean } | null>(
   "ready",
-).then((state) => {
-  admissionUnknown = state?.admissionUnknown === true;
-  for (const id of ["search-history", "export-history"]) {
-    const control = document.getElementById(id);
-    if (control) control.hidden = state?.history !== true;
-  }
-  const files = document.getElementById("file-changes");
-  if (files) files.hidden = state?.management !== true;
-  if (view) composer?.update(composerBinding(view));
+).then((readyState) => {
+  state.admissionUnknown = readyState?.admissionUnknown === true;
+  state.historyEnabled = readyState?.history === true;
+  state.managementEnabled = readyState?.management === true;
 }).catch((error) => {
   if (owner.signal.aborted) return;
-  status.textContent = localize(messages.interrupted);
+  state.status = localize(messages.interrupted);
   fail(error);
 });
-
-profileButton?.addEventListener("click", () => void request("profile").catch(fail), {
-  signal: owner.signal,
-});
-
-document.getElementById("search-history")?.addEventListener("click", () => {
-  const current = view;
-  if (!current) return;
-  void request<
-    import("../../maieutics-frontend/frontendConversation.ts").HistoryLocation | undefined
-  >("search", undefined, current.signal).then((target) => {
-    if (!target?.available || view !== current || current.signal.aborted) return;
-    if (target.epoch !== current.runtime.projection.epoch) {
-      notice.textContent = "This message is outside the current view.";
-      return;
-    }
-    current.reveal(target);
-  }).catch(fail);
-}, { signal: owner.signal });
-document.getElementById("export-history")?.addEventListener(
-  "click",
-  () => void request("exportHistory").catch(fail),
-  { signal: owner.signal },
-);
-document.getElementById("file-changes")?.addEventListener(
-  "click",
-  () => void request("fileChanges").catch(fail),
-  { signal: owner.signal },
-);

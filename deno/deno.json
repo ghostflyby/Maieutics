@@ -11,6 +11,9 @@
     "./maieutics-vscode",
     "./maieutics-frontend"
   ],
+  "unstable": [
+    "fmt-component"
+  ],
   "fmt": {
     "lineWidth": 100,
     "indentWidth": 2,
@@ -24,7 +27,9 @@
     ]
   },
   "imports": {
+    "vue": "npm:vue@3.5.13",
     "vite": "npm:vite@8.4.1",
+    "@vitejs/plugin-vue": "npm:@vitejs/plugin-vue@6.1.1",
     "@deno/vite-plugin": "npm:@deno/vite-plugin@2.0.4",
     "@ghostflyby/aves/repl": "jsr:@ghostflyby/aves@0.6.0/repl",
     "@std/assert": "jsr:@std/assert@^1.0.19",

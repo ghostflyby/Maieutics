@@ -1,5 +1,8 @@
 import messages from "../locales/en.json" with { type: "json" };
-import { type ConversationLocalizer, formatConversationMessage } from "../../maieutics-ui/mod.ts";
+import {
+  type ConversationLocalizer,
+  formatConversationMessage,
+} from "../../maieutics-ui/localization.ts";
 import type { ViewAddress, ViewRequest, ViewResponse } from "../conversationProtocol.ts";
 
 /** A timer returns its cancellation function; tests can advance deadlines without sleeping. */

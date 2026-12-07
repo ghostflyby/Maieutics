@@ -82,8 +82,11 @@ try {
           `${directory}/test.js`,
           signal,
         );
-        const artifact = await Deno.readFile(new URL("../dist/outputClient.js", import.meta.url));
-        signal.throwIfAborted();
+        const artifact = await bundleBrowserEntry(
+          new URL("../mod.ts", import.meta.url),
+          `${directory}/outputClient.js`,
+          signal,
+        );
         return {
           code,
           head: `<meta name="fixture-origin" content="${origin}">`,

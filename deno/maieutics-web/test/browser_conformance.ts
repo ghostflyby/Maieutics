@@ -15,6 +15,31 @@ const button = (root: HTMLElement, label: string) => {
 };
 export async function runBrowserConformance(): Promise<string[]> {
   const passed: string[] = [];
+  const page = document.createElement("iframe");
+  const loaded = new Promise<void>((resolve) =>
+    page.addEventListener("load", () => resolve(), { once: true })
+  );
+  page.src = "/ui/";
+  document.body.append(page);
+  try {
+    await guarded(loaded, "built Web UI document did not finish loading");
+    const loadedDocument = page.contentDocument;
+    assert(loadedDocument, "built Web UI document is inaccessible");
+    await waitFor(
+      () => !!loadedDocument.querySelector(".mweb-authorize"),
+      "built Web UI HTML did not load its browser entry",
+      loadedDocument,
+    );
+    const sheets = [...loadedDocument.styleSheets];
+    equal(
+      sheets.filter((sheet) => sheet.href && sheet.cssRules.length).length,
+      2,
+      "built Web UI did not load both external stylesheets",
+    );
+    passed.push("built Web UI loads its application entry and external sheets under /ui/");
+  } finally {
+    page.remove();
+  }
   const components = await import(new URL("/components.js", location.href).href) as Components;
   const theme = document.createElement("section");
   document.body.append(theme);

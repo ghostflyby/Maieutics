@@ -9,7 +9,7 @@ Native Deno tasks own the compiler commands and stage ordering; they remain inde
 `Frontend.proj` discovers these projects with `../deno/*/*.proj` and only aggregates Build, Package
 and Clean. The executable's `Frontend.targets` references the browser and renderer projects, asks
 for their embedded resources before resource-path assignment, and preserves the existing resource
-names. Building the executable does not build the extension, standalone client or UI demo.
+names. Building the executable does not build the VS Code extension.
 Design-time builds do not start compilers. Configuration/framework/RID properties are removed from
 build-only references because Deno outputs are independent of those properties.
 
@@ -26,8 +26,23 @@ The native workspace build uses `--members --if-present build:dist`. Only artifa
 the root build. Member `build` remains a standalone alias for its complete artifact set. Actual
 compiler commands live in `build:dist` or named worker/style/media phases; there is no generic
 `compile` forwarding layer. MSBuild calls `build:dist` directly. The renderer orders worker,
-stylesheet and runtime compilation in its own task; the output client builds both its browser and
-Form Actor entries. Test bundling and VSIX packaging are separate operations.
+stylesheet and runtime compilation in its own task. Shared browser source libraries (`maieutics-ui`,
+`maieutics-output-client`, `maieutics-frontend`) are compiled directly by their consuming hosts
+rather than emitting intermediate `dist/` bundles. Test bundling and VSIX packaging are separate
+operations.
+
+Vite builds the browser-facing entries for the Web UI (`maieutics-web`) and the VS Code
+conversation webview (`maieutics-vscode`), and serves the `maieutics-ui` demo from source. Each
+module owns a thin `vite.config.ts`, with shared browser settings in `deno/vite.ts`. The Deno tasks
+lock the build tooling through `deno.lock` and enable a local `node_modules` only for Vite. Deno's
+resolution plugin uses the workspace import mappings for the shared source graph. Vite builds on
+Deno with no separate Node installation. Type checks still run through `deno task check`.
+
+Page builds process HTML and CSS in Vite while preserving the host's stable filenames. Independent
+Web UI component and worker entries remain individually loadable ESM files. The VS Code webview
+build owns `dist/webview/`; language bundles and licenses are staged by the extension's existing
+tasks. Use `deno task demo` from the UI module for the loopback Vite development server. The
+authenticated Web UI is served by the executable from its embedded production build.
 
 Project declarations use:
 
@@ -45,7 +60,7 @@ The common targets include the module's own files, project/build definitions, wo
 and lockfile. Source globs exclude generated outputs, dependency caches and tests. Shared source
 inputs are conservative directory scopes, not a compiler import graph. Explicit `DenoInput` and
 referenced outputs are retained even inside an otherwise excluded directory. New unrelated modules
-and renderer-only edits do not invalidate browser/client/UI builds.
+and renderer-only edits do not invalidate browser/webview builds.
 
 All generated artifacts stay under module `dist/`. Incremental file lists live in ignored
 `build/dist/<project-name>/`: input membership catches additions/removals, and automatically scanned

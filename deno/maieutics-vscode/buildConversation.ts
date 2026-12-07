@@ -1,5 +1,4 @@
-/** Browser-only dependency graph; no Vue code enters the Node extension-host bundle. */
-import { fileURLToPath } from "node:url";
+/** Stage VS Code localization and retire the previous generated asset layout. */
 const root = new URL("./", import.meta.url);
 // Retire the former layout when updating a checkout built by the native tasks.
 for (
@@ -16,17 +15,6 @@ for (
     if (!(error instanceof Deno.errors.NotFound)) throw error;
   }
 }
-await Deno.mkdir(new URL("dist/webview/", root), { recursive: true });
-const result = await new Deno.Command(Deno.execPath(), {
-  args: ["bundle", "--frozen", "--platform", "browser", "--minify", "-o", fileURLToPath(new URL("dist/webview/conversation.js", root)), new URL("webview/conversation.ts", root).href],
-  stdout: "inherit",
-  stderr: "inherit",
-}).output();
-if (!result.success) throw new Error("Conversation browser bundle failed");
-await Deno.copyFile(new URL("../maieutics-ui/styles.css", root), new URL("dist/webview/conversation.css", root));
-await Deno.copyFile(new URL("webview/theme.css", root), new URL("dist/webview/conversationTheme.css", root));
-await Deno.copyFile(new URL("webview/output.css", root), new URL("dist/webview/conversationOutput.css", root));
-
 // Convert the owning modules' message catalogs to VS Code's source-string bundles.
 const bundles = new Map<string, Map<string, string>>();
 const outputCatalogs = "../maieutics-output-client/locales/";

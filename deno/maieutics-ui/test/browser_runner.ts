@@ -14,7 +14,7 @@ const passed = await runInBrowser({
     const conversationCode = await bundle("../mod.ts", "conversation.js");
     const demoCode = await bundle("../demo/main.ts", "demo.js");
     const style = await Deno.readFile(new URL("../styles.css", import.meta.url));
-    const demoStyle = await Deno.readFile(new URL("../demo/styles.css", import.meta.url));
+    const demoStyle = await Deno.readFile(new URL("../demo.css", import.meta.url));
     return {
       code,
       head: '<link rel="stylesheet" href="/styles.css">',

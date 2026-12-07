@@ -1,22 +1,17 @@
 # Browser output client
 
-Standalone browser ES Module for Maieutics output. The VS Code conversation webview uses the same
-implementation for timeline DOM, passive Markdown fallback, SSR snapshots, scoped CSS, progressive
+Shared browser ES Module source for Maieutics output. Both the local Web UI (`maieutics-web`) and
+the VS Code conversation webview (`maieutics-vscode`) compile this module directly into their own
+browser bundles for timeline DOM, passive Markdown fallback, SSR snapshots, scoped CSS, progressive
 Vue templates, ClientOnly, code controls, diagnostics, declarative Vue forms and component disposal.
 
-```sh
-deno task build
-```
+The TypeScript source entry is `mod.ts`; public declarations are maintained in `types.d.ts` and used
+directly by consuming hosts and tests. Importing it starts no I/O and mounts no DOM, and it carries
+no VS Code extension dependency or global bridge at runtime. This is an internal workspace source
+module; no standalone `dist/` bundle or registry publication is maintained.
 
-Serve `dist/outputClient.js` and `dist/outputClient.d.ts` as static assets. The JS is one
-self-contained ESM file, including the pinned Vue runtime and Markdown-it. It requires no package
-manager, import map, CDN, VS Code extension or global bridge at runtime. Importing it starts no I/O
-and mounts no DOM. The TypeScript source entry is `mod.ts`; public declarations are maintained in
-`types.d.ts` and used by the implementation and build. This is a repository module; registry
-publication is not configured.
-
-```js
-import { createOutputRenderer } from "/assets/outputClient.js";
+```ts
+import { createOutputRenderer } from "../maieutics-output-client/mod.ts";
 
 const client = createOutputRenderer({
   sendMessage(message) {
@@ -88,18 +83,18 @@ The VS Code conversation webview compiles the shared renderer and conversation c
 browser bundle. The read-only snapshot editor uses the renderer's `offline` option to display
 passive Markdown with the bundled parser. The extension's Node runtime imports the shared Form Actor
 source directly and bundles it through native Deno tasks; no copied runtime bundle is maintained.
-Browser tests exercise the standalone ESM, SSR, progressive state, and abort during preparation.
+Browser tests bundle `mod.ts` in a temporary directory and exercise Markdown, SSR, progressive
+state, forms, streaming fetch, and abort during preparation in real Chromium.
 
 Run `deno task test:browser` for shared Markdown, SSR replies, form state, and native browser
 streaming. The runner needs a Chromium executable, loopback HTTP, and permission to read sources,
 write a temporary browser profile and bundles, and launch Deno and Chromium.
 
-This browser module needs no Deno permissions at runtime. Its build reads source/dependencies and
-writes local `dist/`. `build:host` emits the standalone Form Actor host and metadata in the same
-directory. No new runtime filesystem, environment or process permission is introduced. Plugin Fetch
-requires the browser host to allow its specific gateway connection, or to inject a streaming native
-Fetch adapter. Source-level Deno tests allow NODE_ENV for Vue's Node entry; the bundled browser
-artifact has no environment permission dependency.
+This browser module needs no Deno permissions at runtime and emits no standalone `dist/` build. No
+new runtime filesystem, environment or process permission is introduced. Plugin Fetch requires the
+browser host to allow its specific gateway connection, or to inject a streaming native Fetch
+adapter. Source-level Deno tests allow NODE_ENV for Vue's Node entry; host-bundled browser artifacts
+have no environment permission dependency.
 
 ## Declarative Vue forms
 
@@ -123,8 +118,8 @@ endpoint; generic action-result RPC is not supplied by this API.
 The conversation webview uses `createActorFormRenderer`, backed by shared Vue components and the
 product-owned Actor runtime (ADR 0054). A standalone embedding host can use it too:
 
-```js
-import { createActorFormRenderer } from "/assets/outputClient.js";
+```ts
+import { createActorFormRenderer } from "../maieutics-output-client/mod.ts";
 const client = createActorFormRenderer({ postMessage: (message) => channel.post(message) });
 const subscription = channel.subscribe((message) => client.receive(message));
 client.render("view-1", { version: 1, modelId: "form-1", state }, element);
@@ -135,15 +130,13 @@ subscription.dispose();
 await client.dispose();
 ```
 
-The host runs `FormActorHost` from `dist/formActorHost.js` (build with `deno task build:host`), with
-the accompanying declarations. It supplies editor identity, pinned-session lookup, visibility,
-message delivery and the existing form adapter's handle/release operations. Route renderer messages
-to `host.receive(editor, message)` and adapter state to `host.post(editor,
-message)`. Report
-visibility changes through `updateVisible`, revoke changed/closed pins through `releaseWhere`, and
-await `dispose`. This ESM contains no Vue, VS Code, process creation or Node adapter dependencies.
-`build:host` produces its bytes/declarations under `dist/`. The extension bundles the shared TS
-source directly and generates its browser ESM separately under its own `dist/`.
+The host imports `FormActorHost` from `formActorHost.ts` (typed by `formActorHost.d.ts`). It
+supplies editor identity, pinned-session lookup, visibility, message delivery and the existing form
+adapter's handle/release operations. Route renderer messages to `host.receive(editor, message)` and
+adapter state to `host.post(editor, message)`. Report visibility changes through `updateVisible`,
+revoke changed/closed pins through `releaseWhere`, and await `dispose`. This module contains no Vue,
+VS Code, process creation or Node adapter dependencies. The extension host bundles the shared TS
+source directly under its own `dist/`.
 
 Only live mounts request a host-issued connection. The advertised surfaces are form
 mount/unmount/events and browser state delivery. Correlated calls use the stock payload codecs over
@@ -161,12 +154,11 @@ bounded too. Editor, view, RPC and logical-channel budgets are also bounded. Bin
 The current form API carries data-only field/state values; raw comm binary buffers do not cross this
 attachment.
 
-The build reads the existing local Actor runtime sources and writes local `dist/`. Browser
-networking obeys the host-issued endpoint and host CSP. Kernel Deno permission flags remain
-unchanged.
+Consuming hosts bundle the local Actor runtime sources directly. Browser networking obeys the
+host-issued endpoint and host CSP. Kernel Deno permission flags remain unchanged.
 
-The build copies the original Actor runtime LICENSE/NOTICE into `dist/` and the extension's `dist/`;
-distribute them with these bundled artifacts.
+The extension build copies the original Actor runtime LICENSE/NOTICE into `dist/licenses/`;
+distribute them with bundled artifacts.
 
 The conversation form data channel uses `maieutics-binary-graph/1` over a one-use authenticated
 WebSocket (ADR 0055). The JSON renderer bridge carries request/offer/release/closed controls only.
@@ -251,7 +243,6 @@ lifetime belongs to the mounted region rather than an individual revision reques
 failure preserves readable content and diagnostics, and retry requests only another rendering pass.
 Offline output does not acquire live execution or comm authority from stored MIME markers.
 
-Build entry points run directly with Deno; `build` emits both browser and Form Actor host entries.
-The module's `.proj` imports common MSBuild targets and declares its shared Actor source inputs.
-Standalone generated files stay in ignored `dist/`; the extension host bundles the shared TS source
-directly. License copies are staged under the extension's `dist/licenses/`.
+This module is consumed directly from TypeScript source by `maieutics-web` and `maieutics-vscode`
+rather than producing a standalone `dist/` build. License copies are staged under the extension's
+`dist/licenses/`.

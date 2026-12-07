@@ -4,6 +4,7 @@
     <DenoResourcePrefix>Browser/</DenoResourcePrefix>
   </PropertyGroup>
   <ItemGroup>
+    <DenoInput Include="../vite.ts" />
     <DenoSourceDirectory Include="../maieutics-frontend;../maieutics-ui;../maieutics-output-client;../maieutics-plugin-sdk/actor-runtime;../shared" />
   </ItemGroup>
   <Import Project="../../build/Deno.Build.targets" />

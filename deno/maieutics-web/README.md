@@ -93,8 +93,8 @@ deno task test:presentation --serve
 deno task build
 ```
 
-Native Deno build tasks generate ignored `dist/` assets and work with Deno alone. `dotnet build` and
-`dotnet publish` invoke this module's `maieutics-web.proj` before embedding resources; no manual
+The Deno tasks run Vite to generate ignored `dist/` assets and work with Deno alone. `dotnet build`
+and `dotnet publish` invoke this module's `maieutics-web.proj` before embedding resources; no manual
 frontend build is required. From the Deno workspace, `deno task clean` removes generated module
 assets. Dependencies reuse the workspace's pinned versions. Tests use local fake services and real
 Chromium, not external models. Shared component edits require shared UI/VS Code regression checks;
@@ -102,14 +102,15 @@ host edits require executable tests, NativeAOT publish and smoke.
 
 ### Deno permissions
 
-Build copying reads this module and the shared stylesheet and writes only `dist/`. Bundling uses the
-build-time dependency cache. Runtime code uses browser fetch/WebSocket to the authorized origin,
-explicit clipboard/file-picker gestures and bounded Blob URLs; it has no Deno permissions and reads
-no local path automatically. Unit tests need `NODE_ENV` and loopback networking. Browser conformance
-additionally owns temporary bundles/profiles, a loopback fixture and a Chromium child through the
-shared test runner. JSON responses are read through the same bounded byte reader: generic API
-replies allow 8 MiB; bootstrap credentials and upload descriptors allow 64,000 bytes. Overflow
-cancels the read and cannot authorize the tab or append an attachment marker to its draft.
+Vite uses build-tool permissions to read this module, shared sources and dependencies, load its
+compiler and write local build files. The .NET host serves the generated page and assets. Runtime
+code uses browser fetch/WebSocket to the authorized origin, explicit clipboard/file-picker gestures
+and bounded Blob URLs; it has no Deno permissions and reads no local path automatically. Unit tests
+need `NODE_ENV` and loopback networking. Browser conformance additionally owns temporary
+bundles/profiles, a loopback fixture and a Chromium child through the shared test runner. JSON
+responses are read through the same bounded byte reader: generic API replies allow 8 MiB; bootstrap
+credentials and upload descriptors allow 64,000 bytes. Overflow cancels the read and cannot
+authorize the tab or append an attachment marker to its draft.
 
 The rich-presentation suite additionally loads the real output compiler with Deno's worker-options
 feature and local source/style reads. Its browser worker uses the separately served

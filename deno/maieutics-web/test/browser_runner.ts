@@ -65,11 +65,7 @@ const result = await runInBrowser({
       `${directory}/test.js`,
       signal,
     );
-    const components = await bundleBrowserEntry(
-      new URL("../mod.ts", import.meta.url),
-      `${directory}/components.js`,
-      signal,
-    );
+    const dist = new URL("../dist/", import.meta.url);
     return {
       code,
       head:
@@ -77,16 +73,18 @@ const result = await runInBrowser({
       async route(request) {
         const url = new URL(request.url);
         const path = url.pathname;
-        if (path === "/components.js") {
-          return new Response(components, { headers: { "content-type": "text/javascript" } });
+        if (path === "/components.js" || path === "/ui/app.js") {
+          return new Response(await Deno.readFile(new URL(path.split("/").at(-1) ?? "", dist)), {
+            headers: { "content-type": "text/javascript" },
+          });
         }
-        if (path === "/styles.css" || path === "/conversation.css" || path === "/ui/output.css") {
-          const file = path === "/conversation.css"
-            ? "../../maieutics-ui/styles.css"
-            : path === "/styles.css"
-            ? "../styles.css"
-            : "../output.css";
-          return new Response(await Deno.readFile(new URL(file, import.meta.url)), {
+        if (path === "/ui/") {
+          return new Response(await Deno.readFile(new URL("index.html", dist)), {
+            headers: { "content-type": "text/html" },
+          });
+        }
+        if (/^\/(?:ui\/)?(?:styles|conversation|output)\.css$/.test(path)) {
+          return new Response(await Deno.readFile(new URL(path.split("/").at(-1) ?? "", dist)), {
             headers: { "content-type": "text/css" },
           });
         }

@@ -26,7 +26,7 @@
     "watch": "deno bundle --frozen --format cjs --external vscode -o dist/extension.js extension.ts --watch",
     "package": "deno task build:dist && deno task package:raw",
     "build:conversation": "deno run --frozen --allow-read=../maieutics-ui/locales,../maieutics-output-client/locales,locales --allow-write=dist buildConversation.ts && deno run -A --frozen --node-modules-dir=auto vite --configLoader native build",
-    "check:conversation": "deno check webview/conversation.ts",
+    "check:conversation": "deno check webview/conversation.ts webview/sessions.ts",
     "package:raw": "deno run -A --no-lock npm:@vscode/vsce@3.9.2 package --no-dependencies --out dist/",
     "build:licenses": "deno run --frozen --allow-read=licenses,../maieutics-plugin-sdk/actor-runtime/LICENSE,../maieutics-plugin-sdk/actor-runtime/NOTICE,../../LICENSE --allow-write=dist/licenses buildLicenses.ts",
     "build:dist": "deno task build:media && deno bundle --frozen --format cjs --external vscode --minify -o dist/extension.js extension.ts"

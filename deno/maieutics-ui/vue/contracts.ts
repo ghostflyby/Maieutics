@@ -40,3 +40,26 @@ export interface ConversationAnchorRestoration {
 export type UiButtonVariant = "default" | "primary" | "ghost" | "danger" | "composer";
 
 export type StatusTone = "neutral" | "active" | "success" | "warning" | "error";
+
+export interface SessionExplorerItem {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly tooltip?: string;
+  readonly active?: boolean;
+  readonly busy?: boolean;
+  readonly state?: string;
+  readonly branch?: boolean;
+  readonly context?: string;
+}
+
+export interface SessionExplorerGroup {
+  readonly key: string;
+  readonly label?: string;
+  readonly tooltip?: string;
+  readonly count?: number;
+  readonly collapsible?: boolean;
+  readonly defaultExpanded?: boolean;
+  readonly current?: boolean;
+  readonly items: readonly SessionExplorerItem[];
+}

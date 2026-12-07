@@ -6,6 +6,7 @@ export { default as ConversationComposer } from "./vue/ConversationComposer.vue"
 export { default as ConversationContextPicker } from "./vue/ConversationContextPicker.vue";
 export { default as ConversationDock } from "./vue/ConversationDock.vue";
 export { default as ConversationToolbar } from "./vue/ConversationToolbar.vue";
+export { default as SessionExplorer } from "./vue/SessionExplorer.vue";
 export { default as StatusBadge } from "./vue/StatusBadge.vue";
 export { default as UiButton } from "./vue/UiButton.vue";
 export { default as UiIcon } from "./vue/UiIcon.vue";
@@ -16,6 +17,8 @@ export type {
   ConversationBlockSurface,
   ConversationHost,
   ConversationSubmission,
+  SessionExplorerGroup,
+  SessionExplorerItem,
   StatusTone,
   UiButtonVariant,
 } from "./vue/contracts.ts";

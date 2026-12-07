@@ -6,7 +6,15 @@ export type IconName =
   | "stop"
   | "paperclip"
   | "sidebar"
+  | "panelLeft"
   | "panelRight"
+  | "menu"
+  | "layers"
+  | "folder"
+  | "filter"
+  | "plug"
+  | "checklist"
+  | "copy"
   | "settings"
   | "search"
   | "diff"
@@ -15,6 +23,7 @@ export type IconName =
   | "refresh"
   | "close"
   | "chevronDown"
+  | "chevronRight"
   | "file"
   | "edit"
   | "download"
@@ -31,9 +40,23 @@ export const iconPaths: Record<IconName, readonly string[]> = {
     "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48",
   ],
   sidebar: ["M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z", "M9 3v18"],
+  panelLeft: [
+    "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z",
+    "M9 3v18",
+  ],
   panelRight: [
     "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z",
     "M15 3v18",
+  ],
+  menu: ["M4 6h16", "M4 12h16", "M4 18h16"],
+  layers: ["M12 2L2 7l10 5 10-5-10-5z", "M2 17l10 5 10-5", "M2 12l10 5 10-5"],
+  folder: ["M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"],
+  filter: ["M22 3H2l8 9.46V19l4 2v-8.54L22 3z"],
+  plug: ["M12 22v-5", "M9 8V2", "M15 8V2", "M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8h12z"],
+  checklist: ["M9 11l3 3L22 4", "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"],
+  copy: [
+    "M9 9h11a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z",
+    "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
   ],
   settings: [
     "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
@@ -51,6 +74,7 @@ export const iconPaths: Record<IconName, readonly string[]> = {
   refresh: ["M21 12a9 9 0 1 1-2.64-6.36", "M21 3v6h-6"],
   close: ["M18 6L6 18", "M6 6l12 12"],
   chevronDown: ["M6 9l6 6 6-6"],
+  chevronRight: ["M9 18l6-6-6-6"],
   file: [
     "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z",
     "M14 2v6h6",

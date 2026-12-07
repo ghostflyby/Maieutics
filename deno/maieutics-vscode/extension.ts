@@ -8,7 +8,7 @@ import { platform } from "node:os";
 import { FrontendClient } from "./client.ts";
 import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.ts";
 import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
-import { MaieuticsSessionsProvider, type TreeEnvironment } from "./sessionsTree.ts";
+import { MaieuticsSessionsViewProvider, type SidebarEnvironment } from "./sessionsView.ts";
 import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPicks.ts";
 import { pluginPageUrl, type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
 import { emptyNotebook } from "../maieutics-frontend/notebookFormat.ts";
@@ -27,7 +27,7 @@ let connectionStartup: AbortController | undefined;
 let conversations: ConversationPanels | undefined;
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let treeRefresh: (() => void) | undefined;
-const treeEnvironment: TreeEnvironment = {
+const treeEnvironment: SidebarEnvironment = {
   caseInsensitive: false,
   currentOnly: false,
 };
@@ -100,21 +100,19 @@ export function activate(context: vscode.ExtensionContext): void {
     "maieutics.currentOnly",
     treeEnvironment.currentOnly,
   );
-  const treeProvider = new MaieuticsSessionsProvider(
+  const treeProvider = new MaieuticsSessionsViewProvider(
+    context.extensionUri,
     clientOf,
     () => treeEnvironment,
     conversations.activity,
   );
   context.subscriptions.push(
+    treeProvider,
     ...registerActivitySurface(conversations.activity, {
       refresh: () => treeProvider.refresh(),
     }),
+    vscode.window.registerWebviewViewProvider("maieutics.sessions", treeProvider),
   );
-  const treeView = vscode.window.createTreeView("maieutics.sessions", {
-    treeDataProvider: treeProvider,
-    showCollapseAll: false,
-  });
-  context.subscriptions.push(treeView);
   treeRefresh = () => treeProvider.refresh();
   context.subscriptions.push(
     vscode.commands.registerCommand("maieutics.refreshSessions", () => treeProvider.refresh()),
@@ -571,10 +569,12 @@ export async function deactivate(): Promise<void> {
   await stopConnection();
 }
 
-/** What session-scoped commands accept: an explicit id string (tree item
- * commands pass arguments explicitly) or a whole tree element (view/item/context
- * menus hand the element itself to the command). */
-type CommandArgument = string | { session?: { id: string; title?: string } } | undefined;
+/** What session-scoped commands accept: an explicit id string, a webview context
+ * payload (`data-vscode-context` passes `{ sessionId }`), or a legacy tree element. */
+type CommandArgument =
+  | string
+  | { session?: { id: string; title?: string }; sessionId?: string }
+  | undefined;
 
 /** The run-activity surface: one status-bar item while any session has a run
  * in flight (click opens the Sessions view) and a tree refresh whenever the
@@ -707,7 +707,7 @@ async function showTaskDetail(task: TaskListEntry): Promise<void> {
 
 function unwrapSessionRef(argument: CommandArgument): string | undefined {
   if (typeof argument === "string") return argument;
-  return argument?.session?.id;
+  return argument?.sessionId ?? argument?.session?.id;
 }
 
 /** Picks a session when a command carries no tree argument: the stored list

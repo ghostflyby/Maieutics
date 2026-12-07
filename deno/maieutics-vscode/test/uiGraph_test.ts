@@ -11,6 +11,7 @@ const retiredSource =
 for (
   const entry of [
     "maieutics-vscode/webview/conversation.ts",
+    "maieutics-vscode/webview/sessions.ts",
     "maieutics-output-client/mod.ts",
   ]
 ) {
@@ -34,10 +35,12 @@ for (
       assertEquals(command.success, true, new TextDecoder().decode(command.stderr));
       const map = JSON.parse(await Deno.readTextFile(output + ".map")) as { sources: string[] };
       const sources = map.sources.map((source) => source.replaceAll("\\", "/"));
-      const renderer = sources.filter((source) =>
-        source.endsWith("/maieutics-output-client/renderer.js")
-      );
-      assertEquals(renderer.length, 1, "Browser output must compile the shared renderer source");
+      if (entry !== "maieutics-vscode/webview/sessions.ts") {
+        const renderer = sources.filter((source) =>
+          source.endsWith("/maieutics-output-client/renderer.js")
+        );
+        assertEquals(renderer.length, 1, "Browser output must compile the shared renderer source");
+      }
       assertEquals(
         sources.filter((source) => source.endsWith("/media/outputClient.js")),
         [],

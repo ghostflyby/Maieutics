@@ -2,8 +2,9 @@
 
 Use `.agents/skills/maieutics-agent-runtime/SKILL.md` for product composition semantics and
 `.agents/skills/maieutics-structured-concurrency/SKILL.md` for host/process lifetime changes.
-See `docs/architecture/decisions/0018-declarative-permission-store-and-deno-execution-module.md` for the
-permission model, namespace partition, and the internal Deno execution module.
+See `docs/archive/architecture/decisions/0018-declarative-permission-store-and-deno-execution-module.md` and
+`docs/permissions-and-sandbox.md` for the permission model, namespace partition, and the internal Deno
+execution module.
 
 ## Ownership
 

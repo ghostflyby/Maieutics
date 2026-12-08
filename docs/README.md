@@ -1,89 +1,16 @@
 # Maieutics Documentation
 
-The product frontend is the custom web protocol consumed by the VS Code conversation editor and the local
-browser application (`maieutics --web`). The reusable
-Jupyter libraries were extracted to the standalone JupyterSharp repository and are no longer part of this solution.
+This directory holds the active architecture plans and development targets for turning Maieutics into a daily-usable, extensible GUI Agent across the local browser frontend (`maieutics --web`) and the VS Code extension.
 
-## Frontend
+## Active Architecture & Roadmap Documents
 
-- [Agent interaction design](frontend-agent-interaction-design.md) — user workflows, native VS Code surfaces, shared Web components, and proposed contracts
-- [Standalone browser application shell](browser-ui-shell-design.md) — implemented passive browser host, component boundaries, interaction states and [design-only page preview](mockups/browser-ui-shell.html)
-- [Browser frontend usage and component API](../deno/maieutics-web/README.md) — launch, authorization recovery, independent mounts and builds
-- [Standalone conversation UI](standalone-conversation-ui-design.md) — shared conversation components, implemented VS Code integration and remaining rendering/projection work
-- [Web frontend protocol](web-frontend-protocol.md) — the primary frontend: discovery, REST, and event streams
-- [ADR 0023: Custom web frontend protocol and the VSCode notebook frontend](architecture/decisions/0023-custom-web-frontend-protocol-and-vscode-notebook.md) (protocol decision and historical editor)
-- [Frontend migration gaps](frontend-migration-gaps.md) — historical migration record for the retired VS Code Notebook frontend
-- [Streaming output rendering with VitePress](streaming-output-rendering-design.md) — kernel-side Deno SSR, live rendering, and proposed presentation updates. [Rendering examples](../deno/maieutics-vscode/demo/README.md)
-- [Reusing VitePress upstream components](vitepress-upstream-reuse.md) — public packages, source extraction candidates, required policy adapters, and reproducible offline probes
+- [GUI Agent Core Roadmap](gui-agent-roadmap.md) — baseline functional blockers and end-to-end GUI Agent capability goals (compaction, memory, checkpoints, usage, subagents, terminal UI, web fetch, UX parity).
+- [Permissions & Sandbox Model](permissions-and-sandbox.md) — tiered workspace permission presets, default-on persistence, unified tool approval classification, cross-platform sandbox ergonomics, and GUI permission controls.
+- [Plugin Architecture & Frontend Isolation](plugin-architecture-and-frontend-isolation.md) — HTTP/WS frontend communication boundary, Kestrel-proxied plugin UI isolation, shared worker component sandboxing, and core extension points including Model Providers.
+- [Actor Runtime & Host Refactoring](actor-and-host-refactoring.md) — server-side-only actor boundary, retiring the VS Code Form Actor pipeline, preserving `actor-runtime` for future extraction, splitting `PluginHostManager`, and unifying duplicate IPC primitives.
+- [Model Providers, Built-In Tools & Probing](providers-tools-and-probing.md) — provider capability matrix, OpenAI/Anthropic fixes, Gemini/Azure support, three-tier endpoint capability probing and graceful fallback, and Model Provider plugin integration.
+- [Performance, Dependencies & Documentation Platform](performance-dependencies-and-docs.md) — runtime/startup/SQLite/rendering performance plan, NativeAOT NuGet dependency policy, and the unified VitePress (`vitepress@2.0.0-alpha.21`) + frontmatter-driven built-in Skill + `llms.txt` documentation architecture.
 
-## Operations
+## Historical Archive
 
-- [Runtime configuration](configuration.md)
-- [Logging](logging.md) — level policy, categories, and the opt-in file sink
-
-## Test execution
-
-Run .NET tests with an external process deadline when investigating hangs:
-
-```bash
-dotnet run --file .github/run_test_process.cs -- --timeout-seconds 1200 -- dotnet test Maieutics.slnx -c Release
-```
-
-The supervisor is a .NET 10 file-based app with no package dependencies. Run its lifecycle checks with
-`dotnet run --file .github/run_test_process.cs -- --self-test`.
-
-CI uses this supervisor for each suite pass (20 minutes) and NativeAOT smoke tests (10 minutes).
-It preserves the test exit code, returns 124 on deadline, and reclaims owned descendants after normal exit,
-timeout, or interruption. POSIX runs use a dedicated process group; Windows uses an inherited kill-on-close Job.
-POSIX descendants that deliberately create a new session leave that group; the supervisor itself cannot clean
-up after SIGKILL. This supplements per-test xUnit timeouts and cooperative cancellation, including fixture
-disposal and in-process providers that ignore cancellation. Teardown must release test gates in `finally`,
-stop frame producers before joining servers, and use cleanup budgets independent of an already-canceled test.
-A wait-only timeout on disposal must not release resources still used by the pending operation.
-
-CI also writes xUnit XML reports to `test-results/pass-N` and uploads `test-timing-<OS>` on every run.
-The job summary lists the slowest classes and cases. Class sums can overlap when collections run in parallel;
-compare assembly wall time as well as individual case durations. To inspect downloaded reports locally:
-
-```bash
-dotnet run --file .github/test_timing_summary.cs -- test-results
-```
-
-The optional `MAIEUTICS_HANG_DUMP=1` watcher diagnosis requires `dotnet-dump` to be installed before tests.
-Its delay, tool processes, and pipe drains belong to the waiting test and are canceled when that wait ends.
-
-## Architecture
-
-- [Agent platform architecture](architecture/README.md)
-- [ADR 0001: Provider-neutral model boundary](architecture/decisions/0001-provider-neutral-model-boundary.md)
-- [ADR 0002: Agent sessions, runs, and content](architecture/decisions/0002-agent-session-run-content-model.md)
-- [ADR 0003: Deno Jupyter REPL and notebook output bridge](architecture/decisions/0003-deno-jupyter-repl-output-bridge.md) (historical — output bridge superseded by ADR 0023)
-- [ADR 0004: Out-of-process Deno extensions and lifecycle hooks](architecture/decisions/0004-deno-extension-protocol.md)
-- [ADR 0005: Distributed execution control and worker planes](architecture/decisions/0005-distributed-execution.md)
-- [ADR 0006: Selective Microsoft Agent Framework adoption (superseded)](architecture/decisions/0006-selective-microsoft-agent-framework-adoption.md)
-- [ADR 0007: Runtime configuration location and hot reload](architecture/decisions/0007-runtime-configuration-and-hot-reload.md)
-- [ADR 0008: Model profile catalog and session selection](architecture/decisions/0008-model-profile-catalog-and-session-selection.md)
-- [ADR 0009: Volatile transcript and durable storage shape](architecture/decisions/0009-volatile-transcript-and-durable-storage-shape.md)
-- [ADR 0010: Direct Microsoft.Extensions.AI function runtime](architecture/decisions/0010-direct-microsoft-extensions-ai-function-runtime.md)
-- [ADR 0011: Deno REPL tools, lifecycle, and output routing](architecture/decisions/0011-deno-repl-tools-lifecycle-and-output-routing.md)
-- [ADR 0012: Flat notebook command syntax and slash completion](architecture/decisions/0012-flat-notebook-command-syntax-and-slash-completion.md)
-- [ADR 0013: Separate MCP configuration file](architecture/decisions/0013-mcp-configuration-file.md)
-- [ADR 0014: Deno REPL sideband IPC and HTTP control channel](architecture/decisions/0014-deno-repl-ipc-and-http-control.md)
-- [ADR 0015: Turn budgets and truncated turn commits](architecture/decisions/0015-turn-budget-and-truncation.md)
-- [ADR 0016: Out-of-process script plugins and symbol-identified extension points](architecture/decisions/0016-script-plugins-and-extension-points.md)
-- [ADR 0017: Terminal tool protocol and session lifecycle](architecture/decisions/0017-terminal-tool-protocol-and-session-lifecycle.md)
-- [ADR 0018: Declarative permission store, variable interpolation, and the internal Deno execution module](architecture/decisions/0018-declarative-permission-store-and-deno-execution-module.md)
-- [ADR 0020: Deno REPL under the extension host — process ownership, permissions, and call direction](architecture/decisions/0020-repl-extension-host-actor-boundary.md)
-- [ADR 0021: Plugin HTTP UI — host-mounted zero-permission fetch handlers](architecture/decisions/0021-plugin-http-ui-host-mounted-zero-permission-handlers.md)
-- [ADR 0022: Plugin web storage and platform application directories](architecture/decisions/0022-plugin-web-storage-and-application-directories.md)
-- [ADR 0024: Frontend comm plane for interactive widgets](architecture/decisions/0024-frontend-comm-plane-and-widgets.md)
-- [ADR 0025: Server-owned session turn queue](architecture/decisions/0025-server-owned-session-turn-queue.md)
-- [ADR 0026: Virtual resource URLs](architecture/decisions/0026-virtual-resource-urls.md)
-- [ADR 0027: Fixed workspace home and managed project links](architecture/decisions/0027-fixed-workspace-home-and-managed-project-links.md)
-- ADR 0023 is listed under Frontend above; ADR 0019 was never allocated.
-
-## Historical
-
-- [Deno.jupyter compatibility boundary](deno-jupyter-compat.md) — still describes the REPL API surface; the output path it describes is superseded by ADR 0023
-- [Deno.jupyter compatibility completion plan](deno-jupyter-compat-plan.md) — one-time execution plan, kept as a record
-- [Bidirectional Jupyter comm channel plan](comm-channel-plan.md) — one-time execution plan, kept as a record; the Jupyter wire path it targets was retired with ADR 0023
+All prior design documents, migration plans, and Architecture Decision Records (ADRs 0001–0059) are preserved verbatim under [archive/](archive/README.md).

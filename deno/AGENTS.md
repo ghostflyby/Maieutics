@@ -29,9 +29,9 @@
   must never import a host package. These browser/extension modules are not embedded as runtime
   scripts in the kernel. Persisted and wire formats keep their existing versions.
 - `maieutics-vscode/` — VS Code conversation frontend over the custom web protocol (ADR 0023,
-  `docs/web-frontend-protocol.md`). Owns the readonly snapshot editor, and launches or attaches to
-  the kernel through the discovery file. The extension host bundles for Node and must stay
-  self-contained. The conversation webview compiles the shared output client and conversation
+  `docs/archive/web-frontend-protocol.md`). Owns the readonly snapshot editor, and launches or
+  attaches to the kernel through the discovery file. The extension host bundles for Node and must
+  stay self-contained. The conversation webview compiles the shared output client and conversation
   components into `dist/webview/conversation.js` with one Vue runtime. `package.json` is the
   extension manifest. Dependencies live in `deno.json`.
 - `maieutics-output-client/` — shared browser output renderer source module. Owns timeline DOM, SSR
@@ -41,12 +41,12 @@
   extension host compiles `formActorHost.ts` from source; no standalone `dist/` build is maintained.
   Never commit generated files.
 - `maieutics-output-renderer/` — executable-owned passive Markdown, explicit data-template and Vue
-  SSR primitives for `docs/streaming-output-rendering-design.md`. Owns offline content rendering and
-  highlighter lifetime. MSBuild generates `dist/runtime/service.js` and `dist/runtime/styles.css`
-  before the executable collects embedded resources. CI exercises clean builds and offline smoke;
-  generated files are ignored. Worker permissions constrain I/O but do not prevent a self-signal
-  from terminating the shared renderer; the kernel owns generation recovery (see the design). Update
-  the design document as integration lands.
+  SSR primitives for `docs/archive/streaming-output-rendering-design.md`. Owns offline content
+  rendering and highlighter lifetime. MSBuild generates `dist/runtime/service.js` and
+  `dist/runtime/styles.css` before the executable collects embedded resources. CI exercises clean
+  builds and offline smoke; generated files are ignored. Worker permissions constrain I/O but do not
+  prevent a self-signal from terminating the shared renderer; the kernel owns generation recovery
+  (see the design). Update the design document as integration lands.
 - `maieutics-ui/` — shared Vue conversation frontend source module and demo prototype. Owns its
   framework-neutral projection/cache/request core, bounded virtual viewport, per-view
   drafts/selection, passive text surfaces, and Vite dev-server demo. The shell supplies addressed

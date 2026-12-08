@@ -132,6 +132,9 @@ conversation to reopen it. A status message explains that the request is still p
 Each structured form field has an explicit **Cancel request** title button. Use that button to
 cancel the request; Esc only hides the dialog and preserves its values.
 
+Streamed attachments use the existing loopback network access. If the kernel rejects the attachment
+early, the gateway returns the error and cancels the unfinished transfer.
+
 Busy ordinary submissions use **Queue**; commands stay on the command path. The queue picker removes
 or clears waiting items and restores failed admission drafts. Originating recovery copies survive
 conversation closure within the extension window, with a 128-item, 30-minute bound. A newer draft is

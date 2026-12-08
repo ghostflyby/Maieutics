@@ -71,6 +71,44 @@ public sealed class FrontendObjectAttachmentTests
         Assert.Equal(HttpStatusCode.BadRequest, oversized.StatusCode);
         Assert.Equal("invalid_request", (await oversized.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
             .GetProperty("code").GetString());
+
+        // Chunked uploads without Content-Length stream directly to disk and fail typed mid-stream.
+        var sessionId = await harness.GetSessionIdAsync(TestContext.Current.CancellationToken);
+        using var chunkedValid = new ChunkedContent([[1, 2, 3], [4, 5]]);
+        var validResponse = await client.PostAsync(
+            $"/v1/agent/sessions/{sessionId}/objects",
+            chunkedValid,
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, validResponse.StatusCode);
+        var uploaded = await validResponse.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
+        Assert.Equal(5, uploaded.GetProperty("byteLength").GetInt64());
+
+        using var chunkedOversized = new ChunkedContent([[1, 2, 3, 4], [5, 6, 7, 8, 9]]);
+        var chunkedRejected = await client.PostAsync(
+            $"/v1/agent/sessions/{sessionId}/objects",
+            chunkedOversized,
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, chunkedRejected.StatusCode);
+        Assert.Equal("invalid_request", (await chunkedRejected.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+            .GetProperty("code").GetString());
+    }
+
+    private sealed class ChunkedContent(byte[][] chunks) : HttpContent
+    {
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            foreach (var chunk in chunks)
+            {
+                await stream.WriteAsync(chunk).ConfigureAwait(false);
+                await stream.FlushAsync().ConfigureAwait(false);
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
     }
 
     [Fact(Timeout = 60_000)]

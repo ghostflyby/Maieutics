@@ -2,12 +2,14 @@
 import { type App, createApp, ref, type ShallowRef, shallowRef } from "vue";
 import {
   type CommandCompletion,
+  type ComposerContextCatalog,
   ConversationRuntime,
   type ConversationViewState,
   type PromptChoice,
   QueueDraftRecovery,
   type SkillChoice,
 } from "../maieutics-ui/mod.ts";
+import { renderMarkdownPreview } from "../maieutics-output-client/mod.ts";
 import {
   type BrowserMessage,
   createLocalizer,
@@ -73,7 +75,8 @@ export class BrowserApplication {
     view: ConversationViewState;
     skills: readonly SkillChoice[];
     prompts: readonly PromptChoice[];
-    finish(): void;
+    initialPrompt?: PromptChoice;
+    finish(selected?: boolean): void;
   } | undefined;
   private catalog: SessionInfo[] = [];
   private selected: string | undefined;
@@ -571,7 +574,24 @@ export class BrowserApplication {
     });
     this.changed();
   }
-  private async pickContext(session: BrowserSession, view: ConversationViewState): Promise<void> {
+  private async loadContextCatalog(
+    session: BrowserSession,
+    signal: AbortSignal,
+  ): Promise<ComposerContextCatalog> {
+    if (!session.structured || !this.connection) {
+      return { skills: [], prompts: [] };
+    }
+    const [skills, prompts] = await Promise.all([
+      this.connection.request<{ skills: SkillChoice[] }>("/v1/skills", signal),
+      this.connection.request<{ prompts: PromptChoice[] }>("/v1/prompts", signal),
+    ]);
+    return { skills: skills.skills, prompts: prompts.prompts };
+  }
+  private async pickContext(
+    session: BrowserSession,
+    view: ConversationViewState,
+    initialPrompt?: PromptChoice,
+  ): Promise<boolean> {
     if (!session.structured || !this.connection) {
       throw new BrowserError(
         "structured_input_unavailable",
@@ -580,28 +600,29 @@ export class BrowserApplication {
       );
     }
     const generation = this.navGeneration;
-    const [skills, prompts] = await Promise.all([
-      this.connection.request<{ skills: SkillChoice[] }>("/v1/skills", view.signal),
-      this.connection.request<{ prompts: PromptChoice[] }>("/v1/prompts", view.signal),
-    ]);
+    const { skills, prompts } = initialPrompt
+      ? { skills: [] as SkillChoice[], prompts: [initialPrompt] }
+      : await this.loadContextCatalog(session, view.signal);
     if (
       generation !== this.navGeneration || view.signal.aborted || session !== this.current() ||
       view !== session.state.view
-    ) return;
-    this.contextPicker?.finish();
-    await new Promise<void>((resolve) => {
-      const finish = () => {
-        view.signal.removeEventListener("abort", finish);
+    ) return false;
+    this.contextPicker?.finish(false);
+    return await new Promise<boolean>((resolve) => {
+      const finish = (selected = false) => {
+        view.signal.removeEventListener("abort", onAbort);
         if (this.contextPicker?.finish === finish) this.contextPicker = undefined;
-        resolve();
+        resolve(selected);
         this.changed();
       };
-      view.signal.addEventListener("abort", finish, { once: true });
+      const onAbort = () => finish(false);
+      view.signal.addEventListener("abort", onAbort, { once: true });
       this.contextPicker = {
         session,
         view,
-        skills: skills.skills,
-        prompts: prompts.prompts,
+        skills,
+        prompts,
+        initialPrompt,
         finish,
       };
       this.changed();
@@ -912,7 +933,9 @@ export class BrowserApplication {
         ? {
           view: state.view,
           actions: {
-            pickContext: () => this.pickContext(current, state.view as ConversationViewState),
+            pickContext: async () => {
+              await this.pickContext(current, state.view as ConversationViewState);
+            },
             complete: (text: string, cursor: number, signal: AbortSignal) =>
               this.connection?.request<CommandCompletion>(
                 "/v1/agent/complete",
@@ -920,6 +943,16 @@ export class BrowserApplication {
                 "POST",
                 { text, cursor },
               ) ?? Promise.reject(new Error("disconnected")),
+            loadContextCatalog: (signal: AbortSignal) => this.loadContextCatalog(current, signal),
+            selectPrompt: (prompt: PromptChoice) =>
+              this.pickContext(current, state.view as ConversationViewState, prompt),
+            uploadFiles: async (files: readonly File[]) => {
+              for (const file of files) {
+                await this.upload(file, current, state.view as ConversationViewState);
+              }
+            },
+            renderPreview: (text: string, element: HTMLElement, signal: AbortSignal) =>
+              renderMarkdownPreview(text, element, signal, "/ui/output.css"),
           },
           disabled: disabled || state.pendingAdmission || state.admissionUnknown,
           submitLabel: runActive ? this.localize("queueTurn") : this.localize("send"),
@@ -989,16 +1022,21 @@ export class BrowserApplication {
             ? {
               skills: this.contextPicker.skills,
               prompts: this.contextPicker.prompts,
+              initialPrompt: this.contextPicker.initialPrompt,
               onClose: () => {
                 this.contextPicker?.finish();
               },
               onSelect: (context) => {
                 const picker = this.contextPicker;
+                let selected = false;
                 if (
                   picker && !picker.view.signal.aborted && picker.view === current.state.view &&
                   current === this.current()
-                ) picker.view.input.select(context);
-                picker?.finish();
+                ) {
+                  picker.view.input.select(context);
+                  selected = true;
+                }
+                picker?.finish(selected);
               },
               onFile: () => {
                 const picker = this.contextPicker;

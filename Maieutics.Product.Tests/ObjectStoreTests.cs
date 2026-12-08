@@ -120,4 +120,86 @@ public sealed class ObjectStoreTests : IAsyncDisposable
 
         Assert.False(store.Exists(AbcDigest));
     }
+
+    [Fact(Timeout = 30_000)]
+    public async Task IngestAsyncStreamsAsyncOnlyInputAndDeletesStagingOnCancellation()
+    {
+        var store = CreateStore();
+        await using (var asyncOnly = new AsyncOnlyStream(Encoding.UTF8.GetBytes("abc")))
+        {
+            var ingested = await store.IngestAsync(asyncOnly, TestContext.Current.CancellationToken);
+            Assert.Equal(AbcDigest, ingested.Sha256);
+            Assert.Equal(3, ingested.Size);
+            Assert.True(store.Exists(AbcDigest));
+            Assert.Empty(Directory.GetFiles(Path.Combine(_objectsRoot, ".staging")));
+        }
+
+        using var cts = new CancellationTokenSource();
+        await using var failing = new CancelingAfterFirstReadStream(cts);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => store.IngestAsync(failing, cts.Token));
+        Assert.Empty(Directory.GetFiles(Path.Combine(_objectsRoot, ".staging")));
+    }
+
+    private sealed class AsyncOnlyStream(byte[] payload) : Stream
+    {
+        private int _offset;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_offset >= payload.Length) return ValueTask.FromResult(0);
+            var copy = Math.Min(buffer.Length, payload.Length - _offset);
+            payload.AsSpan(_offset, copy).CopyTo(buffer.Span);
+            _offset += copy;
+            return ValueTask.FromResult(copy);
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class CancelingAfterFirstReadStream(CancellationTokenSource cts) : Stream
+    {
+        private bool _firstRead;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_firstRead)
+            {
+                _firstRead = true;
+                buffer.Span[0] = 42;
+                cts.Cancel();
+                return ValueTask.FromResult(1);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(0);
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }

@@ -686,14 +686,8 @@ internal sealed class FrontendHost : IAsyncDisposable
                 bodySize.MaxRequestBodySize = null;
 
             await using var bounded = new BoundedBodyStream(context.Request.Body, _service.MaxIngestBytes, Oversized());
-            // Kestrel forbids synchronous reads on the request body while the object store's
-            // ingest is a synchronous hash-and-write pass; the bounded async copy bridges the
-            // two. The copy is capped by the same bound, so the buffer is bounded too.
-            using var buffered = new MemoryStream(
-                (int)Math.Min(context.Request.ContentLength ?? 0, _service.MaxIngestBytes));
-            await bounded.CopyToAsync(buffered, context.RequestAborted).ConfigureAwait(false);
-            buffered.Position = 0;
-            var uploaded = _service.IngestObject(sessionId, buffered);
+            var uploaded = await _service.IngestObjectAsync(sessionId, bounded, context.RequestAborted)
+                .ConfigureAwait(false);
             context.Response.StatusCode = StatusCodes.Status200OK;
             await context.Response.WriteAsJsonAsync(
                 uploaded,

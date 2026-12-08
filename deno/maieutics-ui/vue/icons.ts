@@ -27,6 +27,7 @@ export type IconName =
   | "chevronRight"
   | "file"
   | "edit"
+  | "eye"
   | "download"
   | "check"
   | "alert"
@@ -88,6 +89,10 @@ export const iconPaths: Record<IconName, readonly string[]> = {
   edit: [
     "M12 20h9",
     "M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z",
+  ],
+  eye: [
+    "M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z",
+    "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   ],
   download: ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "M7 10l5 5 5-5", "M12 15V3"],
   check: ["M20 6L9 17l-5-5"],

@@ -462,18 +462,21 @@ export class FrontendClient {
   }
   async uploadObject(
     sessionId: string,
-    bytes: Uint8Array,
+    payload: Uint8Array | ReadableStream<Uint8Array>,
     signal?: AbortSignal,
   ): Promise<{ sha256: string; byteLength: number }> {
-    const response = await fetch(`${this.baseUrl}/v1/agent/sessions/${sessionId}/objects`, {
+    const isStream = payload instanceof ReadableStream;
+    const init: RequestInit & { duplex?: "half" } = {
       method: "POST",
       headers: {
         Authorization: `Bearer ${this.token}`,
         "Content-Type": "application/octet-stream",
       },
-      body: new Blob([bytes as Uint8Array<ArrayBuffer>]),
+      body: isStream ? payload : new Blob([payload as Uint8Array<ArrayBuffer>]),
       signal,
-    });
+    };
+    if (isStream) init.duplex = "half";
+    const response = await fetch(`${this.baseUrl}/v1/agent/sessions/${sessionId}/objects`, init);
     if (!response.ok) throw await this.errorOf(response);
     return await response.json();
   }

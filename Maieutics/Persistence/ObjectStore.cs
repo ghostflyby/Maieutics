@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using Maieutics.Agent;
 
@@ -57,64 +58,128 @@ internal sealed class ObjectStore : IAgentObjectStore, IObjectReclaimer
                        tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20,
                        FileOptions.SequentialScan))
             {
-                var buffer = new byte[1 << 20];
-                size = 0;
-                int read;
-                while ((read = content.Read(buffer)) > 0)
+                var buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
+                try
                 {
-                    hash.AppendData(buffer, 0, read);
-                    target.Write(buffer, 0, read);
-                    size += read;
+                    size = 0;
+                    int read;
+                    while ((read = content.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        hash.AppendData(buffer, 0, read);
+                        target.Write(buffer, 0, read);
+                        size += read;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
                 }
 
                 target.Flush(flushToDisk: true);
                 sha256 = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
             }
 
-            var finalPath = ObjectPath(_objectsRoot, sha256);
-            var fanout = Path.GetDirectoryName(finalPath);
-            if (string.IsNullOrEmpty(fanout))
-                throw new InvalidOperationException("Cannot resolve the object fan-out directory.");
-            Directory.CreateDirectory(fanout);
-
-            // Publication is a compare-and-set on the destination, not a check-then-act: two
-            // concurrent ingests of identical bytes can both observe the destination absent, and
-            // then both attempt to publish. The store is shared by the Agent tool-result ingest
-            // and the REPL display-object store, so identical payloads racing here is ordinary.
-            //
-            // POSIX rename replaces the destination atomically, so on Unix the loser simply
-            // overwrites the winner with byte-identical content and nothing needs handling. On
-            // Windows the destination's existence makes the move fail instead, and the loser must
-            // be treated as the hit path rather than surfaced as a failure.
-            if (File.Exists(finalPath))
-            {
-                // CAS hit: the identical bytes are already published; discard the temporary.
-                File.Delete(tempPath);
-            }
-            else
-            {
-                try
-                {
-                    // Same-volume rename: atomic publication. The directory entry is not fsynced
-                    // separately (see the type remarks for the accepted power-loss window).
-                    File.Move(tempPath, finalPath);
-                }
-                catch (IOException) when (File.Exists(finalPath))
-                {
-                    // A concurrent ingest published the identical content between the check and
-                    // the move. Content-addressed, so the published file is the same object:
-                    // treat it as the hit path.
-                    TryDelete(tempPath);
-                }
-            }
-
-            return new IngestedObject(sha256, size);
+            return PublishStagingFile(tempPath, sha256, size);
         }
         catch
         {
             TryDelete(tempPath);
             throw;
         }
+    }
+
+    /// <summary>Asynchronously ingests a stream directly to disk: hashes while writing, then
+    /// publishes atomically without buffering the full payload in memory. The stream is not
+    /// disposed by the store; the caller owns it.</summary>
+    public async Task<IngestedObject> IngestAsync(Stream content, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        var tempPath = Path.Combine(_stagingRoot, $"{Guid.NewGuid():N}.tmp");
+        try
+        {
+            string sha256;
+            long size;
+            using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            {
+                await using (var target = new FileStream(
+                                 tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024,
+                                 FileOptions.SequentialScan | FileOptions.Asynchronous))
+                {
+                    var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+                    try
+                    {
+                        size = 0;
+                        int read;
+                        while ((read = await content.ReadAsync(buffer.AsMemory(), cancellationToken)
+                                   .ConfigureAwait(false)) > 0)
+                        {
+                            hash.AppendData(buffer, 0, read);
+                            await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken)
+                                .ConfigureAwait(false);
+                            size += read;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(buffer);
+                    }
+
+                    await target.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    target.Flush(flushToDisk: true);
+                }
+
+                sha256 = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+            }
+
+            return PublishStagingFile(tempPath, sha256, size);
+        }
+        catch
+        {
+            TryDelete(tempPath);
+            throw;
+        }
+    }
+
+    private IngestedObject PublishStagingFile(string tempPath, string sha256, long size)
+    {
+        var finalPath = ObjectPath(_objectsRoot, sha256);
+        var fanout = Path.GetDirectoryName(finalPath);
+        if (string.IsNullOrEmpty(fanout))
+            throw new InvalidOperationException("Cannot resolve the object fan-out directory.");
+        Directory.CreateDirectory(fanout);
+
+        // Publication is a compare-and-set on the destination, not a check-then-act: two
+        // concurrent ingests of identical bytes can both observe the destination absent, and
+        // then both attempt to publish. The store is shared by the Agent tool-result ingest
+        // and the REPL display-object store, so identical payloads racing here is ordinary.
+        //
+        // POSIX rename replaces the destination atomically, so on Unix the loser simply
+        // overwrites the winner with byte-identical content and nothing needs handling. On
+        // Windows the destination's existence makes the move fail instead, and the loser must
+        // be treated as the hit path rather than surfaced as a failure.
+        if (File.Exists(finalPath))
+        {
+            // CAS hit: the identical bytes are already published; discard the temporary.
+            File.Delete(tempPath);
+        }
+        else
+        {
+            try
+            {
+                // Same-volume rename: atomic publication. The directory entry is not fsynced
+                // separately (see the type remarks for the accepted power-loss window).
+                File.Move(tempPath, finalPath);
+            }
+            catch (IOException) when (File.Exists(finalPath))
+            {
+                // A concurrent ingest published the identical content between the check and
+                // the move. Content-addressed, so the published file is the same object:
+                // treat it as the hit path.
+                TryDelete(tempPath);
+            }
+        }
+
+        return new IngestedObject(sha256, size);
     }
 
     /// <summary>Opens a published object for reading.</summary>

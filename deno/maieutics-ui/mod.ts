@@ -37,6 +37,7 @@ export type {
 export { ConversationRuntime, ConversationViewState } from "./core/runtime.ts";
 export { ConversationDraft, QueueDraftRecovery, snapshotFromInput } from "./core/draft.ts";
 export type { DraftItem, DraftSnapshot } from "./core/draft.ts";
+export type { ComposerContextCatalog } from "./core/completion.ts";
 export type {
   CommandCompletion,
   InputContext,

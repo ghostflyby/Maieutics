@@ -13,6 +13,7 @@ const props = defineProps<{
   localize?: ConversationLocalizer;
   skills: readonly SkillChoice[];
   prompts: readonly PromptChoice[];
+  initialPrompt?: PromptChoice;
   onSelect: (context: InputContext) => void;
   onFile: () => void;
   onClose: () => void;
@@ -22,7 +23,7 @@ const localize: ConversationLocalizer = (template, ...values) =>
   (props.localize ?? formatConversationMessage)(template, ...values);
 
 const query = ref("");
-const prompt = shallowRef<PromptChoice>();
+const prompt = shallowRef<PromptChoice | undefined>(props.initialPrompt);
 const arguments_ = ref<Record<string, string>>({});
 const notice = ref("");
 const dialog = ref<HTMLElement>();

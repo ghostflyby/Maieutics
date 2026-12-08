@@ -1,5 +1,10 @@
 import type { ConversationEntry, TextContent } from "../core/types.ts";
-import type { CommandCompletion, InputContext } from "../../maieutics-frontend/frontendInput.ts";
+import type {
+  CommandCompletion,
+  InputContext,
+  PromptChoice,
+} from "../../maieutics-frontend/frontendInput.ts";
+import type { ComposerContextCatalog } from "../core/completion.ts";
 import type { IconName } from "./icons.ts";
 
 /** A host-owned surface survives revisions, and is released with its virtual row. */
@@ -28,6 +33,11 @@ export interface ConversationSubmission {
 export interface ComposerActions {
   pickContext?(): Promise<void>;
   complete?(text: string, cursor: number, signal: AbortSignal): Promise<CommandCompletion>;
+  loadContextCatalog?(signal: AbortSignal): Promise<ComposerContextCatalog>;
+  selectPrompt?(prompt: PromptChoice): Promise<boolean | void>;
+  uploadFiles?(files: readonly File[]): Promise<void>;
+  dropUris?(uris: readonly string[]): Promise<void>;
+  renderPreview?(text: string, element: HTMLElement, signal: AbortSignal): Promise<void> | void;
 }
 
 /** A projection or gesture correction applied its scroll write; unloaded anchors have no entry ID yet. */

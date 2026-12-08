@@ -482,6 +482,52 @@
     border-color: var(--mui-focus);
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--mui-focus) 16%, transparent);
   }
+  .mui-composer[data-dragging="true"] {
+    border-color: var(--mui-accent);
+    border-style: dashed;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--mui-accent) 18%, transparent);
+  }
+  .mui-composer-drop-banner {
+    flex: 1 0 100%;
+    margin: 0;
+    padding: 4px 8px;
+    border-radius: var(--mui-control-radius);
+    background: var(--mui-accent-soft);
+    color: var(--mui-accent);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .mui-composer-preview {
+    flex: 1 0 100%;
+    min-block-size: 46px;
+    max-block-size: 240px;
+    overflow: auto;
+    padding: 6px 4px 10px;
+    font-size: var(--mui-body-font-size);
+    line-height: var(--mui-body-line-height);
+  }
+  .mui-composer-preview:focus-visible {
+    outline: none;
+  }
+  .mui-composer-preview-empty {
+    margin: 0;
+    color: var(--mui-muted);
+    font-size: 12.5px;
+  }
+  .mui-composer-preview-toggle {
+    border-color: transparent;
+    color: var(--mui-muted);
+    padding: 4px 9px;
+    min-block-size: var(--mui-control-height);
+    font-size: 12.5px;
+  }
+  .mui-composer-preview-toggle:hover:not(:disabled),
+  .mui-composer-preview-toggle[aria-pressed="true"] {
+    color: var(--mui-text);
+  }
+  .mui-composer-preview-toggle[aria-pressed="true"] {
+    background: var(--mui-hover);
+  }
   .mui-editor {
     flex: 1 0 100%;
     display: block;
@@ -491,7 +537,7 @@
     resize: none;
     field-sizing: content;
     min-block-size: 46px;
-    max-block-size: 200px;
+    max-block-size: 240px;
     inline-size: 100%;
     padding: 4px 4px 8px;
     font-size: var(--mui-body-font-size);
@@ -638,6 +684,43 @@
   .mui-completions button:hover,
   .mui-completions button:focus-visible {
     background: var(--mui-hover);
+  }
+  .mui-completions button.mui-completion-rich {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    font-family: var(--mui-font-family);
+  }
+  .mui-completion-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    inline-size: 100%;
+  }
+  .mui-completion-label {
+    font-family: var(--mui-font-family-mono);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mui-completion-kind {
+    font-size: 11px;
+    color: var(--mui-muted);
+    background: var(--mui-surface-subtle);
+    border: 1px solid var(--mui-border-subtle);
+    border-radius: var(--mui-radius-pill);
+    padding: 0 6px;
+    flex-shrink: 0;
+  }
+  .mui-completion-detail {
+    font-size: 11.5px;
+    color: var(--mui-muted);
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .mui-context-picker {
     display: flex;

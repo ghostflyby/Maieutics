@@ -643,17 +643,21 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// the bound instead of allocating a full-size payload.</summary>
     internal long MaxIngestBytes { get; set; } = 32 * 1024 * 1024;
 
-    /// <summary>Ingests attachment bytes into the session's object library (the upload half
-    /// of the attachment flow). Content-addressed: identical bytes deduplicate by address.
-    /// The media type and display name travel with the marker the frontend writes, so the
-    /// upload itself carries only bytes.</summary>
+    /// <summary>Asynchronously ingests attachment bytes into the session's object library (the
+    /// upload half of the attachment flow) without buffering the full payload in memory.
+    /// Content-addressed: identical bytes deduplicate by address. The media type and display name
+    /// travel with the marker the frontend writes, so the upload itself carries only bytes.</summary>
     /// <exception cref="FrontendFailureException">Unknown session, an unconfigured object
     /// store, or a payload over <see cref="MaxIngestBytes" />.</exception>
-    public FrontendObjectUploaded IngestObject(string sessionId, Stream content)
+    public async Task<FrontendObjectUploaded> IngestObjectAsync(
+        string sessionId,
+        Stream content,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(content);
         ResolveSession(sessionId);
-        if (_sessionManager.IngestObject(content) is not { } descriptor)
+        if (await _sessionManager.IngestObjectAsync(content, cancellationToken).ConfigureAwait(false)
+            is not { } descriptor)
             throw new FrontendFailureException(
                 FrontendErrors.ConfigurationError,
                 "The object store is not enabled in this host; attachments are unavailable.");

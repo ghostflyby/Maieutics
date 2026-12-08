@@ -127,3 +127,18 @@ Deno.test("ready remains capacity bounded and a closed document admits no new re
   assertEquals(f.posted.length, count);
   assertEquals(f.timers.size, 0);
 });
+
+Deno.test("selectPrompt waits for user input without timing out", async () => {
+  const f = fixture();
+  const pending = f.requests.request("selectPrompt");
+  try {
+    f.advance(60_000);
+    assertEquals(f.posted.map((message) => message.method), ["selectPrompt"]);
+    assertEquals(f.timers.size, 0);
+    f.requests.receive({ ...address, id: f.posted[0].id, result: undefined });
+    assertEquals(await pending, undefined);
+  } finally {
+    f.owner.abort();
+    await Promise.allSettled([pending]);
+  }
+});

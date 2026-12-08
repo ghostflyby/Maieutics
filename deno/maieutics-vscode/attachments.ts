@@ -2,6 +2,8 @@ import * as vscode from "vscode";
 import type { FrontendClient } from "./client.ts";
 import type { InputContext } from "../maieutics-frontend/frontendInput.ts";
 
+export const MaximumAttachmentBytes = 24 * 1024 * 1024;
+
 /** Read only an explicitly selected filesystem resource and retain its image declaration. */
 export async function uploadAttachment(
   client: FrontendClient,
@@ -9,18 +11,48 @@ export async function uploadAttachment(
   uri: vscode.Uri,
   signal: AbortSignal,
 ): Promise<InputContext> {
-  if ((await vscode.workspace.fs.stat(uri)).size > 24 * 1024 * 1024) {
+  const stat = await vscode.workspace.fs.stat(uri);
+  if ((stat.type & vscode.FileType.Directory) !== 0) {
+    throw new Error("Directories cannot be attached.");
+  }
+  if (stat.size > MaximumAttachmentBytes) {
     throw new Error("File exceeds 24 MiB.");
   }
   const bytes = await vscode.workspace.fs.readFile(uri);
   signal.throwIfAborted();
-  if (bytes.length > 24 * 1024 * 1024) throw new Error("File exceeds 24 MiB.");
-  const object = await client.uploadObject(sessionId, bytes, signal);
+  return await uploadAttachmentStream(
+    client,
+    sessionId,
+    uri.path.split("/").pop() ?? "file",
+    attachmentMediaType(uri.path),
+    bytes,
+    signal,
+  );
+}
+
+/** Upload raw file bytes or a bounded binary stream into the session object store. */
+export async function uploadAttachmentStream(
+  client: FrontendClient,
+  sessionId: string,
+  name: string,
+  mediaType: string | undefined,
+  payload: Uint8Array | ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): Promise<InputContext> {
+  if (payload instanceof Uint8Array && payload.length > MaximumAttachmentBytes) {
+    throw new Error("File exceeds 24 MiB.");
+  }
+  const object = await client.uploadObject(sessionId, payload, signal);
+  const safeName = name.split(/[/\\]/).pop() || "file";
+  const resolvedType = mediaType &&
+      /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/.test(mediaType)
+    ? mediaType
+    : attachmentMediaType(safeName);
   return {
     kind: "object",
     sha256: object.sha256,
-    mediaType: attachmentMediaType(uri.path),
-    name: uri.path.split("/").pop() ?? "file",
+    mediaType: resolvedType,
+    name: safeName,
   };
 }
 

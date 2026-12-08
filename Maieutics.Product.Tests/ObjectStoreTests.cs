@@ -121,7 +121,7 @@ public sealed class ObjectStoreTests : IAsyncDisposable
         Assert.False(store.Exists(AbcDigest));
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task IngestAsyncStreamsAsyncOnlyInputAndDeletesStagingOnCancellation()
     {
         var store = CreateStore();

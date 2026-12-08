@@ -79,7 +79,7 @@ export class ConversationPresentation {
   offerUpload(
     signal: AbortSignal,
     maxBytes: number,
-    handle: (bytes: Uint8Array, signal: AbortSignal) => Promise<unknown>,
+    handle: (stream: ReadableStream<Uint8Array>, signal: AbortSignal) => Promise<unknown>,
   ): Promise<string> {
     return this.gateway.offerUpload(
       AbortSignal.any([signal, this.options.signal]),

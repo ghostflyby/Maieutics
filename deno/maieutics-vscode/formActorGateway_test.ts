@@ -2,10 +2,11 @@
 /// <reference lib="es2024.promise" />
 /// <reference lib="dom" />
 import { assert, assertEquals, assertRejects } from "@std/assert";
+import { FrontendClient } from "./client.ts";
 import { FormActorGateway } from "./formActorGateway.ts";
 import { FormActorHost } from "../maieutics-output-client/formActorHost.ts";
 import { FormActorClient } from "../maieutics-output-client/formActorClient.ts";
-import { Server } from "node:http";
+import { createServer, Server } from "node:http";
 
 async function budget<T>(task: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -340,6 +341,29 @@ Deno.test("gateway bind errors preserve the startup cause and finish cleanup bef
   }
 });
 
+async function drainStream(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = stream.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
+
 Deno.test("binary upload gateway streams raw bytes once, supports CORS preflight, and denies reuse", async () => {
   const lifetime = new AbortController();
   const gateway = new FormActorGateway({
@@ -363,9 +387,9 @@ Deno.test("binary upload gateway streams raw bytes once, supports CORS preflight
     const endpoint = await gateway.offerUpload(
       lifetime.signal,
       1024,
-      (bytes) => {
-        received = new Uint8Array(bytes);
-        return Promise.resolve({ kind: "object", sha256: "abc", byteLength: bytes.byteLength });
+      async (stream) => {
+        received = await drainStream(stream);
+        return { kind: "object", sha256: "abc", byteLength: received.byteLength };
       },
     );
     const url = new URL(endpoint);
@@ -420,6 +444,78 @@ Deno.test("binary upload gateway streams raw bytes once, supports CORS preflight
   }
 });
 
+Deno.test("binary upload gateway streams chunks incrementally to upstream FrontendClient without full buffering", async () => {
+  const gateway = new FormActorGateway({ log: () => {} });
+  const lifetime = new AbortController();
+  const upstreamChunks: Uint8Array[] = [];
+  const firstChunkArrived = Promise.withResolvers<void>();
+  const upstream = createServer((req, res) => {
+    if (req.headers.authorization !== "Bearer test-token") {
+      res.writeHead(401);
+      res.end();
+      return;
+    }
+    let total = 0;
+    req.on("data", (chunk: Buffer) => {
+      const copy = new Uint8Array(chunk);
+      upstreamChunks.push(copy);
+      total += copy.byteLength;
+      firstChunkArrived.resolve();
+    });
+    req.on("end", () => {
+      const body = JSON.stringify({ sha256: "a".repeat(64), byteLength: total });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(body);
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const address = upstream.address();
+  assert(address && typeof address !== "string");
+  const client = FrontendClient.fromDiscovery({
+    version: 1,
+    url: `http://127.0.0.1:${address.port}`,
+    token: "test-token",
+  });
+  try {
+    const endpoint = await gateway.offerUpload(
+      lifetime.signal,
+      1024,
+      (stream, signal) => client.uploadObject("session-1", stream, signal),
+    );
+    let sourceController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        sourceController = controller;
+        controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+      },
+    });
+    const pendingUpload = fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body,
+    });
+    // First chunk reaches the upstream backend BEFORE the client finishes sending chunk 2.
+    await budget(firstChunkArrived.promise);
+    assertEquals(upstreamChunks[0], new Uint8Array([1, 2, 3, 4]));
+    sourceController?.enqueue(new Uint8Array([5, 6, 7]));
+    sourceController?.close();
+    const response = await budget(pendingUpload);
+    assertEquals(response.status, 200);
+    assertEquals(await response.json(), { sha256: "a".repeat(64), byteLength: 7 });
+    const merged = new Uint8Array(upstreamChunks.reduce((sum, c) => sum + c.byteLength, 0));
+    let offset = 0;
+    for (const c of upstreamChunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    assertEquals(merged, new Uint8Array([1, 2, 3, 4, 5, 6, 7]));
+  } finally {
+    lifetime.abort();
+    await gateway.dispose();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});
+
 Deno.test("binary upload gateway enforces maximum payload size and revokes leases on abort", async () => {
   const gateway = new FormActorGateway({ log: () => {} });
   const lifetime = new AbortController();
@@ -428,9 +524,10 @@ Deno.test("binary upload gateway enforces maximum payload size and revokes lease
     const oversizedUrl = await gateway.offerUpload(
       lifetime.signal,
       8,
-      () => {
+      async (stream) => {
         calls++;
-        return Promise.resolve({ ok: true });
+        await drainStream(stream);
+        return { ok: true };
       },
     );
     const rejected = await fetch(oversizedUrl, {
@@ -443,12 +540,22 @@ Deno.test("binary upload gateway enforces maximum payload size and revokes lease
     assertEquals(calls, 0);
 
     // Streaming body without Content-Length is also capped mid-stream.
+    let streamedObservedBytes = 0;
     const streamedOversizedUrl = await gateway.offerUpload(
       lifetime.signal,
       8,
-      () => {
-        calls++;
-        return Promise.resolve({ ok: true });
+      async (stream) => {
+        const reader = stream.getReader();
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            streamedObservedBytes += value.byteLength;
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        return { ok: true };
       },
     );
     const streamBody = new ReadableStream<Uint8Array>({
@@ -465,7 +572,7 @@ Deno.test("binary upload gateway enforces maximum payload size and revokes lease
     assertEquals(streamedRejected.status, 413);
     const streamedBody = await streamedRejected.json() as { code: string };
     assertEquals(streamedBody.code, "payload_too_large");
-    assertEquals(calls, 0);
+    assert(streamedObservedBytes <= 8);
 
     // Revoking an unused lease denies subsequent uploads immediately.
     const revokedController = new AbortController();
@@ -488,7 +595,7 @@ Deno.test("binary upload gateway enforces maximum payload size and revokes lease
     const inflightUrl = await gateway.offerUpload(
       lifetime.signal,
       1024,
-      (_bytes, signal) => {
+      (_stream, signal) => {
         entered.resolve();
         return new Promise((_resolve, reject) => {
           signal.addEventListener("abort", () => {
@@ -512,17 +619,18 @@ Deno.test("binary upload gateway enforces maximum payload size and revokes lease
   }
 });
 
-Deno.test("binary upload gateway caps aggregate concurrent upload buffering and releases budget on finish", async () => {
-  const gateway = new FormActorGateway({ maxUploadBufferBytes: 12, log: () => {} });
+Deno.test("binary upload gateway caps concurrent uploads and releases slots on finish", async () => {
+  const gateway = new FormActorGateway({ maxConcurrentUploads: 1, log: () => {} });
   const lifetime = new AbortController();
   try {
     const firstEntered = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();
     const firstUrl = await gateway.offerUpload(
       lifetime.signal,
-      10,
-      async (bytes) => {
+      1024,
+      async (stream) => {
         firstEntered.resolve();
+        const bytes = await drainStream(stream);
         await releaseFirst.promise;
         return { size: bytes.byteLength };
       },
@@ -533,39 +641,20 @@ Deno.test("binary upload gateway caps aggregate concurrent upload buffering and 
     });
     await budget(firstEntered.promise);
 
-    // Declared Content-Length exceeding remaining global budget (12 - 8 = 4) is rejected with 503.
+    // A second concurrent upload beyond maxConcurrentUploads receives 503.
     const secondUrl = await gateway.offerUpload(
       lifetime.signal,
-      10,
-      () => Promise.resolve({ ok: true }),
+      1024,
+      async (stream) => ({ size: (await drainStream(stream)).byteLength }),
     );
     const second = await fetch(secondUrl, {
       method: "POST",
       body: new Uint8Array(6),
     });
     assertEquals(second.status, 503);
-    assertEquals((await second.json() as { code: string }).code, "upload_buffer_exhausted");
+    assertEquals((await second.json() as { code: string }).code, "upload_capacity_exceeded");
 
-    // Chunked streaming body exceeding remaining global budget is also rejected mid-stream.
-    const streamedUrl = await gateway.offerUpload(
-      lifetime.signal,
-      10,
-      () => Promise.resolve({ ok: true }),
-    );
-    const streamed = await fetch(streamedUrl, {
-      method: "POST",
-      body: new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new Uint8Array([1, 2, 3]));
-          controller.enqueue(new Uint8Array([4, 5, 6]));
-          controller.close();
-        },
-      }),
-    });
-    assertEquals(streamed.status, 503);
-    assertEquals((await streamed.json() as { code: string }).code, "upload_buffer_exhausted");
-
-    // Once the first upload completes, its buffer budget is released for subsequent uploads.
+    // Once the first upload completes, the slot is released for subsequent uploads.
     releaseFirst.resolve();
     const firstResponse = await budget(firstUpload);
     assertEquals(firstResponse.status, 200);
@@ -573,8 +662,8 @@ Deno.test("binary upload gateway caps aggregate concurrent upload buffering and 
 
     const thirdUrl = await gateway.offerUpload(
       lifetime.signal,
-      10,
-      (bytes) => Promise.resolve({ size: bytes.byteLength }),
+      1024,
+      async (stream) => ({ size: (await drainStream(stream)).byteLength }),
     );
     const third = await fetch(thirdUrl, {
       method: "POST",

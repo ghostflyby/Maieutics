@@ -18,7 +18,7 @@ interface UploadLease {
   readonly token: Uint8Array;
   readonly signal: AbortSignal;
   readonly maxBytes: number;
-  readonly handle: (bytes: Uint8Array, signal: AbortSignal) => Promise<unknown>;
+  readonly handle: (stream: ReadableStream<Uint8Array>, signal: AbortSignal) => Promise<unknown>;
   readonly abort: () => void;
   timer: ReturnType<typeof setTimeout> | undefined;
   cancel: (() => void) | undefined;
@@ -27,14 +27,11 @@ interface UploadLease {
 export interface FormActorGatewayOptions {
   /** Resolve the listening loopback base through VS Code's remote port forwarding API. */
   externalUri?(url: string): Promise<string>;
-  /** Total buffered byte budget across all concurrent binary HTTP uploads. */
-  maxUploadBufferBytes?: number;
   /** Maximum number of concurrent in-flight binary HTTP uploads. */
   maxConcurrentUploads?: number;
   log(message: string): void;
 }
 
-const defaultMaxUploadBufferBytes = 48 * 1024 * 1024;
 const defaultMaxConcurrentUploads = 8;
 
 /** Starts lazily, grants no ambient authority, and joins every listener/socket on disposal. */
@@ -45,9 +42,7 @@ export class FormActorGateway {
   readonly #sockets = new Set<Socket>();
   readonly #lifetime = new AbortController();
   readonly #failures: unknown[] = [];
-  readonly #maxUploadBufferBytes: number;
   readonly #maxConcurrentUploads: number;
-  #bufferedUploadBytes = 0;
   #server: Server | undefined;
   #websockets: WebSocketServer | undefined;
   #starting: Promise<string> | undefined;
@@ -56,7 +51,6 @@ export class FormActorGateway {
   #closed = false;
 
   constructor(private readonly options: FormActorGatewayOptions) {
-    this.#maxUploadBufferBytes = options.maxUploadBufferBytes ?? defaultMaxUploadBufferBytes;
     this.#maxConcurrentUploads = options.maxConcurrentUploads ?? defaultMaxConcurrentUploads;
   }
 
@@ -68,11 +62,11 @@ export class FormActorGateway {
     return `${endpoint.origin} ${httpOrigin}`;
   }
 
-  /** Offer one authenticated binary HTTP POST upload endpoint; abort revokes the URL and cancels in-flight transfer. */
+  /** Offer one authenticated streaming HTTP POST upload endpoint; abort revokes the URL and cancels in-flight transfer. */
   async offerUpload(
     signal: AbortSignal,
     maxBytes: number,
-    handle: (bytes: Uint8Array, signal: AbortSignal) => Promise<unknown>,
+    handle: (stream: ReadableStream<Uint8Array>, signal: AbortSignal) => Promise<unknown>,
     leaseTimeoutMs = 30_000,
   ): Promise<string> {
     signal.throwIfAborted();
@@ -343,12 +337,18 @@ export class FormActorGateway {
       response.end();
       return;
     }
-    // Consume before reading the body so a simultaneous second POST cannot reuse it.
+    // Consume before streaming the body so a simultaneous second POST cannot reuse it.
     if (this.#inFlightUploads.size >= this.#maxConcurrentUploads) {
-      this.#writeUploadJson(response, 503, {
-        code: "upload_buffer_exhausted",
-        message: "Too many concurrent uploads in progress. Try again shortly.",
-      });
+      request.pause();
+      this.#writeUploadJson(
+        response,
+        503,
+        {
+          code: "upload_capacity_exceeded",
+          message: "Too many concurrent uploads in progress. Try again shortly.",
+        },
+        () => request.socket.destroy(),
+      );
       return;
     }
     lease.used = true;
@@ -373,13 +373,6 @@ export class FormActorGateway {
   ): Promise<void> {
     const requestAbort = new AbortController();
     const uploadSignal = AbortSignal.any([lease.signal, requestAbort.signal]);
-    let reservedBytes = 0;
-    const reserve = (delta: number): boolean => {
-      if (this.#bufferedUploadBytes + delta > this.#maxUploadBufferBytes) return false;
-      this.#bufferedUploadBytes += delta;
-      reservedBytes += delta;
-      return true;
-    };
     const onDisconnect = () => {
       if (!response.writableEnded) requestAbort.abort(new Error("Upload disconnected"));
     };
@@ -396,6 +389,7 @@ export class FormActorGateway {
     response.on("error", onError);
     response.on("close", onDisconnect);
     request.socket.setTimeout(30_000);
+    let body: BoundedBodyStream | undefined;
     try {
       const limitMessage = lease.maxBytes % (1024 * 1024) === 0
         ? `File exceeds ${lease.maxBytes / (1024 * 1024)} MiB.`
@@ -411,52 +405,20 @@ export class FormActorGateway {
         );
         return;
       }
-      if (
-        Number.isFinite(declaredLength) &&
-        declaredLength > 0 &&
-        this.#bufferedUploadBytes + declaredLength > this.#maxUploadBufferBytes
-      ) {
-        request.pause();
-        this.#writeUploadJson(
-          response,
-          503,
-          {
-            code: "upload_buffer_exhausted",
-            message: "Too many concurrent uploads in progress. Try again shortly.",
-          },
-          () => request.socket.destroy(),
-        );
-        return;
-      }
-      const body = await readBinaryBody(request, lease.maxBytes, reserve, uploadSignal);
-      if (body === "too_large") {
-        request.pause();
-        this.#writeUploadJson(
-          response,
-          413,
-          { code: "payload_too_large", message: limitMessage },
-          () => request.socket.destroy(),
-        );
-        return;
-      }
-      if (body === "buffer_full") {
-        request.pause();
-        this.#writeUploadJson(
-          response,
-          503,
-          {
-            code: "upload_buffer_exhausted",
-            message: "Too many concurrent uploads in progress. Try again shortly.",
-          },
-          () => request.socket.destroy(),
-        );
-        return;
-      }
-      if (!body || uploadSignal.aborted || this.#closed) return;
+      body = createBoundedBodyStream(request, lease.maxBytes, limitMessage, uploadSignal);
       let result: unknown;
       try {
-        result = await lease.handle(body, uploadSignal);
+        result = await lease.handle(body.stream, uploadSignal);
       } catch (error) {
+        if (body.tooLarge()) {
+          this.#writeUploadJson(
+            response,
+            413,
+            { code: "payload_too_large", message: limitMessage },
+            () => request.socket.destroy(),
+          );
+          return;
+        }
         if (uploadSignal.aborted || this.#closed || response.destroyed) return;
         const status = typeof (error as { status?: unknown })?.status === "number" &&
             (error as { status: number }).status >= 400 &&
@@ -467,14 +429,27 @@ export class FormActorGateway {
           ? (error as { code: string }).code
           : "upload_failed";
         const message = error instanceof Error ? error.message : "Attachment upload failed.";
-        this.#writeUploadJson(response, status, { code, message });
+        this.#writeUploadJson(
+          response,
+          status,
+          { code, message },
+          request.readableEnded ? undefined : () => request.socket.destroy(),
+        );
+        return;
+      }
+      if (body.tooLarge()) {
+        this.#writeUploadJson(
+          response,
+          413,
+          { code: "payload_too_large", message: limitMessage },
+          () => request.socket.destroy(),
+        );
         return;
       }
       if (uploadSignal.aborted || this.#closed || response.destroyed) return;
       this.#writeUploadJson(response, 200, result);
     } finally {
-      this.#bufferedUploadBytes -= reservedBytes;
-      reservedBytes = 0;
+      body?.dispose();
       request.off("error", onError);
       request.off("aborted", onDisconnect);
       response.off("error", onError);
@@ -546,57 +521,111 @@ export class FormActorGateway {
   }
 }
 
-function readBinaryBody(
+interface BoundedBodyStream {
+  readonly stream: ReadableStream<Uint8Array>;
+  readonly tooLarge: () => boolean;
+  readonly dispose: () => void;
+}
+
+function createBoundedBodyStream(
   request: IncomingMessage,
   maxBytes: number,
-  reserve: (delta: number) => boolean,
+  limitMessage: string,
   signal: AbortSignal,
-): Promise<Uint8Array | "too_large" | "buffer_full" | undefined> {
-  if (signal.aborted) return Promise.resolve(undefined);
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    let settled = false;
-    const finish = (value: Uint8Array | "too_large" | "buffer_full" | undefined) => {
+): BoundedBodyStream {
+  let total = 0;
+  let oversized = false;
+  let settled = false;
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+
+  const cleanup = () => {
+    request.off("data", onData);
+    request.off("end", onEnd);
+    request.off("error", onStop);
+    request.off("aborted", onStop);
+    request.off("close", onClose);
+    signal.removeEventListener("abort", onAbort);
+  };
+
+  const fail = (error: unknown) => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    request.pause();
+    controller?.error(error);
+  };
+
+  const onData = (chunk: Buffer | string) => {
+    if (settled || !controller) return;
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (total + buffer.byteLength > maxBytes) {
+      oversized = true;
+      fail(
+        Object.assign(new Error(limitMessage), {
+          status: 413,
+          code: "payload_too_large",
+        }),
+      );
+      return;
+    }
+    total += buffer.byteLength;
+    controller.enqueue(new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength));
+    if ((controller.desiredSize ?? 0) <= 0) request.pause();
+  };
+
+  const onEnd = () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    controller?.close();
+  };
+
+  const onStop = () => fail(new Error("Upload stream interrupted"));
+  const onClose = () => {
+    if (!request.complete) fail(new Error("Upload stream closed early"));
+  };
+  const onAbort = () => fail(signal.reason ?? new Error("Upload cancelled"));
+
+  // Pause until the downstream consumer pulls so TCP backpressure avoids full-body buffering.
+  request.pause();
+  request.on("data", onData);
+  request.on("end", onEnd);
+  request.on("error", onStop);
+  request.on("aborted", onStop);
+  request.on("close", onClose);
+  signal.addEventListener("abort", onAbort, { once: true });
+
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      start(c) {
+        controller = c;
+        if (signal.aborted) {
+          onAbort();
+        } else if (request.readableEnded) {
+          onEnd();
+        }
+      },
+      pull() {
+        if (!settled) request.resume();
+      },
+      cancel() {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        request.pause();
+      },
+    },
+    { highWaterMark: 1 },
+  );
+
+  return {
+    stream,
+    tooLarge: () => oversized,
+    dispose: () => {
       if (settled) return;
       settled = true;
-      request.off("data", onData);
-      request.off("end", onEnd);
-      request.off("error", onStop);
-      request.off("aborted", onStop);
-      request.off("close", onClose);
-      signal.removeEventListener("abort", onStop);
-      resolve(value);
-    };
-    const onData = (chunk: Buffer | string) => {
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (total + buffer.byteLength > maxBytes) {
-        request.pause();
-        finish("too_large");
-        return;
-      }
-      if (!reserve(buffer.byteLength)) {
-        request.pause();
-        finish("buffer_full");
-        return;
-      }
-      total += buffer.byteLength;
-      chunks.push(buffer);
-    };
-    const onEnd = () => {
-      const result = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
-      chunks.length = 0;
-      finish(result);
-    };
-    const onStop = () => finish(undefined);
-    const onClose = () => {
-      if (!request.complete) finish(undefined);
-    };
-    request.on("data", onData);
-    request.on("end", onEnd);
-    request.on("error", onStop);
-    request.on("aborted", onStop);
-    request.on("close", onClose);
-    signal.addEventListener("abort", onStop, { once: true });
-  });
+      cleanup();
+      request.pause();
+    },
+  };
 }

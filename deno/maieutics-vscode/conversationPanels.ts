@@ -7,7 +7,7 @@ import {
 import type { HistoryHit, HistoryLocation } from "../maieutics-frontend/frontendConversation.ts";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
-import { MaximumAttachmentBytes, uploadAttachment, uploadAttachmentBytes } from "./attachments.ts";
+import { MaximumAttachmentBytes, uploadAttachment, uploadAttachmentStream } from "./attachments.ts";
 import messages from "./locales/en.json" with { type: "json" };
 import { conversationChrome, escapeHtml } from "./conversationChrome.ts";
 import * as vscode from "vscode";
@@ -638,8 +638,8 @@ export class ConversationPanel {
         const url = await this.presentation.offerUpload(
           AbortSignal.any([this.owner.signal, leaseController.signal]),
           MaximumAttachmentBytes,
-          (bytes, uploadSignal) =>
-            uploadAttachmentBytes(client, this.sessionId, name, mediaType, bytes, uploadSignal),
+          (stream, uploadSignal) =>
+            uploadAttachmentStream(client, this.sessionId, name, mediaType, stream, uploadSignal),
         );
         signal.throwIfAborted();
         return { url };

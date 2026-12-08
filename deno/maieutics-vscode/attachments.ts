@@ -20,7 +20,7 @@ export async function uploadAttachment(
   }
   const bytes = await vscode.workspace.fs.readFile(uri);
   signal.throwIfAborted();
-  return await uploadAttachmentBytes(
+  return await uploadAttachmentStream(
     client,
     sessionId,
     uri.path.split("/").pop() ?? "file",
@@ -30,17 +30,19 @@ export async function uploadAttachment(
   );
 }
 
-/** Upload raw file bytes dropped or pasted into the conversation webview. */
-export async function uploadAttachmentBytes(
+/** Upload raw file bytes or a bounded binary stream into the session object store. */
+export async function uploadAttachmentStream(
   client: FrontendClient,
   sessionId: string,
   name: string,
   mediaType: string | undefined,
-  bytes: Uint8Array,
+  payload: Uint8Array | ReadableStream<Uint8Array>,
   signal: AbortSignal,
 ): Promise<InputContext> {
-  if (bytes.length > MaximumAttachmentBytes) throw new Error("File exceeds 24 MiB.");
-  const object = await client.uploadObject(sessionId, bytes, signal);
+  if (payload instanceof Uint8Array && payload.length > MaximumAttachmentBytes) {
+    throw new Error("File exceeds 24 MiB.");
+  }
+  const object = await client.uploadObject(sessionId, payload, signal);
   const safeName = name.split(/[/\\]/).pop() || "file";
   const resolvedType = mediaType &&
       /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/.test(mediaType)

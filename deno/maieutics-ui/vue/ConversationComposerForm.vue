@@ -117,7 +117,13 @@ const complete = () => {
       editor.value.selectionEnd !== caret
     ) return;
     const contextMatches = catalog
-      ? matchContextSuggestions(catalog, trigger.query, trigger.tokenStart, trigger.tokenEnd)
+      ? matchContextSuggestions(
+        catalog,
+        trigger.query,
+        trigger.tokenStart,
+        trigger.tokenEnd,
+        currentDraft.slice(caret),
+      )
       : [];
     const merged = mergeCompletionSuggestions(currentDraft.length, commandAnswer, contextMatches);
     if (!merged.length) return;

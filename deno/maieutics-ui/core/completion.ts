@@ -57,11 +57,8 @@ export type ComposerSuggestion =
 
 const maxContextMatches = 32;
 
-// Continue only across ASCII identifier segments when the user already typed part of a token;
-// never consume empty-query following words, trailing punctuation, or CJK body prose.
 function trailingIdentifierLength(typed: string, after: string): number {
-  if (!typed) return 0;
-  return /^(?:[A-Za-z0-9_-]+|[./:][A-Za-z0-9_-]+)*/.exec(after)?.[0].length ?? 0;
+  return typed ? (/^[A-Za-z0-9_-]*/.exec(after)?.[0].length ?? 0) : 0;
 }
 
 /** Detect whether the caret sits inside a command (`%`/`/`) or inline context (`$`/`@`) token. */
@@ -108,12 +105,13 @@ export function detectCompletionTrigger(
   return undefined;
 }
 
-/** Rank and format matching skills and referencable MCP prompts for an active inline trigger. */
+/** Rank and format context matches. Text after the caret can complete a known qualified prompt. */
 export function matchContextSuggestions(
   catalog: ComposerContextCatalog,
   query: string,
   tokenStart: number,
   tokenEnd: number,
+  textAfterCaret = "",
 ): ComposerSuggestion[] {
   const needle = query.trim().toLowerCase();
   const scored: { score: number; item: ComposerSuggestion }[] = [];
@@ -147,13 +145,21 @@ export function matchContextSuggestions(
     const name = prompt.name.toLowerCase();
     const server = prompt.serverId.toLowerCase();
     const description = (prompt.description ?? "").toLowerCase();
-    const qualified = `${server}/${name}`;
+    const identifier = `${prompt.serverId}/${prompt.name}`;
+    const qualified = identifier.toLowerCase();
     let score = -1;
     if (!needle) score = 0;
     else if (name.startsWith(needle) || qualified.startsWith(needle)) score = 0;
     else if (name.includes(needle) || server.includes(needle)) score = 1;
     else if (description.includes(needle)) score = 2;
     if (score >= 0) {
+      const continuation = identifier.slice(query.length);
+      const qualifiedEnd = query && identifier.slice(0, query.length).toLowerCase() === needle &&
+          textAfterCaret.slice(0, continuation.length).toLowerCase() ===
+            continuation.toLowerCase() &&
+          !/^[A-Za-z0-9_-]/.test(textAfterCaret.slice(continuation.length))
+        ? tokenStart + 1 + identifier.length
+        : tokenEnd;
       scored.push({
         score,
         item: {
@@ -164,7 +170,7 @@ export function matchContextSuggestions(
           description: prompt.description ?? "",
           prompt,
           tokenStart,
-          tokenEnd,
+          tokenEnd: Math.max(tokenEnd, qualifiedEnd),
         },
       });
     }

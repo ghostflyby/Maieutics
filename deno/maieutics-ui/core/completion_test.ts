@@ -95,7 +95,7 @@ Deno.test("detectCompletionTrigger distinguishes leading commands and inline con
     kind: "context",
     leader: "@",
     tokenStart: 6,
-    tokenEnd: 20,
+    tokenEnd: 10,
     query: "git",
   });
   // Inserting a trigger immediately before prose must not swallow the following text.
@@ -157,6 +157,68 @@ Deno.test("matchContextSuggestions filters referencable items and ranks prefix m
     "skill:review-pr",
     "prompt:github/summarize",
   ]);
+});
+
+Deno.test("context completion preserves prose and consumes a matching qualified prompt", () => {
+  const draft = "check @github/summarize:Explain the changes";
+  const caret = "check @git".length;
+  const trigger = detectCompletionTrigger(draft, caret);
+  assertEquals(trigger?.kind, "context");
+  if (!trigger) throw new Error("Expected a context trigger");
+  const [prompt] = matchContextSuggestions(
+    catalog,
+    trigger.query,
+    trigger.tokenStart,
+    trigger.tokenEnd,
+    draft.slice(caret),
+  );
+  assertEquals(prompt.kind, "prompt");
+  assertEquals(
+    stripTriggerToken(draft, prompt.tokenStart, prompt.tokenEnd).text,
+    "check :Explain the changes",
+  );
+
+  // Prefix-colliding prompt names must not slice in the middle of a longer qualified identifier.
+  const overlappingCatalog: ComposerContextCatalog = {
+    skills: [],
+    prompts: [
+      {
+        serverId: "github",
+        name: "sum",
+        description: "Short prefix prompt",
+        referencable: true,
+        arguments: [],
+      },
+      ...catalog.prompts,
+    ],
+  };
+  const matches = matchContextSuggestions(
+    overlappingCatalog,
+    trigger.query,
+    trigger.tokenStart,
+    trigger.tokenEnd,
+    draft.slice(caret),
+  );
+  const shortPrompt = matches.find((item) => item.key === "prompt:github/sum");
+  assertEquals(shortPrompt?.tokenEnd, trigger.tokenEnd);
+
+  for (const suffix of [":Explain this", ".Next sentence"]) {
+    for (const leader of ["$", "/"]) {
+      const prefix = `${leader}rev`;
+      const draft = `${prefix}${suffix}`;
+      const trigger = detectCompletionTrigger(draft, prefix.length);
+      if (!trigger) throw new Error("Expected a completion trigger");
+      const [skill] = matchContextSuggestions(
+        catalog,
+        trigger.query,
+        trigger.tokenStart,
+        trigger.tokenEnd,
+        suffix,
+      );
+      assertEquals(skill.kind, "skill");
+      assertEquals(stripTriggerToken(draft, skill.tokenStart, skill.tokenEnd).text, suffix);
+    }
+  }
 });
 
 Deno.test("mergeCompletionSuggestions preserves command matches before context suggestions", () => {

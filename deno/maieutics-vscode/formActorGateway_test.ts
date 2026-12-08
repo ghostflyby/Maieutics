@@ -516,6 +516,53 @@ Deno.test("binary upload gateway streams chunks incrementally to upstream Fronte
   }
 });
 
+Deno.test("binary upload gateway returns an early upstream error and cancels unfinished forwarding", async () => {
+  const gateway = new FormActorGateway({ maxConcurrentUploads: 1, log: () => {} });
+  const owner = new AbortController();
+  const forwardingAborted = Promise.withResolvers<void>();
+  const upstream = createServer((request, response) => {
+    request.once("data", () => {
+      response.writeHead(409, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ code: "upload_rejected", message: "Upload rejected" }));
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = upstream.address();
+    assert(address && typeof address !== "string");
+    const client = FrontendClient.fromDiscovery({
+      version: 1,
+      url: `http://127.0.0.1:${address.port}`,
+      token: "test-token",
+    });
+    const endpoint = await gateway.offerUpload(owner.signal, 1024, (stream, signal) => {
+      signal.addEventListener("abort", () => forwardingAborted.resolve(), { once: true });
+      return client.uploadObject("session-1", stream, signal);
+    });
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+      },
+    });
+    const response = await budget(fetch(endpoint, { method: "POST", body, signal: owner.signal }));
+    assertEquals(response.status, 409);
+    assertEquals(await response.json(), { code: "upload_rejected", message: "Upload rejected" });
+    await budget(forwardingAborted.promise);
+
+    const next = await gateway.offerUpload(owner.signal, 1024, async (stream) => ({
+      size: (await drainStream(stream)).byteLength,
+    }));
+    const accepted = await budget(fetch(next, { method: "POST", body: new Uint8Array([4]) }));
+    assertEquals(accepted.status, 200);
+    assertEquals(await accepted.json(), { size: 1 });
+  } finally {
+    owner.abort();
+    await gateway.dispose();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});
+
 Deno.test("binary upload gateway enforces maximum payload size and revokes leases on abort", async () => {
   const gateway = new FormActorGateway({ log: () => {} });
   const lifetime = new AbortController();

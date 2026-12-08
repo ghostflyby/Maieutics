@@ -447,9 +447,17 @@ export class FormActorGateway {
         return;
       }
       if (uploadSignal.aborted || this.#closed || response.destroyed) return;
-      this.#writeUploadJson(response, 200, result);
+      this.#writeUploadJson(
+        response,
+        200,
+        result,
+        request.readableEnded ? undefined : () => request.socket.destroy(),
+      );
     } finally {
-      body?.dispose();
+      if (body && !request.readableEnded) {
+        // The kernel can answer while fetch is still reading the request body.
+        requestAbort.abort(new Error("Upload forwarding ended before the request body"));
+      }
       request.off("error", onError);
       request.off("aborted", onDisconnect);
       response.off("error", onError);
@@ -524,7 +532,6 @@ export class FormActorGateway {
 interface BoundedBodyStream {
   readonly stream: ReadableStream<Uint8Array>;
   readonly tooLarge: () => boolean;
-  readonly dispose: () => void;
 }
 
 function createBoundedBodyStream(
@@ -618,14 +625,5 @@ function createBoundedBodyStream(
     { highWaterMark: 1 },
   );
 
-  return {
-    stream,
-    tooLarge: () => oversized,
-    dispose: () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      request.pause();
-    },
-  };
+  return { stream, tooLarge: () => oversized };
 }

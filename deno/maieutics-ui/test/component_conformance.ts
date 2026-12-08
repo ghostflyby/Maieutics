@@ -679,7 +679,7 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
     const form = root.querySelector<HTMLFormElement>("form");
     assert(editor && form, "composer elements missing");
 
-    editor.value = "please use $rev";
+    editor.value = "please use $rev:Explain this";
     editor.setSelectionRange(15, 15);
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     await waitFor(
@@ -689,7 +689,7 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
     root.querySelector<HTMLButtonElement>(".mui-completions button")?.click();
     await waitFor(
       () =>
-        view.draft === "please use " &&
+        view.draft === "please use :Explain this" &&
         view.input.items.some((item) => item.label === "review-pr"),
       "selecting an inline skill did not strip trigger and attach skill chip",
     );

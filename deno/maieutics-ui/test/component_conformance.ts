@@ -620,6 +620,7 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
   const droppedUris: string[] = [];
   const prompted: string[] = [];
   const rendered: string[] = [];
+  let allowPromptSelection = false;
   const mounted = artifact.mountConversationComposer(root, {
     view,
     actions: {
@@ -651,7 +652,7 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
         }),
       selectPrompt: (prompt) => {
         prompted.push(`${prompt.serverId}/${prompt.name}`);
-        return Promise.resolve();
+        return Promise.resolve(allowPromptSelection);
       },
       uploadFiles: (files) => {
         uploaded.push(...files.map((file) => file.name));
@@ -715,6 +716,20 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
     await waitFor(
       () => prompted.length === 1 && prompted[0] === "github/issue",
       "selecting a parameterized prompt did not invoke selectPrompt",
+    );
+    equal(view.draft, "@iss", "cancelling prompt selection modified the draft");
+
+    allowPromptSelection = true;
+    editor.setSelectionRange(4, 4);
+    editor.dispatchEvent(new Event("click", { bubbles: true }));
+    await waitFor(
+      () => root.querySelectorAll(".mui-completions button").length === 1,
+      "parameterized prompt completion did not reopen",
+    );
+    root.querySelector<HTMLButtonElement>(".mui-completions button")?.click();
+    await waitFor(
+      () => prompted.length === 2 && view.draft === "",
+      "confirming prompt selection did not strip the trigger token",
     );
 
     const fileTransfer = new DataTransfer();

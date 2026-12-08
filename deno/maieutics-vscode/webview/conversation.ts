@@ -122,14 +122,15 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
       }, signal),
     loadContextCatalog: (signal: AbortSignal) =>
       request<ComposerContextCatalog>("catalog", undefined, signal),
-    selectPrompt: async (prompt: PromptChoice) => {
+    selectPrompt: async (prompt: PromptChoice): Promise<boolean> => {
       const selected = await request<InputContext | undefined>(
         "selectPrompt",
         { prompt },
         localView.signal,
       );
-      if (!selected || localView.signal.aborted || view !== localView) return;
+      if (!selected || localView.signal.aborted || view !== localView) return false;
       localView.input.select(selected);
+      return true;
     },
     pickContext: async () => {
       const selected = await request<
@@ -147,21 +148,22 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
     uploadFiles: async (files: readonly File[]) => {
       for (const file of files) {
         if (localView.signal.aborted || view !== localView) return;
-        if (file.size > MaximumUploadBytes) {
-          throw new Error("File exceeds 24 MiB.");
-        }
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        if (bytes.length > MaximumUploadBytes) throw new Error("File exceeds 24 MiB.");
-        const data = encodeBase64(bytes);
-        await localView.input.upload(
-          file.name || "file",
-          (signal) =>
-            request<InputContext>("uploadBytes", {
-              name: file.name || "file",
-              mediaType: file.type,
-              data,
-            }, signal),
-        );
+        const label = file.name || "file";
+        await localView.input.upload(label, async (signal) => {
+          if (file.size > MaximumUploadBytes) {
+            throw new Error("File exceeds 24 MiB.");
+          }
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          signal.throwIfAborted();
+          if (bytes.length > MaximumUploadBytes) throw new Error("File exceeds 24 MiB.");
+          const data = encodeBase64(bytes);
+          signal.throwIfAborted();
+          return await request<InputContext>("uploadBytes", {
+            name: label,
+            mediaType: file.type,
+            data,
+          }, signal);
+        });
       }
     },
     dropUris: async (uris: readonly string[]) => {

@@ -34,7 +34,7 @@ export interface ComposerActions {
   pickContext?(): Promise<void>;
   complete?(text: string, cursor: number, signal: AbortSignal): Promise<CommandCompletion>;
   loadContextCatalog?(signal: AbortSignal): Promise<ComposerContextCatalog>;
-  selectPrompt?(prompt: PromptChoice): Promise<void>;
+  selectPrompt?(prompt: PromptChoice): Promise<boolean | void>;
   uploadFiles?(files: readonly File[]): Promise<void>;
   dropUris?(uris: readonly string[]): Promise<void>;
   renderPreview?(text: string, element: HTMLElement, signal: AbortSignal): Promise<void> | void;

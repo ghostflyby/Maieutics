@@ -6,6 +6,8 @@ import {
 } from "../maieutics-frontend/frontendHistory.ts";
 import type { HistoryHit, HistoryLocation } from "../maieutics-frontend/frontendConversation.ts";
 import { Buffer } from "node:buffer";
+import { realpath } from "node:fs/promises";
+import { isAbsolute, relative, sep } from "node:path";
 import { uploadAttachment, uploadAttachmentBytes } from "./attachments.ts";
 import messages from "./locales/en.json" with { type: "json" };
 import { conversationChrome, escapeHtml } from "./conversationChrome.ts";
@@ -634,14 +636,28 @@ export class ConversationPanel {
       }
       const rawUri = text(params.uri, 4096);
       const uri = vscode.Uri.parse(rawUri, true);
-      if (uri.scheme !== "file" || vscode.workspace.getWorkspaceFolder(uri) === undefined) {
+      const folder = uri.scheme === "file" ? vscode.workspace.getWorkspaceFolder(uri) : undefined;
+      if (!folder) {
         throw new FrontendError(
           "invalid_request",
           400,
           "Only files inside the open workspace can be dropped directly.",
         );
       }
-      return await uploadAttachment(client, this.sessionId, uri, signal);
+      const [realFile, realRoot] = await Promise.all([
+        realpath(uri.fsPath),
+        realpath(folder.uri.fsPath),
+      ]);
+      signal.throwIfAborted();
+      const rel = relative(realRoot, realFile);
+      if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new FrontendError(
+          "invalid_request",
+          400,
+          "Only files inside the open workspace can be dropped directly.",
+        );
+      }
+      return await uploadAttachment(client, this.sessionId, vscode.Uri.file(realFile), signal);
     }
     if (request.method === "queue") return await this.showQueue(client, signal);
     if (request.method === "branch") {

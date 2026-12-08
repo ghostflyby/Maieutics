@@ -69,6 +69,28 @@ Deno.test("detectCompletionTrigger distinguishes leading commands and inline con
     tokenEnd: 10,
     query: "sum",
   });
+  assertEquals(detectCompletionTrigger("use $rev-pr now", 8), {
+    kind: "context",
+    leader: "$",
+    tokenStart: 4,
+    tokenEnd: 11,
+    query: "rev",
+  });
+  assertEquals(detectCompletionTrigger("($rev-pr)", 5), {
+    kind: "context",
+    leader: "$",
+    tokenStart: 1,
+    tokenEnd: 8,
+    query: "rev",
+  });
+  assertEquals(detectCompletionTrigger("/review", 4), {
+    kind: "command",
+    leader: "/",
+    tokenStart: 0,
+    tokenEnd: 7,
+    query: "rev",
+    includeContext: true,
+  });
   assertEquals(detectCompletionTrigger("user@example.com", 16), undefined);
   assertEquals(detectCompletionTrigger("plain message", 13), undefined);
 });

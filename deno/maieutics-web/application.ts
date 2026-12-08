@@ -76,7 +76,7 @@ export class BrowserApplication {
     skills: readonly SkillChoice[];
     prompts: readonly PromptChoice[];
     initialPrompt?: PromptChoice;
-    finish(): void;
+    finish(selected?: boolean): void;
   } | undefined;
   private catalog: SessionInfo[] = [];
   private selected: string | undefined;
@@ -591,7 +591,7 @@ export class BrowserApplication {
     session: BrowserSession,
     view: ConversationViewState,
     initialPrompt?: PromptChoice,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!session.structured || !this.connection) {
       throw new BrowserError(
         "structured_input_unavailable",
@@ -606,16 +606,17 @@ export class BrowserApplication {
     if (
       generation !== this.navGeneration || view.signal.aborted || session !== this.current() ||
       view !== session.state.view
-    ) return;
-    this.contextPicker?.finish();
-    await new Promise<void>((resolve) => {
-      const finish = () => {
-        view.signal.removeEventListener("abort", finish);
+    ) return false;
+    this.contextPicker?.finish(false);
+    return await new Promise<boolean>((resolve) => {
+      const finish = (selected = false) => {
+        view.signal.removeEventListener("abort", onAbort);
         if (this.contextPicker?.finish === finish) this.contextPicker = undefined;
-        resolve();
+        resolve(selected);
         this.changed();
       };
-      view.signal.addEventListener("abort", finish, { once: true });
+      const onAbort = () => finish(false);
+      view.signal.addEventListener("abort", onAbort, { once: true });
       this.contextPicker = {
         session,
         view,
@@ -932,7 +933,9 @@ export class BrowserApplication {
         ? {
           view: state.view,
           actions: {
-            pickContext: () => this.pickContext(current, state.view as ConversationViewState),
+            pickContext: async () => {
+              await this.pickContext(current, state.view as ConversationViewState);
+            },
             complete: (text: string, cursor: number, signal: AbortSignal) =>
               this.connection?.request<CommandCompletion>(
                 "/v1/agent/complete",
@@ -1025,11 +1028,15 @@ export class BrowserApplication {
               },
               onSelect: (context) => {
                 const picker = this.contextPicker;
+                let selected = false;
                 if (
                   picker && !picker.view.signal.aborted && picker.view === current.state.view &&
                   current === this.current()
-                ) picker.view.input.select(context);
-                picker?.finish();
+                ) {
+                  picker.view.input.select(context);
+                  selected = true;
+                }
+                picker?.finish(selected);
               },
               onFile: () => {
                 const picker = this.contextPicker;

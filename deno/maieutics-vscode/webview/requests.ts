@@ -75,6 +75,7 @@ export class ViewRequests {
         ![
           "ready",
           "context",
+          "selectPrompt",
           "queue",
           "branch",
           "profile",

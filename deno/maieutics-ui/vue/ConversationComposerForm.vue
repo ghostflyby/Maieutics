@@ -157,29 +157,52 @@ const chooseCompletion = (item: ComposerSuggestion) => {
     return;
   }
 
-  const stripped = stripTriggerToken(props.view.draft, item.tokenStart, item.tokenEnd);
+  const beforeDraft = props.view.draft;
+  const stripped = stripTriggerToken(beforeDraft, item.tokenStart, item.tokenEnd);
+  if (item.kind === "prompt" && item.prompt.arguments.length > 0) {
+    if (props.actions?.selectPrompt) {
+      notice.value = "";
+      void props.actions.selectPrompt(item.prompt).then((selected) => {
+        if (selected !== false && props.view.draft === beforeDraft) {
+          try {
+            props.view.setDraft(stripped.text);
+            notice.value = "";
+            const settledRevision = props.view.input.revision;
+            void nextTick(() => {
+              editor.value?.focus();
+              if (props.view.input.revision === settledRevision) {
+                editor.value?.setSelectionRange(stripped.caret, stripped.caret);
+              }
+            });
+          } catch (error) {
+            showError(error);
+          }
+        } else {
+          editor.value?.focus();
+        }
+      }).catch(showError);
+      return;
+    }
+    if (props.actions?.pickContext) {
+      onPickContext();
+      notice.value = "";
+      return;
+    }
+    return;
+  }
+
   try {
-    props.view.setDraft(stripped.text);
     if (item.kind === "skill") {
       props.view.input.select({ kind: "skill", name: item.skill.name });
-    } else if (item.prompt.arguments.length === 0) {
+    } else {
       props.view.input.select({
         kind: "prompt",
         serverId: item.prompt.serverId,
         name: item.prompt.name,
         arguments: {},
       });
-    } else if (props.actions?.selectPrompt) {
-      void props.actions.selectPrompt(item.prompt).then(() => editor.value?.focus()).catch(
-        showError,
-      );
-      notice.value = "";
-      return;
-    } else if (props.actions?.pickContext) {
-      onPickContext();
-      notice.value = "";
-      return;
     }
+    props.view.setDraft(stripped.text);
     notice.value = "";
   } catch (error) {
     showError(error);

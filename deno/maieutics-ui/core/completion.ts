@@ -64,6 +64,7 @@ export function detectCompletionTrigger(
 ): CompletionTrigger | undefined {
   if (caret < 0 || caret > draft.length) return undefined;
   const before = draft.slice(0, caret);
+  const after = draft.slice(caret);
 
   const leadingCommand = /^(\s*)([%/])(.*)$/s.exec(before);
   if (leadingCommand) {
@@ -71,11 +72,12 @@ export function detectCompletionTrigger(
     const leader = leadingCommand[2] as "%" | "/";
     const rest = leadingCommand[3];
     const hasWhitespace = /\s/.test(rest);
+    const trailing = !hasWhitespace ? (/^[^\s]*/.exec(after)?.[0] ?? "") : "";
     return {
       kind: "command",
       leader,
       tokenStart,
-      tokenEnd: caret,
+      tokenEnd: caret + trailing.length,
       query: rest,
       includeContext: leader === "/" && !hasWhitespace,
     };
@@ -86,11 +88,12 @@ export function detectCompletionTrigger(
     const leader = inlineContext[1] as "$" | "@";
     const query = inlineContext[2];
     const tokenStart = caret - query.length - 1;
+    const trailing = /^[^\s)\]}"'`,;]*/.exec(after)?.[0] ?? "";
     return {
       kind: "context",
       leader,
       tokenStart,
-      tokenEnd: caret,
+      tokenEnd: caret + trailing.length,
       query,
     };
   }

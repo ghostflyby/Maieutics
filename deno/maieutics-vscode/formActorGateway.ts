@@ -27,8 +27,15 @@ interface UploadLease {
 export interface FormActorGatewayOptions {
   /** Resolve the listening loopback base through VS Code's remote port forwarding API. */
   externalUri?(url: string): Promise<string>;
+  /** Total buffered byte budget across all concurrent binary HTTP uploads. */
+  maxUploadBufferBytes?: number;
+  /** Maximum number of concurrent in-flight binary HTTP uploads. */
+  maxConcurrentUploads?: number;
   log(message: string): void;
 }
+
+const defaultMaxUploadBufferBytes = 48 * 1024 * 1024;
+const defaultMaxConcurrentUploads = 8;
 
 /** Starts lazily, grants no ambient authority, and joins every listener/socket on disposal. */
 export class FormActorGateway {
@@ -38,6 +45,9 @@ export class FormActorGateway {
   readonly #sockets = new Set<Socket>();
   readonly #lifetime = new AbortController();
   readonly #failures: unknown[] = [];
+  readonly #maxUploadBufferBytes: number;
+  readonly #maxConcurrentUploads: number;
+  #bufferedUploadBytes = 0;
   #server: Server | undefined;
   #websockets: WebSocketServer | undefined;
   #starting: Promise<string> | undefined;
@@ -45,7 +55,10 @@ export class FormActorGateway {
   #stopping: Promise<void> | undefined;
   #closed = false;
 
-  constructor(private readonly options: FormActorGatewayOptions) {}
+  constructor(private readonly options: FormActorGatewayOptions) {
+    this.#maxUploadBufferBytes = options.maxUploadBufferBytes ?? defaultMaxUploadBufferBytes;
+    this.#maxConcurrentUploads = options.maxConcurrentUploads ?? defaultMaxConcurrentUploads;
+  }
 
   /** Resolve the host-owned connection origins before the embedding document fixes its CSP. */
   async connectionSource(signal: AbortSignal): Promise<string> {
@@ -331,6 +344,13 @@ export class FormActorGateway {
       return;
     }
     // Consume before reading the body so a simultaneous second POST cannot reuse it.
+    if (this.#inFlightUploads.size >= this.#maxConcurrentUploads) {
+      this.#writeUploadJson(response, 503, {
+        code: "upload_buffer_exhausted",
+        message: "Too many concurrent uploads in progress. Try again shortly.",
+      });
+      return;
+    }
     lease.used = true;
     if (lease.timer !== undefined) {
       clearTimeout(lease.timer);
@@ -353,6 +373,13 @@ export class FormActorGateway {
   ): Promise<void> {
     const requestAbort = new AbortController();
     const uploadSignal = AbortSignal.any([lease.signal, requestAbort.signal]);
+    let reservedBytes = 0;
+    const reserve = (delta: number): boolean => {
+      if (this.#bufferedUploadBytes + delta > this.#maxUploadBufferBytes) return false;
+      this.#bufferedUploadBytes += delta;
+      reservedBytes += delta;
+      return true;
+    };
     const onDisconnect = () => {
       if (!response.writableEnded) requestAbort.abort(new Error("Upload disconnected"));
     };
@@ -384,13 +411,43 @@ export class FormActorGateway {
         );
         return;
       }
-      const body = await readBinaryBody(request, lease.maxBytes, uploadSignal);
+      if (
+        Number.isFinite(declaredLength) &&
+        declaredLength > 0 &&
+        this.#bufferedUploadBytes + declaredLength > this.#maxUploadBufferBytes
+      ) {
+        request.pause();
+        this.#writeUploadJson(
+          response,
+          503,
+          {
+            code: "upload_buffer_exhausted",
+            message: "Too many concurrent uploads in progress. Try again shortly.",
+          },
+          () => request.socket.destroy(),
+        );
+        return;
+      }
+      const body = await readBinaryBody(request, lease.maxBytes, reserve, uploadSignal);
       if (body === "too_large") {
         request.pause();
         this.#writeUploadJson(
           response,
           413,
           { code: "payload_too_large", message: limitMessage },
+          () => request.socket.destroy(),
+        );
+        return;
+      }
+      if (body === "buffer_full") {
+        request.pause();
+        this.#writeUploadJson(
+          response,
+          503,
+          {
+            code: "upload_buffer_exhausted",
+            message: "Too many concurrent uploads in progress. Try again shortly.",
+          },
           () => request.socket.destroy(),
         );
         return;
@@ -416,6 +473,8 @@ export class FormActorGateway {
       if (uploadSignal.aborted || this.#closed || response.destroyed) return;
       this.#writeUploadJson(response, 200, result);
     } finally {
+      this.#bufferedUploadBytes -= reservedBytes;
+      reservedBytes = 0;
       request.off("error", onError);
       request.off("aborted", onDisconnect);
       response.off("error", onError);
@@ -490,14 +549,15 @@ export class FormActorGateway {
 function readBinaryBody(
   request: IncomingMessage,
   maxBytes: number,
+  reserve: (delta: number) => boolean,
   signal: AbortSignal,
-): Promise<Uint8Array | "too_large" | undefined> {
+): Promise<Uint8Array | "too_large" | "buffer_full" | undefined> {
   if (signal.aborted) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
-    const finish = (value: Uint8Array | "too_large" | undefined) => {
+    const finish = (value: Uint8Array | "too_large" | "buffer_full" | undefined) => {
       if (settled) return;
       settled = true;
       request.off("data", onData);
@@ -510,16 +570,23 @@ function readBinaryBody(
     };
     const onData = (chunk: Buffer | string) => {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buffer.byteLength;
-      if (total > maxBytes) {
+      if (total + buffer.byteLength > maxBytes) {
         request.pause();
         finish("too_large");
         return;
       }
+      if (!reserve(buffer.byteLength)) {
+        request.pause();
+        finish("buffer_full");
+        return;
+      }
+      total += buffer.byteLength;
       chunks.push(buffer);
     };
     const onEnd = () => {
-      finish(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total));
+      const result = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+      chunks.length = 0;
+      finish(result);
     };
     const onStop = () => finish(undefined);
     const onClose = () => {

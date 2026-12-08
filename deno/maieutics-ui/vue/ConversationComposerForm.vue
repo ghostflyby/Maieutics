@@ -44,6 +44,7 @@ const suggestions = shallowRef<readonly ComposerSuggestion[]>([]);
 const previewing = ref(false);
 const dragDepth = ref(0);
 const dragging = computed(() => dragDepth.value > 0);
+const pendingPrompts = ref(0);
 const notice = ref("");
 const closed = ref(props.view.signal.aborted);
 
@@ -161,8 +162,11 @@ const chooseCompletion = (item: ComposerSuggestion) => {
   const stripped = stripTriggerToken(beforeDraft, item.tokenStart, item.tokenEnd);
   if (item.kind === "prompt" && item.prompt.arguments.length > 0) {
     if (props.actions?.selectPrompt) {
+      if (pendingPrompts.value > 0) return;
+      pendingPrompts.value++;
       notice.value = "";
       void props.actions.selectPrompt(item.prompt).then((selected) => {
+        if (closed.value) return;
         if (selected !== false && props.view.draft === beforeDraft) {
           try {
             props.view.setDraft(stripped.text);
@@ -180,7 +184,11 @@ const chooseCompletion = (item: ComposerSuggestion) => {
         } else {
           editor.value?.focus();
         }
-      }).catch(showError);
+      }).catch((error) => {
+        if (!closed.value) showError(error);
+      }).finally(() => {
+        pendingPrompts.value = Math.max(0, pendingPrompts.value - 1);
+      });
       return;
     }
     if (props.actions?.pickContext) {
@@ -233,6 +241,7 @@ const close = () => {
   items.value = [];
   previewing.value = false;
   dragDepth.value = 0;
+  pendingPrompts.value = 0;
   cachedCatalog = undefined;
   previewAbort?.abort();
   invalidate();
@@ -338,7 +347,7 @@ const onEditorPaste = (event: ClipboardEvent) => {
 const onPreviewKeydown = (event: KeyboardEvent) => {
   if (
     event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
-    !props.view.signal.aborted && !props.disabled
+    !props.view.signal.aborted && !props.disabled && pendingPrompts.value === 0
   ) {
     event.preventDefault();
     onSubmit();
@@ -346,12 +355,13 @@ const onPreviewKeydown = (event: KeyboardEvent) => {
 };
 
 const submitDisabled = computed(() =>
-  closed.value || props.disabled || (!draft.value.trim() && !items.value.length) ||
+  closed.value || props.disabled || pendingPrompts.value > 0 ||
+  (!draft.value.trim() && !items.value.length) ||
   items.value.some((item) => item.state !== "ready")
 );
 
 const onSubmit = () => {
-  if (props.view.signal.aborted || props.disabled) return;
+  if (props.view.signal.aborted || props.disabled || pendingPrompts.value > 0) return;
   if (props.view.input.empty || !props.view.input.ready) return;
   try {
     const submission = props.view.captureSubmission();
@@ -393,7 +403,7 @@ const onEditorKeydown = (event: KeyboardEvent) => {
     event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
     // WebKit can emit compositionend before the IME-confirming Enter.
     !event.isComposing && event.keyCode !== 229 && !props.view.signal.aborted &&
-    !props.disabled &&
+    !props.disabled && pendingPrompts.value === 0 &&
     event.currentTarget instanceof HTMLTextAreaElement
   ) {
     event.preventDefault();

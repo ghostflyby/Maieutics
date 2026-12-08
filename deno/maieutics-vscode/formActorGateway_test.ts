@@ -511,3 +511,79 @@ Deno.test("binary upload gateway enforces maximum payload size and revokes lease
     await gateway.dispose();
   }
 });
+
+Deno.test("binary upload gateway caps aggregate concurrent upload buffering and releases budget on finish", async () => {
+  const gateway = new FormActorGateway({ maxUploadBufferBytes: 12, log: () => {} });
+  const lifetime = new AbortController();
+  try {
+    const firstEntered = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const firstUrl = await gateway.offerUpload(
+      lifetime.signal,
+      10,
+      async (bytes) => {
+        firstEntered.resolve();
+        await releaseFirst.promise;
+        return { size: bytes.byteLength };
+      },
+    );
+    const firstUpload = fetch(firstUrl, {
+      method: "POST",
+      body: new Uint8Array(8),
+    });
+    await budget(firstEntered.promise);
+
+    // Declared Content-Length exceeding remaining global budget (12 - 8 = 4) is rejected with 503.
+    const secondUrl = await gateway.offerUpload(
+      lifetime.signal,
+      10,
+      () => Promise.resolve({ ok: true }),
+    );
+    const second = await fetch(secondUrl, {
+      method: "POST",
+      body: new Uint8Array(6),
+    });
+    assertEquals(second.status, 503);
+    assertEquals((await second.json() as { code: string }).code, "upload_buffer_exhausted");
+
+    // Chunked streaming body exceeding remaining global budget is also rejected mid-stream.
+    const streamedUrl = await gateway.offerUpload(
+      lifetime.signal,
+      10,
+      () => Promise.resolve({ ok: true }),
+    );
+    const streamed = await fetch(streamedUrl, {
+      method: "POST",
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          controller.enqueue(new Uint8Array([4, 5, 6]));
+          controller.close();
+        },
+      }),
+    });
+    assertEquals(streamed.status, 503);
+    assertEquals((await streamed.json() as { code: string }).code, "upload_buffer_exhausted");
+
+    // Once the first upload completes, its buffer budget is released for subsequent uploads.
+    releaseFirst.resolve();
+    const firstResponse = await budget(firstUpload);
+    assertEquals(firstResponse.status, 200);
+    assertEquals(await firstResponse.json(), { size: 8 });
+
+    const thirdUrl = await gateway.offerUpload(
+      lifetime.signal,
+      10,
+      (bytes) => Promise.resolve({ size: bytes.byteLength }),
+    );
+    const third = await fetch(thirdUrl, {
+      method: "POST",
+      body: new Uint8Array(10),
+    });
+    assertEquals(third.status, 200);
+    assertEquals(await third.json(), { size: 10 });
+  } finally {
+    lifetime.abort();
+    await gateway.dispose();
+  }
+});

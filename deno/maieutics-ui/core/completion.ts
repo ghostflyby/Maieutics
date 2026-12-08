@@ -57,6 +57,13 @@ export type ComposerSuggestion =
 
 const maxContextMatches = 32;
 
+// Continue only across ASCII identifier segments when the user already typed part of a token;
+// never consume empty-query following words, trailing punctuation, or CJK body prose.
+function trailingIdentifierLength(typed: string, after: string): number {
+  if (!typed) return 0;
+  return /^(?:[A-Za-z0-9_-]+|[./:][A-Za-z0-9_-]+)*/.exec(after)?.[0].length ?? 0;
+}
+
 /** Detect whether the caret sits inside a command (`%`/`/`) or inline context (`$`/`@`) token. */
 export function detectCompletionTrigger(
   draft: string,
@@ -72,28 +79,28 @@ export function detectCompletionTrigger(
     const leader = leadingCommand[2] as "%" | "/";
     const rest = leadingCommand[3];
     const hasWhitespace = /\s/.test(rest);
-    const trailing = !hasWhitespace ? (/^[^\s]*/.exec(after)?.[0] ?? "") : "";
+    const trailingLength = !hasWhitespace ? trailingIdentifierLength(rest, after) : 0;
     return {
       kind: "command",
       leader,
       tokenStart,
-      tokenEnd: caret + trailing.length,
+      tokenEnd: caret + trailingLength,
       query: rest,
       includeContext: leader === "/" && !hasWhitespace,
     };
   }
 
-  const inlineContext = /(?:^|[\s([{"'`])([$@])([^\s]*)$/.exec(before);
+  const inlineContext = /(?:^|[\s([{"'`])([$@])([^\s()[\]{}"'`,;。，：；！？]*)$/.exec(before);
   if (inlineContext) {
     const leader = inlineContext[1] as "$" | "@";
     const query = inlineContext[2];
     const tokenStart = caret - query.length - 1;
-    const trailing = /^[^\s)\]}"'`,;]*/.exec(after)?.[0] ?? "";
+    const trailingLength = trailingIdentifierLength(query, after);
     return {
       kind: "context",
       leader,
       tokenStart,
-      tokenEnd: caret + trailing.length,
+      tokenEnd: caret + trailingLength,
       query,
     };
   }

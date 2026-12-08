@@ -620,6 +620,8 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
   const droppedUris: string[] = [];
   const prompted: string[] = [];
   const rendered: string[] = [];
+  const submitted: string[] = [];
+  let pendingPrompt: PromiseWithResolvers<boolean> | undefined;
   let allowPromptSelection = false;
   const mounted = artifact.mountConversationComposer(root, {
     view,
@@ -652,6 +654,7 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
         }),
       selectPrompt: (prompt) => {
         prompted.push(`${prompt.serverId}/${prompt.name}`);
+        if (pendingPrompt) return pendingPrompt.promise;
         return Promise.resolve(allowPromptSelection);
       },
       uploadFiles: (files) => {
@@ -668,6 +671,7 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
         shadow.textContent = `rendered:${text}`;
       },
     },
+    onSubmit: (submission) => submitted.push(submission.text),
   });
   try {
     await waitFor(() => !!root.querySelector("textarea"), "enhanced composer did not mount");
@@ -705,6 +709,10 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
       "selecting a parameterless prompt did not attach prompt chip",
     );
 
+    const submitButton = root.querySelector<HTMLButtonElement>(".mui-submit");
+    assert(submitButton, "composer submit button missing");
+
+    pendingPrompt = Promise.withResolvers<boolean>();
     editor.value = "@iss";
     editor.setSelectionRange(4, 4);
     editor.dispatchEvent(new Event("input", { bubbles: true }));
@@ -714,8 +722,19 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
     );
     root.querySelector<HTMLButtonElement>(".mui-completions button")?.click();
     await waitFor(
-      () => prompted.length === 1 && prompted[0] === "github/issue",
-      "selecting a parameterized prompt did not invoke selectPrompt",
+      () => prompted.length === 1 && prompted[0] === "github/issue" && submitButton.disabled,
+      "selecting a parameterized prompt did not invoke selectPrompt and block submission",
+    );
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+    );
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    equal(submitted.length, 0, "submission was allowed while prompt arguments were pending");
+    pendingPrompt.resolve(false);
+    pendingPrompt = undefined;
+    await waitFor(
+      () => !submitButton.disabled,
+      "submit button stayed disabled after cancelling prompt arguments",
     );
     equal(view.draft, "@iss", "cancelling prompt selection modified the draft");
 

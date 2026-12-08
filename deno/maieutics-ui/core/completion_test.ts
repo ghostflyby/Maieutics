@@ -91,6 +91,58 @@ Deno.test("detectCompletionTrigger distinguishes leading commands and inline con
     query: "rev",
     includeContext: true,
   });
+  assertEquals(detectCompletionTrigger("check @git/summarize", 10), {
+    kind: "context",
+    leader: "@",
+    tokenStart: 6,
+    tokenEnd: 20,
+    query: "git",
+  });
+  // Inserting a trigger immediately before prose must not swallow the following text.
+  assertEquals(detectCompletionTrigger("$hello world", 1), {
+    kind: "context",
+    leader: "$",
+    tokenStart: 0,
+    tokenEnd: 1,
+    query: "",
+  });
+  assertEquals(detectCompletionTrigger("$帮我检查代码", 1), {
+    kind: "context",
+    leader: "$",
+    tokenStart: 0,
+    tokenEnd: 1,
+    query: "",
+  });
+  assertEquals(detectCompletionTrigger("/帮我检查代码", 1), {
+    kind: "command",
+    leader: "/",
+    tokenStart: 0,
+    tokenEnd: 1,
+    query: "",
+    includeContext: true,
+  });
+  assertEquals(detectCompletionTrigger("请用 $rev帮我检查", 7), {
+    kind: "context",
+    leader: "$",
+    tokenStart: 3,
+    tokenEnd: 7,
+    query: "rev",
+  });
+  assertEquals(detectCompletionTrigger("use $rev. Check this", 8), {
+    kind: "context",
+    leader: "$",
+    tokenStart: 4,
+    tokenEnd: 8,
+    query: "rev",
+  });
+  assertEquals(detectCompletionTrigger("use $rev: check", 8), {
+    kind: "context",
+    leader: "$",
+    tokenStart: 4,
+    tokenEnd: 8,
+    query: "rev",
+  });
+  assertEquals(detectCompletionTrigger("use $rev，继续写正文", 14), undefined);
   assertEquals(detectCompletionTrigger("user@example.com", 16), undefined);
   assertEquals(detectCompletionTrigger("plain message", 13), undefined);
 });

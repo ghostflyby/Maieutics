@@ -105,14 +105,6 @@ let queuedFrames = 0;
 
 const MaximumUploadBytes = 24 * 1024 * 1024;
 
-function encodeBase64(bytes: Uint8Array): string {
-  const chunks: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
-  }
-  return btoa(chunks.join(""));
-}
-
 function createComposerActions(localView: ConversationViewState): ComposerActions {
   return {
     complete: (text: string, cursor: number, signal: AbortSignal) =>
@@ -153,16 +145,28 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
           if (file.size > MaximumUploadBytes) {
             throw new Error("File exceeds 24 MiB.");
           }
-          const bytes = new Uint8Array(await file.arrayBuffer());
+          const prepared = await request<{ url: string }>(
+            "prepareUpload",
+            { name: label, mediaType: file.type, size: file.size },
+            signal,
+          );
           signal.throwIfAborted();
-          if (bytes.length > MaximumUploadBytes) throw new Error("File exceeds 24 MiB.");
-          const data = encodeBase64(bytes);
-          signal.throwIfAborted();
-          return await request<InputContext>("uploadBytes", {
-            name: label,
-            mediaType: file.type,
-            data,
-          }, signal);
+          const response = await fetch(prepared.url, {
+            method: "POST",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: file,
+            credentials: "omit",
+            signal,
+          });
+          if (!response.ok) {
+            let message = `Upload failed (${response.status}).`;
+            try {
+              const error = await response.json() as { message?: string };
+              if (typeof error?.message === "string" && error.message) message = error.message;
+            } catch { /* Non-JSON gateway denial. */ }
+            throw new Error(message);
+          }
+          return await response.json() as InputContext;
         });
       }
     },

@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import type { FrontendClient } from "./client.ts";
 import type { InputContext } from "../maieutics-frontend/frontendInput.ts";
 
-const MaximumAttachmentBytes = 24 * 1024 * 1024;
+export const MaximumAttachmentBytes = 24 * 1024 * 1024;
 
 /** Read only an explicitly selected filesystem resource and retain its image declaration. */
 export async function uploadAttachment(

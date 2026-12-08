@@ -339,3 +339,175 @@ Deno.test("gateway bind errors preserve the startup cause and finish cleanup bef
     await gateway.dispose();
   }
 });
+
+Deno.test("binary upload gateway streams raw bytes once, supports CORS preflight, and denies reuse", async () => {
+  const lifetime = new AbortController();
+  const gateway = new FormActorGateway({
+    externalUri: (address) => {
+      const url = new URL(address);
+      url.pathname = "/forwarded/";
+      url.searchParams.set("tunnel", "upload");
+      return Promise.resolve(url.href);
+    },
+    log: () => {},
+  });
+  try {
+    const csp = await gateway.connectionSource(lifetime.signal);
+    const origins = csp.split(" ");
+    assertEquals(origins.length, 2);
+    assert(origins[0].startsWith("ws://127.0.0.1:"));
+    assert(origins[1].startsWith("http://127.0.0.1:"));
+
+    let received: Uint8Array | undefined;
+    const payload = new Uint8Array([0, 137, 80, 78, 71, 13, 10, 26, 10, 255, 128]);
+    const endpoint = await gateway.offerUpload(
+      lifetime.signal,
+      1024,
+      (bytes) => {
+        received = new Uint8Array(bytes);
+        return Promise.resolve({ kind: "object", sha256: "abc", byteLength: bytes.byteLength });
+      },
+    );
+    const url = new URL(endpoint);
+    assert(url.pathname.startsWith("/forwarded/upload/"));
+    assertEquals(url.searchParams.get("tunnel"), "upload");
+
+    // Wrong token receives 403 with no CORS allowance.
+    const wrong = new URL(endpoint);
+    wrong.searchParams.set("uploadToken", "0".repeat(64));
+    const denied = await fetch(wrong, { method: "POST", body: payload });
+    assertEquals(denied.status, 403);
+    assertEquals(denied.headers.get("access-control-allow-origin"), null);
+    await denied.body?.cancel();
+
+    // Preflight OPTIONS succeeds without consuming the one-use lease.
+    const preflight = await fetch(endpoint, {
+      method: "OPTIONS",
+      headers: {
+        "Origin": "vscode-webview://test",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type",
+        "Access-Control-Request-Private-Network": "true",
+      },
+    });
+    assertEquals(preflight.status, 204);
+    assertEquals(preflight.headers.get("access-control-allow-origin"), "*");
+    assertEquals(preflight.headers.get("access-control-allow-private-network"), "true");
+    await preflight.body?.cancel();
+
+    // Authenticated POST delivers exact raw binary bytes without base64.
+    const uploaded = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: payload,
+    });
+    assertEquals(uploaded.status, 200);
+    assertEquals(uploaded.headers.get("access-control-allow-origin"), "*");
+    assertEquals(await uploaded.json(), {
+      kind: "object",
+      sha256: "abc",
+      byteLength: payload.byteLength,
+    });
+    assertEquals(received, payload);
+
+    // Reusing the one-use endpoint is denied.
+    const reuse = await fetch(endpoint, { method: "POST", body: payload });
+    assertEquals(reuse.status, 403);
+    await reuse.body?.cancel();
+  } finally {
+    lifetime.abort();
+    await gateway.dispose();
+  }
+});
+
+Deno.test("binary upload gateway enforces maximum payload size and revokes leases on abort", async () => {
+  const gateway = new FormActorGateway({ log: () => {} });
+  const lifetime = new AbortController();
+  try {
+    let calls = 0;
+    const oversizedUrl = await gateway.offerUpload(
+      lifetime.signal,
+      8,
+      () => {
+        calls++;
+        return Promise.resolve({ ok: true });
+      },
+    );
+    const rejected = await fetch(oversizedUrl, {
+      method: "POST",
+      body: new Uint8Array(16),
+    });
+    assertEquals(rejected.status, 413);
+    const body = await rejected.json() as { code: string };
+    assertEquals(body.code, "payload_too_large");
+    assertEquals(calls, 0);
+
+    // Streaming body without Content-Length is also capped mid-stream.
+    const streamedOversizedUrl = await gateway.offerUpload(
+      lifetime.signal,
+      8,
+      () => {
+        calls++;
+        return Promise.resolve({ ok: true });
+      },
+    );
+    const streamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+        controller.enqueue(new Uint8Array([5, 6, 7, 8, 9]));
+        controller.close();
+      },
+    });
+    const streamedRejected = await fetch(streamedOversizedUrl, {
+      method: "POST",
+      body: streamBody,
+    });
+    assertEquals(streamedRejected.status, 413);
+    const streamedBody = await streamedRejected.json() as { code: string };
+    assertEquals(streamedBody.code, "payload_too_large");
+    assertEquals(calls, 0);
+
+    // Revoking an unused lease denies subsequent uploads immediately.
+    const revokedController = new AbortController();
+    const revokedUrl = await gateway.offerUpload(
+      revokedController.signal,
+      1024,
+      () => Promise.resolve({ ok: true }),
+    );
+    revokedController.abort();
+    const afterRevoke = await fetch(revokedUrl, {
+      method: "POST",
+      body: new Uint8Array([1, 2, 3]),
+    });
+    assertEquals(afterRevoke.status, 403);
+    await afterRevoke.body?.cancel();
+
+    // Disposing the gateway aborts an in-flight upload handler and joins cleanup.
+    const entered = Promise.withResolvers<void>();
+    const handlerAborted = Promise.withResolvers<void>();
+    const inflightUrl = await gateway.offerUpload(
+      lifetime.signal,
+      1024,
+      (_bytes, signal) => {
+        entered.resolve();
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            handlerAborted.resolve();
+            reject(signal.reason);
+          }, { once: true });
+        });
+      },
+    );
+    const pendingFetch = fetch(inflightUrl, {
+      method: "POST",
+      body: new Uint8Array([9, 8, 7]),
+    }).catch(() => undefined);
+    await budget(entered.promise);
+    await budget(gateway.dispose());
+    await budget(handlerAborted.promise);
+    await budget(pendingFetch);
+  } finally {
+    lifetime.abort();
+    await gateway.dispose();
+  }
+});

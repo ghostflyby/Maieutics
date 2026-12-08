@@ -5,10 +5,9 @@ import {
   readSearch,
 } from "../maieutics-frontend/frontendHistory.ts";
 import type { HistoryHit, HistoryLocation } from "../maieutics-frontend/frontendConversation.ts";
-import { Buffer } from "node:buffer";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
-import { uploadAttachment, uploadAttachmentBytes } from "./attachments.ts";
+import { MaximumAttachmentBytes, uploadAttachment, uploadAttachmentBytes } from "./attachments.ts";
 import messages from "./locales/en.json" with { type: "json" };
 import { conversationChrome, escapeHtml } from "./conversationChrome.ts";
 import * as vscode from "vscode";
@@ -612,7 +611,7 @@ export class ConversationPanel {
         this.files.delete(handle);
       }
     }
-    if (request.method === "uploadBytes") {
+    if (request.method === "prepareUpload") {
       if (!this.structured) {
         throw new FrontendError(
           "structured_input_unavailable",
@@ -620,11 +619,36 @@ export class ConversationPanel {
           "Update the executable to attach files.",
         );
       }
+      if (!this.presentation) {
+        throw new FrontendError("view_not_ready", 0, vscode.l10n.t(messages.interrupted));
+      }
       const name = text(params.name, 1024);
       const mediaType = typeof params.mediaType === "string" ? text(params.mediaType, 256) : "";
-      const encoded = text(params.data, 33 * 1024 * 1024);
-      const bytes = Buffer.from(encoded, "base64");
-      return await uploadAttachmentBytes(client, this.sessionId, name, mediaType, bytes, signal);
+      const size = typeof params.size === "number" ? params.size : undefined;
+      if (
+        size !== undefined &&
+        (!Number.isFinite(size) || size < 0 || size > MaximumAttachmentBytes)
+      ) {
+        throw new FrontendError("payload_too_large", 413, "File exceeds 24 MiB.");
+      }
+      const leaseController = new AbortController();
+      const cancelBeforeReply = () => leaseController.abort(signal.reason);
+      signal.addEventListener("abort", cancelBeforeReply, { once: true });
+      try {
+        const url = await this.presentation.offerUpload(
+          AbortSignal.any([this.owner.signal, leaseController.signal]),
+          MaximumAttachmentBytes,
+          (bytes, uploadSignal) =>
+            uploadAttachmentBytes(client, this.sessionId, name, mediaType, bytes, uploadSignal),
+        );
+        signal.throwIfAborted();
+        return { url };
+      } catch (error) {
+        leaseController.abort(error);
+        throw error;
+      } finally {
+        signal.removeEventListener("abort", cancelBeforeReply);
+      }
     }
     if (request.method === "uploadUri") {
       if (!this.structured) {

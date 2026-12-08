@@ -393,9 +393,15 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             lock (_gate)
             {
                 var before = _volatileTitles.GetValueOrDefault(sessionId) ?? new SessionTitleState(null, false, 0);
-                _volatileTitles[sessionId] = before with { Title = normalized, Manual = normalized is not null,
-                    Revision = before.Revision + 1, ControlRevision = before.ControlRevision + 1,
-                    Initial = normalized is null ? "eligible" : "settled", Source = normalized is null ? "preview" : "manual" };
+                _volatileTitles[sessionId] = before with
+                {
+                    Title = normalized,
+                    Manual = normalized is not null,
+                    Revision = before.Revision + 1,
+                    ControlRevision = before.ControlRevision + 1,
+                    Initial = normalized is null ? "eligible" : "settled",
+                    Source = normalized is null ? "preview" : "manual"
+                };
             }
             Titles.Changed(sessionId);
             return normalized;
@@ -527,13 +533,26 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         }
     }
 
-    /// <summary>Ingests bytes into the content-addressed object store (the attachment upload
-    /// path). Identical bytes deduplicate by address. Null when this host has no object store
-    /// (Agent persistence disabled), which the frontend surfaces as a typed failure.</summary>
-    public AgentObjectDescriptor? IngestObject(Stream content)
+    /// <summary>Asynchronously ingests bytes into the content-addressed object store (the
+    /// attachment upload path). Identical bytes deduplicate by address. Null when this host has
+    /// no object store (Agent persistence disabled), which the frontend surfaces as a typed
+    /// failure.</summary>
+    public async Task<AgentObjectDescriptor?> IngestObjectAsync(
+        Stream content,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(content);
-        return _objectStore?.Ingest(content);
+        if (_objectStore is ObjectStore store)
+        {
+            var ingested = await store.IngestAsync(content, cancellationToken).ConfigureAwait(false);
+            return new AgentObjectDescriptor(ingested.Sha256, ingested.Size);
+        }
+
+        if (_objectStore is null) return null;
+        using var buffered = new MemoryStream();
+        await content.CopyToAsync(buffered, cancellationToken).ConfigureAwait(false);
+        buffered.Position = 0;
+        return _objectStore.Ingest(buffered);
     }
 
     /// <summary>Describes a published object without opening it; null when the store is absent

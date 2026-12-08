@@ -51,6 +51,16 @@ function renderMarkdown(
   }
 }
 
+/** Render sanitized static Markdown into an isolated shadow root for composer preview. */
+export function renderMarkdownPreview(
+  text: string,
+  element: HTMLElement,
+  signal: AbortSignal,
+  stylesheetUrl?: string,
+): void {
+  renderMarkdown(text, element, { outputId: "composer-preview", index: 0, signal }, stylesheetUrl);
+}
+
 /** Create a standalone browser renderer; importing this module does not mount DOM or open I/O. */
 export function createOutputRenderer(options: OutputRendererOptions): OutputRenderer {
   const lifetime = new AbortController();

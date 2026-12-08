@@ -5,7 +5,8 @@ import {
   readSearch,
 } from "../maieutics-frontend/frontendHistory.ts";
 import type { HistoryHit, HistoryLocation } from "../maieutics-frontend/frontendConversation.ts";
-import { uploadAttachment } from "./attachments.ts";
+import { Buffer } from "node:buffer";
+import { uploadAttachment, uploadAttachmentBytes } from "./attachments.ts";
 import messages from "./locales/en.json" with { type: "json" };
 import { conversationChrome, escapeHtml } from "./conversationChrome.ts";
 import * as vscode from "vscode";
@@ -37,6 +38,7 @@ import {
 } from "../maieutics-ui/core/draft.ts";
 import {
   type InputContext,
+  type PromptChoice,
   readStructuredInput,
   type StructuredInput,
 } from "../maieutics-frontend/frontendInput.ts";
@@ -580,6 +582,23 @@ export class ConversationPanel {
       return null;
     }
     if (request.method === "context") return await this.pickContext(client, signal);
+    if (request.method === "catalog") {
+      if (!this.structured) return { skills: [], prompts: [] };
+      const [skills, prompts] = await Promise.all([client.skills(signal), client.prompts(signal)]);
+      return { skills: skills.skills, prompts: prompts.prompts };
+    }
+    if (request.method === "selectPrompt") {
+      if (!this.structured || !this.native) {
+        throw new FrontendError(
+          "structured_input_unavailable",
+          400,
+          "Update the executable to select context.",
+        );
+      }
+      const prompt = readPromptChoice(params.prompt);
+      if (!prompt) throw new FrontendError("invalid_request", 400, "Invalid prompt selection.");
+      return await this.collectPromptArguments(this.native.quickInputs, prompt, signal);
+    }
     if (request.method === "upload") {
       const handle = text(params.handle, 128), uri = this.files.get(handle);
       if (!uri) throw new FrontendError("upload_expired", 400, "Select the file again.");
@@ -590,6 +609,39 @@ export class ConversationPanel {
       } finally {
         this.files.delete(handle);
       }
+    }
+    if (request.method === "uploadBytes") {
+      if (!this.structured) {
+        throw new FrontendError(
+          "structured_input_unavailable",
+          400,
+          "Update the executable to attach files.",
+        );
+      }
+      const name = text(params.name, 1024);
+      const mediaType = typeof params.mediaType === "string" ? text(params.mediaType, 256) : "";
+      const encoded = text(params.data, 33 * 1024 * 1024);
+      const bytes = Buffer.from(encoded, "base64");
+      return await uploadAttachmentBytes(client, this.sessionId, name, mediaType, bytes, signal);
+    }
+    if (request.method === "uploadUri") {
+      if (!this.structured) {
+        throw new FrontendError(
+          "structured_input_unavailable",
+          400,
+          "Update the executable to attach files.",
+        );
+      }
+      const rawUri = text(params.uri, 4096);
+      const uri = vscode.Uri.parse(rawUri, true);
+      if (uri.scheme !== "file" || vscode.workspace.getWorkspaceFolder(uri) === undefined) {
+        throw new FrontendError(
+          "invalid_request",
+          400,
+          "Only files inside the open workspace can be dropped directly.",
+        );
+      }
+      return await uploadAttachment(client, this.sessionId, uri, signal);
     }
     if (request.method === "queue") return await this.showQueue(client, signal);
     if (request.method === "branch") {
@@ -953,29 +1005,7 @@ export class ConversationPanel {
     if (!selected) return;
     if (selected.selectionKind === "skill") return { kind: "skill", name: selected.skill.name };
     if (selected.selectionKind === "prompt") {
-      const arguments_: Record<string, string> = Object.create(null);
-      for (const argument of selected.prompt.arguments) {
-        const value = await ui.input(
-          {
-            title: selected.prompt.name,
-            prompt: argument.description ?? argument.name,
-            placeHolder: `${argument.name}${argument.required ? " (required)" : " (optional)"}`,
-            validateInput: (value) =>
-              argument.required && !value ? "This argument is required." : undefined,
-          },
-          undefined,
-          { signal },
-        );
-        signal.throwIfAborted();
-        if (value === undefined) return;
-        if (value || argument.required) arguments_[argument.name] = value;
-      }
-      return {
-        kind: "prompt",
-        name: selected.prompt.name,
-        serverId: selected.prompt.serverId,
-        arguments: arguments_,
-      };
+      return await this.collectPromptArguments(ui, selected.prompt, signal);
     }
     const files = await vscode.window.showOpenDialog({
       canSelectMany: false,
@@ -988,6 +1018,36 @@ export class ConversationPanel {
     const handle = randomUUID();
     this.files.set(handle, files[0]);
     return { kind: "file", handle, name: files[0].path.split("/").pop() ?? "file" };
+  }
+
+  private async collectPromptArguments(
+    ui: QuickInputCoordinator,
+    prompt: PromptChoice,
+    signal: AbortSignal,
+  ): Promise<InputContext | undefined> {
+    const arguments_: Record<string, string> = Object.create(null);
+    for (const argument of prompt.arguments) {
+      const value = await ui.input(
+        {
+          title: prompt.name,
+          prompt: argument.description ?? argument.name,
+          placeHolder: `${argument.name}${argument.required ? " (required)" : " (optional)"}`,
+          validateInput: (value) =>
+            argument.required && !value ? "This argument is required." : undefined,
+        },
+        undefined,
+        { signal },
+      );
+      signal.throwIfAborted();
+      if (value === undefined) return;
+      if (value || argument.required) arguments_[argument.name] = value;
+    }
+    return {
+      kind: "prompt",
+      name: prompt.name,
+      serverId: prompt.serverId,
+      arguments: arguments_,
+    };
   }
 
   private async showQueue(
@@ -1186,4 +1246,46 @@ function text(value: unknown, limit: number): string {
     throw new Error(vscode.l10n.t(messages.invalidText));
   }
   return value;
+}
+
+function readPromptChoice(value: unknown): PromptChoice | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const candidate = value as Partial<PromptChoice>;
+  if (
+    typeof candidate.serverId !== "string" || candidate.serverId.length === 0 ||
+    candidate.serverId.length > 1024 ||
+    typeof candidate.name !== "string" || candidate.name.length === 0 ||
+    candidate.name.length > 64 ||
+    candidate.referencable !== true ||
+    !Array.isArray(candidate.arguments) || candidate.arguments.length > 64
+  ) {
+    return undefined;
+  }
+  const args: { name: string; description?: string; required: boolean }[] = [];
+  for (const item of candidate.arguments) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return undefined;
+    const arg = item as { name?: unknown; description?: unknown; required?: unknown };
+    if (
+      typeof arg.name !== "string" || arg.name.length === 0 || arg.name.length > 128 ||
+      typeof arg.required !== "boolean" ||
+      (arg.description !== undefined &&
+        (typeof arg.description !== "string" || arg.description.length > 1024))
+    ) {
+      return undefined;
+    }
+    args.push({
+      name: arg.name,
+      ...(arg.description !== undefined ? { description: arg.description } : {}),
+      required: arg.required,
+    });
+  }
+  return {
+    serverId: candidate.serverId,
+    name: candidate.name,
+    description: typeof candidate.description === "string"
+      ? candidate.description.slice(0, 1024)
+      : undefined,
+    referencable: true,
+    arguments: args,
+  };
 }

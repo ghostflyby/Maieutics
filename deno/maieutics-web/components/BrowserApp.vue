@@ -302,6 +302,7 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
             v-if="model.composer.contextPicker"
             :skills="model.composer.contextPicker.skills"
             :prompts="model.composer.contextPicker.prompts"
+            :initial-prompt="model.composer.contextPicker.initialPrompt"
             :localize="model.localizeShared"
             :on-select="model.composer.contextPicker.onSelect"
             :on-file="model.composer.contextPicker.onFile"

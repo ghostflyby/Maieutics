@@ -24,7 +24,11 @@ export interface ViewRequest extends ViewAddress {
     | "copy"
     | "draft"
     | "context"
+    | "catalog"
+    | "selectPrompt"
     | "upload"
+    | "uploadBytes"
+    | "uploadUri"
     | "complete"
     | "queue"
     | "reopenInput"
@@ -65,7 +69,11 @@ export function readViewRequest(value: unknown, address: ViewAddress): ViewReque
       "copy",
       "draft",
       "context",
+      "catalog",
+      "selectPrompt",
       "upload",
+      "uploadBytes",
+      "uploadUri",
       "complete",
       "queue",
       "reopenInput",

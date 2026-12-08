@@ -7,10 +7,12 @@ import { localize } from "./localization.ts";
 // Browser-only build entry. The extension host imports only its own wire contract.
 import {
   type ComposerActions,
+  type ComposerContextCatalog,
   ConversationRuntime,
   type ConversationSubmission,
   type ConversationViewState,
 } from "../../maieutics-ui/mod.ts";
+import { renderMarkdownPreview } from "../../maieutics-output-client/mod.ts";
 import type {
   ViewAddress,
   ViewEvent,
@@ -22,7 +24,11 @@ import type {
 import { createConversationSurfaces } from "./presentation.ts";
 import { ViewRequests } from "./requests.ts";
 import { type DraftSnapshot, readDraftSnapshot } from "../../maieutics-ui/core/draft.ts";
-import type { InputContext, StructuredInput } from "../../maieutics-frontend/frontendInput.ts";
+import type {
+  InputContext,
+  PromptChoice,
+  StructuredInput,
+} from "../../maieutics-frontend/frontendInput.ts";
 import ConversationApp from "./ConversationApp.vue";
 import type { ConversationAppState, ConversationLabels } from "./contracts.ts";
 
@@ -53,9 +59,10 @@ const request = <T>(
 
 const outputTheme = document.querySelector<HTMLLinkElement>("#output-theme");
 if (!outputTheme) throw new Error(localize(messages.missingStylesheet));
+const outputThemeHref = outputTheme.href;
 const surfaces = createConversationSurfaces(
   (message) => send("presentation", { message }),
-  outputTheme.href,
+  outputThemeHref,
   localize,
   config.readonly,
   (text) => request("copy", { text }),
@@ -96,6 +103,16 @@ let stopDraft: (() => void) | undefined;
 let frameQueue = Promise.resolve();
 let queuedFrames = 0;
 
+const MaximumUploadBytes = 24 * 1024 * 1024;
+
+function encodeBase64(bytes: Uint8Array): string {
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
+  }
+  return btoa(chunks.join(""));
+}
+
 function createComposerActions(localView: ConversationViewState): ComposerActions {
   return {
     complete: (text: string, cursor: number, signal: AbortSignal) =>
@@ -103,6 +120,17 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
         text,
         cursor,
       }, signal),
+    loadContextCatalog: (signal: AbortSignal) =>
+      request<ComposerContextCatalog>("catalog", undefined, signal),
+    selectPrompt: async (prompt: PromptChoice) => {
+      const selected = await request<InputContext | undefined>(
+        "selectPrompt",
+        { prompt },
+        localView.signal,
+      );
+      if (!selected || localView.signal.aborted || view !== localView) return;
+      localView.input.select(selected);
+    },
     pickContext: async () => {
       const selected = await request<
         InputContext | { kind: "file"; handle: string; name: string } | undefined
@@ -116,6 +144,38 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
         );
       } else localView.input.select(selected);
     },
+    uploadFiles: async (files: readonly File[]) => {
+      for (const file of files) {
+        if (localView.signal.aborted || view !== localView) return;
+        if (file.size > MaximumUploadBytes) {
+          throw new Error("File exceeds 24 MiB.");
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (bytes.length > MaximumUploadBytes) throw new Error("File exceeds 24 MiB.");
+        const data = encodeBase64(bytes);
+        await localView.input.upload(
+          file.name || "file",
+          (signal) =>
+            request<InputContext>("uploadBytes", {
+              name: file.name || "file",
+              mediaType: file.type,
+              data,
+            }, signal),
+        );
+      }
+    },
+    dropUris: async (uris: readonly string[]) => {
+      for (const uri of uris.slice(0, 16)) {
+        if (localView.signal.aborted || view !== localView) return;
+        const label = decodeURIComponent(uri.split("/").pop() || "file");
+        await localView.input.upload(
+          label,
+          (signal) => request<InputContext>("uploadUri", { uri }, signal),
+        );
+      }
+    },
+    renderPreview: (text: string, element: HTMLElement, signal: AbortSignal) =>
+      renderMarkdownPreview(text, element, signal, outputThemeHref),
   };
 }
 

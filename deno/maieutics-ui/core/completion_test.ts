@@ -1,0 +1,101 @@
+import { assertEquals } from "@std/assert";
+import {
+  type ComposerContextCatalog,
+  detectCompletionTrigger,
+  matchContextSuggestions,
+  mergeCompletionSuggestions,
+  stripTriggerToken,
+} from "./completion.ts";
+
+const catalog: ComposerContextCatalog = {
+  skills: [
+    { name: "review-pr", description: "Review pull requests carefully" },
+    { name: "debug-build", description: "Diagnose compiler issues" },
+  ],
+  prompts: [
+    {
+      serverId: "github",
+      name: "summarize",
+      description: "Summarize recent changes",
+      referencable: true,
+      arguments: [],
+    },
+    {
+      serverId: "internal",
+      name: "hidden",
+      description: "Not referencable",
+      referencable: false,
+      arguments: [],
+    },
+  ],
+};
+
+Deno.test("detectCompletionTrigger distinguishes leading commands and inline context tokens", () => {
+  assertEquals(detectCompletionTrigger("/rev", 4), {
+    kind: "command",
+    leader: "/",
+    tokenStart: 0,
+    tokenEnd: 4,
+    query: "rev",
+    includeContext: true,
+  });
+  assertEquals(detectCompletionTrigger("  %model fast", 13), {
+    kind: "command",
+    leader: "%",
+    tokenStart: 2,
+    tokenEnd: 13,
+    query: "model fast",
+    includeContext: false,
+  });
+  assertEquals(detectCompletionTrigger("/model fast", 11), {
+    kind: "command",
+    leader: "/",
+    tokenStart: 0,
+    tokenEnd: 11,
+    query: "model fast",
+    includeContext: false,
+  });
+  assertEquals(detectCompletionTrigger("please use $rev", 15), {
+    kind: "context",
+    leader: "$",
+    tokenStart: 11,
+    tokenEnd: 15,
+    query: "rev",
+  });
+  assertEquals(detectCompletionTrigger("check @sum", 10), {
+    kind: "context",
+    leader: "@",
+    tokenStart: 6,
+    tokenEnd: 10,
+    query: "sum",
+  });
+  assertEquals(detectCompletionTrigger("user@example.com", 16), undefined);
+  assertEquals(detectCompletionTrigger("plain message", 13), undefined);
+});
+
+Deno.test("matchContextSuggestions filters referencable items and ranks prefix matches first", () => {
+  const matches = matchContextSuggestions(catalog, "sum", 0, 4);
+  assertEquals(matches.map((item) => item.key), ["prompt:github/summarize"]);
+
+  const all = matchContextSuggestions(catalog, "", 0, 1);
+  assertEquals(all.map((item) => item.key), [
+    "skill:debug-build",
+    "skill:review-pr",
+    "prompt:github/summarize",
+  ]);
+});
+
+Deno.test("mergeCompletionSuggestions preserves command matches before context suggestions", () => {
+  const context = matchContextSuggestions(catalog, "rev", 0, 4);
+  const merged = mergeCompletionSuggestions(
+    4,
+    { tokenStart: 0, tokenEnd: 4, matches: ["%review"] },
+    context,
+  );
+  assertEquals(merged.map((item) => item.key), ["command:%review", "skill:review-pr"]);
+});
+
+Deno.test("stripTriggerToken removes the inline token cleanly without doubling whitespace", () => {
+  assertEquals(stripTriggerToken("run $rev now", 4, 8), { text: "run now", caret: 4 });
+  assertEquals(stripTriggerToken("/rev", 0, 4), { text: "", caret: 0 });
+});

@@ -57,5 +57,11 @@
   "skillsList": "Skills",
   "promptsList": "MCP prompts",
   "emptySkills": "No matching skills.",
-  "emptyPrompts": "No matching prompts."
+  "emptyPrompts": "No matching prompts.",
+  "preview": "Preview",
+  "edit": "Edit",
+  "previewEmpty": "Nothing to preview yet.",
+  "dropFilesHint": "Drop files to attach",
+  "skillKind": "skill",
+  "promptKind": "prompt"
 }

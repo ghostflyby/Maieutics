@@ -88,6 +88,7 @@ export interface BrowserFileReviewDialogModel {
 export interface BrowserContextPickerModel {
   readonly skills: readonly SkillChoice[];
   readonly prompts: readonly PromptChoice[];
+  readonly initialPrompt?: PromptChoice;
   readonly onSelect: (context: InputContext) => void;
   readonly onFile: () => void;
   readonly onClose: () => void;

@@ -1,13 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, shallowRef } from "vue";
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from "vue";
 import messages from "../locales/en.json" with { type: "json" };
 import { type ConversationLocalizer, formatConversationMessage } from "../localization.ts";
 import type { ConversationViewState } from "../core/runtime.ts";
 import type { ComposerActions, ConversationSubmission } from "./contracts.ts";
+import { MaximumInputCharacters } from "../../maieutics-frontend/frontendInput.ts";
 import {
-  type CommandCompletion,
-  MaximumInputCharacters,
-} from "../../maieutics-frontend/frontendInput.ts";
+  type ComposerContextCatalog,
+  type ComposerSuggestion,
+  detectCompletionTrigger,
+  matchContextSuggestions,
+  mergeCompletionSuggestions,
+  stripTriggerToken,
+} from "../core/completion.ts";
 import UiIcon from "./UiIcon.vue";
 
 const props = withDefaults(
@@ -34,85 +39,165 @@ const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘Enter" : "Ctrl
 const draft = ref(props.view.draft);
 const items = shallowRef(props.view.input.items);
 const editor = ref<HTMLTextAreaElement>();
-const suggestions = shallowRef<CommandCompletion>();
+const previewHost = ref<HTMLElement>();
+const suggestions = shallowRef<readonly ComposerSuggestion[]>([]);
+const previewing = ref(false);
+const dragDepth = ref(0);
+const dragging = computed(() => dragDepth.value > 0);
 const notice = ref("");
 const closed = ref(props.view.signal.aborted);
 
 let completion: AbortController | undefined;
+let previewAbort: AbortController | undefined;
 let completionRevision = -1;
 let completionCaret = -1;
 let observedRevision = props.view.input.revision;
+let cachedCatalog: ComposerContextCatalog | undefined;
+let catalogFetchedAt = 0;
+const catalogTtlMs = 30_000;
 
 const invalidate = () => {
   completion?.abort();
-  suggestions.value = undefined;
+  suggestions.value = [];
 };
 
 const showError = (error: unknown) => {
-  notice.value = error && typeof error === "object" && "code" in error &&
-      error.code === "input_capacity"
-    ? localize(messages.inputCapacity, MaximumInputCharacters)
+  if (error && typeof error === "object" && "code" in error && error.code === "input_capacity") {
+    notice.value = localize(messages.inputCapacity, MaximumInputCharacters);
+    return;
+  }
+  notice.value = error instanceof Error && error.message
+    ? error.message
     : localize(messages.invalidSubmission);
+};
+
+const readCatalog = async (signal: AbortSignal): Promise<ComposerContextCatalog | undefined> => {
+  const loader = props.actions?.loadContextCatalog;
+  if (!loader) return undefined;
+  const now = Date.now();
+  if (cachedCatalog && now - catalogFetchedAt < catalogTtlMs) return cachedCatalog;
+  const loaded = await loader(signal);
+  if (!signal.aborted) {
+    cachedCatalog = loaded;
+    catalogFetchedAt = Date.now();
+  }
+  return loaded;
 };
 
 const complete = () => {
   invalidate();
   const element = editor.value;
-  if (
-    !element || !props.actions?.complete ||
-    element.selectionStart !== element.selectionEnd || !/^\s*[%/]/.test(props.view.draft)
-  ) return;
+  if (!element || element.selectionStart !== element.selectionEnd) return;
+  const caret = element.selectionStart;
+  const trigger = detectCompletionTrigger(props.view.draft, caret);
+  if (!trigger) return;
+  const completeFn = props.actions?.complete;
+  const wantCommand = trigger.kind === "command" && Boolean(completeFn);
+  const wantContext = Boolean(props.actions?.loadContextCatalog) &&
+    (trigger.kind === "context" || (trigger.kind === "command" && trigger.includeContext));
+  if (!wantCommand && !wantContext) return;
+
   completion = new AbortController();
   const signal = AbortSignal.any([completion.signal, props.view.signal]);
   const revision = props.view.input.revision;
-  const caret = element.selectionStart;
-  void props.actions.complete(props.view.draft, caret, signal).then((answer) => {
+  const currentDraft = props.view.draft;
+
+  const commandTask = wantCommand && completeFn
+    ? completeFn(currentDraft, caret, signal)
+    : Promise.resolve(undefined);
+  const catalogTask = wantContext
+    ? readCatalog(signal).catch(() => undefined)
+    : Promise.resolve(undefined);
+
+  void Promise.all([commandTask, catalogTask]).then(([commandAnswer, catalog]) => {
     if (
       signal.aborted || props.view.input.revision !== revision ||
       editor.value?.selectionStart !== caret ||
       editor.value.selectionEnd !== caret
     ) return;
-    if (
-      answer.tokenStart < 0 || answer.tokenEnd < answer.tokenStart ||
-      answer.tokenEnd > props.view.draft.length || answer.matches.length > 128
-    ) return;
+    const contextMatches = catalog
+      ? matchContextSuggestions(catalog, trigger.query, trigger.tokenStart, trigger.tokenEnd)
+      : [];
+    const merged = mergeCompletionSuggestions(currentDraft.length, commandAnswer, contextMatches);
+    if (!merged.length) return;
     completionRevision = revision;
     completionCaret = caret;
-    suggestions.value = answer;
+    suggestions.value = merged;
   }).catch((error) => {
     if (!signal.aborted) notice.value = String(error);
   });
 };
 
-const chooseCompletion = (text: string) => {
-  const answer = suggestions.value;
+const chooseCompletion = (item: ComposerSuggestion) => {
   const element = editor.value;
   if (
-    !answer || !element || completionRevision !== props.view.input.revision ||
+    !element || completionRevision !== props.view.input.revision ||
     element.selectionStart !== completionCaret
   ) return;
-  const value = props.view.draft.slice(0, answer.tokenStart) + text +
-    props.view.draft.slice(answer.tokenEnd);
   invalidate();
+
+  if (item.kind === "command") {
+    const value = props.view.draft.slice(0, item.tokenStart) + item.text +
+      props.view.draft.slice(item.tokenEnd);
+    try {
+      props.view.setDraft(value);
+      notice.value = "";
+    } catch (error) {
+      showError(error);
+      return;
+    }
+    const nextCaret = item.tokenStart + item.text.length;
+    const settledRevision = props.view.input.revision;
+    void nextTick(() => {
+      element.focus();
+      if (props.view.input.revision === settledRevision) {
+        element.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+    return;
+  }
+
+  const stripped = stripTriggerToken(props.view.draft, item.tokenStart, item.tokenEnd);
   try {
-    props.view.setDraft(value);
+    props.view.setDraft(stripped.text);
+    if (item.kind === "skill") {
+      props.view.input.select({ kind: "skill", name: item.skill.name });
+    } else if (item.prompt.arguments.length === 0) {
+      props.view.input.select({
+        kind: "prompt",
+        serverId: item.prompt.serverId,
+        name: item.prompt.name,
+        arguments: {},
+      });
+    } else if (props.actions?.selectPrompt) {
+      void props.actions.selectPrompt(item.prompt).then(() => editor.value?.focus()).catch(
+        showError,
+      );
+      notice.value = "";
+      return;
+    } else if (props.actions?.pickContext) {
+      onPickContext();
+      notice.value = "";
+      return;
+    }
     notice.value = "";
   } catch (error) {
     showError(error);
     return;
   }
+  const settledRevision = props.view.input.revision;
   void nextTick(() => {
     element.focus();
-    element.setSelectionRange(
-      answer.tokenStart + text.length,
-      answer.tokenStart + text.length,
-    );
+    if (props.view.input.revision === settledRevision) {
+      element.setSelectionRange(stripped.caret, stripped.caret);
+    }
   });
 };
 
 const stop = closed.value ? () => {} : props.view.subscribe(() => {
   draft.value = props.view.draft;
   items.value = props.view.input.items;
+  if (!draft.value.trim() && previewing.value) previewing.value = false;
   if (observedRevision !== props.view.input.revision) {
     observedRevision = props.view.input.revision;
     invalidate();
@@ -123,15 +208,119 @@ const close = () => {
   closed.value = true;
   draft.value = "";
   items.value = [];
+  previewing.value = false;
+  dragDepth.value = 0;
+  cachedCatalog = undefined;
+  previewAbort?.abort();
   invalidate();
 };
 
 props.view.signal.addEventListener("abort", close, { once: true });
 onScopeDispose(() => {
   invalidate();
+  previewAbort?.abort();
+  cachedCatalog = undefined;
   props.view.signal.removeEventListener("abort", close);
   stop();
 });
+
+watch(
+  [previewing, draft, previewHost],
+  ([active, text, host]) => {
+    previewAbort?.abort();
+    if (!active || !host || !props.actions?.renderPreview) return;
+    if (!text.trim()) {
+      const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+      root.textContent = "";
+      return;
+    }
+    previewAbort = new AbortController();
+    const signal = AbortSignal.any([previewAbort.signal, props.view.signal]);
+    void Promise.resolve(props.actions.renderPreview(text, host, signal)).catch((error) => {
+      if (!signal.aborted) showError(error);
+    });
+  },
+  { flush: "post" },
+);
+
+const togglePreview = () => {
+  if (closed.value || !props.actions?.renderPreview) return;
+  invalidate();
+  previewing.value = !previewing.value;
+  if (!previewing.value) {
+    void nextTick(() => editor.value?.focus());
+  }
+};
+
+const canDrop = (transfer: DataTransfer | null): boolean => {
+  if (!transfer || closed.value || props.disabled) return false;
+  const types = Array.from(transfer.types ?? []);
+  return (Boolean(props.actions?.uploadFiles) && types.includes("Files")) ||
+    (Boolean(props.actions?.dropUris) && types.includes("text/uri-list"));
+};
+
+const onDragEnter = (event: DragEvent) => {
+  if (!canDrop(event.dataTransfer)) return;
+  event.preventDefault();
+  dragDepth.value++;
+};
+
+const onDragOver = (event: DragEvent) => {
+  if (!canDrop(event.dataTransfer)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+};
+
+const onDragLeave = (event: DragEvent) => {
+  if (dragDepth.value === 0) return;
+  if (event.dataTransfer && !canDrop(event.dataTransfer)) return;
+  dragDepth.value = Math.max(0, dragDepth.value - 1);
+};
+
+const onDrop = (event: DragEvent) => {
+  dragDepth.value = 0;
+  if (closed.value || props.disabled || !event.dataTransfer) return;
+  const files = Array.from(event.dataTransfer.files ?? []);
+  if (files.length > 0 && props.actions?.uploadFiles) {
+    event.preventDefault();
+    notice.value = "";
+    void props.actions.uploadFiles(files).catch(showError);
+    return;
+  }
+  if (props.actions?.dropUris) {
+    const raw = event.dataTransfer.getData("text/uri-list");
+    const uris = raw.split(/\r?\n/).map((line) => line.trim()).filter((line) =>
+      line.length > 0 && !line.startsWith("#")
+    );
+    if (uris.length > 0) {
+      event.preventDefault();
+      notice.value = "";
+      void props.actions.dropUris(uris).catch(showError);
+    }
+  }
+};
+
+const onEditorPaste = (event: ClipboardEvent) => {
+  if (closed.value || props.disabled || !props.actions?.uploadFiles || !event.clipboardData) {
+    return;
+  }
+  const files = Array.from(event.clipboardData.files ?? []);
+  if (files.length === 0) return;
+  if (event.clipboardData.getData("text/plain")) return;
+  event.preventDefault();
+  notice.value = "";
+  void props.actions.uploadFiles(files).catch(showError);
+};
+
+const onPreviewKeydown = (event: KeyboardEvent) => {
+  if (
+    event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
+    !props.view.signal.aborted && !props.disabled
+  ) {
+    event.preventDefault();
+    onSubmit();
+  }
+};
 
 const submitDisabled = computed(() =>
   closed.value || props.disabled || (!draft.value.trim() && !items.value.length) ||
@@ -151,14 +340,19 @@ const onSubmit = () => {
 };
 
 const onEditorKeydown = (event: KeyboardEvent) => {
-  if (event.key === "Escape" && suggestions.value?.matches.length) {
+  if (event.key === "Escape" && suggestions.value.length) {
     event.preventDefault();
     invalidate();
     return;
   }
+  if (event.key === "Tab" && !event.shiftKey && suggestions.value.length) {
+    event.preventDefault();
+    chooseCompletion(suggestions.value[0]);
+    return;
+  }
   if (
     (event.key === "ArrowDown" || event.key === "ArrowUp") &&
-    suggestions.value?.matches.length
+    suggestions.value.length
   ) {
     const buttons = event.currentTarget instanceof HTMLTextAreaElement
       ? Array.from(
@@ -223,17 +417,46 @@ const onPickContext = () => {
   <form
     class="mui-composer"
     :data-composer-view-id="view.id"
+    :data-dragging="dragging ? 'true' : undefined"
     :aria-label="localize(messages.composer)"
     @submit.prevent="onSubmit"
+    @dragenter="onDragEnter"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDrop"
   >
+    <p v-if="dragging" class="mui-composer-drop-banner" aria-live="polite">
+      {{ localize(messages.dropFilesHint) }}
+    </p>
     <ul
-      v-if="suggestions?.matches.length"
+      v-if="suggestions.length"
       class="mui-completions"
       :aria-label="localize(messages.completions)"
       @keydown="onCompletionsKeydown"
     >
-      <li v-for="text in suggestions.matches" :key="text">
-        <button type="button" @mousedown.prevent @click="chooseCompletion(text)">{{ text }}</button>
+      <li v-for="item in suggestions" :key="item.key">
+        <button
+          v-if="item.kind === 'command'"
+          type="button"
+          @mousedown.prevent
+          @click="chooseCompletion(item)"
+        >{{ item.label }}</button>
+        <button
+          v-else
+          type="button"
+          class="mui-completion-rich"
+          @mousedown.prevent
+          @click="chooseCompletion(item)"
+        >
+          <span class="mui-completion-head">
+            <span class="mui-completion-label">{{ item.label }}</span>
+            <span class="mui-completion-kind">
+              {{ item.kind === "skill" ? localize(messages.skillKind) : item.serverId }}
+            </span>
+          </span>
+          <small v-if="item.description"
+            class="mui-completion-detail">{{ item.description }}</small>
+        </button>
       </li>
     </ul>
     <ul class="mui-context" :aria-label="localize(messages.selectedContext)">
@@ -251,6 +474,7 @@ const onPickContext = () => {
       </li>
     </ul>
     <textarea
+      v-show="!previewing"
       ref="editor"
       class="mui-editor"
       :value="draft"
@@ -260,10 +484,22 @@ const onPickContext = () => {
       :aria-label="localize(messages.messageInput)"
       @keydown="onEditorKeydown"
       @input="onEditorInput"
+      @paste="onEditorPaste"
       @click="complete"
       @select="complete"
       @keyup="onEditorKeyup"
     />
+    <div
+      v-if="previewing"
+      class="mui-composer-preview"
+      role="region"
+      tabindex="0"
+      :aria-label="localize(messages.preview)"
+      @keydown="onPreviewKeydown"
+    >
+      <div v-if="draft.trim()" ref="previewHost" class="mui-composer-preview-body" />
+      <p v-else class="mui-composer-preview-empty">{{ localize(messages.previewEmpty) }}</p>
+    </div>
     <p v-if="notice" role="status" class="mui-composer-notice">{{ notice }}</p>
     <button
       v-if="actions?.pickContext"
@@ -272,6 +508,14 @@ const onPickContext = () => {
       :disabled="closed || disabled"
       @click="onPickContext"
     ><UiIcon name="paperclip" :size="14" />{{ localize(messages.addContext) }}</button>
+    <button
+      v-if="actions?.renderPreview"
+      type="button"
+      class="mui-button mui-composer-preview-toggle"
+      :disabled="closed || (!previewing && !draft.trim())"
+      :aria-pressed="previewing"
+      @click="togglePreview"
+    ><UiIcon :name="previewing ? 'edit' : 'eye'" :size="14" />{{ previewing ? localize(messages.edit) : localize(messages.preview) }}</button>
     <slot name="leading-actions" />
     <small class="mui-composer-hint">{{ localize(messages.sendShortcut, shortcut) }}</small>
     <slot name="trailing-actions" />

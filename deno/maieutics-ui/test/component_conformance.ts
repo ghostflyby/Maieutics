@@ -481,6 +481,10 @@ export async function runComponentConformance(artifact: Artifact): Promise<strin
   passed.push(
     "context-only submissions share draft revisions, cancel pending uploads and preserve editor focus",
   );
+  await checkComposerEnhancements(artifact);
+  passed.push(
+    "composer supports inline skill/prompt completion, drag-and-drop uploads, and markdown preview",
+  );
   return passed;
 }
 
@@ -596,6 +600,162 @@ async function checkDraftContext(artifact: Artifact): Promise<void> {
       "valid retry retained stale rejection",
     );
     equal(submissions.length, 2, "correcting the draft did not permit an explicit retry");
+  } finally {
+    mounted.unmount();
+    view.dispose();
+    await runtime.dispose();
+    root.remove();
+  }
+}
+
+async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
+  const runtime = new ConversationRuntime(
+    "composer-enhancements",
+    new FixtureConversation("composer-enhancements", 1),
+  );
+  const view = runtime.attachView("composer-enhancements");
+  const root = document.createElement("div");
+  document.body.append(root);
+  const uploaded: string[] = [];
+  const droppedUris: string[] = [];
+  const prompted: string[] = [];
+  const rendered: string[] = [];
+  const mounted = artifact.mountConversationComposer(root, {
+    view,
+    actions: {
+      complete: (text, cursor) =>
+        Promise.resolve({
+          tokenStart: 0,
+          tokenEnd: cursor,
+          matches: text.startsWith("/") ? ["%status"] : [],
+        }),
+      loadContextCatalog: () =>
+        Promise.resolve({
+          skills: [{ name: "review-pr", description: "Review pull requests" }],
+          prompts: [
+            {
+              serverId: "github",
+              name: "summarize",
+              description: "Summarize changes",
+              referencable: true,
+              arguments: [],
+            },
+            {
+              serverId: "github",
+              name: "issue",
+              description: "Draft an issue",
+              referencable: true,
+              arguments: [{ name: "title", required: true }],
+            },
+          ],
+        }),
+      selectPrompt: (prompt) => {
+        prompted.push(`${prompt.serverId}/${prompt.name}`);
+        return Promise.resolve();
+      },
+      uploadFiles: (files) => {
+        uploaded.push(...files.map((file) => file.name));
+        return Promise.resolve();
+      },
+      dropUris: (uris) => {
+        droppedUris.push(...uris);
+        return Promise.resolve();
+      },
+      renderPreview: (text, element) => {
+        rendered.push(text);
+        const shadow = element.shadowRoot ?? element.attachShadow({ mode: "open" });
+        shadow.textContent = `rendered:${text}`;
+      },
+    },
+  });
+  try {
+    await waitFor(() => !!root.querySelector("textarea"), "enhanced composer did not mount");
+    const editor = root.querySelector<HTMLTextAreaElement>("textarea");
+    const form = root.querySelector<HTMLFormElement>("form");
+    assert(editor && form, "composer elements missing");
+
+    editor.value = "please use $rev";
+    editor.setSelectionRange(15, 15);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelectorAll(".mui-completions button").length === 1,
+      "inline skill completion did not appear",
+    );
+    root.querySelector<HTMLButtonElement>(".mui-completions button")?.click();
+    await waitFor(
+      () =>
+        view.draft === "please use " &&
+        view.input.items.some((item) => item.label === "review-pr"),
+      "selecting an inline skill did not strip trigger and attach skill chip",
+    );
+
+    editor.value = "@sum";
+    editor.setSelectionRange(4, 4);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelectorAll(".mui-completions button").length === 1,
+      "inline prompt completion did not appear",
+    );
+    root.querySelector<HTMLButtonElement>(".mui-completions button")?.click();
+    await waitFor(
+      () =>
+        view.draft === "" &&
+        view.input.items.some((item) => item.label.includes("summarize")),
+      "selecting a parameterless prompt did not attach prompt chip",
+    );
+
+    editor.value = "@iss";
+    editor.setSelectionRange(4, 4);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelectorAll(".mui-completions button").length === 1,
+      "parameterized prompt completion did not appear",
+    );
+    root.querySelector<HTMLButtonElement>(".mui-completions button")?.click();
+    await waitFor(
+      () => prompted.length === 1 && prompted[0] === "github/issue",
+      "selecting a parameterized prompt did not invoke selectPrompt",
+    );
+
+    const fileTransfer = new DataTransfer();
+    fileTransfer.items.add(new File(["hello"], "notes.txt", { type: "text/plain" }));
+    form.dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: fileTransfer }),
+    );
+    await waitFor(() => uploaded[0] === "notes.txt", "dropping a file did not call uploadFiles");
+
+    const uriTransfer = new DataTransfer();
+    uriTransfer.setData("text/uri-list", "file:///workspace/README.md\n");
+    form.dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: uriTransfer }),
+    );
+    await waitFor(
+      () => droppedUris[0] === "file:///workspace/README.md",
+      "dropping a URI list did not call dropUris",
+    );
+
+    editor.value = "**Bold preview**";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    const previewButton = root.querySelector<HTMLButtonElement>(".mui-composer-preview-toggle");
+    assert(previewButton, "preview toggle button missing");
+    await waitFor(
+      () => !previewButton.disabled,
+      "preview button stayed disabled for non-empty draft",
+    );
+    previewButton.click();
+    await waitFor(
+      () =>
+        rendered.at(-1) === "**Bold preview**" &&
+        root.querySelector(".mui-composer-preview-body")?.shadowRoot?.textContent ===
+          "rendered:**Bold preview**",
+      "composer preview did not render markdown into shadow root",
+    );
+    equal(root.querySelector("textarea"), editor, "entering preview remounted the text editor");
+    previewButton.click();
+    await waitFor(
+      () => !root.querySelector(".mui-composer-preview") && document.activeElement === editor,
+      "leaving preview did not restore focus to the editor",
+    );
   } finally {
     mounted.unmount();
     view.dispose();

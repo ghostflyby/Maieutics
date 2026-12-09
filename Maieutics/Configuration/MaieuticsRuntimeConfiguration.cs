@@ -1981,7 +1981,11 @@ internal sealed class MaieuticsRuntimeConfiguration :
         if (source.FormatCapabilities.Contains("ImageInput", StringComparer.Ordinal) &&
             resolution.Effective.Contains("ImageInput", StringComparer.Ordinal))
             capabilities |= AgentModelCapabilities.ImageInput;
-        return (capabilities, resolution.Effective.Where(static name => name != "ImageInput").ToArray(),
+        if (source.FormatCapabilities.Contains("DocumentInput", StringComparer.Ordinal) &&
+            resolution.Effective.Contains("DocumentInput", StringComparer.Ordinal))
+            capabilities |= AgentModelCapabilities.DocumentInput;
+        return (capabilities,
+            resolution.Effective.Where(static name => name is not ("ImageInput" or "DocumentInput")).ToArray(),
             resolution.MaxBuiltinToolCalls);
     }
 

@@ -222,7 +222,7 @@ public sealed class AgentSession : IAgentSession
                           throw new InvalidOperationException("The Agent run profile lease returned a null profile.");
             profile.Options.Validate();
             var tools = CreateToolRegistry(profile.Tools.Concat(_fixedTools).Concat(InteractionTools(profile.Options)));
-            ValidateInput(turn, profile.Options);
+            ValidateInput(turn, profile);
 
             var options = profile.Options;
             if (options.OutputTarget is { } configuredTarget)
@@ -289,7 +289,8 @@ public sealed class AgentSession : IAgentSession
         var options = profile.Options;
         ValidateModelCapabilities(profile, run.Tools.Count);
         var recordingClient = new RecordingChatClient(profile.ChatClient, _objectStore,
-            profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
+            profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput),
+            profile.Capabilities.HasFlag(AgentModelCapabilities.DocumentInput));
         var toolState = new RunToolState(this, run, recordingClient, options, _objectStore);
         recordingClient.SetUpdateObserver(toolState.ObserveProviderUpdateAsync);
         using var functionClient = new FunctionInvokingChatClient(recordingClient)
@@ -519,9 +520,11 @@ public sealed class AgentSession : IAgentSession
         return trimmed;
     }
 
-    private static void ValidateInput(AgentTurn turn, AgentSessionOptions options)
+    private static void ValidateInput(AgentTurn turn, AgentRunProfile profile)
     {
+        var options = profile.Options;
         var characters = 0;
+        var documents = 0;
         foreach (var content in turn.Contents)
         {
             if (content is null)
@@ -538,6 +541,9 @@ public sealed class AgentSession : IAgentSession
                     // already bounded when they were ingested into the object store.
                     AgentBlobContent.Validate(data);
                     characters = checked(characters + data.Data.Length);
+                    if (AgentBlobContent.TryParse(data, out var descriptor) &&
+                        string.Equals(descriptor.MediaType, "application/pdf", StringComparison.OrdinalIgnoreCase))
+                        ValidateDocument(descriptor, profile, ref documents);
                     break;
                 default:
                     throw new AgentUnsupportedResponseException(
@@ -547,6 +553,30 @@ public sealed class AgentSession : IAgentSession
 
         if (characters > options.MaxInputCharacters)
             throw new AgentInputLimitExceededException(characters, options.MaxInputCharacters);
+    }
+
+    private static void ValidateDocument(
+        AgentObjectDescriptor descriptor,
+        AgentRunProfile profile,
+        ref int documents)
+    {
+        if (!profile.Capabilities.HasFlag(AgentModelCapabilities.DocumentInput))
+            throw new AgentModelCapabilityException(
+                AgentModelCapabilities.DocumentInput,
+                profile.ModelIdentity);
+        if (descriptor.Size is <= 0 or > AgentMedia.MaximumDocumentBytes)
+            throw new AgentAttachmentLimitExceededException(
+                "application/pdf",
+                nameof(AgentMedia.MaximumDocumentBytes),
+                descriptor.Size,
+                AgentMedia.MaximumDocumentBytes);
+        documents++;
+        if (documents > AgentMedia.MaximumDocuments)
+            throw new AgentAttachmentLimitExceededException(
+                "application/pdf",
+                nameof(AgentMedia.MaximumDocuments),
+                documents,
+                AgentMedia.MaximumDocuments);
     }
 
     private static void ValidateModelCapabilities(AgentRunProfile profile, int toolCount)
@@ -1200,7 +1230,11 @@ public sealed class AgentSession : IAgentSession
         }
     }
 
-    private sealed class RecordingChatClient(IChatClient innerClient, IAgentObjectStore? objectStore, bool supportsImages) : IChatClient
+    private sealed class RecordingChatClient(
+        IChatClient innerClient,
+        IAgentObjectStore? objectStore,
+        bool supportsImages,
+        bool supportsDocuments) : IChatClient
     {
         private readonly Lock _gate = new();
         private readonly List<RecordedIteration> _iterations = [];
@@ -1215,7 +1249,7 @@ public sealed class AgentSession : IAgentSession
             var iteration = Interlocked.Increment(ref _iterationCount);
             var request = messages.Select(static message => message.Clone()).ToArray();
             var response = await innerClient
-                .GetResponseAsync(await AgentMedia.ProjectAsync(request, objectStore, supportsImages, cancellationToken)
+                .GetResponseAsync(await AgentMedia.ProjectAsync(request, objectStore, supportsImages, supportsDocuments, cancellationToken)
                     .ConfigureAwait(false), options, cancellationToken)
                 .ConfigureAwait(false);
             ValidateConversationId(response.ConversationId);
@@ -1282,7 +1316,7 @@ public sealed class AgentSession : IAgentSession
             var recorded = false;
             try
             {
-                var projected = await AgentMedia.ProjectAsync(request, objectStore, supportsImages, cancellationToken)
+                var projected = await AgentMedia.ProjectAsync(request, objectStore, supportsImages, supportsDocuments, cancellationToken)
                     .ConfigureAwait(false);
                 await foreach (var update in innerClient
                                    .GetStreamingResponseAsync(projected, options, cancellationToken)

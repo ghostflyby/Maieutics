@@ -176,7 +176,10 @@ public enum AgentModelCapabilities
     FunctionCalling = 2,
 
     /// <summary>The selected model and adapter support native image inputs.</summary>
-    ImageInput = 4
+    ImageInput = 4,
+
+    /// <summary>The selected model and adapter support native document inputs such as PDF.</summary>
+    DocumentInput = 8
 }
 
 /// <summary>Represents the input submitted for one Agent run.</summary>

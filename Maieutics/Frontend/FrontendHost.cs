@@ -518,6 +518,8 @@ internal sealed class FrontendHost : IAsyncDisposable
             ConversationView: new FrontendConversationCapability(1),
             InputRequests: _inputRequests is null ? null : new FrontendInputRequestsCapability(1),
             OutputMedia: new FrontendOutputMediaCapability(1, _objectStore is null ? ["text"] : ["text", "image"]),
+            InputMedia: new FrontendInputMediaCapability(1,
+                _objectStore is null ? ["text"] : ["text", "image", "document"]),
             StructuredInput: new FrontendStructuredInputCapability(1, FrontendTurnSubmission.MaxContextItems),
             SessionProfile: _service.HasProfileSelection ? new FrontendSessionProfileCapability(1) : null,
             History: new FrontendHistoryCapability(1),

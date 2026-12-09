@@ -28,12 +28,14 @@ internal sealed record FrontendCapabilities(
     FrontendConversationCapability? ConversationView = null,
     FrontendInputRequestsCapability? InputRequests = null,
     FrontendOutputMediaCapability? OutputMedia = null,
+    FrontendInputMediaCapability? InputMedia = null,
     FrontendStructuredInputCapability? StructuredInput = null,
     FrontendSessionProfileCapability? SessionProfile = null,
     FrontendHistoryCapability? History = null,
     FrontendManagementCapability? Management = null);
 
 internal sealed record FrontendManagementCapability(int Version);
+
 internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, string ReloadOutcome, long ReloadAttempt,
     FrontendSessionProfile Profile, string WorkspaceRoot, FrontendProject[] Projects, FrontendMcpStatus[] Mcp,
     FrontendPermissionStatus[] Permissions, string PluginHostState, FrontendPluginStatus[] Plugins);
@@ -63,6 +65,10 @@ internal sealed record FrontendConversationCapability(int Version);
 
 internal sealed record FrontendInputRequestsCapability(int Version);
 internal sealed record FrontendOutputMediaCapability(int Version, string[] Media);
+
+/// <summary>The input media the executable can ingest into a session's object library. A model
+/// still has to declare the matching capability before an attachment reaches its provider.</summary>
+internal sealed record FrontendInputMediaCapability(int Version, string[] Media);
 
 /// <summary>A bounded, independently addressable conversation output block.</summary>
 internal sealed record FrontendViewEntry(string Id, int Ordinal, string InteractionId, string Kind,

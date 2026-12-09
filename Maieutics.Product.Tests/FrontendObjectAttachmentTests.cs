@@ -122,7 +122,7 @@ public sealed class FrontendObjectAttachmentTests
         // The third marker's display name carries the grammar's quote/backslash escapes;
         // the server must reverse them exactly like the extension does.
         var text = $"Look\n[[maieutics:object sha256={first.Sha256} mime=image/png name=\"shot.png\"]]\n"
-                   + $"[[maieutics:object sha256={second.Sha256} mime=application/pdf name=\"my \\\"shot\\\"\\\\v1.pdf\"]]";
+                   + $"[[maieutics:object sha256={second.Sha256} mime=image/jpeg name=\"my \\\"shot\\\"\\\\v1.jpg\"]]";
 
         await using var events = await harness.OpenEventsAsync(sessionId, TestContext.Current.CancellationToken);
         await events.ReceiveFrameAsync(TestContext.Current.CancellationToken);
@@ -154,8 +154,8 @@ public sealed class FrontendObjectAttachmentTests
         Assert.Equal("data", parts[2].GetProperty("kind").GetString());
         var secondValue = parts[2].GetProperty("value");
         Assert.Equal(second.Sha256, secondValue.GetProperty("sha256").GetString());
-        Assert.Equal("application/pdf", secondValue.GetProperty("mediaType").GetString());
-        Assert.Equal("my \"shot\"\\v1.pdf", secondValue.GetProperty("name").GetString());
+        Assert.Equal("image/jpeg", secondValue.GetProperty("mediaType").GetString());
+        Assert.Equal("my \"shot\"\\v1.jpg", secondValue.GetProperty("name").GetString());
     }
 
     [Fact(Timeout = 60_000)]

@@ -481,7 +481,7 @@ public sealed class DenoReplPermissionPresetTests
 
     private sealed class FixedLayerSource(PermissionLayer appDefaults) : IPermissionLayerSource
     {
-        public PermissionLayer? AppDefaults => appDefaults;
+        public PermissionLayer AppDefaults => appDefaults;
 
         public PermissionLayer? WorkspaceProfile => null;
 

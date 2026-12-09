@@ -81,6 +81,28 @@ public sealed class BuiltinToolCallLimitChatClientTests
         })).LimitName);
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task HostedToolsOtherThanWebSearchShareTheSameCeiling()
+    {
+        var inner = new StubChatClient(
+        [
+            new ChatResponseUpdate { Contents = [new CodeInterpreterToolCallContent("ci_1")] },
+            new ChatResponseUpdate { Contents = [new McpServerToolCallContent("mcp_1", "search", "server")] }
+        ]);
+        using var client = new BuiltinToolCallLimitChatClient(inner);
+
+        var exception = await Assert.ThrowsAnyAsync<AgentToolLimitExceededException>(async () =>
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync(
+                               [new ChatMessage(ChatRole.User, "run")],
+                               OptionsWithLimit(1),
+                               TestContext.Current.CancellationToken))
+            {
+            }
+        });
+        Assert.Equal(1, exception.Maximum);
+    }
+
     private static ChatOptions OptionsWithLimit(int limit)
     {
         return new ChatOptions

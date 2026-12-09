@@ -1117,3 +1117,113 @@
     outline-offset: 1px;
   }
 }
+
+.mui-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mui-space-2);
+  min-width: 0;
+}
+
+.mui-tasks-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mui-space-2);
+}
+
+.mui-tasks-header h2,
+.mui-tasks-header h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.mui-tasks-action {
+  border: 1px solid var(--mui-border);
+  border-radius: 6px;
+  background: var(--mui-surface-elevated);
+  color: var(--mui-text);
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.mui-tasks-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mui-tasks-notice {
+  margin: 0;
+  color: var(--mui-muted);
+  font-size: 0.85rem;
+}
+
+.mui-tasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mui-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mui-tasks-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--mui-space-2);
+  border: 1px solid var(--mui-border-subtle);
+  border-radius: 8px;
+  padding: 4px 6px;
+}
+
+.mui-tasks-list li[data-active="true"] {
+  border-color: var(--mui-accent);
+  background: var(--mui-accent-soft);
+}
+
+.mui-task-row {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--mui-space-2);
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 2px 4px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mui-task-kind {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mui-task-status {
+  flex: none;
+  color: var(--mui-muted);
+  font-size: 0.8rem;
+}
+
+.mui-task-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mui-space-1);
+  border-top: 1px solid var(--mui-border-subtle);
+  padding-top: var(--mui-space-2);
+}
+
+.mui-task-detail pre {
+  max-height: 16rem;
+  overflow: auto;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.8rem;
+}

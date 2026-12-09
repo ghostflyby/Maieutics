@@ -7,6 +7,12 @@ import type {
   UsageSummary,
 } from "../maieutics-frontend/frontendProtocol.ts";
 import type { SubagentSnapshotView } from "../maieutics-frontend/turnView.ts";
+import type {
+  TaskListEntry,
+  TaskSnapshot,
+  TerminalFrame,
+  TerminalInfo,
+} from "../maieutics-frontend/frontendProtocol.ts";
 import type { BrowserMessage, MessageKey } from "./localize.ts";
 export type { QueueState, SessionInfo };
 export type RunState =
@@ -42,6 +48,23 @@ export interface RunSummary {
     detailTruncated?: boolean;
   }[];
 }
+export interface TerminalViewState {
+  id: string;
+  frame?: TerminalFrame;
+  error?: BrowserMessage;
+  busy: boolean;
+}
+export interface TerminalPlaneModel {
+  terminals: readonly TerminalInfo[];
+  selectedId?: string;
+  terminal?: TerminalViewState;
+  disabled?: boolean;
+  onRefresh(): void;
+  onOpen(id: string): void;
+  onInput(text: string): void;
+  onInterrupt(): void;
+  onClose(): void;
+}
 export interface RunDetailsModel extends RunSummary {
   disabled?: boolean;
   onCancelChild?(runId: string): void;
@@ -63,6 +86,13 @@ export interface SessionView {
   profileId?: string;
   overrideProfileId?: string;
   interaction: { humanRequests: boolean; imageOutput: boolean };
+  tasks: readonly TaskListEntry[];
+  taskDetail?: TaskSnapshot;
+  taskSelectedUri?: string;
+  tasksBusy: boolean;
+  tasksError?: BrowserMessage;
+  terminals: readonly TerminalInfo[];
+  terminal?: TerminalViewState;
 }
 export const runLabels: Record<RunState, MessageKey> = {
   idle: "runIdle",

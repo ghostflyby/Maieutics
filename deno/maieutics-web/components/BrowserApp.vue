@@ -348,12 +348,16 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
       <InspectorDrawer
         v-if="model.inspector"
         :localize="model.localize"
+        :localize-shared="model.localizeShared"
         :tab="model.inspector.tab"
         :modal="model.inspector.modal"
         :run-details="model.inspector.runDetails"
         :queue-model="model.inspector.queueModel"
         :artifact-list="model.inspector.artifactList"
         :artifact-preview="model.inspector.artifactPreview"
+        :tasks="model.inspector.tasks"
+        :terminal-plane="model.inspector.terminalPlane"
+        :terminal-available="model.inspector.terminalAvailable"
         :on-select-tab="model.inspector.onSelectTab"
         :on-close="model.inspector.onClose"
       />

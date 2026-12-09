@@ -21,7 +21,9 @@ import type {
   RunDetailsModel,
   SessionListModel,
   SettingsModel,
+  TerminalPlaneModel,
 } from "./contracts.ts";
+import type { TaskPlaneModel } from "../maieutics-ui/mod.ts";
 import type { BrowserMessage, Localizer } from "./localize.ts";
 
 export interface BrowserSnapshotView {
@@ -125,13 +127,18 @@ export interface BrowserComposerSectionModel {
 }
 
 export interface BrowserInspectorSectionModel {
-  readonly tab: "run" | "queue" | "artifacts";
+  readonly tab: "run" | "queue" | "artifacts" | "tasks" | "terminals";
   readonly modal: boolean;
   readonly runDetails: RunDetailsModel;
   readonly queueModel: QueueModel;
   readonly artifactList: ArtifactListModel;
   readonly artifactPreview: ArtifactPreviewModel;
-  readonly onSelectTab: (tab: "run" | "queue" | "artifacts") => void;
+  readonly tasks: TaskPlaneModel;
+  readonly terminalPlane: TerminalPlaneModel;
+  readonly terminalAvailable: boolean;
+  readonly onSelectTab: (
+    tab: "run" | "queue" | "artifacts" | "tasks" | "terminals",
+  ) => void;
   readonly onClose: () => void;
 }
 

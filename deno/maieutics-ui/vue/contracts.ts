@@ -81,3 +81,21 @@ export interface SessionExplorerGroup {
   readonly current?: boolean;
   readonly items: readonly SessionExplorerItem[];
 }
+
+/** The session task plane as a passive list plus one bounded detail read. */
+export interface TaskPlaneModel {
+  readonly entries: readonly import("../../maieutics-frontend/frontendProtocol.ts").TaskListEntry[];
+  readonly busy: boolean;
+  readonly error?: string;
+  readonly detail?: import("../../maieutics-frontend/frontendProtocol.ts").TaskSnapshot;
+  readonly selectedUri?: string;
+  readonly disabled?: boolean;
+  onRefresh(): void;
+  onSelect(
+    entry: import("../../maieutics-frontend/frontendProtocol.ts").TaskListEntry,
+  ): void;
+  onCancel(
+    entry: import("../../maieutics-frontend/frontendProtocol.ts").TaskListEntry,
+  ): void;
+  onCloseDetail(): void;
+}

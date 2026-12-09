@@ -50,6 +50,8 @@ export class BrowserSession {
   readonly savedDrafts: DraftSnapshot[] = [];
   structured = false;
   typedProfile = false;
+  /** Whether the connected server advertises the session terminal surface. */
+  terminalEnabled = false;
   constructor(
     private readonly connection: BrowserConnection,
     info: SessionInfo,
@@ -465,6 +467,7 @@ export class BrowserSession {
   /** Re-reads the session-owned terminal list; persistent and timed-out one-shot
    * terminals are both listed while they live. */
   async refreshTerminals(signal = this.owner.signal) {
+    if (!this.terminalEnabled) return;
     const read = ++this.terminalsRead;
     try {
       const terminals = await this.connection.terminals(this.state.info.id, signal);
@@ -482,6 +485,7 @@ export class BrowserSession {
     this.changed();
   }
   openTerminal(id: string) {
+    if (!this.terminalEnabled) return;
     this.terminalOwner?.abort();
     const owner = new AbortController();
     this.terminalOwner = owner;

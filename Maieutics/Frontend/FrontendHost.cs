@@ -1438,6 +1438,7 @@ internal sealed class FrontendHost : IAsyncDisposable
                 sessionId,
                 new FrontendHistoryObserver(
                     historyFrames.Writer,
+                    new AgentSessionId(addressedSession),
                     () => _service.DescribeSession(sessionId).Context));
         async Task PumpHistoryAsync(Channel<FrontendEventFrame> frames)
         {

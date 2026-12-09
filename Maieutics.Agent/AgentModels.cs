@@ -238,6 +238,10 @@ public sealed record AgentTranscript
 public sealed record AgentTranscriptTurn
 {
     /// <summary>Initializes a transcript turn with its model identity.</summary>
+    /// <param name="runId">The run that produced the turn.</param>
+    /// <param name="messages">The canonical messages of the turn.</param>
+    /// <param name="modelIdentity">The model that produced the turn, when known.</param>
+    /// <param name="truncated">Whether the turn was interrupted or exhausted its budget.</param>
     /// <param name="summary">Whether this turn is a durable history summary that replaced older
     /// turns. The raw replaced turns stay in the transcript store for audit and export.</param>
     public AgentTranscriptTurn(

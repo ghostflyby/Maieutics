@@ -189,6 +189,7 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
           :key="model.management.sessionId"
           :session-id="model.management.sessionId"
           :request="model.management.request"
+          :memory-enabled="model.management.memoryEnabled"
           mode="status"
           :localize="model.localize"
         />

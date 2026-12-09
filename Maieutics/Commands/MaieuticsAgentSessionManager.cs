@@ -208,7 +208,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             }
 
             throw new ArgumentException(
-                "Transcript persistence is disabled; enable Maieutics:Agent:Persistence:Enabled to resume sessions.");
+                "Transcript persistence is disabled; remove the --ephemeral opt-out (or Maieutics:Agent:Persistence:Enabled=false) to resume sessions.");
         }
 
         MoveForeground(Resolve(sessionId));
@@ -259,7 +259,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         if (_storeFactory is null)
         {
             throw new ArgumentException(
-                "Transcript persistence is disabled; enable Maieutics:Agent:Persistence:Enabled to fork sessions.");
+                "Transcript persistence is disabled; remove the --ephemeral opt-out (or Maieutics:Agent:Persistence:Enabled=false) to fork sessions.");
         }
 
         var familyId = ResolveFamily(sourceId) ?? throw new AgentSessionNotFoundException(sourceId);
@@ -570,7 +570,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     {
         if (_reclaimer is null || _storeFactory is null)
             throw new ArgumentException(
-                "Transcript persistence is disabled; enable Maieutics:Agent:Persistence:Enabled to reclaim objects.");
+                "Transcript persistence is disabled; remove the --ephemeral opt-out (or Maieutics:Agent:Persistence:Enabled=false) to reclaim objects.");
 
         var liveIds = new HashSet<string>(StringComparer.Ordinal);
         if (_familiesRoot is not null && Directory.Exists(_familiesRoot))
@@ -594,7 +594,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     {
         if (_storeFactory is null || _familiesRoot is null || _viewSessionsRoot is null || _objectsRoot is null)
             throw new ArgumentException(
-                "Transcript persistence is disabled; enable Maieutics:Agent:Persistence:Enabled to build the object view.");
+                "Transcript persistence is disabled; remove the --ephemeral opt-out (or Maieutics:Agent:Persistence:Enabled=false) to build the object view.");
 
         var familyStores = new List<SqliteTranscriptStore>();
         if (Directory.Exists(_familiesRoot))

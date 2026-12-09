@@ -299,12 +299,16 @@ public sealed class FrontendProcessSmokeTests
         using var client = new HttpClient();
         client.BaseAddress = new Uri(discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL"));
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", discovery.GetProperty("token").GetString());
-        using var response = await client.PostAsJsonAsync("/v1/render/template", new {
+        using var response = await client.PostAsJsonAsync("/v1/render/template", new
+        {
             version = 1, documentId = "published", source = "{{ report.total.toFixed(2) }} {{ empty }}\n\nLater prose",
-            template = new { version = 1, bindings = new object[] {
+            template = new
+            {
+                version = 1, bindings = new object[] {
                 new { name = "report", state = "ready", value = new { total = 42 } },
                 new { name = "empty", state = "ready", undefined = true }
-            } }
+            }
+            }
         }, budget.Token);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var result = await response.Content.ReadFromJsonAsync<JsonElement>(budget.Token);
@@ -325,7 +329,8 @@ public sealed class FrontendProcessSmokeTests
         using var client = new HttpClient();
         client.BaseAddress = new Uri(discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL"));
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", discovery.GetProperty("token").GetString());
-        using var response = await client.PostAsJsonAsync("/v1/render/vue", new {
+        using var response = await client.PostAsJsonAsync("/v1/render/vue", new
+        {
             version = 1, documentId = "published", vue = new { version = 1, format = "markdown" },
             source = "# Counter\n\n<script setup>import { ref } from 'vue'; const count = ref(0);</script>\n\n<button @click=\"count++\">Count</button><span>{{ count }}</span>\n\n<style scoped>button {color:red;}</style>"
         }, budget.Token);
@@ -348,7 +353,8 @@ public sealed class FrontendProcessSmokeTests
         using var client = new HttpClient();
         client.BaseAddress = new Uri(discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL"));
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", discovery.GetProperty("token").GetString());
-        using var response = await client.PostAsJsonAsync("/v1/render/assistant", new {
+        using var response = await client.PostAsJsonAsync("/v1/render/assistant", new
+        {
             version = 1, documentId = "published",
             source = "---\ntitle: Counter\n---\n# Counter\n\n<script setup>import { ref } from 'vue'; const count = ref(0);</script>\n\n<button @click=\"count++\">+</button><span>{{ count }}</span>"
         }, budget.Token);
@@ -372,17 +378,20 @@ public sealed class FrontendProcessSmokeTests
         client.BaseAddress = new Uri(discovery.GetProperty("url").GetString() ?? throw new InvalidOperationException("Missing URL"));
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", discovery.GetProperty("token").GetString());
         var kernelPid = discovery.GetProperty("pid").GetInt32();
-        using var attempt = await client.PostAsJsonAsync("/v1/render/vue", new {
+        using var attempt = await client.PostAsJsonAsync("/v1/render/vue", new
+        {
             version = 1, documentId = "control", vue = new { version = 1, format = "sfc" },
             source = $"<script setup>Deno.kill({kernelPid}, 'SIGKILL')</script><template/>"
         }, budget.Token);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, attempt.StatusCode);
-        using var selfSignal = await client.PostAsJsonAsync("/v1/render/vue", new {
+        using var selfSignal = await client.PostAsJsonAsync("/v1/render/vue", new
+        {
             version = 1, documentId = "self", vue = new { version = 1, format = "sfc" },
             source = "<script setup>Deno.kill(Deno.pid, 'SIGKILL')</script><template/>"
         }, budget.Token);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, selfSignal.StatusCode);
-        using var recovered = await client.PostAsJsonAsync("/v1/render/markdown", new {
+        using var recovered = await client.PostAsJsonAsync("/v1/render/markdown", new
+        {
             version = 1, documentId = "after", source = "Kernel survived worker signal"
         }, budget.Token);
         Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
@@ -603,15 +612,15 @@ public sealed class FrontendProcessSmokeTests
                 {
                     reads++;
                     Assert.True(saveAll);
-                    value = new { documents = new[] {new {uri=new Uri(Path.Combine(workspace.Path,"smoke.txt")).AbsoluteUri,version=1,kind="text"}} };
+                    value = new { documents = new[] { new { uri = new Uri(Path.Combine(workspace.Path, "smoke.txt")).AbsoluteUri, version = 1, kind = "text" } } };
                 }
                 else if (request.GetProperty("method").GetString() == "maieutics/documents/save")
                 {
                     applies++;
                     Assert.True(saveAll);
-                    var document=Assert.Single(parameters.GetProperty("documents").EnumerateArray());
-                    Assert.Equal(1,document.GetProperty("version").GetInt32());
-                    value=new {status="saved",saved=new[] {document.GetProperty("uri").GetString()}};
+                    var document = Assert.Single(parameters.GetProperty("documents").EnumerateArray());
+                    Assert.Equal(1, document.GetProperty("version").GetInt32());
+                    value = new { status = "saved", saved = new[] { document.GetProperty("uri").GetString() } };
                 }
                 else if (request.GetProperty("method").GetString() == "maieutics/documents/read")
                 {
@@ -682,6 +691,7 @@ public sealed class FrontendProcessSmokeTests
                 Assert.Equal(1, capabilities.GetProperty("structuredInput").GetProperty("version").GetInt32());
                 var session = await client.GetFromJsonAsync<JsonElement>(
                     "/v1/agent/session", TestContext.Current.CancellationToken);
+                Assert.False(session.GetProperty("persistenceEnabled").GetBoolean());
                 var sessionId = session.GetProperty("id").GetString()!;
 
                 using var response = await client.PostAsJsonAsync(
@@ -694,8 +704,11 @@ public sealed class FrontendProcessSmokeTests
 
                 var turn = await client.PostAsJsonAsync(
                     $"/v1/agent/sessions/{sessionId}/queue",
-                    new { items = new[] { new { input = new { text = "write the smoke file [example](skill://absent)",
-                        context = new[] { new { kind = "skill", name = "smoke" } } } } } },
+                    new
+                    {
+                        items = new[] { new { input = new { text = "write the smoke file [example](skill://absent)",
+                        context = new[] { new { kind = "skill", name = "smoke" } } } } }
+                    },
                     TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.Accepted, turn.StatusCode);
                 var item = Assert.Single((await turn.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
@@ -733,7 +746,14 @@ public sealed class FrontendProcessSmokeTests
                 Assert.Equal("write the smoke file [example](skill://absent)", viewBody.GetProperty("text").GetString());
                 Assert.NotEmpty(provider.RequestBodies);
                 Assert.All(provider.RequestBodies, request =>
-                    Assert.Contains("VitePress-based Markdown", request.GetRawText()));
+                {
+                    var requestText = request.GetRawText();
+                    Assert.Contains("VitePress-based Markdown", requestText);
+                    // The ephemeral host must still compose the skill catalogue into the
+                    // system prompt instead of silently dropping it.
+                    Assert.Contains("## Skills", requestText);
+                    Assert.Contains("smoke: Smoke test context (skill://smoke)", requestText);
+                });
             }
             finally
             {
@@ -890,6 +910,12 @@ public sealed class FrontendProcessSmokeTests
         {
             startInfo.ArgumentList.Add("--Maieutics:Agent:Persistence:Enabled");
             startInfo.ArgumentList.Add("true");
+        }
+        else
+        {
+            // Persistence is on by default, so the explicit opt-out is what makes this a
+            // genuinely ephemeral host rather than silently inheriting the persistent path.
+            startInfo.ArgumentList.Add("--ephemeral");
         }
         if (readMode is { } selectedReadMode)
         {

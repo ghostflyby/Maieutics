@@ -20,7 +20,7 @@ This produces three major usability and safety defects:
 ## 2. Default-On Persistence & Tiered Permission Presets
 
 ### 2.1 Enable Persistence by Default
-- Change `MaieuticsAgentPersistenceOptions.Enabled` default from `false` to `true` (preserving an explicit opt-out flag `--ephemeral` / `Maieutics:Agent:Persistence:Enabled = false` for disposable CLI runs and isolated tests).
+- `MaieuticsAgentPersistenceOptions.Enabled` defaults to `true` and is read at startup. The explicit opt-out flag `--ephemeral` / `Maieutics:Agent:Persistence:Enabled = false` keeps disposable CLI runs and isolated tests ephemeral.
 - Default-on persistence guarantees that session history, branching, `ObjectStore` multimodal attachments, `read_image`, and persistent workspace checkpoints work immediately on first launch.
 
 ### 2.2 Tiered Workspace Permission Presets

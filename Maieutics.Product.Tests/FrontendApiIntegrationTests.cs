@@ -557,6 +557,72 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task EphemeralHostKeepsProfilesCommandsAndSkillInjectionAvailable()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        var token = deadline.Token;
+        await using var area = TempArea.Create("ephemeral-host");
+        var skillsRoot = Path.Combine(area.Path, "skills");
+        var skillDirectory = Path.Combine(skillsRoot, "ephemeral-probe");
+        Directory.CreateDirectory(skillDirectory);
+        await File.WriteAllTextAsync(
+            Path.Combine(skillDirectory, "SKILL.md"),
+            "---\nname: ephemeral-probe\ndescription: Ephemeral host probe\n---\nSkill body.\n",
+            token);
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(
+            token,
+            provider,
+            hanging: false,
+            extraArguments: ["--ephemeral"],
+            transformConfiguration: body =>
+            {
+                var configuration = JsonNode.Parse(body)
+                    ?? throw new InvalidOperationException("The test configuration is missing.");
+                var maieutics = configuration["Maieutics"]
+                    ?? throw new InvalidOperationException("The Maieutics section is missing.");
+                maieutics["Skills"] = new JsonObject
+                {
+                    ["WorkspaceRoot"] = skillsRoot,
+                    // Pin the user source inside the test area so the developer's own skills
+                    // never change the composed prompt.
+                    ["UserRoot"] = Path.Combine(area.Path, "user-skills")
+                };
+                return configuration.ToJsonString();
+            });
+        using var client = harness.CreateClient();
+
+        // The ephemeral process must keep the profile and prompt wiring even though it has
+        // no transcript store: DescribeSession feeds both capabilities and session.
+        var capabilities = await client.GetFromJsonAsync<JsonElement>("/v1/agent/capabilities", token);
+        Assert.Equal(1, capabilities.GetProperty("protocolVersion").GetInt32());
+        Assert.False(capabilities.GetProperty("session").GetProperty("persistenceEnabled").GetBoolean());
+        Assert.Equal(1, capabilities.GetProperty("sessionProfile").GetProperty("version").GetInt32());
+        var session = await client.GetFromJsonAsync<JsonElement>("/v1/agent/session", token);
+        Assert.False(session.GetProperty("persistenceEnabled").GetBoolean());
+        var sessionId = Assert.IsType<string>(session.GetProperty("id").GetString());
+
+        // The session-addressed command path resolves the profile wrapper, which used to
+        // throw before the ephemeral manager carried the runtime configuration.
+        foreach (var text in new[] { "%session current", "%session list", "%model list" })
+        {
+            using var response = await client.PostAsJsonAsync(
+                $"/v1/agent/sessions/{sessionId}/turns", new { text }, token);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var answer = await response.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.False(string.IsNullOrWhiteSpace(answer.GetProperty("markdown").GetString()));
+        }
+
+        // A real turn must carry the composed skill catalogue, not silently drop it.
+        await harness.SubmitTurnAsync(sessionId, "which skills are available?", token);
+        await provider.Completion.WaitAsync(token);
+        var prompt = provider.RequestBody.GetRawText();
+        Assert.Contains("## Skills", prompt);
+        Assert.Contains("ephemeral-probe: Ephemeral host probe (skill://ephemeral-probe)", prompt);
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task TurnStreamsEventsAndCommitsTheTranscript()
     {
         await using var harness = await StartHostAsync(TestContext.Current.CancellationToken);
@@ -2413,7 +2479,8 @@ public sealed class FrontendApiIntegrationTests
             bool hanging,
             Action<WebApplicationBuilder>? configureBuilder = null,
             string model = "test-model",
-            Func<string, string>? transformConfiguration = null)
+            Func<string, string>? transformConfiguration = null,
+            string[]? extraArguments = null)
         {
             var configurationFile = Path.Combine(
                 Path.GetTempPath(),
@@ -2445,7 +2512,8 @@ public sealed class FrontendApiIntegrationTests
             [
                 "--config", configurationFile,
                 "--frontend-discovery", discoveryPath,
-                "--Maieutics:DataRoot", dataRoot
+                "--Maieutics:DataRoot", dataRoot,
+                .. extraArguments ?? []
             ], builder =>
             {
                 // Existing fixtures script conversation calls only; title behavior has its own coverage.

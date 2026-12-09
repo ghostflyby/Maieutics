@@ -2454,7 +2454,7 @@ internal sealed partial class PluginHostManager(
         }
         foreach (var diagnostic in diagnostics)
         {
-            _logger.LogWarning("{Diagnostic}.", diagnostic);
+            _logger.LogWarning("{Diagnostic}.", LogText.Escape(diagnostic));
         }
         return result;
     }
@@ -2902,7 +2902,7 @@ internal sealed partial class PluginHostManager(
             await ApplyApprovalSnapshotAsync(previouslyBlocked).ConfigureAwait(false);
             _logger.LogInformation(
                 "Plugin '{PluginId}' declarations approved (fingerprint {FingerprintPrefix}).",
-                pluginId,
+                LogText.Escape(pluginId),
                 fingerprint[..8]);
         }
         finally
@@ -2965,7 +2965,7 @@ internal sealed partial class PluginHostManager(
             _reconcile.Release();
         }
 
-        _logger.LogInformation("Plugin '{PluginId}' approval revoked; workers stopped.", pluginId);
+        _logger.LogInformation("Plugin '{PluginId}' approval revoked; workers stopped.", LogText.Escape(pluginId));
         return $"Revoked '{descriptor.Name}' — workers stopped pending re-approval.";
     }
 
@@ -3923,7 +3923,7 @@ internal sealed partial class PluginHostManager(
         }
 
         foreach (var diagnostic in descriptor.ExtensionDiagnostics)
-            _logger.LogWarning("Plugin '{PluginId}': {Diagnostic}.", descriptor.Id, diagnostic);
+            _logger.LogWarning("Plugin '{PluginId}': {Diagnostic}.", LogText.Escape(descriptor.Id), LogText.Escape(diagnostic));
     }
 
     /// <summary>The effective policy of one plugin's process-launch scope: the plugin's

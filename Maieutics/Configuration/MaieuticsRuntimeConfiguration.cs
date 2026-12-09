@@ -95,6 +95,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
     private readonly IAgentToolApprovalGate? _toolApprovalGate;
     private readonly AgentToolApprovalMemory? _toolApprovalMemory;
     private readonly Frontend.ToolApprovalWaitTimeout? _toolApprovalWaitTimeout;
+    private readonly Processes.IProcessSandboxPolicy _processSandbox;
 
     public MaieuticsRuntimeConfiguration(
         IConfiguration configuration,
@@ -103,6 +104,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         IEnumerable<IConfiguredChatClientFactory> factories,
         IReadOnlyList<AIFunction> builtInTools,
         TerminalFunctions terminalFunctions,
+        Processes.IProcessSandboxPolicy processSandbox,
         ILogger<MaieuticsRuntimeConfiguration> logger,
         PermissionOverrideRegistry? permissionOverrides = null,
         IdeToolFamily? ideTools = null,
@@ -120,6 +122,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         _factories = CreateFactoryRegistry(factories);
         _builtInTools = builtInTools ?? throw new ArgumentNullException(nameof(builtInTools));
         _terminalFunctions = terminalFunctions ?? throw new ArgumentNullException(nameof(terminalFunctions));
+        _processSandbox = processSandbox ?? throw new ArgumentNullException(nameof(processSandbox));
         _ideTools = ideTools;
         _toolApprovalGate = toolApprovalGate;
         _toolApprovalMemory = toolApprovalMemory;
@@ -291,6 +294,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     public MaieuticsRuntimeStatus GetStatus()
     {
+        // Launcher probing is filesystem I/O; keep it outside the configuration gate.
+        var sandbox = _processSandbox.GetStatus();
         lock (_gate)
         {
             var snapshot = GetCurrent();
@@ -319,7 +324,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     0,
                     MaieuticsConfigurationReloadOutcome.NotAttempted,
                     snapshot.Version),
-                capabilityInfos);
+                capabilityInfos)
+            {
+                Sandbox = sandbox
+            };
         }
     }
 

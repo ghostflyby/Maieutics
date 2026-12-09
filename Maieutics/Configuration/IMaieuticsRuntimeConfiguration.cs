@@ -1,4 +1,5 @@
 using Maieutics.Agent;
+using Maieutics.Processes;
 using Maieutics.Providers.Probing;
 
 namespace Maieutics.Configuration;
@@ -98,7 +99,12 @@ internal sealed record MaieuticsRuntimeStatus(
     long Version,
     MaieuticsModelProfileSelection ModelSelection,
     MaieuticsConfigurationReloadInfo LastReload,
-    IReadOnlyList<MaieuticsCapabilityInfo> CapabilityProfiles);
+    IReadOnlyList<MaieuticsCapabilityInfo> CapabilityProfiles)
+{
+    /// <summary>The active process-sandbox posture, including whether this platform has a
+    /// native launcher, or null when the host has no sandbox policy (tests and embeddings).</summary>
+    internal ProcessSandboxStatus? Sandbox { get; init; }
+}
 
 internal sealed record MaieuticsCapabilityInfo(
     string SourceId,

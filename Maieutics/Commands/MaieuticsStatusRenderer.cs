@@ -90,6 +90,18 @@ internal static class MaieuticsStatusRenderer
             .Append(MarkdownText.CodeSpan(snapshot.Workspace.Version.ToString()))
             .AppendLine("; path redacted)");
 
+        if (snapshot.Runtime.Sandbox is { } sandbox)
+        {
+            output.Append("- Process sandbox: mode ")
+                .Append(MarkdownText.CodeSpan(sandbox.Mode))
+                .Append("; ")
+                .Append(sandbox.LauncherAvailable
+                    ? "launcher "
+                    : "no native launcher (")
+                .Append(MarkdownText.CodeSpan(sandbox.Launcher ?? sandbox.Detail))
+                .AppendLine(sandbox.LauncherAvailable ? string.Empty : ")");
+        }
+
         var plugins = snapshot.Plugins;
         output.Append("- Plugins: ")
             .Append(MarkdownText.CodeSpan(plugins.State.ToString()))

@@ -35,7 +35,14 @@ internal sealed class FrontendManagement(
                 PermissionKinds.GetName(pair.Key), pair.Value.AllowAll, pair.Value.DenyAll,
                 pair.Value.Allow.Count, pair.Value.Deny.Count)).ToArray(),
             snapshot.Plugins.State.ToString(),
-            plugins.GetStatus());
+            plugins.GetStatus(),
+            snapshot.Runtime.Sandbox is { } sandbox
+                ? new FrontendSandboxStatus(
+                    sandbox.Mode,
+                    sandbox.LauncherAvailable,
+                    sandbox.Launcher,
+                    sandbox.Detail)
+                : null);
     }
 
     internal FrontendPluginDeclaration Review(string pluginId)

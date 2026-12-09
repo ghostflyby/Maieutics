@@ -31,6 +31,7 @@ internal sealed class TerminalSession : IAsyncDisposable
     private readonly IReadOnlyList<string> _launchArguments;
     private readonly EffectivePolicy _policy;
     private readonly ProcessExecution _execution;
+    private readonly AgentSessionId? _ownerSessionId;
     private ProcessLaunchPlan.LaunchPlan? _launch;
     private readonly Lock _signalGate = new();
     private readonly Lock _stateGate = new();
@@ -71,7 +72,8 @@ internal sealed class TerminalSession : IAsyncDisposable
         ITerminalProcessFactory factory,
         ILogger<TerminalSession> logger,
         ProcessExecution execution,
-        ProcessLaunchPlan.LaunchPlan? launch = null)
+        ProcessLaunchPlan.LaunchPlan? launch = null,
+        AgentSessionId? ownerSessionId = null)
     {
         SessionId = sessionId;
         IsDefault = isDefault;
@@ -81,6 +83,7 @@ internal sealed class TerminalSession : IAsyncDisposable
         _launchArguments = launchArguments;
         _policy = policy;
         _execution = execution;
+        _ownerSessionId = ownerSessionId;
         _launch = launch;
         _options = options;
         _factory = factory;
@@ -186,12 +189,14 @@ internal sealed class TerminalSession : IAsyncDisposable
             SetState(TerminalSessionState.Starting);
             try
             {
-                // The default shell is lazy and can never request approval. Explicit PTYs
-                // already carry their plan from the registry.
+                // The default shell is a persistent, interactive launch: when the platform
+                // has no native sandbox launcher it is reviewable and keeps terminal input
+                // after approval instead of being hard-blocked.
                 var launch = _launch ??= await _execution.PrepareAsync(
                     _policy, _executable, _launchArguments, _workingDirectory, "terminal_run",
-                    "terminal_start_failed", sessionId: null, outsideSandbox: false,
-                    reviewable: false, cancellationToken, hasTerminal: true).ConfigureAwait(false);
+                    "terminal_start_failed", _ownerSessionId, outsideSandbox: false,
+                    reviewable: true, cancellationToken, hasTerminal: true,
+                    allowTerminalInputAfterApproval: _kind == TerminalSessionKind.Persistent).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 var processStart = StartProcess(launch, cancellationToken);
                 _processStart = processStart;

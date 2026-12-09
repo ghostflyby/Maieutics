@@ -256,6 +256,11 @@ internal sealed class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/agent/sessions/{sessionId}/inputs/{requestId}", HandleScopedInput);
         frontend.MapPost("/v1/agent/ide/{requestId}", HandleIdeAnswer);
         frontend.MapGet("/v1/model/profiles", HandleModelProfiles);
+        frontend.MapGet("/v1/model/sources", HandleModelSources);
+        frontend.MapPost("/v1/model/sources/{sourceId}/discover", HandleDiscoverModels);
+        frontend.MapPost("/v1/model/sources/{sourceId}/probe", HandleProbeEndpoint);
+        frontend.MapGet("/v1/model/probes", HandleEndpointProbes);
+        frontend.MapDelete("/v1/model/probes", HandleClearEndpointProbes);
         frontend.MapPost("/v1/agent/commands", HandleCommand);
         frontend.MapPost("/v1/agent/complete", HandleComplete);
         frontend.MapGet("/v1/status", HandleStatus);
@@ -598,6 +603,57 @@ internal sealed class FrontendHost : IAsyncDisposable
     {
         await GuardAsync(context, () => Task.FromResult(
             Results.Json(_service.ListModelProfiles(), FrontendJsonContext.Default.FrontendModelProfileArray)));
+    }
+
+    private async Task HandleModelSources(HttpContext context)
+    {
+        await GuardAsync(context, () => Task.FromResult(
+            Results.Json(_service.ListModelSources(), FrontendJsonContext.Default.StringArray)));
+    }
+
+    private async Task HandleDiscoverModels(HttpContext context, string sourceId)
+    {
+        await GuardAsync(context, async () =>
+        {
+            var groups = await _service.DiscoverModelsAsync(sourceId, context.RequestAborted)
+                .ConfigureAwait(false);
+            return Results.Json(groups, FrontendJsonContext.Default.FrontendModelDiscoveryResponseArray);
+        });
+    }
+
+    private async Task HandleProbeEndpoint(HttpContext context, string sourceId)
+    {
+        string? model = null;
+        if (context.Request.ContentLength is > 0)
+        {
+            var request = await ReadJsonAsync(
+                    context, FrontendJsonContext.Default.FrontendEndpointProbeRequest)
+                .ConfigureAwait(false);
+            if (request is null) return;
+
+            model = request.Model;
+        }
+
+        await GuardAsync(context, async () =>
+            Results.Json(
+                await _service.ProbeEndpointAsync(sourceId, model, context.RequestAborted)
+                    .ConfigureAwait(false),
+                FrontendJsonContext.Default.FrontendEndpointProbe));
+    }
+
+    private async Task HandleEndpointProbes(HttpContext context)
+    {
+        await GuardAsync(context, () => Task.FromResult(
+            Results.Json(_service.ListEndpointProbes(), FrontendJsonContext.Default.FrontendEndpointProbeArray)));
+    }
+
+    private async Task HandleClearEndpointProbes(HttpContext context)
+    {
+        await GuardAsync(context, () =>
+        {
+            _service.ClearEndpointProbes();
+            return Task.FromResult(Results.NoContent());
+        });
     }
 
     private async Task HandleGcSession(HttpContext context, string sessionId)

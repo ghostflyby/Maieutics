@@ -62,7 +62,10 @@ public sealed class GatedModelProvider : IAsyncDisposable
     private readonly bool _applyPatchFlow;
     private readonly string? _applyPatchOperationJson;
     private readonly bool _webSearchFlow;
+    private readonly bool _thinkingFlow;
     private readonly int _webSearchCalls;
+    private readonly long _cachedInputTokens;
+    private readonly long _reasoningTokens;
     private readonly string _toolName;
     private readonly string _toolArgumentsJson;
     private readonly string? _expectedToolResultText;
@@ -92,6 +95,12 @@ public sealed class GatedModelProvider : IAsyncDisposable
     /// <param name="applyPatchOperationJson">Apply-patch flow: the operation JSON.</param>
     /// <param name="webSearchFlow">Serve a server-executed web-search answer.</param>
     /// <param name="webSearchCalls">Web-search flow: how many search items to emit.</param>
+    /// <param name="thinkingFlow">Anthropic only: serve a thinking block and a redacted
+    /// thinking block before the answer.</param>
+    /// <param name="cachedInputTokens">OpenAI flavors: cached input tokens reported in the
+    /// answer stream's usage; zero omits the usage chunk on Chat Completions.</param>
+    /// <param name="reasoningTokens">OpenAI flavors: reasoning tokens reported in the answer
+    /// stream's usage; zero omits the usage chunk on Chat Completions.</param>
     public GatedModelProvider(
         ModelApiFlavor flavor = ModelApiFlavor.ChatCompletions,
         ProviderGateMode mode = ProviderGateMode.Gated,
@@ -106,7 +115,10 @@ public sealed class GatedModelProvider : IAsyncDisposable
         bool applyPatchFlow = false,
         string? applyPatchOperationJson = null,
         bool webSearchFlow = false,
-        int webSearchCalls = 1)
+        int webSearchCalls = 1,
+        bool thinkingFlow = false,
+        long cachedInputTokens = 0,
+        long reasoningTokens = 0)
     {
         if (applyPatchFlow && applyPatchOperationJson is null)
             throw new ArgumentException("The apply-patch flow requires an operation JSON.", nameof(applyPatchOperationJson));
@@ -123,8 +135,13 @@ public sealed class GatedModelProvider : IAsyncDisposable
         _applyPatchFlow = applyPatchFlow;
         _applyPatchOperationJson = applyPatchOperationJson;
         _webSearchFlow = webSearchFlow;
+        _thinkingFlow = thinkingFlow;
         _webSearchCalls = webSearchCalls;
-        _requestCount = requestCount ?? (toolFlow || applyPatchFlow || webSearchFlow && flavor == ModelApiFlavor.Anthropic ? 2 : 1);
+        _cachedInputTokens = cachedInputTokens;
+        _reasoningTokens = reasoningTokens;
+        _requestCount = requestCount ?? (toolFlow || applyPatchFlow || webSearchFlow && flavor == ModelApiFlavor.Anthropic || thinkingFlow
+            ? 2
+            : 1);
         _listener.Start();
         var endpoint = (IPEndPoint)_listener.LocalEndpoint;
         // The OpenAI SDK joins relative to the /v1/ base; the Anthropic SDK joins to the
@@ -151,6 +168,25 @@ public sealed class GatedModelProvider : IAsyncDisposable
     /// <summary>The single request body, for the one-request scenarios; throws when more
     /// or fewer than one request has been served.</summary>
     public JsonElement RequestBody => RequestBodies.Single();
+
+    /// <summary>Waits for the scripted request count, then returns the single request body.</summary>
+    public async Task<JsonElement> RequestBodyAsync(CancellationToken cancellationToken)
+    {
+        await Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return RequestBodies.Single();
+    }
+
+    /// <summary>Waits for the scripted request count, then returns every captured body in
+    /// arrival order.</summary>
+    public async Task<JsonElement[]> RequestBodiesAsync(int expected, CancellationToken cancellationToken)
+    {
+        await Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var bodies = RequestBodies.ToArray();
+        if (bodies.Length != expected)
+            throw new InvalidOperationException(
+                $"Expected {expected} provider request bodies, observed {bodies.Length}.");
+        return bodies;
+    }
 
     /// <summary>How many provider requests have arrived and are waiting for release.
     /// Gated mode only: Hanging-mode requests are counted once but never listed, because
@@ -538,12 +574,21 @@ public sealed class GatedModelProvider : IAsyncDisposable
         (ModelApiFlavor.Responses, 0) when _applyPatchFlow && _applyPatchOperationJson is { } operation =>
             ModelStreams.CreateResponsesApplyPatchStream(operation),
         (ModelApiFlavor.Responses, _) =>
-            ModelStreams.CreateResponsesStream(_toolFlow ? "tool-backed answer" : _answer, _reasoning),
+            ModelStreams.CreateResponsesStream(
+                _toolFlow ? "tool-backed answer" : _answer,
+                _reasoning,
+                _cachedInputTokens,
+                _reasoningTokens),
         (ModelApiFlavor.ChatCompletions, 0) when _toolFlow =>
             ModelStreams.CreateChatCompletionsToolStream(_toolName, _toolArgumentsJson),
         (ModelApiFlavor.ChatCompletions, _) =>
-            ModelStreams.CreateChatCompletionsStream(_toolFlow ? "tool-backed answer" : _answer, _reasoning),
+            ModelStreams.CreateChatCompletionsStream(
+                _toolFlow ? "tool-backed answer" : _answer,
+                _reasoning,
+                _cachedInputTokens,
+                _reasoningTokens),
         (ModelApiFlavor.Anthropic, 0) when _toolFlow => ModelStreams.CreateToolStream(),
+        (ModelApiFlavor.Anthropic, 0) when _thinkingFlow => ModelStreams.CreateThinkingStream(),
         (ModelApiFlavor.Anthropic, 0) when _webSearchFlow => ModelStreams.CreateWebSearchStream(),
         (ModelApiFlavor.Anthropic, _) => ModelStreams.CreateTextStream(_answer),
         _ => throw new InvalidOperationException($"Unsupported test API flavor '{_flavor}'."),

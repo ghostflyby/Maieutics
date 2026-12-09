@@ -82,7 +82,8 @@ internal sealed record FrontendHistoryLocation(bool Available, string? Epoch = n
 internal sealed record FrontendViewPage(string SessionId, string Epoch, string Revision, int Total,
     FrontendViewEntry[] Entries);
 
-/// <summary>Exact bounded text and optional presentation data at a block revision.</summary>
+/// <summary>Bounded text and optional presentation data; an open block answers with its current
+/// append-only revision, while a sealed block rejects a stale revision.</summary>
 internal sealed record FrontendViewContent(string EntryId, string Revision, string Text, FrontendViewPresentation? Presentation = null);
 
 /// <summary>Host-selected rendering lane; source text remains in the containing content record.</summary>
@@ -92,8 +93,25 @@ internal sealed record FrontendViewPresentation(int Version, string Kind, JsonEl
 internal sealed record FrontendViewTool(string CallId, string Tool, string Status, JsonElement? Arguments = null,
     JsonElement? Result = null, string? Progress = null);
 
-/// <summary>A metadata replacement in an ordered projection transaction.</summary>
-internal sealed record FrontendViewOperation(string Type, FrontendViewEntry Entry);
+/// <summary>One operation in an ordered projection transaction: a full metadata replacement,
+/// a contiguous text append to an open block, or a removal.</summary>
+internal sealed record FrontendViewOperation(
+    string Type,
+    FrontendViewEntry? Entry = null,
+    [property: JsonPropertyName("id")] string? Id = null,
+    [property: JsonPropertyName("baseRevision")]
+    string? BaseRevision = null,
+    [property: JsonPropertyName("revision")]
+    string? Revision = null,
+    [property: JsonPropertyName("text")] string? Text = null)
+{
+    /// <summary>A full replacement of one block's index metadata.</summary>
+    internal static FrontendViewOperation Upsert(FrontendViewEntry entry) => new("upsert", entry);
+
+    /// <summary>One contiguous delta appended to an open block at an exact base revision.</summary>
+    internal static FrontendViewOperation Append(string id, string baseRevision, string revision, string text) =>
+        new("append", Id: id, BaseRevision: baseRevision, Revision: revision, Text: text);
+}
 
 /// <summary>One contiguous session projection transaction.</summary>
 internal sealed record FrontendViewChange(string Epoch, string BaseRevision, string Revision, int Total,

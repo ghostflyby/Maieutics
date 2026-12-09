@@ -35,7 +35,8 @@ export type PageLoadProgress =
   | { readonly phase: "reading" }
   | { readonly phase: "waiting-for-stream"; readonly revision: string };
 
-/** Exact content reads must reject unavailable revisions rather than substituting newer text. */
+/** Exact content reads must reject unavailable revisions rather than substituting unrelated text;
+ * an append-only live block may answer with its newer revision. */
 export interface TextContent {
   readonly entryId: string;
   readonly revision: string;

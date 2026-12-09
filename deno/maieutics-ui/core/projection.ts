@@ -34,6 +34,7 @@ export class ConversationProjection {
   #revision = "0";
   #total = 0;
   #slots = new Map<number, Slot>();
+  #ordinals = new Map<string, number>();
   #rows: readonly ConversationRow[] = Object.freeze([]);
   constructor(readonly sessionId: string, readonly limits: ConversationLimits) {}
   get epoch(): string | undefined {
@@ -55,7 +56,8 @@ export class ConversationProjection {
     return this.#slots.get(ordinal)?.entry;
   }
   find(id: string): ConversationEntry | undefined {
-    for (const { entry } of this.#slots.values()) if (entry.id === id) return entry;
+    const ordinal = this.#ordinals.get(id);
+    return ordinal === undefined ? undefined : this.#slots.get(ordinal)?.entry;
   }
   validatePage(page: ConversationPage): void {
     natural(page.total);
@@ -111,11 +113,54 @@ export class ConversationProjection {
     if (change.baseRevision !== this.#revision || change.total < this.#total) {
       throw new ConversationError("projection_gap");
     }
-    const slots = new Map(this.#slots);
-    this.#operate(slots, change, this.#total === 0 || slots.has(this.#total - 1));
-    this.#commit(slots, pins, anchor, change.total, change.epoch);
+    if (this.#isAppendOnly(change)) this.#applyAppends(change);
+    else {
+      const slots = new Map(this.#slots);
+      this.#operate(slots, change, this.#total === 0 || slots.has(this.#total - 1));
+      this.#commit(slots, pins, anchor, change.total, change.epoch);
+    }
     this.#revision = change.revision;
     return true;
+  }
+  /** Appends keep every ordinal, identity and range, so they bypass catalog reconstruction. */
+  #isAppendOnly(change: ConversationChange): boolean {
+    return change.total === this.#total && change.operations.length > 0 &&
+      change.operations.every((operation) => operation.type === "append");
+  }
+  /**
+   * Validates the whole change before mutating so a rejected append cannot publish its prefix.
+   * The catalog keeps its rows because an append never changes ordinals or the total.
+   */
+  #applyAppends(change: ConversationChange): void {
+    const updates: { ordinal: number; slot: Slot }[] = [];
+    const touched = new Set<string>();
+    for (const operation of change.operations) {
+      if (operation.type !== "append") throw new ConversationError("unsupported_operation");
+      if (touched.has(operation.id)) throw new ConversationError("duplicate_operation");
+      touched.add(operation.id);
+      if (compareRevision(operation.revision, operation.baseRevision) <= 0) {
+        throw new ConversationError("content_revision_gap");
+      }
+      const ordinal = this.#ordinals.get(operation.id);
+      if (ordinal === undefined) continue;
+      const slot = this.#slots.get(ordinal);
+      if (!slot || compareRevision(slot.watermark, change.revision) >= 0) continue;
+      if (slot.entry.contentRevision !== operation.baseRevision || slot.entry.state !== "open") {
+        throw new ConversationError("content_revision_gap");
+      }
+      updates.push({
+        ordinal,
+        slot: {
+          entry: Object.freeze({
+            ...slot.entry,
+            contentRevision: operation.revision,
+            preview: (slot.entry.preview + operation.text).slice(0, 240),
+          }),
+          watermark: change.revision,
+        },
+      });
+    }
+    for (const { ordinal, slot } of updates) this.#slots.set(ordinal, slot);
   }
   #operate(slots: Map<number, Slot>, change: ConversationChange, admitTail: boolean): void {
     const touched = new Set<string>();
@@ -160,7 +205,11 @@ export class ConversationProjection {
           throw new ConversationError("content_revision_gap");
         }
         slots.set(slot.entry.ordinal, {
-          entry: Object.freeze({ ...slot.entry, contentRevision: operation.revision }),
+          entry: Object.freeze({
+            ...slot.entry,
+            contentRevision: operation.revision,
+            preview: (slot.entry.preview + operation.text).slice(0, 240),
+          }),
           watermark: change.revision,
         });
       } else {
@@ -228,6 +277,9 @@ export class ConversationProjection {
     const old = new Map(this.#rows.map((row) => [row.key, row]));
     this.#rows = Object.freeze(rows.map((row) => old.get(row.key) ?? Object.freeze(row)));
     this.#slots = slots;
+    this.#ordinals = new Map(
+      [...slots.values()].map(({ entry }) => [entry.id, entry.ordinal] as const),
+    );
     this.#total = total;
   }
   /** Restore the same empty baseline as a newly constructed projection. */
@@ -236,6 +288,7 @@ export class ConversationProjection {
     this.#revision = "0";
     this.#total = 0;
     this.#slots.clear();
+    this.#ordinals.clear();
     this.#rows = Object.freeze([]);
   }
 }

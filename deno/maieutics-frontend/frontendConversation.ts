@@ -24,12 +24,18 @@ export interface ViewPage {
   total: number;
   entries: ViewEntry[];
 }
+/** One wire operation: a full metadata replacement or a contiguous append to an open block.
+ * The executable never emits `remove`, so it is absent from this contract. */
+export type ViewOperation =
+  | { type: "upsert"; entry: ViewEntry }
+  | { type: "append"; id: string; baseRevision: string; revision: string; text: string };
+
 export interface ViewChange {
   epoch: string;
   baseRevision: string;
   revision: string;
   total: number;
-  operations: { type: "upsert"; entry: ViewEntry }[];
+  operations: ViewOperation[];
 }
 export interface ViewContent {
   entryId: string;

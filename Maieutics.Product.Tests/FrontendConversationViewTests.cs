@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Maieutics.Frontend;
 
@@ -61,6 +62,30 @@ public sealed class FrontendConversationViewTests
             Assert.NotNull(body);
             Assert.True(JsonElement.DeepEquals(content, JsonSerializer.SerializeToElement(body, FrontendJsonContext.Default.FrontendViewContent)));
         }
+    }
+
+    [Fact]
+    public void AppendOperationsSerializeAtTheProtocolShapeAndKeepUpsertsCompatible()
+    {
+        var frame = new FrontendViewFrame("view.change", Change: new FrontendViewChange("epoch", "7", "8", 2,
+        [
+            FrontendViewOperation.Append("run:message:answer", "7", "8", "delta"),
+            FrontendViewOperation.Upsert(new FrontendViewEntry("run:message:answer", 1, "run", "message", "8", "preview", "open"))
+        ]));
+        var operations = JsonSerializer.SerializeToElement(frame, FrontendJsonContext.Default.FrontendViewFrame)
+            .GetProperty("change").GetProperty("operations");
+        var append = operations[0];
+        Assert.Equal("append", append.GetProperty("type").GetString());
+        Assert.Equal("run:message:answer", append.GetProperty("id").GetString());
+        Assert.Equal("7", append.GetProperty("baseRevision").GetString());
+        Assert.Equal("8", append.GetProperty("revision").GetString());
+        Assert.Equal("delta", append.GetProperty("text").GetString());
+        Assert.False(append.TryGetProperty("entry", out _));
+        var upsert = operations[1];
+        Assert.Equal("upsert", upsert.GetProperty("type").GetString());
+        Assert.True(upsert.TryGetProperty("entry", out var entry));
+        Assert.Equal("run:message:answer", entry.GetProperty("id").GetString());
+        Assert.False(upsert.TryGetProperty("text", out _));
     }
     [Fact]
     public void PagesContainOnlyTheRequestedIndexWindowAndBodiesAreSeparate()
@@ -132,7 +157,7 @@ public sealed class FrontendConversationViewTests
             var change = Assert.IsType<FrontendViewChange>((await channel.Reader.ReadAsync(TestContext.Current.CancellationToken)).Change);
             Assert.Equal(page.Revision, change.BaseRevision);
             Assert.Equal(2, change.Total);
-            Assert.Equal("question", Assert.Single(change.Operations).Entry.Preview);
+            Assert.Equal("question", EntryOf(Assert.Single(change.Operations)).Preview);
             var advanced = view.Page(0, 1, page.Epoch);
             Assert.Equal(change.Revision, advanced.Revision);
             view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: "first"));
@@ -143,7 +168,7 @@ public sealed class FrontendConversationViewTests
     }
 
     [Fact]
-    public void ContentNeverSubstitutesADifferentRevisionAndFailureSealsOpenBlocks()
+    public void OpenBlocksServeTheirCurrentRevisionWhileSealedBlocksRejectStaleReads()
     {
         var view = new FrontendConversationView("session");
         view.Start("run", "question");
@@ -151,11 +176,15 @@ public sealed class FrontendConversationViewTests
         var page = view.Page(null, 80, null);
         var entry = page.Entries[^1];
         view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: " second"));
-        Assert.Equal("content_revision_gap", Assert.Throws<FrontendFailureException>(() => view.Content(entry.Id, entry.ContentRevision, page.Epoch)).Code);
         var current = view.Page(null, 80, page.Epoch).Entries[^1];
-        Assert.Equal("first second", view.Content(current.Id, current.ContentRevision, page.Epoch).Text);
+        var caughtUp = view.Content(entry.Id, entry.ContentRevision, page.Epoch);
+        Assert.Equal(current.ContentRevision, caughtUp.Revision);
+        Assert.Equal("first second", caughtUp.Text);
+        var future = (long.Parse(current.ContentRevision, CultureInfo.InvariantCulture) + 1).ToString(CultureInfo.InvariantCulture);
+        Assert.Equal("content_revision_gap", Assert.Throws<FrontendFailureException>(() => view.Content(entry.Id, future, page.Epoch)).Code);
         view.Publish(new FrontendEventFrame("run.failed", RunId: "run", Code: "cancelled", Message: "cancelled"));
         Assert.All(view.Page(null, 80, page.Epoch).Entries, row => Assert.Equal("sealed", row.State));
+        Assert.Equal("content_revision_gap", Assert.Throws<FrontendFailureException>(() => view.Content(entry.Id, entry.ContentRevision, page.Epoch)).Code);
         Assert.Equal("epoch_changed", Assert.Throws<FrontendFailureException>(() => view.Page(0, 1, "other")).Code);
         Assert.Equal("invalid_request", Assert.Throws<FrontendFailureException>(() => view.Page(-1, 1, page.Epoch)).Code);
     }
@@ -374,5 +403,158 @@ public sealed class FrontendConversationViewTests
         var entry = Assert.Single(page.Entries);
         Assert.Equal(expected, view.Content(entry.Id, entry.ContentRevision, page.Epoch).Presentation?.Kind);
     }
+
+    [Fact]
+    public void StreamingDeltasAppendToTheOpenRowAndSealingReplacesIt()
+    {
+        var view = new FrontendConversationView("session");
+        view.Start("run", "question");
+        var (snapshot, channel) = view.Subscribe();
+        try
+        {
+            var epoch = Assert.IsType<FrontendViewPage>(snapshot.Page).Epoch;
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: "Hel"));
+            Assert.True(channel.Reader.TryRead(out var createdFrame));
+            var creation = Assert.Single(Assert.IsType<FrontendViewChange>(createdFrame.Change).Operations);
+            Assert.Equal("upsert", creation.Type);
+            var row = Assert.IsType<FrontendViewEntry>(creation.Entry);
+            Assert.Equal("open", row.State);
+
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: "lo "));
+            Assert.True(channel.Reader.TryRead(out var appendedFrame));
+            var change = Assert.IsType<FrontendViewChange>(appendedFrame.Change);
+            var append = Assert.Single(change.Operations);
+            Assert.Equal("append", append.Type);
+            Assert.Null(append.Entry);
+            Assert.Equal(row.Id, append.Id);
+            Assert.Equal(row.ContentRevision, append.BaseRevision);
+            Assert.Equal(change.Revision, append.Revision);
+            Assert.Equal("lo ", append.Text);
+            var open = Assert.Single(view.Page(null, 80, epoch).Entries, entry => entry.Id == row.Id);
+            Assert.Equal(append.Revision, open.ContentRevision);
+            Assert.Equal("Hello ", view.Content(open.Id, open.ContentRevision, epoch).Text);
+
+            view.Publish(new FrontendEventFrame("message.completed", RunId: "run", MessageId: "answer",
+                AgentMessage: new FrontendMessage("assistant", [new FrontendMessagePart("text", "Hello world")])));
+            Assert.True(channel.Reader.TryRead(out var sealedFrame));
+            var seal = Assert.Single(Assert.IsType<FrontendViewChange>(sealedFrame.Change).Operations);
+            Assert.Equal("upsert", seal.Type);
+            var sealedEntry = Assert.IsType<FrontendViewEntry>(seal.Entry);
+            Assert.Equal("sealed", sealedEntry.State);
+            Assert.Equal("Hello world", view.Content(sealedEntry.Id, sealedEntry.ContentRevision, epoch).Text);
+
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: "!"));
+            Assert.True(channel.Reader.TryRead(out var reopenedFrame));
+            var reopened = Assert.Single(Assert.IsType<FrontendViewChange>(reopenedFrame.Change).Operations);
+            Assert.Equal("upsert", reopened.Type);
+            Assert.Equal("open", Assert.IsType<FrontendViewEntry>(reopened.Entry).State);
+
+            view.Publish(new FrontendEventFrame("run.completed", RunId: "run"));
+            Assert.True(channel.Reader.TryRead(out var completedFrame));
+            var completion = Assert.Single(Assert.IsType<FrontendViewChange>(completedFrame.Change).Operations);
+            Assert.Equal("upsert", completion.Type);
+            var completedEntry = Assert.IsType<FrontendViewEntry>(completion.Entry);
+            Assert.Equal("sealed", completedEntry.State);
+            Assert.Equal("Hello world!", view.Content(completedEntry.Id, completedEntry.ContentRevision, epoch).Text);
+        }
+        finally { view.Unsubscribe(channel); }
+    }
+
+    [Fact]
+    public void EmptyStreamingDeltasAdvanceNeitherTheRevisionNorTheSubscription()
+    {
+        var view = new FrontendConversationView("session");
+        view.Start("run", "question");
+        var (snapshot, channel) = view.Subscribe();
+        try
+        {
+            var epoch = Assert.IsType<FrontendViewPage>(snapshot.Page).Epoch;
+            var revision = view.Page(null, 80, epoch).Revision;
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: null));
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: ""));
+            view.Publish(new FrontendEventFrame("reasoning.delta", RunId: "run", MessageId: "answer", Text: ""));
+            Assert.False(channel.Reader.TryRead(out _));
+            Assert.Equal(revision, view.Page(null, 80, epoch).Revision);
+            Assert.DoesNotContain(view.Page(null, 80, epoch).Entries, row => row.Kind is "message" or "reasoning-summary");
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: "token"));
+            Assert.True(channel.Reader.TryRead(out var frame));
+            Assert.Equal(revision, Assert.IsType<FrontendViewChange>(frame.Change).BaseRevision);
+        }
+        finally { view.Unsubscribe(channel); }
+    }
+
+    [Fact]
+    public void AppendsNeverExceedTheSharedRetentionBudget()
+    {
+        var view = new FrontendConversationView("session");
+        for (var index = 0; index < 62; index++)
+            view.Start($"filler-{index}", new string('x', 64_000));
+        view.Start("filler-tight", new string('x', 31_982));
+        view.Start("run", "question");
+        view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: "a"));
+        // Only ten characters remain in the shared budget: the next delta must take the bounded
+        // replacement path instead of appending past MaximumRetainedCharacters.
+        view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: new string('b', 12)));
+        Assert.True(view.RetainedCharacters <= 4_000_000, "the append path exceeded the shared retention budget");
+        var entry = view.Page(null, 80, null).Entries[^1];
+        Assert.Equal("unavailable", entry.Kind);
+    }
+
+    [Fact]
+    public void DeltaThatWouldExceedTheBodyLimitFallsBackToATruncatingUpsert()
+    {
+        var view = new FrontendConversationView("session");
+        view.Start("run", "question");
+        var epoch = view.Page(null, 80, null).Epoch;
+        var (_, channel) = view.Subscribe();
+        try
+        {
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: new string('a', 32_000)));
+            Assert.True(channel.Reader.TryRead(out _));
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: new string('b', 32_001)));
+            Assert.True(channel.Reader.TryRead(out var fallbackFrame));
+            var operation = Assert.Single(Assert.IsType<FrontendViewChange>(fallbackFrame.Change).Operations);
+            Assert.Equal("upsert", operation.Type);
+            var entry = Assert.IsType<FrontendViewEntry>(operation.Entry);
+            var body = view.Content(entry.Id, entry.ContentRevision, epoch);
+            Assert.Equal(64_000, body.Text.Length);
+            Assert.Contains("有界正文预览", body.Text, StringComparison.Ordinal);
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: "ignored"));
+            Assert.False(channel.Reader.TryRead(out _));
+        }
+        finally { view.Unsubscribe(channel); }
+    }
+
+    [Fact]
+    public void DeltaThatWouldCrossTheSharedBudgetAppendsUntilItFallsBackToATruncatingUpsert()
+    {
+        var view = new FrontendConversationView("session");
+        for (var index = 0; index < 62; index++)
+            view.Start($"filler-{index}", new string('x', 64_000));
+        view.Start("run", "input");
+        var epoch = view.Page(null, 80, null).Epoch;
+        var (_, channel) = view.Subscribe();
+        try
+        {
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: new string('a', 1_000)));
+            Assert.True(channel.Reader.TryRead(out _));
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: new string('b', 30_000)));
+            Assert.True(channel.Reader.TryRead(out var appendedFrame));
+            var appended = Assert.Single(Assert.IsType<FrontendViewChange>(appendedFrame.Change).Operations);
+            Assert.Equal("append", appended.Type);
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: new string('c', 1_000)));
+            Assert.True(channel.Reader.TryRead(out var fallbackFrame));
+            var operation = Assert.Single(Assert.IsType<FrontendViewChange>(fallbackFrame.Change).Operations);
+            Assert.Equal("upsert", operation.Type);
+            var entry = Assert.IsType<FrontendViewEntry>(operation.Entry);
+            var body = view.Content(entry.Id, entry.ContentRevision, epoch);
+            Assert.Contains("有界正文预览", body.Text, StringComparison.Ordinal);
+            Assert.True(body.Text.Length < 32_000, "The shared budget must bound the retained body, not the dropped delta.");
+        }
+        finally { view.Unsubscribe(channel); }
+    }
+
+    private static FrontendViewEntry EntryOf(FrontendViewOperation operation) =>
+        Assert.IsType<FrontendViewEntry>(operation.Entry);
 
 }

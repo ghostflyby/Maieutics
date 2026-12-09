@@ -54,6 +54,7 @@ internal sealed class FrontendHost : IAsyncDisposable
     private readonly FrontendOutputRenderer? _outputRenderer;
     private readonly AgentRequestRegistry? _inputRequests;
     private readonly FrontendManagement? _management;
+    private readonly TaskResourceProvider? _taskResources;
     private readonly ILogger<FrontendHost> _logger;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly byte[] _expectedToken;
@@ -75,7 +76,8 @@ internal sealed class FrontendHost : IAsyncDisposable
         FrontendToolApprovalPresenter? toolApprovalPresenter = null,
         FrontendOutputRenderer? outputRenderer = null,
         AgentRequestRegistry? inputRequests = null,
-        FrontendManagement? management = null)
+        FrontendManagement? management = null,
+        TaskResourceProvider? taskResources = null)
     {
         _service = service;
         _turnQueue = turnQueue;
@@ -85,6 +87,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         _outputRenderer = outputRenderer;
         _inputRequests = inputRequests;
         _management = management;
+        _taskResources = taskResources;
         _elicitationPresenter = elicitationPresenter
                                      ?? new FrontendElicitationPresenter(
                                          NoFramesPublisher.Instance,
@@ -227,6 +230,9 @@ internal sealed class FrontendHost : IAsyncDisposable
         frontend.MapDelete("/v1/agent/sessions/{sessionId}/queue/{itemId}", HandleDeleteQueuedItem);
         frontend.MapDelete("/v1/agent/sessions/{sessionId}/queue", HandleClearQueue);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/transcript", HandleTranscript);
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/tasks", HandleListTasks);
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/tasks/{kind}/{id}", HandleReadTask);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/tasks/cancel", HandleCancelTask);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/view/entries",
             (HttpContext context, string sessionId, int? offset, int? limit, string? epoch) => GuardAsync(context, () =>
             {
@@ -766,6 +772,58 @@ internal sealed class FrontendHost : IAsyncDisposable
         await GuardAsync(context, () => Task.FromResult(
             Results.Json(_service.GetTranscript(sessionId), FrontendJsonContext.Default.FrontendTranscript)));
     }
+
+    /// <summary>Lists the addressed session's live task-plane snapshots (ADR 0028). The
+    /// session is resolved first, so an unknown id is the usual typed 404.</summary>
+    private Task HandleListTasks(HttpContext context, string sessionId) => GuardAsync(context, async () =>
+    {
+        var ownerSessionId = _service.ResolveSessionId(sessionId);
+        var snapshots = await RequireTaskResources()
+            .ListSnapshotsAsync(ownerSessionId, context.RequestAborted)
+            .ConfigureAwait(false);
+        return Results.Json(
+            snapshots.ToArray(),
+            TaskResourceJsonContext.Default.TaskResourceSnapshotArray);
+    });
+
+    /// <summary>Reads one task by its authority and path id inside the addressed session's
+    /// namespace; the composed URI embeds that session, so the read stays scoped to it.</summary>
+    private Task HandleReadTask(HttpContext context, string sessionId, string kind, string id) =>
+        GuardAsync(context, async () =>
+        {
+            var ownerSessionId = _service.ResolveSessionId(sessionId);
+            var snapshot = await RequireTaskResources()
+                .ReadSessionTaskAsync(ownerSessionId, kind, id, context.RequestAborted)
+                .ConfigureAwait(false);
+            return Results.Json(snapshot, TaskResourceJsonContext.Default.TaskResourceSnapshot);
+        });
+
+    /// <summary>Cancels one task by URI. The addressed session is the ownership anchor the
+    /// provider checks, so another session's task is <c>task_forbidden</c>.</summary>
+    private async Task HandleCancelTask(HttpContext context, string sessionId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendTaskCancelRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, async () =>
+        {
+            var ownerSessionId = _service.ResolveSessionId(sessionId);
+            var uri = request.Uri;
+            if (uri is null || !TaskResourceProvider.IsTaskUri(uri))
+                throw new FrontendFailureException(
+                    "resource_invalid_uri", "The request requires an absolute task URI.");
+
+            var snapshot = await RequireTaskResources()
+                .CancelTaskAsync(uri, ownerSessionId, context.RequestAborted)
+                .ConfigureAwait(false);
+            return Results.Json(snapshot, TaskResourceJsonContext.Default.TaskResourceSnapshot);
+        });
+    }
+
+    private TaskResourceProvider RequireTaskResources() =>
+        _taskResources ?? throw new FrontendFailureException(
+            "task_plane_unavailable", "The task plane is not available in this host.");
 
     private Task HandleConversationEvents(HttpContext context, string sessionId) => GuardAsync(context, async () =>
     {
@@ -1910,8 +1968,8 @@ internal sealed class FrontendHost : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
-    /// <summary>Runs a handler, executes its result, and renders typed failures as protocol
-    /// error bodies.</summary>
+    /// <summary>Runs a handler, executes its result, and renders typed frontend and resource
+    /// failures as protocol error bodies.</summary>
     private async Task GuardAsync(HttpContext context, Func<Task<IResult>> handler)
     {
         IResult result;
@@ -1922,6 +1980,11 @@ internal sealed class FrontendHost : IAsyncDisposable
         catch (FrontendFailureException exception)
         {
             await WriteErrorAsync(context, exception.Code, exception.Message, exception.Diagnostics).ConfigureAwait(false);
+            return;
+        }
+        catch (ResourceException exception)
+        {
+            await WriteErrorAsync(context, exception.Code, exception.Message).ConfigureAwait(false);
             return;
         }
 
@@ -1993,8 +2056,12 @@ internal sealed class FrontendHost : IAsyncDisposable
             FrontendErrors.Busy or FrontendErrors.SessionNotActive or FrontendErrors.ConfigurationError
                 or FrontendErrors.QueueFull or FrontendErrors.ItemRunning
                 => StatusCodes.Status409Conflict,
-            FrontendErrors.NotFound or "request_not_pending" => StatusCodes.Status404NotFound,
-            "not_recipient" => StatusCodes.Status403Forbidden,
+            FrontendErrors.NotFound or "request_not_pending" or "resource_not_found"
+                => StatusCodes.Status404NotFound,
+            "not_recipient" or "task_forbidden" => StatusCodes.Status403Forbidden,
+            "resource_invalid_uri" => StatusCodes.Status400BadRequest,
+            "task_cancel_failed" => StatusCodes.Status502BadGateway,
+            "task_plane_unavailable" => StatusCodes.Status503ServiceUnavailable,
             FrontendErrors.SkillUnknown => StatusCodes.Status404NotFound,
             FrontendErrors.McpPromptUnknown => StatusCodes.Status404NotFound,
             FrontendErrors.McpPromptUnavailable => StatusCodes.Status409Conflict,

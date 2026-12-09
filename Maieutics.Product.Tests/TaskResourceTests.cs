@@ -211,6 +211,47 @@ public sealed class TaskResourceTests
         Assert.Equal("working", stillWorking.GetProperty("status").GetString());
     }
 
+    [Fact(Timeout = 15_000)]
+    public async Task SessionScopedListingAndReadingStayInsideTheSession()
+    {
+        await using var harness = new TaskHarness();
+        var owner = AgentSessionId.Create();
+        var other = AgentSessionId.Create();
+        var result = await StartTimedOutOneShotAsync(harness, owner);
+        var token = TestContext.Current.CancellationToken;
+        var provider = harness.Provider;
+
+        var listed = await provider.ListSnapshotsAsync(owner, token);
+        var snapshot = Assert.Single(listed);
+        Assert.Equal(result.TaskUri, snapshot.Uri);
+        Assert.Equal("working", snapshot.Status);
+        Assert.Empty(await harness.Provider.ListSnapshotsAsync(other, token));
+
+        var read = await harness.Provider.ReadSessionTaskAsync(owner, "terminal", result.SessionId, token);
+        Assert.Equal(result.TaskUri, read.Uri);
+        Assert.Equal(result.SessionId, read.Terminal?.SessionId);
+
+        var missing = () => provider
+            .ReadSessionTaskAsync(owner, "terminal", Guid.NewGuid().ToString("N"), token).AsTask();
+        Assert.Equal("resource_not_found",
+            (await Assert.ThrowsAnyAsync<ResourceException>(missing)).Code);
+
+        var malformedKind = () => provider
+            .ReadSessionTaskAsync(owner, "not a kind", result.SessionId, token).AsTask();
+        Assert.Equal("resource_invalid_uri",
+            (await Assert.ThrowsAnyAsync<ResourceException>(malformedKind)).Code);
+
+        var malformedId = () => provider
+            .ReadSessionTaskAsync(owner, "terminal", "bad/id", token).AsTask();
+        Assert.Equal("resource_invalid_uri",
+            (await Assert.ThrowsAnyAsync<ResourceException>(malformedId)).Code);
+
+        var missingUri = $"task://terminal/{owner.Value:N}/{Guid.NewGuid():N}";
+        var cancelMissing = () => provider.CancelTaskAsync(missingUri, owner, token).AsTask();
+        Assert.Equal("resource_not_found",
+            (await Assert.ThrowsAnyAsync<ResourceException>(cancelMissing)).Code);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task ObjectsPlaneReadsStoredContentAndRejectsUnknownAddresses()
     {

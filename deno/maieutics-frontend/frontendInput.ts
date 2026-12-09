@@ -119,5 +119,6 @@ export function readStructuredInput(value: unknown): StructuredInput {
 export function isCommandInput(text: string): boolean {
   // Unicode White_Space matches .NET char.IsWhiteSpace; JavaScript \s omits NEL and adds BOM.
   const leader = text.replace(/^\p{White_Space}+/u, "").split(/\p{White_Space}/u, 1)[0];
-  return /^%(?:mcp|model|permissions|plugin|session|status|workspace|maieutics)$/i.test(leader);
+  return /^(?:%(?:mcp|model|permissions|plugin|session|status|workspace|maieutics)|\/(?:compact|mcp|model|permissions|plugin|session|status|workspace))$/i
+    .test(leader);
 }

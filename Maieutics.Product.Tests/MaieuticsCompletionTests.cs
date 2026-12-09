@@ -34,17 +34,28 @@ public sealed class MaieuticsCompletionTests
     public void SessionSubcommandsCompleteAtBoundariesAndIgnoreCase()
     {
         var canonical = Complete("%session ");
-        Assert.Equal(new[] { "current", "fork", "gc", "list", "new", "rename", "repair", "resume" }, canonical.Matches);
+        Assert.Equal(new[] { "compact", "current", "fork", "gc", "list", "new", "rename", "repair", "resume" }, canonical.Matches);
         Assert.Equal(9, canonical.CursorStart);
         Assert.Equal(9, canonical.CursorEnd);
 
         var legacy = Complete("%maieutics session ");
-        Assert.Equal(new[] { "current", "fork", "gc", "list", "new", "rename", "repair", "resume" }, legacy.Matches);
+        Assert.Equal(new[] { "compact", "current", "fork", "gc", "list", "new", "rename", "repair", "resume" }, legacy.Matches);
 
         var partial = Complete("%SESSION RES");
         Assert.Equal(new[] { "resume" }, partial.Matches);
         Assert.Equal(9, partial.CursorStart);
         Assert.Equal(12, partial.CursorEnd);
+    }
+
+    [Fact]
+    public void CompactAliasIsACommandCellAndNormalizesToTheSessionFamily()
+    {
+        Assert.True(MaieuticsCommandLanguage.IsCommandCell("/compact"));
+        Assert.Equal(
+            new[] { "%maieutics", "session", "compact" },
+            MaieuticsCommandLanguage.NormalizeCommandArguments(["/compact"]));
+        Assert.Null(MaieuticsCommandLanguage.NormalizeCommandArguments(["/compact", "extra"]));
+        Assert.Contains("/compact", Complete("/co").Matches);
     }
 
     [Fact]
@@ -232,7 +243,7 @@ public sealed class MaieuticsCompletionTests
     public void SlashDiscoveryCompletesCanonicalCommandsAndReplacesTheSlashToken()
     {
         var all = Complete("/");
-        Assert.Equal(new[] { "%mcp", "%model", "%permissions", "%plugin", "%session", "%status", "%workspace" }, all.Matches);
+        Assert.Equal(new[] { "%mcp", "%model", "%permissions", "%plugin", "%session", "%status", "%workspace", "/compact" }, all.Matches);
         Assert.Equal(0, all.CursorStart);
         Assert.Equal(1, all.CursorEnd);
 

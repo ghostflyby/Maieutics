@@ -125,6 +125,7 @@ internal sealed class ResourceRegistry
             ["task"] = ResourceProviderClass.BuiltIn,
             ["objects"] = ResourceProviderClass.BuiltIn,
             ["skill"] = ResourceProviderClass.BuiltIn,
+            ["memory"] = ResourceProviderClass.BuiltIn,
             ["mcp-prompt"] = null,
             ["mcp"] = ResourceProviderClass.Mcp,
             // The IDE bridge's virtual-file domain (ADR 0042 decision 11): addressed

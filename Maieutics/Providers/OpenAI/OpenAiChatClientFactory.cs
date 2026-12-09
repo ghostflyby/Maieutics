@@ -55,16 +55,20 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                 "ComputerUse",
                 "ImageGeneration",
                 "ImageInput",
+                "Shell",
                 "ApplyPatch",
                 "Mcp"
             ],
-            OpenAiApiFlavor.ChatCompletions => ["ImageInput"],
+            OpenAiApiFlavor.ChatCompletions => ["ImageInput", "Shell"],
             _ => throw new UnreachableException()
         };
 
-        public IChatClient Create(string model)
+        public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(model);
+            ArgumentNullException.ThrowIfNull(resolvedCapabilities);
+            var applyPatch = options.ApiFlavor == OpenAiApiFlavor.Responses &&
+                             resolvedCapabilities.Contains("ApplyPatch", StringComparer.Ordinal);
             var credential = new ApiKeyCredential(options.ApiKey);
             var clientOptions = new OpenAIClientOptions();
             if (options.Endpoint is not null) clientOptions.Endpoint = options.Endpoint;
@@ -88,8 +92,9 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
             // The Responses flavor declares OpenAI's built-in apply_patch tool and keeps the
             // same-named local function off the wire; the adapter projects the built-in call onto
             // the function contract so the runtime's apply_patch function executes it. It wraps
-            // the options factory below, so it must sit outside it.
-            client = options.ApiFlavor == OpenAiApiFlavor.Responses
+            // the options factory below, so it must sit outside it. Compatible Responses gateways
+            // that do not resolve ApplyPatch keep the general edit functions instead.
+            client = applyPatch
                 ? new ResponsesApplyPatchChatClient(client, ApplyPatchFunctions.ToolName)
                 : client;
 
@@ -109,7 +114,7 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
 
             return new ToolVisibilityChatClient(
                 new ProviderErrorChatClient(client),
-                options.ApiFlavor == OpenAiApiFlavor.Responses
+                applyPatch
                     ? ApplyPatchFunctions.ResponsesHiddenToolNames
                     : ApplyPatchFunctions.NonResponsesHiddenToolNames);
         }

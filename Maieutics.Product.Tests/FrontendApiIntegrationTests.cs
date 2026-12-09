@@ -1875,11 +1875,14 @@ public sealed class FrontendApiIntegrationTests
         Directory.CreateDirectory(workspace);
         var harness = await FrontendHarness.StartAsync(
             TestContext.Current.CancellationToken, provider, hanging: false, configureBuilder: null,
-            transformConfiguration: body => body
-                .Replace("ChatCompletions", "Responses")
-                .Replace(
-                    "\"Model\"",
-                    $"\"Workspace\": {{ \"Root\": {JsonSerializer.Serialize(workspace)} }},\n            \"Model\""));
+            transformConfiguration: body => DeclareEndpointCapability(
+                body
+                    .Replace("ChatCompletions", "Responses")
+                    .Replace(
+                        "\"Model\"",
+                        $"\"Workspace\": {{ \"Root\": {JsonSerializer.Serialize(workspace)} }},\n            \"Model\""),
+                provider.Endpoint,
+                "ApplyPatch"));
         try
         {
             var sessionId = await harness.GetSessionIdAsync(TestContext.Current.CancellationToken);
@@ -1933,6 +1936,47 @@ public sealed class FrontendApiIntegrationTests
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
             }
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ResponsesWithoutResolvedApplyPatchExposesTheGeneralEditTools()
+    {
+        var provider = new GatedModelProvider(ModelApiFlavor.Responses, ProviderGateMode.Scripted, answer: Answer);
+        var harness = await FrontendHarness.StartAsync(
+            TestContext.Current.CancellationToken, provider, hanging: false, configureBuilder: null,
+            transformConfiguration: body => DeclareEndpointCapability(
+                body.Replace("ChatCompletions", "Responses"),
+                provider.Endpoint,
+                "ImageInput"));
+        try
+        {
+            var sessionId = await harness.GetSessionIdAsync(TestContext.Current.CancellationToken);
+
+            await using var events = await harness.OpenEventsAsync(sessionId, TestContext.Current.CancellationToken);
+            await events.ReceiveFrameAsync(TestContext.Current.CancellationToken);
+            await harness.SubmitTurnAsync(sessionId, "write a file", TestContext.Current.CancellationToken);
+            await events.CollectUntilAsync(
+                frame => frame.GetProperty("type").GetString() == "run.status" &&
+                         frame.GetProperty("state").GetString() == "idle",
+                TestContext.Current.CancellationToken);
+
+            // The explicit endpoint grants ImageInput only, so the Responses gateway keeps the
+            // general edit functions instead of the built-in apply_patch tool it cannot serve.
+            var request = Assert.Single(provider.RequestBodies);
+            var tools = request.GetProperty("tools").EnumerateArray().ToArray();
+            Assert.DoesNotContain(tools, tool =>
+                tool.TryGetProperty("type", out var type) && type.GetString() == "apply_patch");
+            var functionNames = tools
+                .Where(tool => tool.TryGetProperty("type", out var type) && type.GetString() == "function")
+                .Select(tool => tool.GetProperty("name").GetString())
+                .ToArray();
+            Assert.Contains("write_text", functionNames);
+            Assert.Contains("edit_text", functionNames);
+        }
+        finally
+        {
+            await harness.DisposeAsync();
         }
     }
 

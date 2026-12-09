@@ -6,9 +6,10 @@ namespace Maieutics.Providers;
 /// <summary>
 ///     A configurable capability knowledge base keyed by vendor, API format, endpoint, and model.
 ///     For each configured model source the potential compatibility is the union of what the source's
-///     API format can express, what the owning vendor serves for the selected model, and any explicit
-///     endpoint capability profile. The default compatibility is the full potential for known vendors
-///     and nothing for unknown gateways; explicit endpoint profiles always add on top.
+///     API format can express, what the owning vendor serves for the selected model, and the local
+///     kernel capabilities the built-in catalog carries. The default compatibility is the full
+///     potential for known vendors and nothing for unknown gateways; explicit endpoint profiles
+///     always add on top.
 /// </summary>
 internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
 {
@@ -30,16 +31,27 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         "Mcp"
     ];
 
+    /// <summary>
+    ///     Capabilities the local runtime provides instead of the remote API: the terminal tools
+    ///     run in the local kernel, and the provider only carries their function definitions.
+    ///     Known vendors can use them; an unknown gateway still needs an explicit profile because
+    ///     its capability surface is otherwise unknown.
+    /// </summary>
+    private static readonly IReadOnlyList<string> LocalKernelCapabilities = ["Shell"];
+
     /// <summary>Known vendor endpoints and the capabilities their API serves, keyed by normalized host.</summary>
     private static readonly IReadOnlyDictionary<string, BuiltInVendor> BuiltInVendors =
         new Dictionary<string, BuiltInVendor>(StringComparer.OrdinalIgnoreCase)
         {
             ["api.openai.com"] = new(
                 "openai",
-                ["WebSearch", "FileSearch", "CodeInterpreter", "ComputerUse", "ImageGeneration", "ApplyPatch", "Mcp"]),
+                [
+                    "WebSearch", "FileSearch", "CodeInterpreter", "ComputerUse", "ImageGeneration",
+                    "ImageInput", "ApplyPatch", "Mcp"
+                ]),
             // The Anthropic Messages API serves its server-executed web search tool; it has no
             // equivalent for the other hosted names.
-            ["api.anthropic.com"] = new("anthropic", ["WebSearch"])
+            ["api.anthropic.com"] = new("anthropic", ["WebSearch", "ImageInput"])
         };
 
     /// <summary>The vendor host to assume for each provider when no endpoint is configured.</summary>
@@ -66,10 +78,11 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
     ///     identity, whether the vendor has known capability knowledge, whether the endpoint
     ///     matched an explicit profile, and the potential and effective capability name sets.
     ///     The potential is the capability ceiling the source's API format and the vendor's served
-    ///     capabilities allow; the effective set is the default (the full potential for a known
-    ///     vendor, nothing for an unknown gateway) plus any explicit endpoint profile. The limit
-    ///     is the matched endpoint profile's ceiling on provider-side built-in tool calls, or
-    ///     null when no endpoint profile (or no limit) is configured.
+    ///     capabilities allow, plus the local kernel capabilities the built-in vendor catalog carries through
+    ///     that format; the effective set is the default (the full potential for a known vendor,
+    ///     nothing for an unknown gateway) plus any explicit endpoint profile. The limit is the
+    ///     matched endpoint profile's ceiling on provider-side built-in tool calls, or null when no
+    ///     endpoint profile (or no limit) is configured.
     /// </summary>
     internal CapabilityResolution Resolve(IConfiguredChatClientSource source, string model)
     {
@@ -151,6 +164,9 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         // capabilities themselves are the aggregate.
         if (vendorId is null) return source.FormatCapabilities;
 
+        // Explicit vendor and model declarations stay authoritative; only the built-in
+        // catalogs add the local kernel capabilities. The intersection with the source's
+        // format in Resolve still decides whether the wire can express them.
         if (_vendorProfiles.TryGetValue(vendorId, out var vendorProfile))
         {
             if (vendorProfile.ModelCapabilities.TryGetValue(model, out var modelCapabilities))
@@ -161,7 +177,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
 
         if (BuiltInVendors.Values.FirstOrDefault(vendor =>
                 string.Equals(vendor.VendorId, vendorId, StringComparison.OrdinalIgnoreCase)) is { } builtIn)
-            return builtIn.Capabilities;
+            return UnionCapabilities(builtIn.Capabilities, LocalKernelCapabilities);
 
         // An explicit vendor without catalog knowledge narrows nothing; the format is the ceiling.
         return source.FormatCapabilities;

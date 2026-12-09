@@ -31,5 +31,10 @@ internal interface IConfiguredChatClientSource
     /// </summary>
     IReadOnlyList<string> FormatCapabilities { get; }
 
-    IChatClient Create(string model);
+    /// <summary>
+    ///     Creates the chat client for one model. <paramref name="resolvedCapabilities" /> is the
+    ///     effective capability set resolved for this source and model; adapters use it to gate
+    ///     wire-specific features whose availability is not implied by the API format alone.
+    /// </summary>
+    IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities);
 }

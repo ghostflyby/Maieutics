@@ -56,7 +56,7 @@ public sealed class NativeSystemInstructionTests
             ["Source:ApiKey"] = "test-key", ["Source:Endpoint"] = endpoint.AbsoluteUri,
             ["Source:ApiFlavor"] = flavor.ToString(),
         }).Build();
-        return new OpenAiChatClientFactory().BindSource("test", configuration.GetSection("Source")).Create("test-model");
+        return new OpenAiChatClientFactory().BindSource("test", configuration.GetSection("Source")).Create("test-model", []);
     }
 
     private static string[] ReadNativeInstructions(ModelApiFlavor flavor, JsonElement request)

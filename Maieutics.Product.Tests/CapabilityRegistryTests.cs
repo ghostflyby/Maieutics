@@ -1,6 +1,8 @@
 using System.Text;
 using Maieutics.Agent;
 using Maieutics.Providers;
+using Maieutics.Providers.Anthropic;
+using Maieutics.Providers.OpenAI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 
@@ -9,20 +11,94 @@ namespace Maieutics.Product.Tests;
 public sealed class CapabilityRegistryTests
 {
     [Fact]
-    public void BuiltInVendorAggregateIntersectsFormatCapabilities()
+    public void BuiltInVendorAggregateCarriesLocalKernelCapabilitiesThroughTheFormat()
     {
         var registry = CreateRegistry("{}");
-        // Shell is in the format but the built-in OpenAI catalog does not serve it, so the
-        // intersection must drop it.
-        var source = new FakeSource("OpenAI", "https://api.openai.com/v1", format: ["WebSearch", "Shell"]);
+        // Shell is a local kernel capability of the built-in catalog rather than a remote
+        // vendor capability; the format intersection still drops names the vendor does not serve.
+        var source = new FakeSource(
+            "OpenAI",
+            "https://api.openai.com/v1",
+            format: ["Shell", "WebSearch", "VideoGeneration"]);
 
         var resolution = registry.Resolve(source, "gpt-5");
 
         Assert.True(resolution.KnownVendor);
         Assert.Equal("openai", resolution.VendorId);
         Assert.False(resolution.Matched);
-        Assert.Equal(["WebSearch"], resolution.Potential);
+        Assert.Equal(["Shell", "WebSearch"], resolution.Potential);
         Assert.Equal(resolution.Potential, resolution.Effective);
+    }
+
+    [Theory]
+    [InlineData("OpenAI", "Responses")]
+    [InlineData("OpenAI", "ChatCompletions")]
+    [InlineData("Anthropic", null)]
+    public void DefaultProviderProfilesResolveShellAndImageInput(string provider, string? apiFlavor)
+    {
+        var registry = CreateRegistry("{}");
+        var source = CreateProviderSource(provider, apiFlavor);
+
+        var resolution = registry.Resolve(source, "test-model");
+
+        Assert.True(resolution.KnownVendor);
+        Assert.Contains("Shell", resolution.Effective);
+        Assert.Contains("ImageInput", resolution.Effective);
+    }
+
+    [Fact]
+    public void DefaultOpenAiResponsesProfileResolvesApplyPatch()
+    {
+        var resolution = CreateRegistry("{}").Resolve(
+            CreateProviderSource("OpenAI", "Responses"),
+            "test-model");
+
+        Assert.Contains("ApplyPatch", resolution.Effective);
+    }
+
+    [Theory]
+    [InlineData("OpenAI", "Responses")]
+    [InlineData("OpenAI", "ChatCompletions")]
+    [InlineData("Anthropic", null)]
+    public void UnknownGatewayKeepsTheConservativeEmptyDefault(string provider, string? apiFlavor)
+    {
+        var registry = CreateRegistry("{}");
+        var source = CreateProviderSource(provider, apiFlavor, "https://selfhost.example.com/v1");
+
+        var resolution = registry.Resolve(source, "test-model");
+
+        Assert.False(resolution.KnownVendor);
+        // The format still defines what the gateway could carry; the default grants nothing.
+        Assert.Contains("Shell", resolution.Potential);
+        Assert.Contains("ImageInput", resolution.Potential);
+        Assert.Empty(resolution.Effective);
+    }
+
+    [Fact]
+    public void ConfiguredVendorProfilesStayAuthoritativeForLocalKernelCapabilities()
+    {
+        var registry = CreateRegistry("""
+        {
+          "Vendors": {
+            "opencode": {
+              "Endpoints": ["https://opencode.ai/v1"],
+              "Capabilities": ["WebSearch"]
+            }
+          }
+        }
+        """);
+        var source = new FakeSource(
+            "OpenAI",
+            "https://opencode.ai/v1",
+            vendor: "opencode",
+            format: ["Shell", "WebSearch"]);
+
+        var resolution = registry.Resolve(source, "gpt-5");
+
+        Assert.True(resolution.KnownVendor);
+        // A configured vendor declares its surface explicitly, so Shell requires an explicit grant.
+        Assert.Equal(["WebSearch"], resolution.Potential);
+        Assert.Equal(["WebSearch"], resolution.Effective);
     }
 
     [Fact]
@@ -629,6 +705,24 @@ public sealed class CapabilityRegistryTests
         return CapabilityRegistry.Create(configuration);
     }
 
+    private static IConfiguredChatClientSource CreateProviderSource(
+        string provider,
+        string? apiFlavor,
+        string? endpoint = null)
+    {
+        var values = new Dictionary<string, string?> { ["Source:ApiKey"] = "test-key" };
+        if (apiFlavor is not null) values["Source:ApiFlavor"] = apiFlavor;
+        if (endpoint is not null) values["Source:Endpoint"] = endpoint;
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        IConfiguredChatClientFactory factory = provider switch
+        {
+            "OpenAI" => new OpenAiChatClientFactory(),
+            "Anthropic" => new AnthropicChatClientFactory(),
+            _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, "Unsupported test provider.")
+        };
+        return factory.BindSource("source", configuration.GetSection("Source"));
+    }
+
     private sealed class FakeSource(
         string providerName,
         string? endpoint = null,
@@ -648,7 +742,7 @@ public sealed class CapabilityRegistryTests
 
         public IReadOnlyList<string> FormatCapabilities => format ?? [];
 
-        public IChatClient Create(string model)
+        public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
         {
             throw new NotSupportedException("The registry test source is not callable.");
         }

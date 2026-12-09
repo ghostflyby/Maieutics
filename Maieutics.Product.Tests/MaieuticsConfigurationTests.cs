@@ -132,11 +132,11 @@ public sealed class MaieuticsConfigurationTests
         try
         {
             using (new EnvironmentVariableScope(new Dictionary<string, string?>
-                   {
-                       ["MAIEUTICS_CONFIG"] = null,
-                       ["MAIEUTICS_WORKSPACE"] = null,
-                       ["Maieutics__Workspace__Root"] = null
-                   }))
+            {
+                ["MAIEUTICS_CONFIG"] = null,
+                ["MAIEUTICS_WORKSPACE"] = null,
+                ["Maieutics__Workspace__Root"] = null
+            }))
             {
                 var builder = MaieuticsHost.CreateApplicationBuilder(
                     ["--config", configurationFile, "--Maieutics:DataRoot", dataRoot]);
@@ -1963,6 +1963,56 @@ public sealed class MaieuticsConfigurationTests
         Assert.Equal(ResponsesFormatCapabilities, lease.Profile.HostedCapabilities);
     }
 
+    [Theory(Timeout = 40_000)]
+    [InlineData("OpenAI", "Responses")]
+    [InlineData("OpenAI", "ChatCompletions")]
+    [InlineData("Anthropic", null)]
+    public async Task DefaultProviderProfileExposesLocalShellAndImageInput(string provider, string? apiFlavor)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        var root = Path.Combine(Path.GetTempPath(), $"maieutics-default-capabilities-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var configurationFile = Path.Combine(root, "maieutics.json");
+        var source = new JsonObject
+        {
+            ["Provider"] = provider,
+            ["ApiKey"] = "test-key"
+        };
+        if (apiFlavor is not null) source["ApiFlavor"] = apiFlavor;
+        var document = new JsonObject
+        {
+            ["Maieutics"] = new JsonObject
+            {
+                ["DefaultProfile"] = "default",
+                ["Sources"] = new JsonObject { ["source"] = source },
+                ["Profiles"] = new JsonObject
+                {
+                    ["default"] = new JsonObject
+                    {
+                        ["Source"] = "source",
+                        ["Model"] = "test-model"
+                    }
+                }
+            }
+        };
+        await File.WriteAllTextAsync(configurationFile, document.ToJsonString(), deadline.Token);
+
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+        await using var host = builder.Build();
+        var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
+
+        var capabilityInfo = Assert.Single(runtime.GetStatus().CapabilityProfiles);
+        Assert.True(capabilityInfo.KnownVendor);
+        Assert.Contains("Shell", capabilityInfo.HostedCapabilities);
+        Assert.True(capabilityInfo.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
+
+        await using var lease = await runtime.AcquireAsync(deadline.Token);
+        Assert.Contains(lease.Profile.Tools, tool => tool.Name == "terminal_list");
+        Assert.True(lease.Profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
+    }
+
     [Fact(Timeout = 40_000)]
     public async Task VendorsCatalogNarrowsCapabilitiesByModel()
     {
@@ -2502,7 +2552,7 @@ public sealed class MaieuticsConfigurationTests
 
             public IReadOnlyList<string> FormatCapabilities => [];
 
-            public IChatClient Create(string model)
+            public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
             {
                 return factory.Create(model);
             }
@@ -2538,7 +2588,7 @@ public sealed class MaieuticsConfigurationTests
 
             public IReadOnlyList<string> FormatCapabilities => formatCapabilities;
 
-            public IChatClient Create(string model)
+            public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
             {
                 return new TrackingChatClient(model);
             }
@@ -2592,7 +2642,7 @@ public sealed class MaieuticsConfigurationTests
 
             public IReadOnlyList<string> FormatCapabilities => [];
 
-            public IChatClient Create(string model)
+            public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
             {
                 return factory.Create(model);
             }
@@ -2685,7 +2735,7 @@ public sealed class MaieuticsConfigurationTests
 
             public IReadOnlyList<string> FormatCapabilities => formatCapabilities;
 
-            public IChatClient Create(string model)
+            public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
             {
                 var client = new TrackingChatClient(model);
                 factory.Clients.Add(client);
@@ -2756,7 +2806,7 @@ public sealed class MaieuticsConfigurationTests
 
             public IReadOnlyList<string> FormatCapabilities => [];
 
-            public IChatClient Create(string model)
+            public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
             {
                 return factory.Create(model);
             }
@@ -2797,7 +2847,7 @@ public sealed class MaieuticsConfigurationTests
 
             public IReadOnlyList<string> FormatCapabilities => [];
 
-            public IChatClient Create(string model)
+            public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
             {
                 return new TrackingChatClient(model);
             }
@@ -2882,7 +2932,7 @@ public sealed class MaieuticsConfigurationTests
 
             public IReadOnlyList<string> FormatCapabilities => [];
 
-            public IChatClient Create(string model)
+            public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
             {
                 return new TrackingChatClient(model);
             }

@@ -39,6 +39,8 @@
   "probedEndpoint": "Endpoint supports: {0}.",
   "probeUnsupported": "The endpoint did not accept any probed capability.",
   "probeFailed": "The endpoint probe failed. Check the worker logs.",
+  "documentInputUnavailable": "This kernel cannot accept document attachments.",
+  "providerNotice": "Provider notice: {0}",
   "refreshProbes": "Refresh probes",
   "clearProbes": "Clear probes",
   "noProbes": "No endpoint probes recorded.",

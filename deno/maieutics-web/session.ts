@@ -300,6 +300,8 @@ export class BrowserSession {
           this.answering.delete(frame.requestId);
           this.answerErrors.delete(frame.requestId);
         }
+      } else if (frame.type === "provider.notice" && frame.message) {
+        this.state.notice = { key: "providerNotice", args: [frame.message] };
       } else if (frame.type === "queue.updated" && frame.queue) {
         try {
           await this.refreshQueue();

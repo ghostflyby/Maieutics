@@ -32,6 +32,8 @@ export interface Capabilities {
   conversationView?: { version: number };
   inputRequests?: { version: number };
   outputMedia?: { version: number; media: string[] };
+  /** Input media the executable can ingest; a model still declares its own input capability. */
+  inputMedia?: { version: number; media: string[] };
   /** Optional stateless, kernel-side passive Markdown SSR. */
   rendering?: {
     version: number;

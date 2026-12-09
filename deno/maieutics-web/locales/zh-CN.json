@@ -39,6 +39,8 @@
   "probedEndpoint": "端点支持：{0}。",
   "probeUnsupported": "端点未接受任何被探测的能力。",
   "probeFailed": "端点探测失败，请检查工作进程日志。",
+  "documentInputUnavailable": "当前内核不接受文档附件。",
+  "providerNotice": "提供方提示：{0}",
   "refreshProbes": "刷新探测结果",
   "clearProbes": "清除探测结果",
   "noProbes": "尚无端点探测记录。",

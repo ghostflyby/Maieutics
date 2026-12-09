@@ -649,10 +649,19 @@ export class BrowserApplication {
       this.changed();
     }
   }
+  private acceptsDocumentInput() {
+    return this.capabilities?.inputMedia?.media?.includes("document") ?? false;
+  }
   private async upload(file: File, session = this.current(), view = session?.state.view) {
     if (!session || !this.connection || !view || view.signal.aborted) return;
     if (file.size > 24 * 1024 * 1024) {
       throw new BrowserError("object_capacity", { key: "uploadTooLarge" });
+    }
+    if (
+      (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) &&
+      !this.acceptsDocumentInput()
+    ) {
+      throw new BrowserError("document_input_unavailable", { key: "documentInputUnavailable" });
     }
     const connection = this.connection;
     if (!session.structured) {

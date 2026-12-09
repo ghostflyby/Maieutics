@@ -71,6 +71,5 @@
   "cancelTask": "取消任务",
   "taskDetail": "任务详情",
   "closeTaskDetail": "关闭详情",
-  "taskUnavailable": "任务面板不可用。",
   "tasksLoading": "正在加载任务…"
 }

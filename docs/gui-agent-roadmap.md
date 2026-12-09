@@ -1,0 +1,70 @@
+# GUI Agent Core Roadmap
+
+This document defines the target capabilities required for Maieutics to function reliably as a daily-usable GUI coding and general-purpose Agent in both the local browser application (`maieutics --web`) and the VS Code extension.
+
+## 1. Baseline Blockers to Resolve First
+
+Before expanding higher-level features, five concrete baseline issues must be fixed so out-of-the-box workflows succeed without manual configuration workarounds:
+
+1. **Mounted project read/write access**: `WorkspaceHome` places managed workspace links under `<DataRoot>/workspaces/projects/<name>`, which `WorkspaceSnapshot.ToPhysicalPath` resolves to external repository paths. `WorkspacePermissionSurface.ModelToolBaseline` currently grants only `<DataRoot>/workspaces`, causing `workspace_read_forbidden` and `workspace_write_forbidden` on linked projects (and blocking sandboxed writes to those repositories). Baseline read/write grants and sandbox writable mounts must include mounted project roots.
+2. **Default `Shell` and `ImageInput` capabilities**: `TerminalFunctions` (`terminal_*`) require `"Shell"` in resolved model capabilities, yet neither `OpenAiChatClientFactory.FormatCapabilities`, `AnthropicChatClientFactory.FormatCapabilities`, nor `CapabilityRegistry.BuiltInVendors` includes `"Shell"`. Likewise, `"ImageInput"` is omitted from `CapabilityRegistry.BuiltInVendors`, silently disabling native image input on default OpenAI and Anthropic profiles.
+3. **Incremental streaming updates (`append` vs `upsert`)**: `FrontendConversationView` concatenates full strings on every `text.delta` / `reasoning.delta` and emits `upsert`, forcing the frontend to refetch `/view/content` over HTTP and rebuild projections on every token even though `deno/maieutics-ui/core/runtime.ts` already supports incremental `append`.
+4. **Multi-session subagent routing and missing task endpoints**: `SubagentEventBuffer` is a process singleton holding a single `FrontendRunStream`, causing concurrent sessions to overwrite each other's subagent streams. `FrontendHost` also lacks `/v1/agent/sessions/{sid}/tasks*` routes expected by the VS Code client, and `FrontendConversationView` never emits `child-run` rows despite UI support.
+5. **Default-on persistence and Windows sandbox ergonomics**: `MaieuticsAgentPersistenceOptions.Enabled` defaults to `false`, leaving fresh installs without session history, forks, or the object store (`read_image` / attachments). On Windows, the absence of a native sandbox launcher under default `Prefer` mode hard-blocks persistent shells and forces non-rememberable single-use prompts for every one-shot command.
+
+## 2. Core GUI Agent Capabilities
+
+### 2.1 Context Compaction & Window Visibility
+- **Current state**: `AgentSession.CommitTurn` and `GetCommittedChatMessages` silently drop oldest turns past `MaxRetainedTurns` (50) or `MaxHistoryBytes` (400 KB) with no notification or summarization.
+- **Target**:
+  - Track context window capacity per model profile and surface current usage ratio in both Web UI and VS Code conversation headers.
+  - Emit a typed `history.compacted` / `history.trimmed` event when history is summarized or truncated.
+  - Provide automatic threshold-triggered summarization and an explicit `/compact` (`%session compact`) action that replaces older turns with a durable summary turn while preserving full raw history in SQLite for audit/export.
+
+### 2.2 Persistent Memory & Automatic `AGENTS.md` Loading
+- **Current state**: `InstructionSurface` protects `AGENTS.md` and `.agents/` against unauthorized writes, but Maieutics never reads workspace `AGENTS.md` into the model's system instructions. No cross-session user or project memory exists.
+- **Target**:
+  - Automatically discover and inject bounded workspace `AGENTS.md` (and nested directory instructions on demand) through the system prompt pipeline, closing the loop with `InstructionSurface`.
+  - Introduce a structured, user-inspectable memory layer (project-scoped and user-scoped notes) exposed via dedicated tools or a virtual resource plane (`memory://`), editable from the GUI inspector.
+
+### 2.3 Turn-Level Workspace Checkpoints & Rollback
+- **Current state**: `WorkspaceChangeJournal` is an in-memory ring buffer (256 entries / 16 MiB, lost on restart) supporting only single-file revert.
+- **Target**:
+  - Back file-change snapshots by `ObjectStore` (content-addressed, deduplicated) and associate change sets with committed `runId` / turn boundaries in SQLite so they survive restarts.
+  - Support multi-file turn rollback ("Restore workspace to before this turn") integrated with conversation branching (`POST /v1/agent/sessions/{sid}/fork`).
+  - Provide a read-only Git status/diff summary surface in the inspector without exposing raw `.git` directory writes to the model.
+
+### 2.4 Persisted Token, Cache & Cost Accounting
+- **Current state**: `RunToolState.AccumulateUsage` records only input/output/total counts; `SqliteTranscriptStore` and `FrontendTranscriptMapper` discard `UsageContent`; Web UI dumps raw JSON only for the active run; VS Code displays no usage.
+- **Target**:
+  - Extend usage records with cached input tokens, cache creation tokens, reasoning tokens, and per-turn totals.
+  - Persist usage metadata alongside committed turns in SQLite and project it into conversation views.
+  - Render concise per-turn and session-total token/cache/estimated-cost indicators in both `maieutics-web` and `maieutics-vscode`.
+
+### 2.5 Subagent & Task Plane Visibility
+- **Current state**: Subagents default to `MaxDepth = 0` (disabled), `SubagentEventBuffer` is a single-stream singleton, `/tasks` HTTP endpoints are missing, and UIs lack live child-run views.
+- **Target**:
+  - Scope subagent event routing per session and parent run so concurrent sessions never collide.
+  - Implement `/v1/agent/sessions/{sid}/tasks` and `/v1/agent/sessions/{sid}/tasks/{taskId}` endpoints (list, inspect, cancel).
+  - Emit `child-run` rows from `FrontendConversationView` and render collapsible live subagent/task activity cards in both Web UI and VS Code.
+  - Enable a safe non-zero default subagent depth (e.g., `MaxDepth = 1`) once per-session routing and UI visibility are in place.
+
+### 2.6 Interactive Terminal / PTY Surface
+- **Current state**: `TerminalFunctions` only captures terminal snapshots as JSON for the model; users cannot watch live command output or interact with an agent-owned PTY.
+- **Target**:
+  - Expose a streaming terminal view endpoint (`/v1/agent/sessions/{sid}/terminals/{terminalId}/stream`) backed by `TerminalSession`.
+  - Provide a lightweight terminal viewer/takeover drawer in Web UI (and an integrated VS Code Pseudoterminal in `maieutics-vscode`) so users can observe long-running builds/tests live, send input, or interrupt directly.
+
+### 2.7 Provider-Independent Web Fetch & Search Fallback
+- **Current state**: No local `web_fetch` tool exists; web search works only via provider-hosted `HostedWebSearchTool` on OpenAI Responses and Anthropic Messages.
+- **Target**:
+  - Provide a bounded, permission-governed `web_fetch` tool (or bundled built-in plugin) with SSRF/loopback protection, response size caps, and clean HTML-to-Markdown extraction.
+  - Allow search plugins (via the `Tool` extension point or MCP) to supply web search cleanly when the active model endpoint lacks hosted search.
+
+### 2.8 Conversation & Management UX Parity
+- **Session lifecycle**: Add `DELETE /v1/agent/sessions/{sid}` (and archive/pin metadata) with confirmation in both Web UI and VS Code `SessionExplorer`.
+- **Inline branch navigation**: Render inline `< 1 / N >` sibling-branch switchers at fork points inside `maieutics-ui` so both Web and VS Code share one implementation.
+- **Continue interrupted turns**: Add a one-click "Continue" action on `truncated: true` turns.
+- **Structured Plan / Todo tracking**: Add a lightweight session-scoped plan/task checklist tool and pinned progress widget in the conversation header.
+- **Localization hygiene**: Remove hardcoded Chinese fallback strings from `FrontendConversationView.cs` and emit typed status/placeholder keys localized in `maieutics-ui`.
+- **Actionable GUI management**: Upgrade read-only summaries in Web `ManagementPanel` and VS Code status views into interactive controls for model discovery refresh, project mount/unmount, MCP server status/reload, plugin approval/revocation, and permission editing.

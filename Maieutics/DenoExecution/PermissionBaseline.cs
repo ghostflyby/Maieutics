@@ -1,5 +1,6 @@
 using Maieutics.Control;
 using Maieutics.DenoRepl;
+using Maieutics.Execution;
 using Maieutics.Permissions;
 
 namespace Maieutics.DenoExecution;
@@ -33,16 +34,22 @@ internal static class PermissionBaseline
         string lockFile,
         string ipcAddress,
         string esbuildWasm,
-        string? windowsPipeName = null)
+        string? windowsPipeName = null,
+        WorkspaceSnapshot? workspace = null,
+        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
     {
         return PermissionLayerStore.Build(
-            [ForDenoReplLayer(moduleDirectory, workingDirectory, configFile, lockFile, ipcAddress, esbuildWasm, windowsPipeName)],
+            [ForDenoReplLayer(moduleDirectory, workingDirectory, configFile, lockFile, ipcAddress, esbuildWasm, windowsPipeName,
+                workspace, preset)],
             new VariableTable(new EmptyVariableSource()));
     }
 
     /// <summary>Builds the REPL baseline as a declarative layer, the composition input of the
     /// full acquisition path (ADR 0018 Phase 5): the acquisition overlays the configuration-owned
-    /// layers on top of this baseline. Absolute runtime paths carry no variable tokens.</summary>
+    /// layers on top of this baseline. Absolute runtime paths carry no variable tokens. When a
+    /// workspace snapshot is supplied, the workspace plane is composed under the REPL-specific
+    /// module and socket grants: the root and every mounted project target are always readable,
+    /// and writable under the writable presets.</summary>
     internal static PermissionLayer ForDenoReplLayer(
         string moduleDirectory,
         string workingDirectory,
@@ -50,7 +57,9 @@ internal static class PermissionBaseline
         string lockFile,
         string ipcAddress,
         string esbuildWasm,
-        string? windowsPipeName = null)
+        string? windowsPipeName = null,
+        WorkspaceSnapshot? workspace = null,
+        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
     {
         var read = new List<string>
         {
@@ -107,6 +116,15 @@ internal static class PermissionBaseline
         // resolves aves from jsr.io; the actor runtime is materialized locally). The child's import and net
         // requests both carry the registry host:port, so the baseline grants import and net access
         // to jsr.io:443.
+        if (workspace is not null)
+        {
+            var workspaceBaseline = WorkspacePermissionSurface.ModelToolBaseline(workspace, preset);
+            if (workspaceBaseline.Kinds.TryGetValue(PermissionKind.Read, out var workspaceRead))
+                AddDistinct(read, workspaceRead.Allow);
+            if (workspaceBaseline.Kinds.TryGetValue(PermissionKind.Write, out var workspaceWrite))
+                AddDistinct(write, workspaceWrite.Allow);
+        }
+
         var import = new List<string> { "jsr.io:443" };
         net.Add("jsr.io:443");
         PermissionKindRules ffi = new() { Allow = [] };
@@ -175,6 +193,14 @@ internal static class PermissionBaseline
             new VariableTable(new EmptyVariableSource()));
     }
 
+    private static void AddDistinct(List<string> target, IReadOnlyList<string> values)
+    {
+        foreach (var value in values)
+        {
+            if (!target.Contains(value, StringComparer.Ordinal)) target.Add(value);
+        }
+    }
+
     private static string RequireLoopbackAddress(string address)
     {
         if (!Uri.TryCreate($"http://{address}", UriKind.Absolute, out var uri) ||
@@ -184,7 +210,7 @@ internal static class PermissionBaseline
         return $"{ipAddress}:{uri.Port}";
     }
 
-    private sealed class EmptyVariableSource : Execution.IPermissionVariableSource
+    private sealed class EmptyVariableSource : IPermissionVariableSource
     {
         public string? GetVariable(string name)
         {

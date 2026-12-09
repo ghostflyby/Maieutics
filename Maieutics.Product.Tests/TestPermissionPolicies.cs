@@ -9,7 +9,9 @@ namespace Maieutics.Product.Tests;
 /// pipeline without contributing configuration layers (the built-in baseline composes alone).</summary>
 internal static class TestPermissionPolicies
 {
-    public static PermissionPolicyAcquirer Unconfigured() => new(() => new UnconfiguredLayerSource(), new NullVariableSource());
+    public static PermissionPolicyAcquirer Unconfigured(
+        PermissionPreset preset = PermissionPreset.WorkspaceWrite) =>
+        new(() => new UnconfiguredLayerSource(), new NullVariableSource(), () => preset);
 
     internal static ProcessExecution ProcessSandboxOff() => new(new PolicyProcessSandboxPolicy(ProcessSandboxMode.Off));
 

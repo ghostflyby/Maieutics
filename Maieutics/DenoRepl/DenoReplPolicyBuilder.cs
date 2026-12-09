@@ -1,6 +1,7 @@
 using System.Diagnostics;
-using Maieutics.DenoExecution;
 using Maieutics.Agent;
+using Maieutics.DenoExecution;
+using Maieutics.Execution;
 using Maieutics.Permissions;
 using Microsoft.Extensions.Logging;
 
@@ -9,9 +10,11 @@ namespace Maieutics.DenoRepl;
 /// <summary>
 ///     Computes the <see cref="EffectivePolicy"/> the kernel authorizes for one Deno REPL
 ///     session, independent of who derives the REPL child (ADR 0020 decision 1). The policy is the
-///     layered overlay built by <see cref="PermissionBaseline.ForDenoRepl"/> (built-in baseline,
-///     app-wide defaults, project/workspace profile, session override; denials always win) plus the
-///     esbuild-wasm read grant, which is resolved by a short <c>deno eval</c> (I/O). The kernel is
+///     layered overlay built by <see cref="PermissionBaseline.ForDenoReplLayer"/> (built-in
+///     baseline, app-wide defaults, project/workspace profile, session override; denials always
+///     win) plus the esbuild-wasm read grant, which is resolved by a short <c>deno eval</c> (I/O).
+///     The baseline layer composes the active <see cref="PermissionPreset"/>'s workspace plane
+///     under the REPL-specific module and socket grants. The kernel is
 ///     the permission authority: the policy is computed here, pre-cached by session id before the
 ///     host derives the REPL, and registered with the permission broker for the child's pid; the
 ///     host is only the enforcement point.
@@ -39,7 +42,9 @@ internal static class DenoReplPolicyBuilder
         AgentSessionId? ownerSessionId,
         ILogger logger,
         CancellationToken cancellationToken = default,
-        bool restrictNativeRun = false)
+        bool restrictNativeRun = false,
+        WorkspaceSnapshot? workspaceSnapshot = null,
+        PermissionPreset? preset = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         ArgumentException.ThrowIfNullOrWhiteSpace(moduleDirectory);
@@ -57,7 +62,7 @@ internal static class DenoReplPolicyBuilder
             .ConfigureAwait(false);
         if (esbuildWasm is null) return null;
         var policy = Build(moduleDirectory, workingDirectory, configFile, lockFile, ipcAddress, esbuildWasm,
-            windowsPipeName, acquirer, ownerSessionId);
+            windowsPipeName, acquirer, ownerSessionId, workspaceSnapshot, preset);
         if (!restrictNativeRun) return policy;
 
         // Explicit run grants still govern the kernel's launch plan. The broker and the
@@ -81,8 +86,13 @@ internal static class DenoReplPolicyBuilder
         string esbuildWasm,
         string? windowsPipeName,
         PermissionPolicyAcquirer acquirer,
-        AgentSessionId? ownerSessionId)
+        AgentSessionId? ownerSessionId,
+        WorkspaceSnapshot? workspaceSnapshot = null,
+        PermissionPreset? preset = null)
     {
+        // A caller that omits the tier must not silently pin workspace-write: the acquisition
+        // path's own preset resolver is authoritative, and this capture matches it.
+        var effectivePreset = preset ?? acquirer.Preset;
         var baseline = PermissionBaseline.ForDenoReplLayer(
             moduleDirectory,
             workingDirectory,
@@ -90,23 +100,46 @@ internal static class DenoReplPolicyBuilder
             lockFile,
             ipcAddress,
             esbuildWasm,
-            windowsPipeName);
+            windowsPipeName,
+            workspaceSnapshot,
+            effectivePreset);
         // The full acquisition path (ADR 0018 Phase 5): the launch-time baseline overlaid with
         // the configuration-owned layers; the override lookup scopes by the owning Agent session.
         var composed = acquirer.Acquire(baseline, ownerSessionId);
         // The instruction-surface overlay (ADR 0032): a cell writing an instruction file through
         // the direct Deno path must meet the same gate the kernel tools apply, and the broker
         // only understands path denies — so every instruction surface the composed policy does
-        // not explicitly allow becomes a write deny.
-        return DeriveInstructionDenyOverlay(composed, workingDirectory);
+        // not explicitly allow becomes a write deny. The mounted project targets carry the same
+        // gate: the workspace plane makes them writable, so their instruction surfaces must be
+        // denied under the same rule.
+        return DeriveInstructionDenyOverlay(composed, workingDirectory, workspaceSnapshot);
     }
 
     /// <summary>Composes the derived write-deny overlay for instruction surfaces onto an already
     /// composed policy. The surfaces are enumerated from the working directory at acquisition
     /// time (bounded, reparse points skipped): every existing AGENTS.md at any depth and every
-    /// file under <c>.agents/</c>. Files created later under a yet-unwalked tree are the
-    /// documented residual — the frontend-attached path is fully gated by the kernel tools.</summary>
+    /// file under <c>.agents/</c>, including the <c>.agents</c> directory itself.</summary>
     internal static EffectivePolicy DeriveInstructionDenyOverlay(EffectivePolicy composed, string workingDirectory)
+    {
+        return DeriveInstructionDenyOverlay(composed, workingDirectory, workspaceSnapshot: null);
+    }
+
+    /// <summary>Composes the derived write-deny overlay with the mounted project targets included.
+    /// Roots are the working directory, the snapshot's workspace root, and every healthy mounted
+    /// link target (deduplicated); all roots share one bounded entry budget so a large mounted
+    /// tree cannot extend REPL startup. A mounted surface is denied under both its physical
+    /// target spelling and the logical <c>projects/&lt;name&gt;</c> spelling: the broker matches
+    /// lexically, and the workspace root grant would otherwise admit a write that the link then
+    /// follows into the target. Files created after acquisition under a yet-unwalked tree are
+    /// the documented residual — a <c>.agents</c> directory that exists at acquisition is denied
+    /// as a directory, which keeps children created inside it covered by the path-boundary
+    /// match, unless an <c>instructions</c> allow lies inside it: the directory then stays
+    /// writable and the walk denies the existing unallowed siblings individually. The
+    /// frontend-attached path is fully gated by the kernel tools.</summary>
+    internal static EffectivePolicy DeriveInstructionDenyOverlay(
+        EffectivePolicy composed,
+        string workingDirectory,
+        WorkspaceSnapshot? workspaceSnapshot)
     {
         ArgumentNullException.ThrowIfNull(composed);
         ArgumentException.ThrowIfNullOrWhiteSpace(workingDirectory);
@@ -114,11 +147,25 @@ internal static class DenoReplPolicyBuilder
         var rules = composed.For(PermissionKind.Instructions);
         if (rules.AllowAll) return composed;
 
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
         var denied = new List<string>();
-        foreach (var surface in EnumerateInstructionSurfaces(workingDirectory))
+        var denySet = new HashSet<string>(comparison);
+        foreach (var surface in EnumerateInstructionSurfaces(workingDirectory, workspaceSnapshot))
         {
-            var allowed = rules.Allow.Any(pattern => PermissionMatching.MatchesPath(pattern, surface));
-            if (!allowed) denied.Add(surface);
+            // The instruction domain speaks physical addresses: an explicit allow written with
+            // the real target path admits both spellings, exactly like the kernel-tool gate.
+            // Denying a .agents directory keeps files created inside it after acquisition
+            // covered, but that deny would win over an allowed child through the broker's
+            // path-boundary match; with an allow inside the directory, the walk's per-file
+            // entries deny the unallowed siblings instead and the directory stays writable.
+            if (rules.Allow.Any(pattern =>
+                    PermissionMatching.MatchesPath(pattern, surface.PhysicalPath) ||
+                    surface.IsDirectory && PermissionMatching.MatchesPath(surface.PhysicalPath, pattern)))
+                continue;
+            if (denySet.Add(surface.PhysicalPath)) denied.Add(surface.PhysicalPath);
+            if (surface.LogicalPath is { } logical && denySet.Add(logical)) denied.Add(logical);
         }
 
         if (denied.Count == 0) return composed;
@@ -141,53 +188,133 @@ internal static class DenoReplPolicyBuilder
         return new EffectivePolicy(kinds, composed.Variables);
     }
 
-    /// <summary>Yields the physical paths of the instruction surfaces that exist under the
-    /// working directory: every file beneath a <c>.agents</c> directory and every
-    /// <c>AGENTS.md</c> at any depth. The walk is bounded (a surface set beyond the cap is the
-    /// documented residual), never descends through reparse points (an aliased subtree stays
-    /// residual), tolerates unreadable or vanished subtrees as residual, and yields link-named
-    /// surfaces themselves — denying the path is the point, following the link is not. Writing
-    /// through a link created <em>after</em> acquisition under a different name is the remaining
-    /// documented residual; the kernel-tool gates refuse symlink traversal outright.</summary>
-    private static IEnumerable<string> EnumerateInstructionSurfaces(string workingDirectory)
+    private readonly record struct InstructionSurfaceEntry(
+        string PhysicalPath,
+        string? LogicalPath,
+        bool IsDirectory);
+
+    /// <summary>Yields the instruction surfaces that exist under the workspace roots: every file
+    /// beneath a <c>.agents</c> directory, the <c>.agents</c> directory itself, and every
+    /// <c>AGENTS.md</c> at any depth. A directory entry carries
+    /// <see cref="InstructionSurfaceEntry.IsDirectory" /> so the overlay can keep an allowed
+    /// subtree writable while still denying its siblings. The roots are the working directory,
+    /// the snapshot's workspace root, and every healthy mounted link target, deduplicated by
+    /// physical path; one bounded entry budget is shared across all roots (a surface set beyond
+    /// the cap is the documented residual). A healthy mount also yields each surface under the
+    /// logical <c>projects/&lt;name&gt;</c> prefix, so a lexical broker match cannot route the
+    /// write around the deny through the link. The walk never descends through reparse points (an
+    /// aliased subtree stays residual), tolerates unreadable or vanished subtrees as residual,
+    /// and yields link-named surfaces themselves — denying the path is the point, following the
+    /// link is not. Writing through a link created <em>after</em> acquisition under a different
+    /// name is the remaining documented residual; the kernel-tool gates refuse symlink traversal
+    /// outright.</summary>
+    private static IEnumerable<InstructionSurfaceEntry> EnumerateInstructionSurfaces(
+        string workingDirectory,
+        WorkspaceSnapshot? workspaceSnapshot)
     {
         const int maximumEntries = 10_000;
         var visited = 0;
         var pending = new Stack<(string Path, bool UnderAgents)>();
-        pending.Push((Path.GetFullPath(workingDirectory), UnderAgents: false));
-        while (pending.Count > 0)
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var yieldedSurfaces = new HashSet<string>(comparison);
+
+        // One physical walk per root; the logical aliases all reuse it, so the same project
+        // mounted under two names still denies both spellings without walking it twice.
+        var roots = new List<(string PhysicalRoot, List<string?> LogicalRoots)>();
+        var rootIndex = new Dictionary<string, int>(comparison);
+        AddRoot(workingDirectory, logicalRoot: null);
+        if (workspaceSnapshot is not null)
         {
-            var (directory, underAgents) = pending.Pop();
-            IEnumerable<FileSystemInfo> entries;
-            try
+            AddRoot(workspaceSnapshot.RootPath, logicalRoot: null);
+            foreach (var (name, target) in WorkspacePermissionSurface.MountedProjectLinks(workspaceSnapshot))
             {
-                entries = new DirectoryInfo(directory).EnumerateFileSystemInfos();
+                AddRoot(target, Path.Combine(
+                    workspaceSnapshot.RootPath,
+                    WorkspaceHome.ProjectsDirectoryName,
+                    name));
             }
-            catch (Exception exception) when (
-                exception is UnauthorizedAccessException or DirectoryNotFoundException)
-            {
-                // One inaccessible subtree must not fail the REPL start (or silently degrade the
-                // host-derived policy): the un-walked part stays in the documented residual.
-                continue;
-            }
+        }
 
-            foreach (var entry in entries)
+        foreach (var (physicalRoot, logicalRoots) in roots)
+        {
+            pending.Push((physicalRoot, UnderAgents: false));
+            while (pending.Count > 0)
             {
-                if (++visited > maximumEntries) yield break;
-
-                var attributes = entry.Attributes;
-                if ((attributes & FileAttributes.Directory) != 0)
+                var (directory, underAgents) = pending.Pop();
+                IEnumerable<FileSystemInfo> entries;
+                try
                 {
-                    if (entry.Name.Equals(".git", StringComparison.OrdinalIgnoreCase)) continue;
-                    var childUnderAgents = underAgents || entry.Name.Equals(".agents", StringComparison.Ordinal);
-                    // Never descend through a reparse point.
-                    if ((attributes & FileAttributes.ReparsePoint) == 0 && entry.LinkTarget is null)
-                        pending.Push((entry.FullName, childUnderAgents));
+                    entries = new DirectoryInfo(directory).EnumerateFileSystemInfos();
+                }
+                catch (Exception exception) when (
+                    exception is UnauthorizedAccessException or DirectoryNotFoundException)
+                {
+                    // One inaccessible subtree must not fail the REPL start (or silently degrade the
+                    // host-derived policy): the un-walked part stays in the documented residual.
                     continue;
                 }
 
-                if (entry.Name.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase) || underAgents)
-                    yield return entry.FullName;
+                foreach (var entry in entries)
+                {
+                    if (++visited > maximumEntries) yield break;
+
+                    var attributes = entry.Attributes;
+                    if ((attributes & FileAttributes.Directory) != 0)
+                    {
+                        if (entry.Name.Equals(".git", StringComparison.OrdinalIgnoreCase)) continue;
+                        var isAgentsDirectory = entry.Name.Equals(".agents", StringComparison.Ordinal);
+                        if (isAgentsDirectory)
+                        {
+                            foreach (var surface in Surfaces(
+                                         physicalRoot, logicalRoots, entry.FullName, isDirectory: true))
+                                yield return surface;
+                        }
+                        // Never descend through a reparse point.
+                        if ((attributes & FileAttributes.ReparsePoint) == 0 && entry.LinkTarget is null)
+                            pending.Push((entry.FullName, underAgents || isAgentsDirectory));
+                        continue;
+                    }
+
+                    if (entry.Name.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase) || underAgents)
+                    {
+                        foreach (var surface in Surfaces(
+                                     physicalRoot, logicalRoots, entry.FullName, isDirectory: false))
+                            yield return surface;
+                    }
+                }
+            }
+        }
+
+        void AddRoot(string root, string? logicalRoot)
+        {
+            var physicalRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+            if (!rootIndex.TryGetValue(physicalRoot, out var index))
+            {
+                index = roots.Count;
+                rootIndex[physicalRoot] = index;
+                roots.Add((physicalRoot, []));
+            }
+
+            var aliases = roots[index].LogicalRoots;
+            if (!aliases.Contains(logicalRoot)) aliases.Add(logicalRoot);
+        }
+
+        IEnumerable<InstructionSurfaceEntry> Surfaces(
+            string physicalRoot,
+            List<string?> logicalRoots,
+            string physicalPath,
+            bool isDirectory)
+        {
+            if (yieldedSurfaces.Add(physicalPath))
+                yield return new InstructionSurfaceEntry(physicalPath, null, isDirectory);
+            foreach (var logicalRoot in logicalRoots)
+            {
+                if (logicalRoot is null) continue;
+                var logical = Path.Combine(logicalRoot, Path.GetRelativePath(physicalRoot, physicalPath));
+                if (yieldedSurfaces.Add(logical))
+                    yield return new InstructionSurfaceEntry(physicalPath, logical, isDirectory);
             }
         }
     }

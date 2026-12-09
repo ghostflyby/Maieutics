@@ -4,6 +4,7 @@ using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
+using Maieutics.Permissions;
 using Maieutics.Plugins;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
@@ -1536,6 +1537,72 @@ public sealed class MaieuticsConfigurationTests
             await host.DisposeAsync();
             Assert.All(factory.Clients, static client => Assert.True(client.Disposed));
             await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PermissionPresetFollowsAcceptedReloadsAndInvalidValuesAreRejected()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        var root = Path.Combine(Path.GetTempPath(), $"maieutics-preset-reload-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var configurationFile = Path.Combine(root, "maieutics.json");
+        await File.WriteAllTextAsync(
+            configurationFile,
+            WithPreset(CreateConfiguration("Fake", "one"), "read-only"),
+            deadline.Token);
+
+        var factory = new TrackingChatClientFactory();
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+        builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory>(factory);
+        var host = builder.Build();
+
+        try
+        {
+            var configuration = host.Services.GetRequiredService<IConfiguration>();
+            var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
+            var acquirer = host.Services.GetRequiredService<PermissionPolicyAcquirer>();
+            Assert.Equal(PermissionPreset.ReadOnly, acquirer.Preset);
+
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                WithPreset(CreateConfiguration("Fake", "one"), "full-access"),
+                deadline.Token);
+            Assert.Equal(MaieuticsConfigurationReloadOutcome.Applied, runtime.GetStatus().LastReload.Outcome);
+            Assert.Equal(PermissionPreset.FullAccess, acquirer.Preset);
+
+            var acceptedVersion = runtime.Version;
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                WithPreset(CreateConfiguration("Fake", "one"), "readonly"),
+                deadline.Token);
+
+            Assert.Equal(acceptedVersion, runtime.Version);
+            Assert.Equal(MaieuticsConfigurationReloadOutcome.Rejected, runtime.GetStatus().LastReload.Outcome);
+            // The rejected value never reaches an acquirer: the accepted snapshot still serves.
+            Assert.Equal(PermissionPreset.FullAccess, acquirer.Preset);
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
+        }
+
+        static string WithPreset(string configuration, string preset)
+        {
+            var document = JsonNode.Parse(configuration)?.AsObject()
+                ?? throw new InvalidOperationException("The test configuration is not a JSON object.");
+            var maieutics = document["Maieutics"]?.AsObject()
+                ?? throw new InvalidOperationException("The test configuration has no Maieutics section.");
+            maieutics["Permissions"] = new JsonObject { ["Preset"] = preset };
+            return document.ToJsonString();
         }
     }
 

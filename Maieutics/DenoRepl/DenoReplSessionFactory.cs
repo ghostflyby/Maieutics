@@ -1,6 +1,7 @@
 using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.DenoExecution;
+using Maieutics.Execution;
 using Maieutics.Permissions;
 using Maieutics.Plugins;
 using Microsoft.Extensions.Logging;
@@ -46,6 +47,7 @@ internal sealed class LocalDenoReplSessionFactory(
     ILogger<DenoReplProcess> logger,
     DenoPermissionBroker broker,
     PermissionPolicyAcquirer acquirer,
+    Workspace? workspace = null,
     PluginHostManager? pluginHosts = null,
     IReplPolicyRegistrar? replPolicyRegistrar = null,
     ReplOwnerPolicyCache? ownerPolicyCache = null,
@@ -73,6 +75,8 @@ internal sealed class LocalDenoReplSessionFactory(
 
     private readonly PluginHostManager? _pluginHosts = pluginHosts;
 
+    private readonly Workspace? _workspace = workspace;
+
     private readonly IReplPolicyRegistrar? _replPolicyRegistrar = replPolicyRegistrar;
 
     private readonly ReplOwnerPolicyCache? _ownerPolicyCache = ownerPolicyCache;
@@ -99,6 +103,11 @@ internal sealed class LocalDenoReplSessionFactory(
         DenoReplProcess? process = null;
         try
         {
+            // The workspace plane is captured once per REPL generation: the broker baseline and
+            // the host-derived shell both carry the snapshot's mounted targets, while a link
+            // opened later applies at the next restart (capture-once semantics).
+            var workspaceSnapshot = _workspace?.Capture();
+            var preset = acquirer.Preset;
             // Pre-cache the effective REPL policy before the child starts (ADR 0020 decision 1):
             // the kernel is the permission authority and the host only enforces it. With the
             // broker env var active every REPL permission check reaches the broker, so a host-
@@ -120,7 +129,9 @@ internal sealed class LocalDenoReplSessionFactory(
                 acquirer,
                 _logger,
                 startup.Token,
-                restrictNativeRun: _restrictNativeRun).ConfigureAwait(false);
+                restrictNativeRun: _restrictNativeRun,
+                workspaceSnapshot: workspaceSnapshot,
+                preset: preset).ConfigureAwait(false);
             // The owner-keyed mirror of the same snapshot: the IDE workspace bridge judges a
             // script call against exactly the policy the broker holds for this session's REPL.
             if (policy is not null)
@@ -161,7 +172,9 @@ internal sealed class LocalDenoReplSessionFactory(
                     broker,
                     _options.AutoInstallModuleGraph,
                     _restrictNativeRun,
-                    _processSandboxMode),
+                    _processSandboxMode,
+                    workspaceSnapshot,
+                    preset),
                 _logger,
                 acquirer,
                 ownerSessionId,

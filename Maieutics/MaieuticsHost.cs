@@ -229,12 +229,18 @@ public static class MaieuticsHost
         // write path (AGENTS.md invariant 20).
         builder.Services.AddSingleton<IPermissionLayerSource>(static services =>
             services.GetRequiredService<MaieuticsRuntimeConfiguration>());
+        // The accepted preset comes from the same runtime snapshot as the permission layers, so
+        // an invalid reload is rejected by the last-known-good pipeline before any acquirer reads
+        // it, and the next acquisition after a valid reload observes the new tier.
+        builder.Services.AddSingleton<PermissionPresetSource>(static services =>
+            new PermissionPresetSource(services.GetRequiredService<IPermissionLayerSource>()));
         builder.Services.AddSingleton<IPermissionVariableSource>(static services =>
             services.GetRequiredService<Workspace>());
         builder.Services.AddSingleton(static services =>
             new PermissionPolicyAcquirer(
                 services.GetRequiredService<IPermissionLayerSource>,
-                services.GetRequiredService<IPermissionVariableSource>()));
+                services.GetRequiredService<IPermissionVariableSource>(),
+                () => services.GetRequiredService<PermissionPresetSource>().Current));
         builder.Services.AddSingleton<IMaieuticsRuntimeConfiguration>(static services =>
             services.GetRequiredService<MaieuticsRuntimeConfiguration>());
         builder.Services.AddSingleton<IAgentRunProfileProvider>(static services =>
@@ -588,6 +594,7 @@ public static class MaieuticsHost
                 services.GetRequiredService<ILogger<DenoReplProcess>>(),
                 services.GetRequiredService<DenoPermissionBroker>(),
                 services.GetRequiredService<PermissionPolicyAcquirer>(),
+                services.GetRequiredService<Workspace>(),
                 services.GetService<PluginHostManager>(),
                 services.GetService<IReplPolicyRegistrar>(),
                 services.GetRequiredService<ReplOwnerPolicyCache>(),

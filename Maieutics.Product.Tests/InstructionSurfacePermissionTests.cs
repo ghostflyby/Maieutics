@@ -79,6 +79,27 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
     }
 
     [Fact]
+    public void TheSnapshotAwareOverlayStillDeniesTheWorkspaceRootInstructionSurfaces()
+    {
+        var root = _workspace.Path;
+        var skillDirectory = Path.Combine(root, ".agents", "skills", "x");
+        Directory.CreateDirectory(skillDirectory);
+        var agentsPath = Path.Combine(root, "AGENTS.md");
+        var skillPath = Path.Combine(skillDirectory, "SKILL.md");
+        File.WriteAllText(agentsPath, "instructions\n");
+        File.WriteAllText(skillPath, "skill\n");
+
+        var composed = Policy(PermissionKindRules.Empty);
+        var withOverlay = DenoReplPolicyBuilder.DeriveInstructionDenyOverlay(
+            composed, root, CreateWorkspace().Capture());
+
+        Assert.False(DenoPermissionResolver.Resolve(withOverlay, "write", agentsPath).IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(withOverlay, "write", skillPath).IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(
+            withOverlay, "write", Path.Combine(root, "notes.md")).IsAllowed);
+    }
+
+    [Fact]
     public void AnInstructionsAllowKeepsTheSurfaceWritableUnderTheOverlay()
     {
         var root = _workspace.Path;
@@ -113,6 +134,7 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
         }
 
         var current = await executor.ExecuteAsync("%permissions current", session, TestContext.Current.CancellationToken);
+        Assert.Contains("preset: workspace-write", current.Markdown, StringComparison.Ordinal);
         Assert.Contains("/usr/bin/curl", current.Markdown, StringComparison.Ordinal);
 
         await executor.ExecuteAsync("%permissions clear", session, TestContext.Current.CancellationToken);
@@ -373,16 +395,16 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
         var write = edit.Functions.Single(static function => function.Name == "write_text");
         await write.InvokeAsync(new AIFunctionArguments(
                 new Dictionary<string, object?> { ["uri"] = uri, ["content"] = "# hi" })
+        {
+            Context = new Dictionary<object, object?>
             {
-                Context = new Dictionary<object, object?>
-                {
-                    [typeof(AgentToolContext)] = new AgentToolContext(
+                [typeof(AgentToolContext)] = new AgentToolContext(
                         session ?? AgentSessionId.Create(),
                         AgentRunId.Create(),
                         AgentToolCallId.Create(),
                         static (_, _) => ValueTask.CompletedTask)
-                }
-            },
+            }
+        },
             cancellationToken);
     }
 

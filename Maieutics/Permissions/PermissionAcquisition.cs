@@ -27,6 +27,11 @@ internal interface IPermissionLayerSource
 
     PermissionLayer? WorkspaceProfile { get; }
 
+    /// <summary>The workspace access tier accepted for the current configuration generation.
+    /// Sources without a preset notion keep <see cref="PermissionPreset.WorkspaceWrite"/>, so the
+    /// tier stays opt-in for consumers that build a workspace baseline.</summary>
+    PermissionPreset Preset => PermissionPreset.WorkspaceWrite;
+
     PermissionLayer? GetSessionOverride(AgentSessionId sessionId);
 }
 
@@ -40,8 +45,16 @@ internal interface IPermissionLayerSource
 /// launch instead of silently widening a grant.</summary>
 internal sealed class PermissionPolicyAcquirer(
     Func<IPermissionLayerSource> layers,
-    IPermissionVariableSource variables)
+    IPermissionVariableSource variables,
+    Func<PermissionPreset>? preset = null)
 {
+    /// <summary>The workspace access tier the next acquisition should apply. The optional
+    /// resolver is read per access so a configuration reload takes effect at the next owning
+    /// scope; consumers without one keep the historical <see cref="PermissionPreset.WorkspaceWrite"/>
+    /// posture. The preset is not applied to any baseline implicitly: only consumers that build
+    /// their baseline from it (the workspace plane and the Deno REPL) gain workspace access.</summary>
+    internal PermissionPreset Preset => preset is null ? PermissionPreset.WorkspaceWrite : preset();
+
     public EffectivePolicy Acquire(PermissionLayer baseline, AgentSessionId? sessionId = null)
     {
         ArgumentNullException.ThrowIfNull(baseline);

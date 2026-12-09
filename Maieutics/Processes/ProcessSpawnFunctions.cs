@@ -149,7 +149,7 @@ internal sealed class ProcessSpawnFunctions
         // useless — configuration denials subtract from the baseline as everywhere else.
         var snapshot = _workspace.Capture();
         var root = snapshot.RootPath;
-        var policy = _acquirer.Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot), session);
+        var policy = _acquirer.Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot, _acquirer.Preset), session);
         var launch = await _execution.PrepareAsync(
             policy, executable, requestedArguments, root, "process_spawn", "process_spawn_denied",
             session, outsideSandbox, reviewable: stdinBytes.Length == 0, cancellationToken,

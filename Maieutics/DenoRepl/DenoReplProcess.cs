@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Maieutics.Agent;
 using Maieutics.DenoExecution;
+using Maieutics.Execution;
 using Maieutics.Permissions;
 using Microsoft.Extensions.Logging;
 
@@ -22,7 +23,9 @@ internal sealed record DenoReplProcessOptions(
     DenoPermissionBroker Broker,
     bool AutoInstallModuleGraph = true,
     bool RestrictNativeRun = false,
-    string? ProcessSandboxMode = null);
+    string? ProcessSandboxMode = null,
+    WorkspaceSnapshot? WorkspaceSnapshot = null,
+    PermissionPreset? Preset = null);
 
 /// <summary>Thin adapter over <see cref="DenoRunProcess"/> for the Deno REPL child. Owns the
 /// REPL-specific concerns — esbuild-wasm resolution, module-graph install, and the launch-time
@@ -73,7 +76,9 @@ internal sealed class DenoReplProcess : IAsyncDisposable
                 ownerSessionId,
                 logger,
                 cancellationToken,
-                restrictNativeRun: options.RestrictNativeRun)
+                restrictNativeRun: options.RestrictNativeRun,
+                workspaceSnapshot: options.WorkspaceSnapshot,
+                preset: options.Preset)
             .ConfigureAwait(false);
         if (policy is null)
         {
@@ -92,7 +97,9 @@ internal sealed class DenoReplProcess : IAsyncDisposable
                              ownerSessionId,
                              logger,
                              cancellationToken,
-                             restrictNativeRun: options.RestrictNativeRun)
+                             restrictNativeRun: options.RestrictNativeRun,
+                             workspaceSnapshot: options.WorkspaceSnapshot,
+                             preset: options.Preset)
                          .ConfigureAwait(false)
                      ?? throw DenoReplPolicyBuilder.CreateMissingModuleGraphException();
         }

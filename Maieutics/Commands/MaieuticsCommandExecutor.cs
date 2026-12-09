@@ -404,6 +404,16 @@ internal sealed class MaieuticsCommandExecutor(
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Permission commands are not available in this host.");
 
+        PermissionPreset preset;
+        try
+        {
+            preset = permissionAcquirer.Preset;
+        }
+        catch (PermissionException exception)
+        {
+            throw new MaieuticsCommandException(MaieuticsCommandException.CommandError, exception.Message);
+        }
+
         if (arguments.Length == 2 ||
             (arguments.Length == 3 && string.Equals(
                 arguments[2],
@@ -411,7 +421,8 @@ internal sealed class MaieuticsCommandExecutor(
                 StringComparison.OrdinalIgnoreCase)))
             return RenderPermissions(
                 permissionAcquirer.Acquire(PermissionLayer.Empty, session),
-                session);
+                session,
+                preset);
 
         if (arguments.Length == 3 &&
             string.Equals(arguments[2], MaieuticsCommandLanguage.Clear, StringComparison.OrdinalIgnoreCase))
@@ -422,7 +433,7 @@ internal sealed class MaieuticsCommandExecutor(
                     "The permissions clear command requires an addressing session.");
 
             permissionOverrides.Clear(cleared);
-            return RenderPermissions(permissionAcquirer.Acquire(PermissionLayer.Empty, session), session);
+            return RenderPermissions(permissionAcquirer.Acquire(PermissionLayer.Empty, session), session, preset);
         }
 
         var isAllow = string.Equals(arguments[2], MaieuticsCommandLanguage.Allow, StringComparison.OrdinalIgnoreCase);
@@ -482,7 +493,7 @@ internal sealed class MaieuticsCommandExecutor(
             }
 
             permissionOverrides.Set(addressed, new PermissionLayer { Kinds = composed.Kinds });
-            return RenderPermissions(permissionAcquirer.Acquire(PermissionLayer.Empty, session), session);
+            return RenderPermissions(permissionAcquirer.Acquire(PermissionLayer.Empty, session), session, preset);
         }
 
         throw new MaieuticsCommandException(
@@ -490,11 +501,15 @@ internal sealed class MaieuticsCommandExecutor(
             "Usage: %permissions current | allow <kind> <pattern> [...] | deny <kind> <pattern> [...] | clear");
     }
 
-    private static string RenderPermissions(EffectivePolicy policy, AgentSessionId? session)
+    private static string RenderPermissions(
+        EffectivePolicy policy,
+        AgentSessionId? session,
+        PermissionPreset preset)
     {
         var builder = new StringBuilder("Effective permissions");
         if (session is { } addressed) builder.Append($" (session {addressed.Value.ToString("N")[..8]}…)");
         builder.AppendLine(":");
+        builder.AppendLine($"- preset: {PermissionPresets.GetName(preset)}");
 
         foreach (var kind in Enum.GetValues<PermissionKind>())
         {

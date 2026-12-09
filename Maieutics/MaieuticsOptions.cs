@@ -41,6 +41,12 @@ public sealed class MaieuticsOptions
 /// the overlay speak the same grammar; denials win regardless of layer order.</summary>
 public sealed class MaieuticsPermissionsOptions
 {
+    /// <summary>The workspace access tier: case-insensitive <c>read-only</c>,
+    /// <c>workspace-write</c>, or <c>full-access</c>. An absent value selects
+    /// <c>workspace-write</c>. The runtime validates the spelling while building a configuration
+    /// candidate, so an invalid value rejects the reload and keeps the last-known-good snapshot.</summary>
+    public string? Preset { get; set; }
+
     public MaieuticsPermissionKindOptions? Read { get; set; }
 
     public MaieuticsPermissionKindOptions? Write { get; set; }
@@ -63,6 +69,7 @@ public sealed class MaieuticsPermissionsOptions
 
     internal void Validate()
     {
+        _ = PermissionPresets.Parse(Preset);
         ValidateKind(Read);
         ValidateKind(Write);
         ValidateKind(Net);
@@ -235,7 +242,9 @@ public sealed class MaieuticsTitleOptions
 
     internal static string NormalizeMode(string mode) => mode.ToLowerInvariant() switch
     {
-        "auto" => "auto", "initial" => "initial", "manual" => "manual",
+        "auto" => "auto",
+        "initial" => "initial",
+        "manual" => "manual",
         _ => throw new ArgumentException("Title mode must be auto, initial, or manual.", nameof(mode))
     };
 }

@@ -94,12 +94,7 @@ internal sealed class WorkspaceEditFunctions
     {
         return AIFunctionFactory.Create(
             method,
-            new AIFunctionFactoryOptions
-            {
-                Name = name,
-                Description = description,
-                SerializerOptions = SerializerOptions
-            });
+            BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
     /// <summary>Gates model-initiated writes to instruction surfaces (ADR 0032 decision 1) in

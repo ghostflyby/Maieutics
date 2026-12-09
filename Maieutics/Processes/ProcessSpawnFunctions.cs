@@ -70,12 +70,7 @@ internal sealed class ProcessSpawnFunctions
     {
         return AIFunctionFactory.Create(
             method,
-            new AIFunctionFactoryOptions
-            {
-                Name = name,
-                Description = description,
-                SerializerOptions = SerializerOptions
-            });
+            BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
     [Description("Runs one sandboxed process and captures its output.")]

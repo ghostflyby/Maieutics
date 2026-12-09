@@ -32,17 +32,15 @@ internal sealed class WorkspaceInstructions
     {
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _acquirer = acquirer;
-        var options = new AIFunctionFactoryOptions
-        {
-            Name = "read_instructions",
-            Description = "Reads bounded workspace AGENTS.md instructions for a directory and its " +
-                          "ancestors. Call it before changing files in an unfamiliar subtree; nested " +
-                          "instructions are not injected automatically.",
-            SerializerOptions = new JsonSerializerOptions(WorkspaceJsonSerializerContext.Default.Options)
+        var options = BuiltInToolClassifications.Options(
+            "read_instructions",
+            "Reads bounded workspace AGENTS.md instructions for a directory and its " +
+            "ancestors. Call it before changing files in an unfamiliar subtree; nested " +
+            "instructions are not injected automatically.",
+            new JsonSerializerOptions(WorkspaceJsonSerializerContext.Default.Options)
             {
                 UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-            }
-        };
+            });
         Functions =
         [
             AIFunctionFactory.Create(

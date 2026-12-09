@@ -242,6 +242,16 @@ public sealed class AgentToolApprovalTests
     }
 
     [Fact]
+    public void AMutatingDeclarationRequiresApprovalOnlyWhenPolicyAsks()
+    {
+        var classification = new AgentToolClassification(ReadOnly: false, Destructive: false);
+        Assert.False(new AgentToolApprovalPolicy().RequiresApproval("writer", classification, out _));
+        Assert.True(new AgentToolApprovalPolicy { RequireForMutating = true }
+            .RequiresApproval("writer", classification, out var reason));
+        Assert.Contains("changes state", reason);
+    }
+
+    [Fact]
     public void ADestructiveDeclarationOutranksAReadOnlyExemption()
     {
         // A tool that declares both read-only and destructive is contradictory; the safe

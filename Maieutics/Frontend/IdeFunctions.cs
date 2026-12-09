@@ -1449,12 +1449,7 @@ internal sealed class IdeFunctions : IWorkspaceSavePreparation
     {
         return AIFunctionFactory.Create(
             method,
-            new AIFunctionFactoryOptions
-            {
-                Name = name,
-                Description = description,
-                SerializerOptions = SerializerOptions
-            });
+            BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
     private sealed record ResolvedDocument(string FullPath, string FileUri, string WorkspaceUri, string DisplayPath);

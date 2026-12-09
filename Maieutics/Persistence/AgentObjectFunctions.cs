@@ -25,6 +25,8 @@ internal sealed class AgentObjectFunctions(IAgentObjectStore store)
                 Description =
                     "Returns a stored JSON object as structured data. Use this to read the full " +
                     "content of a tool result that was truncated (see its object.sha256 reference).",
+                AdditionalProperties = BuiltInToolClassifications.Properties(
+                    BuiltInToolClassifications.ReadOnly)
             });
     }
 

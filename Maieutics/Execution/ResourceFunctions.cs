@@ -29,14 +29,11 @@ internal sealed class ResourceFunctions
         [
             AIFunctionFactory.Create(
                 (Func<CancellationToken, ValueTask<ResourceCatalogResult>>)ListResourcesAsync,
-                new AIFunctionFactoryOptions
-                {
-                    Name = "list_resources",
-                    Description =
-                        "Lists virtual resources and resource templates exposed by registered " +
-                        "providers, such as MCP servers. File reads use list_directory instead.",
-                    SerializerOptions = SerializerOptions
-                })
+                BuiltInToolClassifications.Options(
+                    "list_resources",
+                    "Lists virtual resources and resource templates exposed by registered " +
+                    "providers, such as MCP servers. File reads use list_directory instead.",
+                    SerializerOptions))
         ];
     }
 

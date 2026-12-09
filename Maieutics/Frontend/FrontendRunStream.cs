@@ -49,6 +49,19 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
         _committedTarget = target;
         _terminalViewPublisher = publisher;
     }
+
+    private Action? _settlementCallback;
+
+    /// <summary>Installs a synchronous callback the pump invokes once its terminal frames are
+    /// published and the presentation scope is detached, immediately before
+    /// <see cref="Settled" /> completes. The display-plane tap uses it to release the session's
+    /// child-frame routing attachment deterministically with the run's settlement.</summary>
+    internal void AttachSettlementCallback(Action callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        if (Volatile.Read(ref _startState) != 0) throw new InvalidOperationException("The run already started.");
+        _settlementCallback = callback;
+    }
     private Task _settlement = Task.CompletedTask;
     private readonly TaskCompletionSource _settlementBudgetRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _disposal = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -449,6 +462,19 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
                     exception,
                     "Detaching the presentation scope for run {RunId} failed.",
                     _run.Id);
+            }
+
+            // Runs before the settlement signal so an observer awaiting Settled sees the
+            // settlement callbacks applied (the display-plane routing attachment released).
+            try
+            {
+                _settlementCallback?.Invoke();
+            }
+            catch (Exception exception)
+            {
+                // The run already published its terminal frames and released its resources;
+                // a failing observer must not leave the stream's settlement unobserved.
+                _logger.LogWarning(exception, "The settlement callback for run {RunId} failed.", _run.Id);
             }
 
             if (settlementFailure is null) _disposal.TrySetResult();

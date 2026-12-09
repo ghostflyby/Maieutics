@@ -51,17 +51,102 @@ public sealed class AgentSubagentTests
 
     private sealed class StartupCallbackSink(Action onStarted) : IAgentSubagentEventSink, IAgentSubagentLifecycleSink
     {
-        public ValueTask OnSubagentStartedAsync(AgentSessionId sessionId, AgentRunId runId, CancellationToken cancellationToken)
+        public ValueTask OnSubagentStartedAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
+            AgentSessionId childSessionId,
+            AgentRunId childRunId,
+            CancellationToken cancellationToken)
         {
             onStarted();
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask OnSubagentEventAsync(AgentSessionId sessionId, AgentEvent agentEvent, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
-
-        public ValueTask OnSubagentSettledAsync(AgentSessionId sessionId, AgentRunId runId, AgentSubagentStatus status,
+        public ValueTask OnSubagentEventAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
+            AgentSessionId childSessionId,
+            AgentEvent agentEvent,
             CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public ValueTask OnSubagentSettledAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
+            AgentSessionId childSessionId,
+            AgentRunId childRunId,
+            AgentSubagentStatus status,
+            CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RunSpawnedChildNotificationsCarryTheOwningSessionAndParentRun()
+    {
+        var sink = new OriginRecordingSink();
+        var handleSource = new TaskCompletionSource<IAgentSubagentHandle>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var spawnTool = CreateSpawnTool("agent_spawn", async (arguments, token) =>
+        {
+            var handle = await AgentSubagentContext.GetRequired(arguments)
+                .StartChildAsync(new AgentSubagentSpec { Input = "child task" }, token)
+                .ConfigureAwait(false);
+            handleSource.TrySetResult(handle);
+            var result = await handle.Completion.WaitAsync(token).ConfigureAwait(false);
+            return SpawnValue(result.Status.ToString(), result.Report, null);
+        });
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("call", "agent_spawn")),
+            (_, _) => StreamAsync("child report"),
+            (_, _) => StreamAsync("done"));
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = sink }
+        }, [spawnTool]);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Spawn"), TestContext.Current.CancellationToken);
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        await sink.Settled.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        var handle = await handleSource.Task.WaitAsync(TestContext.Current.CancellationToken);
+        var notifications = sink.Notifications;
+        Assert.Contains("started", notifications.Select(notification => notification.Kind));
+        Assert.Contains("event", notifications.Select(notification => notification.Kind));
+        Assert.Contains("settled", notifications.Select(notification => notification.Kind));
+        foreach (var notification in notifications)
+        {
+            Assert.Equal(session.Id, notification.ParentSessionId);
+            Assert.Equal(notification.ParentRunId, run.Id);
+            Assert.Equal(handle.SessionId, notification.ChildSessionId);
+            Assert.Equal(handle.RunId, notification.ChildRunId);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task DetachedChildNotificationsCarryTheOwningSessionWithoutAParentRun()
+    {
+        var sink = new OriginRecordingSink();
+        var subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = sink };
+        var session = new AgentSession(
+            new ScriptedChatClient((_, _) => StreamAsync("detached report")),
+            new AgentSessionOptions { Subagents = subagents });
+        var handle = await session.SubagentHost.StartDetachedChildAsync(
+            new AgentSubagentSpec { Input = "detached task" },
+            new AgentSessionOptions { Subagents = subagents },
+            [],
+            TestContext.Current.CancellationToken);
+
+        await session.SubagentHost.WaitDetachedAsync(
+            handle.RunId, Timeout.InfiniteTimeSpan, TestContext.Current.CancellationToken);
+        await sink.Settled.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        Assert.NotEmpty(sink.Notifications);
+        Assert.All(sink.Notifications, item =>
+        {
+            Assert.Equal(session.Id, item.ParentSessionId);
+            Assert.Null(item.ParentRunId);
+            Assert.Equal(handle.SessionId, item.ChildSessionId);
+            Assert.Equal(handle.RunId, item.ChildRunId);
+        });
     }
 
     [Fact(Timeout = 30_000)]
@@ -1085,6 +1170,8 @@ public sealed class AgentSubagentTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public ValueTask OnSubagentStartedAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
             AgentSessionId childSessionId,
             AgentRunId childRunId,
             CancellationToken cancellationToken)
@@ -1093,6 +1180,8 @@ public sealed class AgentSubagentTests
         }
 
         public ValueTask OnSubagentEventAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
             AgentSessionId childSessionId,
             AgentEvent agentEvent,
             CancellationToken cancellationToken)
@@ -1108,6 +1197,8 @@ public sealed class AgentSubagentTests
         }
 
         public ValueTask OnSubagentSettledAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
             AgentSessionId childSessionId,
             AgentRunId childRunId,
             AgentSubagentStatus status,
@@ -1121,6 +1212,62 @@ public sealed class AgentSubagentTests
     private sealed class SessionRef
     {
         public AgentSession? Session { get; set; }
+    }
+
+    private sealed class OriginRecordingSink : IAgentSubagentEventSink, IAgentSubagentLifecycleSink
+    {
+        private readonly Lock _gate = new();
+
+        public List<(string Kind, AgentSessionId ParentSessionId, AgentRunId? ParentRunId,
+            AgentSessionId ChildSessionId, AgentRunId ChildRunId)> Notifications
+        { get; } = [];
+
+        public TaskCompletionSource Settled { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask OnSubagentStartedAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
+            AgentSessionId childSessionId,
+            AgentRunId childRunId,
+            CancellationToken cancellationToken)
+        {
+            Record("started", parentSessionId, parentRunId, childSessionId, childRunId);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OnSubagentEventAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
+            AgentSessionId childSessionId,
+            AgentEvent agentEvent,
+            CancellationToken cancellationToken)
+        {
+            Record("event", parentSessionId, parentRunId, childSessionId, agentEvent.RunId);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OnSubagentSettledAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
+            AgentSessionId childSessionId,
+            AgentRunId childRunId,
+            AgentSubagentStatus status,
+            CancellationToken cancellationToken)
+        {
+            Record("settled", parentSessionId, parentRunId, childSessionId, childRunId);
+            Settled.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+
+        private void Record(string kind, AgentSessionId parentSessionId, AgentRunId? parentRunId,
+            AgentSessionId childSessionId, AgentRunId childRunId)
+        {
+            lock (_gate)
+            {
+                Notifications.Add((kind, parentSessionId, parentRunId, childSessionId, childRunId));
+            }
+        }
     }
 
     private sealed class OrderedLifecycleSink : IAgentSubagentEventSink, IAgentSubagentLifecycleSink
@@ -1137,6 +1284,8 @@ public sealed class AgentSubagentTests
         private bool _seenEvent;
 
         public ValueTask OnSubagentStartedAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
             AgentSessionId childSessionId,
             AgentRunId childRunId,
             CancellationToken cancellationToken)
@@ -1150,6 +1299,8 @@ public sealed class AgentSubagentTests
         }
 
         public ValueTask OnSubagentEventAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
             AgentSessionId childSessionId,
             AgentEvent agentEvent,
             CancellationToken cancellationToken)
@@ -1167,6 +1318,8 @@ public sealed class AgentSubagentTests
         }
 
         public ValueTask OnSubagentSettledAsync(
+            AgentSessionId parentSessionId,
+            AgentRunId? parentRunId,
             AgentSessionId childSessionId,
             AgentRunId childRunId,
             AgentSubagentStatus status,

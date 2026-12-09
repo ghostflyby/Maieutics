@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.Channels;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Frontend;
@@ -105,6 +107,111 @@ public sealed class SubagentFrontendFramesTests
         }
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task ConcurrentSessionsReceiveOnlyTheirOwnChildFrames()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+
+        var buffer = new SubagentEventBuffer();
+        var client = new SessionRoutingChatClient();
+
+        async ValueTask<JsonElement> SpawnAsync(AIFunctionArguments arguments, CancellationToken spawnToken)
+        {
+            var input = arguments.TryGetValue("input", out var raw) && raw is string text ? text : "child task";
+            var handle = await AgentSubagentContext.GetRequired(arguments)
+                .StartChildAsync(new AgentSubagentSpec { Input = input, Tools = [] }, spawnToken)
+                .ConfigureAwait(false);
+            if (input.StartsWith("child-a", StringComparison.Ordinal))
+                client.ChildAStarted.TrySetResult(handle);
+            else
+                client.ChildBStarted.TrySetResult(handle);
+            return JsonSerializer.SerializeToElement(new SpawnValue("started"),
+                SubagentFrameJsonContext.Default.SpawnValue);
+        }
+
+        await using var manager = new MaieuticsAgentSessionManager(
+            new FixedProfileProvider(new AgentRunProfile(
+                client,
+                new AgentSessionOptions(),
+                tools: [CreateSpawnTool("agent_spawn", SpawnAsync)])),
+            familiesRoot: null,
+            storeFactory: null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance,
+            subagents: new AgentSubagentOptions { MaxDepth = 1, EventSink = buffer });
+        var service = new FrontendSessionService(
+            manager,
+            new MaieuticsCommandExecutor(manager, null, null, null, null),
+            new FrontendDenoReplPresentationRouter(),
+            NullLogger<FrontendSessionService>.Instance,
+            subagentEvents: buffer);
+        var sessionA = manager.Id;
+        var sessionB = manager.StartNew();
+
+        var acceptedA = await service.StartTurnAsync(sessionA.ToString(), "parent-a", token);
+        var streamA = RetainedStream(service, acceptedA.RunId);
+        var (_, channelA) = streamA.Subscribe(0);
+        // The run's model request waits for its stream, so no child frame predates the tap.
+        client.SpawnA.TrySetResult();
+
+        var handleA = await client.ChildAStarted.Task.WaitAsync(token);
+        var childARunId = handleA.RunId.Value.ToString("N");
+        await ReadUntilAsync(channelA.Reader,
+            frame => frame.Type == "text.delta" && frame.RunId == childARunId, token);
+        Assert.True(buffer.TryGetParentSession(handleA.RunId, out var childAOwner));
+        Assert.Equal(sessionA, childAOwner);
+
+        var acceptedB = await service.StartTurnAsync(sessionB.ToString(), "parent-b", token);
+        var streamB = RetainedStream(service, acceptedB.RunId);
+        var (_, channelB) = streamB.Subscribe(0);
+        client.SpawnB.TrySetResult();
+
+        var handleB = await client.ChildBStarted.Task.WaitAsync(token);
+        var childBRunId = handleB.RunId.Value.ToString("N");
+        await ReadUntilAsync(channelB.Reader,
+            frame => frame.Type == "text.delta" && frame.RunId == childBRunId, token);
+
+        // Session B attached its stream most recently; child A's remaining frames must still
+        // reach session A's stream and never session B's.
+        client.ChildGateA.TrySetResult();
+        await ReadUntilAsync(channelA.Reader,
+            frame => frame.Type == "run.completed" && frame.RunId == childARunId, token);
+        Assert.False(buffer.TryGetParentSession(handleA.RunId, out _));
+
+        var (replayA, _) = streamA.Subscribe(0);
+        var (replayB, _) = streamB.Subscribe(0);
+        Assert.Contains(replayA, frame => frame.RunId == childARunId);
+        Assert.DoesNotContain(replayB, frame => frame.RunId == childARunId);
+        Assert.Contains(replayB, frame => frame.RunId == childBRunId);
+        Assert.DoesNotContain(replayA, frame => frame.RunId == childBRunId);
+
+        client.ReleaseParentA.TrySetResult();
+        client.ReleaseParentB.TrySetResult();
+        await streamA.Settled.WaitAsync(token);
+        await streamB.Settled.WaitAsync(token);
+
+        // Both attachments were released by their own settlement: no cross-run routing entry
+        // outlives the streams it pointed at.
+        Assert.Equal(0, buffer.AttachedStreamCount);
+        Assert.Equal(2, buffer.SettledNotifications);
+    }
+
+    private static FrontendRunStream RetainedStream(FrontendSessionService service, string runId)
+    {
+        return service.TryGetRun(runId, out var stream) && stream is not null
+            ? stream
+            : throw new InvalidOperationException("The submitted run left no retained stream.");
+    }
+
+    private static async Task ReadUntilAsync(
+        ChannelReader<FrontendEventFrame> reader,
+        Func<FrontendEventFrame, bool> terminal,
+        CancellationToken cancellationToken)
+    {
+        while (!terminal(await reader.ReadAsync(cancellationToken).ConfigureAwait(false))) { }
+    }
+
     private static Harness CreateHarness(
         string postToolParentResponse,
         Func<IReadOnlyList<ChatMessage>, CancellationToken, IAsyncEnumerable<ChatResponseUpdate>>? childResponse = null,
@@ -208,7 +315,7 @@ public sealed class SubagentFrontendFramesTests
 
     private static async IAsyncEnumerable<ChatResponseUpdate> SpawnAfterStreamAttachedAsync(
         Task attached,
-        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         await attached.WaitAsync(cancellationToken);
         yield return ToolCallUpdate("spawn", "agent_spawn", ("input", "child task"));
@@ -216,7 +323,7 @@ public sealed class SubagentFrontendFramesTests
 
     private static async IAsyncEnumerable<ChatResponseUpdate> ChildHangAsync(
         TaskCompletionSource started,
-        [System.Runtime.CompilerServices.EnumeratorCancellation]
+        [EnumeratorCancellation]
         CancellationToken cancellationToken)
     {
         started.TrySetResult();
@@ -278,6 +385,100 @@ public sealed class SubagentFrontendFramesTests
             ]);
     }
 
+}
+
+/// <summary>A deterministic model double that routes by the submitted task: each parent
+/// session parks until its stream exists, each child parks between two text deltas so the test
+/// can overlap the two sessions' children by signal.</summary>
+internal sealed class SessionRoutingChatClient : IChatClient
+{
+    internal TaskCompletionSource SpawnA { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource SpawnB { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource ChildGateA { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource ReleaseParentA { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource ReleaseParentB { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource<IAgentSubagentHandle> ChildAStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource<IAgentSubagentHandle> ChildBStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.FromException<ChatResponse>(new NotSupportedException());
+    }
+
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var request = messages.ToArray();
+        var task = request.LastOrDefault(message => message.Role == ChatRole.User)?.Text;
+        return task switch
+        {
+            "parent-a" => ParentAsync("a", SpawnA.Task, ReleaseParentA.Task, request, cancellationToken),
+            "parent-b" => ParentAsync("b", SpawnB.Task, ReleaseParentB.Task, request, cancellationToken),
+            "child-a task" => ChildAsync("child-a-1", ChildGateA.Task, "child-a-2", cancellationToken),
+            "child-b task" => ChildAsync("child-b-1", Task.CompletedTask, "child-b-2", cancellationToken),
+            _ => throw new InvalidOperationException($"The routing test received an unexpected task '{task}'.")
+        };
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose()
+    {
+    }
+
+    private static ChatResponseUpdate ToolCallUpdate(
+        string callId,
+        string name,
+        params (string Name, object? Value)[] arguments)
+    {
+        return new ChatResponseUpdate(
+            ChatRole.Assistant,
+            [
+                new FunctionCallContent(
+                    callId,
+                    name,
+                    arguments.ToDictionary(static argument => argument.Name, static argument => argument.Value))
+            ]);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> ParentAsync(
+        string id,
+        Task spawnGate,
+        Task release,
+        IReadOnlyList<ChatMessage> request,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (!request.SelectMany(message => message.Contents).Any(content => content is FunctionResultContent))
+        {
+            await spawnGate.WaitAsync(cancellationToken);
+            yield return ToolCallUpdate($"spawn-{id}", "agent_spawn", ("input", $"child-{id} task"));
+            yield break;
+        }
+
+        await release.WaitAsync(cancellationToken);
+        yield return new ChatResponseUpdate(ChatRole.Assistant, $"parent {id} done");
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> ChildAsync(
+        string first,
+        Task gate,
+        string second,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await Task.Yield();
+        yield return new ChatResponseUpdate(ChatRole.Assistant, first);
+        await gate.WaitAsync(cancellationToken);
+        yield return new ChatResponseUpdate(ChatRole.Assistant, second);
+    }
 }
 
 internal sealed record SpawnValue(string Status);

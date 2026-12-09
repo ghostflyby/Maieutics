@@ -15,11 +15,13 @@ internal sealed class FrontendConversationView(string sessionId)
     private const int MaximumEntries = 100_000;
     private const int MaximumTextCharacters = 64_000;
     private const int MaximumRetainedCharacters = 4_000_000;
+    private const int MaximumChildRunSummaryCharacters = 240;
     private const string Truncation = "\n[此视图仅显示有界正文预览。]";
     private readonly Lock _gate = new();
     private readonly string _epoch = Guid.NewGuid().ToString("N");
     private readonly List<Row> _rows = [];
     private readonly Dictionary<string, Row> _byId = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ChildRunSummary> _childRuns = new(StringComparer.Ordinal);
     private readonly HashSet<Channel<FrontendViewFrame>> _subscribers = [];
     private long _revision;
     private int _retainedCharacters;
@@ -82,6 +84,16 @@ internal sealed class FrontendConversationView(string sessionId)
     {
         lock (_gate)
         {
+            // A frame whose runId differs from the active run belongs to a child run spawned
+            // by it (ADR 0030): its activity is summarized into one bounded child-run row
+            // instead of becoming parent message or tool rows.
+            if (_activeRunId is { } parentRunId &&
+                frame.RunId is { } childRunId && childRunId != parentRunId)
+            {
+                PublishChildRunLocked(childRunId, frame);
+                return;
+            }
+
             var run = frame.RunId ?? _activeRunId;
             if (run is null) return;
             var operations = new List<FrontendViewOperation>();
@@ -169,6 +181,67 @@ internal sealed class FrontendConversationView(string sessionId)
             }
             if (operations.Count > 0 || frame.Type is "run.completed" or "run.failed") PublishLocked(operations);
         }
+    }
+
+    /// <summary>Projects one child run's activity into a single bounded child-run row. Child
+    /// transcripts never enter the parent conversation: only lifecycle transitions and
+    /// counters advance the summary, so a child's token stream cannot grow, reorder, or seal
+    /// the parent's rows.</summary>
+    private void PublishChildRunLocked(string childRunId, FrontendEventFrame frame)
+    {
+        var summary = _childRuns.TryGetValue(childRunId, out var existing) ? existing : new ChildRunSummary();
+        var terminal = false;
+        switch (frame.Type)
+        {
+            case "run.started":
+                break;
+            case "message.completed":
+                summary.Messages++;
+                break;
+            case "tool.started":
+                summary.ToolCalls++;
+                break;
+            case "run.completed":
+                summary.Outcome = "completed";
+                terminal = true;
+                break;
+            case "run.failed":
+                summary.Outcome = frame.Code == "cancelled" ? "cancelled" : "failed";
+                summary.Detail = frame.Message;
+                terminal = true;
+                break;
+            default:
+                return;
+        }
+
+        var operations = new List<FrontendViewOperation>();
+        PutLocked($"{childRunId}:child-run", childRunId, "child-run", DescribeChildRun(summary),
+            terminal ? "sealed" : "open", operations);
+        if (terminal) _childRuns.Remove(childRunId);
+        else _childRuns[childRunId] = summary;
+        PublishLocked(operations);
+    }
+
+    private static string DescribeChildRun(ChildRunSummary summary)
+    {
+        var text = new StringBuilder(summary.Outcome switch
+        {
+            null => "Subagent run in progress",
+            "completed" => "Subagent run completed",
+            "cancelled" => "Subagent run cancelled",
+            _ => "Subagent run failed"
+        });
+        List<string> counts = [];
+        if (summary.Messages > 0)
+            counts.Add($"{summary.Messages.ToString(CultureInfo.InvariantCulture)} messages");
+        if (summary.ToolCalls > 0)
+            counts.Add($"{summary.ToolCalls.ToString(CultureInfo.InvariantCulture)} tool calls");
+        if (counts.Count > 0) text.Append(": ").Append(string.Join(", ", counts));
+        text.Append('.');
+        if (!string.IsNullOrEmpty(summary.Detail)) text.Append(' ').Append(summary.Detail);
+        return text.Length <= MaximumChildRunSummaryCharacters
+            ? text.ToString()
+            : string.Concat(text.ToString(0, MaximumChildRunSummaryCharacters - 1), "…");
     }
 
     internal FrontendViewPage Page(int? offset, int limit, string? epoch)
@@ -348,5 +421,13 @@ internal sealed class FrontendConversationView(string sessionId)
         internal int Size = size;
         internal int? TranscriptIndex;
         internal string? TranscriptCallId;
+    }
+
+    private sealed class ChildRunSummary
+    {
+        internal int Messages;
+        internal int ToolCalls;
+        internal string? Outcome;
+        internal string? Detail;
     }
 }

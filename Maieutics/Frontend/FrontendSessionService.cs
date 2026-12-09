@@ -626,12 +626,17 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 stream.AttachCommittedTarget(() => FindBranchTarget(id, runId), view.Publish);
             }
         }
+
+        if (_subagentEvents is { } subagentEvents)
+        {
+            // The tap routes each child to the session that owns it, so the attachment is
+            // per run stream and never global; settlement releases it deterministically.
+            subagentEvents.Attach(stream);
+            stream.AttachSettlementCallback(() => subagentEvents.Detach(stream.SessionId, stream));
+        }
+
         stream.Start(scope);
         _registry.Add(stream);
-        // Child runs spawned by this run forward their frames into the stream while it is
-        // current; children cannot outlive it (join-before-complete), so no detach is needed
-        // — the next run re-attaches the tap to its own stream.
-        _subagentEvents?.Attach(stream);
 
         HubFor(session.Id).Announce(stream);
         return new FrontendTurnAccepted(run.Id.Value.ToString("N"));
@@ -854,9 +859,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     }
 
     /// <summary>Cancels a run cooperatively and waits for its termination. A runId that does
-    /// not match a retained session run is then resolved against the addressed (or foreground)
-    /// session's live subagent children (ADR 0030 decision 6): cancelling a child is scoped to
-    /// its owning session's runs and waits for the child to settle.</summary>
+    /// not match a retained session run is then resolved against the owning session's live
+    /// subagent children (ADR 0030 decision 6): the display-plane tap maps each live child to
+    /// the session that owns it, so cancelling a child is scoped to that session's runs and
+    /// waits for the child to settle. Without the tap, the foreground session is the fallback.
+    /// </summary>
     public async Task CancelRunAsync(string runId, CancellationToken cancellationToken)
     {
         if (TryGetRun(runId, out var stream) && stream is not null)

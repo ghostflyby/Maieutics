@@ -453,14 +453,14 @@ public static class MaieuticsHost
         // the approval registry (portable setups and test isolation); the defaults stay under
         // the roaming application-data Maieutics directory.
         var pluginsRoot = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGINS_ROOT") is
-            { } configuredPluginsRoot and not { Length: 0 }
+        { } configuredPluginsRoot and not { Length: 0 }
             ? Path.GetFullPath(configuredPluginsRoot)
             : Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "Maieutics",
                 "plugins");
         var pluginApprovalsPath = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGIN_APPROVALS") is
-            { } configuredApprovals and not { Length: 0 }
+        { } configuredApprovals and not { Length: 0 }
             ? Path.GetFullPath(configuredApprovals)
             : applicationPaths.PluginApprovalsPath;
         builder.Services.AddSingleton(services => new PluginHostManager(
@@ -856,14 +856,16 @@ public static class MaieuticsHost
             services.GetRequiredService<WorkspaceFunctions>().Functions.Single(static tool => tool.Name == "read_text"));
     }
 
-    /// <summary>Reads the composition-root subagent configuration (ADR 0030). Disabled by
-    /// default: a positive MaxDepth opts sessions' runs into spawning. The display-plane event
-    /// sink is the bounded retained buffer the frontend will render from; spawning cannot be
-    /// enabled without a sink because every child run's event stream must stay consumed.</summary>
-    private static AgentSubagentOptions? CreateSubagentOptions(IServiceProvider services)
+    /// <summary>Reads the composition-root subagent configuration (ADR 0030). Enabled by
+    /// default at one level: a session's runs may spawn child runs, whose frames the frontend
+    /// renders. An explicit <c>MaxDepth</c> wins, including zero, which disables spawning and
+    /// removes the spawn context from tool calls. The display-plane event sink is the bounded
+    /// buffer the frontend renders from; spawning cannot be enabled without a sink because
+    /// every child run's event stream must stay consumed.</summary>
+    internal static AgentSubagentOptions? CreateSubagentOptions(IServiceProvider services)
     {
         var configuration = services.GetService<IConfiguration>();
-        var maxDepth = ReadIntSetting(configuration, "Maieutics:Agent:Subagents:MaxDepth") ?? 0;
+        var maxDepth = ReadIntSetting(configuration, "Maieutics:Agent:Subagents:MaxDepth") ?? 1;
         if (maxDepth <= 0)
             return null;
 

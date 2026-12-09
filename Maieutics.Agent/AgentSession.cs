@@ -710,7 +710,8 @@ public sealed class AgentSession : IAgentSession
                     sequence,
                     record.CallId,
                     function.Name,
-                    record.Arguments) { TranscriptCallId = record.ProviderCallId },
+                    record.Arguments)
+                { TranscriptCallId = record.ProviderCallId },
                 cancellationToken).ConfigureAwait(false);
 
             if (_deferredIteration == recordedIteration)
@@ -891,7 +892,8 @@ public sealed class AgentSession : IAgentSession
                         function.Name,
                         record.Arguments.Clone(),
                         classification,
-                        requiredReason) { HumanApprovalAllowed = run.HumanApprovalAllowed },
+                        requiredReason)
+                    { HumanApprovalAllowed = run.HumanApprovalAllowed },
                     cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -990,6 +992,13 @@ public sealed class AgentSession : IAgentSession
             CancellationToken cancellationToken)
         {
             AccumulateUsage(update);
+            if (update.AdditionalProperties?.TryGetValue(
+                    AgentProviderNotice.UpdatePropertyName, out var notice) == true &&
+                notice is string { Length: > 0 } noticeText)
+                await run.WriteEventAsync(
+                    sequence => new AgentProviderNotice(run.Id, sequence, noticeText),
+                    cancellationToken).ConfigureAwait(false);
+
             if (update.AdditionalProperties?.TryGetValue(
                     AgentReasoningSummaryDelta.UpdatePropertyName, out var value) == true &&
                 value is string { Length: > 0 } summary)
@@ -1115,7 +1124,8 @@ public sealed class AgentSession : IAgentSession
                         run.Id,
                         sequence,
                         messageId,
-                        AgentTranscriptCodec.CreatePublicMessage(responseMessage)) { TranscriptIndex = index },
+                        AgentTranscriptCodec.CreatePublicMessage(responseMessage))
+                    { TranscriptIndex = index },
                     cancellationToken).ConfigureAwait(false);
             }
         }

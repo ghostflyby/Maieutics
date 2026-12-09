@@ -54,6 +54,10 @@ internal interface IMaieuticsModelProfileController
 
     IReadOnlyList<string> GetModelSourceIds();
 
+    /// <summary>Gets the configured context-window capacity of one effective profile id, or
+    /// <see langword="null" /> when the profile is unknown or declares none.</summary>
+    long? GetContextWindow(string? profileId);
+
     /// <summary>
     ///     Resolves one profile-selection value exactly like <see cref="SelectModelProfileAsync" /> — a
     ///     configured profile id, a model name matching exactly one configured profile, or an automatic

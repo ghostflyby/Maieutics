@@ -556,6 +556,47 @@ public sealed class FrontendApiIntegrationTests
         // The composition root wires the SQLite family store whenever ApplicationPaths
         // resolve, so the active session always reports persistence enabled.
         Assert.True(session.GetProperty("persistenceEnabled").GetBoolean());
+        Assert.Equal(0, session.GetProperty("context").GetProperty("usedTokens").GetInt64());
+        Assert.Equal(1, capabilities.GetProperty("context").GetProperty("version").GetInt32());
+        Assert.Equal(1, capabilities.GetProperty("memory").GetProperty("version").GetInt32());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task MemoryInspectorRoutesCreateListAndDeleteNotes()
+    {
+        await using var harness = await StartHostAsync(TestContext.Current.CancellationToken);
+        using var client = harness.CreateClient();
+        var session = await client.GetFromJsonAsync<JsonElement>(
+            "/v1/agent/session", TestContext.Current.CancellationToken);
+        var sessionId = session.GetProperty("id").GetString()
+                        ?? throw new InvalidOperationException("The session id is missing.");
+        var route = $"/v1/agent/sessions/{sessionId}/memory";
+
+        var empty = await client.GetFromJsonAsync<JsonElement>(route, TestContext.Current.CancellationToken);
+        Assert.Equal(0, empty.GetProperty("notes").GetArrayLength());
+
+        using var response = await client.PostAsJsonAsync(
+            route,
+            new { scope = "project", text = "Remember the build command." },
+            TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+        var written = await response.Content.ReadFromJsonAsync<JsonElement>(
+            TestContext.Current.CancellationToken);
+        var note = written.GetProperty("note");
+        var noteId = note.GetProperty("id").GetString()
+                     ?? throw new InvalidOperationException("The note id is missing.");
+        Assert.Equal("project", note.GetProperty("scope").GetString());
+
+        var listed = await client.GetFromJsonAsync<JsonElement>(route, TestContext.Current.CancellationToken);
+        Assert.Equal(1, listed.GetProperty("notes").GetArrayLength());
+
+        using var deleted = await client.DeleteAsync(
+            $"{route}/{noteId}?scope=project",
+            TestContext.Current.CancellationToken);
+        deleted.EnsureSuccessStatusCode();
+        var deletedBody = await deleted.Content.ReadFromJsonAsync<JsonElement>(
+            TestContext.Current.CancellationToken);
+        Assert.True(deletedBody.GetProperty("deleted").GetBoolean());
     }
 
     [Fact(Timeout = 60_000)]

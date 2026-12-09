@@ -23,6 +23,7 @@ export interface ConversationAppState {
   managementEnabled: boolean;
   profileVisible: boolean;
   profileText: string;
+  contextText: string;
   view?: ConversationViewState;
   host?: ConversationHost;
   composerActions?: ComposerActions;

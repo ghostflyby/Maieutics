@@ -11,6 +11,7 @@ using Maieutics.DenoRepl;
 using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Mcp;
+using Maieutics.Memory;
 using Maieutics.Permissions;
 using Maieutics.Persistence;
 using Maieutics.Plugins;
@@ -630,6 +631,15 @@ public static class MaieuticsHost
                 acquirer: services.GetRequiredService<PermissionPolicyAcquirer>(),
                 imageStore: services.GetService<IAgentObjectStore>()));
         builder.Services.AddSingleton(static services =>
+            new WorkspaceInstructions(
+                services.GetRequiredService<Workspace>(),
+                services.GetRequiredService<PermissionPolicyAcquirer>()));
+        builder.Services.AddSingleton(static services => new MemoryStore(
+            services.GetRequiredService<ApplicationPaths>().AgentMemoryPath,
+            () => services.GetService<Workspace>()?.RootPath));
+        builder.Services.AddSingleton(static services =>
+            new MemoryFunctions(services.GetRequiredService<MemoryStore>()));
+        builder.Services.AddSingleton(static services =>
             new WorkspaceEditFunctions(
                 services.GetRequiredService<Workspace>(),
                 // The instruction-surface write gate (ADR 0032) reads the session's effective
@@ -656,6 +666,8 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<IReadOnlyList<AIFunction>>(static services =>
         [
             .. services.GetRequiredService<WorkspaceFunctions>().Functions,
+            .. services.GetRequiredService<WorkspaceInstructions>().Functions,
+            .. services.GetRequiredService<MemoryFunctions>().Functions,
             .. services.GetRequiredService<WorkspaceEditFunctions>().Functions,
             .. services.GetRequiredService<ResourceFunctions>().Functions,
             .. services.GetRequiredService<DenoReplFunctions>().Functions,
@@ -757,7 +769,8 @@ public static class MaieuticsHost
                 CreateAgentTaskResourceSource(services)
             ]),
             new McpResourceProvider(services.GetRequiredService<MaieuticsRuntimeConfiguration>),
-            new Skills.SkillResourceProvider(services.GetRequiredService<Skills.SkillCatalog>())
+            new Skills.SkillResourceProvider(services.GetRequiredService<Skills.SkillCatalog>()),
+            new MemoryResourceProvider(services.GetRequiredService<MemoryStore>())
         };
         if (services.GetService<IAgentObjectStore>() is { } objectStore)
             providers.Add(new AgentObjectResourceProvider(objectStore));
@@ -831,7 +844,8 @@ public static class MaieuticsHost
             workspace is null ? null : () => workspace.RootPath,
             services.GetRequiredService<SubagentEventBuffer>(),
             services.GetService<Skills.SkillCatalog>(),
-            () => services.GetService<IMcpPromptServerSource>()?.GetPromptServers() ?? []);
+            () => services.GetService<IMcpPromptServerSource>()?.GetPromptServers() ?? [],
+            services.GetService<MemoryStore>());
     }
 
     private static MaieuticsAgentSessionManager CreateAgentSessionManager(IServiceProvider services)
@@ -883,7 +897,9 @@ public static class MaieuticsHost
             subagents,
             services.GetService<Skills.SkillCatalog>(), titleMode,
             services.GetRequiredService<ISystemPromptSource>(), interactionTools,
-            services.GetRequiredService<WorkspaceFunctions>().Functions.Single(static tool => tool.Name == "read_text"));
+            services.GetRequiredService<WorkspaceFunctions>().Functions.Single(static tool => tool.Name == "read_text"),
+            services.GetRequiredService<WorkspaceInstructions>(),
+            services.GetRequiredService<MemoryStore>());
     }
 
     /// <summary>Reads the composition-root subagent configuration (ADR 0030). Enabled by

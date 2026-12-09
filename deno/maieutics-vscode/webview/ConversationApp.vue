@@ -30,6 +30,11 @@ defineProps<{
 <template>
   <ConversationToolbar class="conversation-toolbar">
     <StatusBadge id="status" :tone="state.running ? 'active' : 'neutral'">{{ state.status }}</StatusBadge>
+    <span
+      v-if="state.contextText"
+      id="context-usage"
+      class="conversation-context"
+    >{{ state.contextText }}</span>
     <template v-if="!state.readonly" #actions>
       <div class="conversation-actions" role="group" :aria-label="labels.actions">
         <UiButton

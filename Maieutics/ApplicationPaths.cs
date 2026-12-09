@@ -49,6 +49,9 @@ internal sealed record ApplicationPaths(
     /// <summary>Content-addressed blob objects.</summary>
     public string AgentObjectsRoot => Path.Combine(AgentRoot, "objects");
 
+    /// <summary>The user- and project-scoped persistent memory notes.</summary>
+    public string AgentMemoryPath => Path.Combine(AgentRoot, "memory.json");
+
     /// <summary>Same-volume ingest staging for atomic blob publication.</summary>
     public string AgentStagingRoot => Path.Combine(AgentObjectsRoot, ".staging");
 

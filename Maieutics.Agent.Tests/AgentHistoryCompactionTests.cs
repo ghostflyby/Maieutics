@@ -1,0 +1,245 @@
+using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
+using Microsoft.Extensions.AI;
+
+namespace Maieutics.Agent.Tests;
+
+/// <summary>Covers the typed history lifecycle: explicit and automatic compaction, durable
+/// summary turns, and retention notifications.</summary>
+public sealed class AgentHistoryCompactionTests
+{
+    [Fact(Timeout = 30_000)]
+    public async Task ExplicitCompactionReplacesOlderTurnsWithOneDurableSummaryTurn()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var client = new CompactionChatClient("earlier work was summarized");
+        var store = new InMemoryTranscriptStore();
+        var session = new AgentSession(
+            new FixedProfileProvider(new AgentRunProfile(client,
+                new AgentSessionOptions { CompactionRetainTurns = 1 })),
+            transcriptStore: store);
+        var observer = new RecordingObserver();
+        using var subscription = session.SubscribeHistory(observer);
+
+        await CompleteTurnAsync(session, "one", token);
+        await CompleteTurnAsync(session, "two", token);
+        await CompleteTurnAsync(session, "three", token);
+        Assert.Equal(3, session.GetTranscriptSnapshot().Turns.Length);
+
+        var result = await session.CompactHistoryAsync("test", token);
+
+        Assert.Equal(2, result.SummarizedTurns);
+        Assert.Equal(2, result.RetainedTurns);
+        Assert.Equal(1, client.SummaryCalls);
+        var snapshot = session.GetTranscriptSnapshot();
+        Assert.Equal(4, snapshot.Version);
+        Assert.Equal(2, snapshot.Turns.Length);
+        Assert.True(snapshot.Turns[0].IsSummary);
+        Assert.Contains("earlier work was summarized", snapshot.Turns[0].Messages[0].Text);
+        Assert.Equal("three", snapshot.Turns[1].Messages[0].Text);
+        var compacted = Assert.Single(observer.Events.OfType<AgentHistoryCompacted>());
+        Assert.Equal(2, compacted.SummarizedTurns);
+        Assert.Equal("test", compacted.Trigger);
+
+        // The raw turns stay stored for audit/export; the summary is an additional durable turn.
+        var stored = Assert.IsType<AgentTranscript>(store.LoadTranscript(session.Id));
+        Assert.Equal(4, stored.Turns.Length);
+        Assert.Single(stored.Turns.Where(static turn => turn.IsSummary));
+
+        // The next provider request replays the summary plus the retained turn, not the
+        // replaced raw turns.
+        await CompleteTurnAsync(session, "four", token);
+        var requestTexts = client.LastStreamingRequest.Select(static message => message.Text).ToArray();
+        Assert.Contains(requestTexts, text => text.Contains("earlier work was summarized", StringComparison.Ordinal));
+        Assert.DoesNotContain("one", requestTexts);
+        Assert.DoesNotContain("two", requestTexts);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AutomaticThresholdCompactionRunsBeforeTheFirstProviderRequest()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var client = new CompactionChatClient("auto summary");
+        var session = new AgentSession(
+            new FixedProfileProvider(new AgentRunProfile(
+                client,
+                new AgentSessionOptions
+                {
+                    AutoCompactionThreshold = 0.5,
+                    CompactionRetainTurns = 1
+                },
+                contextWindow: 10)));
+        var observer = new RecordingObserver();
+        using var subscription = session.SubscribeHistory(observer);
+
+        await CompleteTurnAsync(session, "first question", token);
+        await CompleteTurnAsync(session, "second question", token);
+
+        await CompleteTurnAsync(session, "third question", token);
+
+        Assert.Equal(1, client.SummaryCalls);
+        var compacted = Assert.Single(observer.Events.OfType<AgentHistoryCompacted>());
+        Assert.Equal("auto", compacted.Trigger);
+        var requestTexts = client.LastStreamingRequest.Select(static message => message.Text).ToArray();
+        Assert.Contains(requestTexts, text => text.Contains("auto summary", StringComparison.Ordinal));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task EvictionEmitsTypedTrimNotification()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var session = new AgentSession(
+            new FixedProfileProvider(new AgentRunProfile(
+                new CompactionChatClient("unused"),
+                new AgentSessionOptions { MaxRetainedTurns = 1 })),
+            transcriptStore: new InMemoryTranscriptStore());
+        var observer = new RecordingObserver();
+        using var subscription = session.SubscribeHistory(observer);
+
+        await CompleteTurnAsync(session, "one", token);
+        await CompleteTurnAsync(session, "two", token);
+
+        var trimmed = Assert.Single(observer.Events.OfType<AgentHistoryTrimmed>());
+        Assert.Equal(1, trimmed.RemovedTurns);
+        Assert.Equal(1, trimmed.RetainedTurns);
+        Assert.Equal("evicted", trimmed.Reason);
+        Assert.Single(session.GetTranscriptSnapshot().Turns);
+    }
+
+    [Fact]
+    public void ResumeStartsAtTheLastStoredSummaryTurn()
+    {
+        var sessionId = AgentSessionId.Create();
+        var store = new InMemoryTranscriptStore();
+        store.AppendTurn(sessionId, new AgentTranscriptTurn(
+            AgentRunId.Create(),
+            [new ChatMessage(ChatRole.User, "replaced question"), new ChatMessage(ChatRole.Assistant, "replaced answer")]), []);
+        store.AppendTurn(sessionId, new AgentTranscriptTurn(
+            AgentRunId.Create(),
+            [new ChatMessage(ChatRole.User, "[Conversation summary]\nkept"), new ChatMessage(ChatRole.Assistant, "ack")],
+            summary: true), []);
+        store.AppendTurn(sessionId, new AgentTranscriptTurn(
+            AgentRunId.Create(),
+            [new ChatMessage(ChatRole.User, "retained question"), new ChatMessage(ChatRole.Assistant, "answer")]), []);
+
+        var resumed = AgentSession.Resume(new FixedProfileProvider(new CompactionChatClient("unused")), store, sessionId, objectStore: null);
+
+        var snapshot = resumed.GetTranscriptSnapshot();
+        Assert.Equal(2, snapshot.Turns.Length);
+        Assert.True(snapshot.Turns[0].IsSummary);
+        Assert.StartsWith("[Conversation summary]", snapshot.Turns[0].Messages[0].Text);
+        Assert.Equal("retained question", snapshot.Turns[1].Messages[0].Text);
+    }
+
+    [Fact]
+    public void ContextUsageEstimatesTokensAndRatioFromRetainedHistory()
+    {
+        var sessionId = AgentSessionId.Create();
+        var store = new InMemoryTranscriptStore();
+        store.AppendTurn(sessionId, new AgentTranscriptTurn(
+            AgentRunId.Create(),
+            [new ChatMessage(ChatRole.User, "12345678"), new ChatMessage(ChatRole.Assistant, "12345678")]), []);
+        var session = AgentSession.Resume(new FixedProfileProvider(new CompactionChatClient("unused")), store, sessionId);
+
+        var usage = session.GetContextUsage(100_000);
+
+        Assert.Equal(1, usage.RetainedTurns);
+        Assert.True(usage.UsedTokens > 0);
+        Assert.NotNull(usage.Ratio);
+        Assert.True(usage.Ratio < 0.01);
+        Assert.Null(session.GetContextUsage(null).Ratio);
+    }
+
+    private static async Task CompleteTurnAsync(AgentSession session, string text, CancellationToken token)
+    {
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText(text), token);
+        await foreach (var _ in run.Events.WithCancellation(token))
+        {
+        }
+
+        await run.Completion.WaitAsync(token);
+    }
+
+    /// <summary>Streams one assistant answer per turn and answers non-streaming maintenance
+    /// requests with a fixed summary, which is how compaction talks to the provider.</summary>
+    private sealed class CompactionChatClient(string summary) : IChatClient
+    {
+        private readonly Lock _gate = new();
+        private IReadOnlyList<ChatMessage> _lastStreamingRequest = [];
+
+        internal int SummaryCalls { get; private set; }
+
+        internal IReadOnlyList<ChatMessage> LastStreamingRequest
+        {
+            get { lock (_gate) return _lastStreamingRequest; }
+        }
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_gate) SummaryCalls++;
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, summary)));
+        }
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            lock (_gate) _lastStreamingRequest = messages.Select(static message => message.Clone()).ToArray();
+            return StreamAsync(cancellationToken);
+        }
+
+        private static async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "answer");
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class RecordingObserver : IAgentHistoryObserver
+    {
+        private readonly Lock _gate = new();
+        private readonly List<AgentHistoryEvent> _events = [];
+
+        internal IReadOnlyList<AgentHistoryEvent> Events
+        {
+            get { lock (_gate) return _events.ToArray(); }
+        }
+
+        public void OnHistoryEvent(AgentHistoryEvent historyEvent)
+        {
+            lock (_gate) _events.Add(historyEvent);
+        }
+    }
+
+    private sealed class InMemoryTranscriptStore : IAgentTranscriptStore
+    {
+        private readonly Lock _gate = new();
+        private readonly List<AgentTranscriptTurn> _turns = [];
+
+        public void AppendTurn(AgentSessionId sessionId, AgentTranscriptTurn turn, IReadOnlyList<string> objectReferences)
+        {
+            lock (_gate) _turns.Add(turn);
+        }
+
+        public AgentTranscript LoadTranscript(AgentSessionId sessionId)
+        {
+            lock (_gate)
+                return new AgentTranscript(sessionId, _turns.Count, _turns.ToImmutableArray());
+        }
+
+        public IReadOnlyList<AgentSessionDescriptor> ListSessions() => [];
+    }
+}

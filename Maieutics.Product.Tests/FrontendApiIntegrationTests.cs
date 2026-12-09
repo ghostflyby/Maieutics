@@ -981,7 +981,9 @@ public sealed class FrontendApiIntegrationTests
                          frame.GetProperty("reason").GetString() == reason,
                 cancellation);
             var approval = Assert.Single(frames, frame => frame.GetProperty("type").GetString() == "input.request");
-            Assert.False(approval.GetProperty("allowAlways").GetBoolean());
+            // Process approvals now offer a session-remembered command-prefix allowance, so
+            // the always option is present (the wire omits allowAlways when it is offered).
+            Assert.False(approval.TryGetProperty("allowAlways", out _));
             return Assert.IsType<string>(approval.GetProperty("requestId").GetString());
         }
 
@@ -1983,7 +1985,12 @@ public sealed class FrontendApiIntegrationTests
         var workspace = Path.Combine(Path.GetTempPath(), $"maieutics-applypatch-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspace);
         var harness = await FrontendHarness.StartAsync(
-            TestContext.Current.CancellationToken, provider, hanging: false, configureBuilder: null,
+            TestContext.Current.CancellationToken, provider, hanging: false,
+            // apply_patch is classified destructive; this test exercises the provider's
+            // built-in apply_patch surface, so it disables the approval prompt rather than
+            // blocking on a human decision.
+            configureBuilder: builder =>
+                builder.Configuration["Maieutics:Agent:ToolApproval:RequireForDestructive"] = "false",
             transformConfiguration: body => DeclareEndpointCapability(
                 body
                     .Replace("ChatCompletions", "Responses")

@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
+using Maieutics.DenoRepl;
 using Maieutics.Execution;
 using Maieutics.Plugins;
 using Maieutics.Providers;
@@ -651,6 +652,65 @@ public sealed class MaieuticsConfigurationTests
             Assert.False(client.Disposed);
             await lease.DisposeAsync();
             Assert.True(client.Disposed);
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            Assert.All(factory.Clients, static client => Assert.True(client.Disposed));
+            await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ConfiguredProfileRecreatesGenerationWhenApplyPatchChangesOnReload()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        var root = Path.Combine(Path.GetTempPath(), $"maieutics-vendor-apply-patch-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var configurationFile = Path.Combine(root, "maieutics.json");
+        await File.WriteAllTextAsync(
+            configurationFile,
+            CreateVendorResponsesProfileConfiguration("WebSearch"),
+            deadline.Token);
+
+        var factory = new EndpointAwareChatClientFactory { FormatCapabilities = ResponsesFormatCapabilities };
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+        builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory>(factory);
+        var host = builder.Build();
+        try
+        {
+            var configuration = host.Services.GetRequiredService<IConfiguration>();
+            var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
+            var lease = await runtime.AcquireAsync(deadline.Token);
+            var firstClient = Assert.IsType<TrackingChatClient>(lease.Profile.ChatClient);
+            Assert.DoesNotContain("ApplyPatch", lease.Profile.HostedCapabilities);
+            Assert.DoesNotContain("ApplyPatch", Assert.Single(factory.CreatedCapabilities));
+
+            // The Responses adapter attaches apply_patch only when the resolved set contains
+            // ApplyPatch; a reload that grants it must replace the profile generation.
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                CreateVendorResponsesProfileConfiguration("WebSearch", "ApplyPatch"),
+                deadline.Token);
+
+            var reloadedLease = await runtime.AcquireAsync(deadline.Token);
+            var reloadedClient = Assert.IsType<TrackingChatClient>(reloadedLease.Profile.ChatClient);
+            Assert.NotSame(firstClient, reloadedClient);
+            Assert.Contains("ApplyPatch", reloadedLease.Profile.HostedCapabilities);
+            Assert.Contains("ApplyPatch", factory.CreatedCapabilities[1]);
+
+            // The retired generation lives until its last lease ends; the current one stays
+            // alive with the active snapshot.
+            Assert.False(firstClient.Disposed);
+            await lease.DisposeAsync();
+            Assert.True(firstClient.Disposed);
+            await reloadedLease.DisposeAsync();
+            Assert.False(reloadedClient.Disposed);
         }
         finally
         {
@@ -2000,17 +2060,177 @@ public sealed class MaieuticsConfigurationTests
         await File.WriteAllTextAsync(configurationFile, document.ToJsonString(), deadline.Token);
 
         var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
-        await using var host = builder.Build();
-        var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
+        var host = builder.Build();
+        try
+        {
+            var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
 
-        var capabilityInfo = Assert.Single(runtime.GetStatus().CapabilityProfiles);
-        Assert.True(capabilityInfo.KnownVendor);
-        Assert.Contains("Shell", capabilityInfo.HostedCapabilities);
-        Assert.True(capabilityInfo.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
+            var status = runtime.GetStatus();
+            var capabilityInfo = Assert.Single(status.CapabilityProfiles);
+            Assert.True(capabilityInfo.KnownVendor);
+            Assert.Contains("Shell", capabilityInfo.HostedCapabilities);
+            Assert.DoesNotContain("ImageInput", capabilityInfo.HostedCapabilities);
+            Assert.Contains("ImageInput", capabilityInfo.PotentialCapabilities);
+            Assert.True(capabilityInfo.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
 
-        await using var lease = await runtime.AcquireAsync(deadline.Token);
-        Assert.Contains(lease.Profile.Tools, tool => tool.Name == "terminal_list");
-        Assert.True(lease.Profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
+            var markdown = MaieuticsStatusRenderer.Render(new MaieuticsStatusSnapshot(
+                status,
+                new WorkspaceSnapshot(root, 1, null),
+                new PluginHostStatus(PluginHostState.Exited, 0, 0, false, false),
+                [],
+                new DenoReplListResult([])));
+            var hostedLine = Assert.Single(
+                markdown.Split('\n'),
+                line => line.Contains("hosted ", StringComparison.Ordinal));
+            var hostedStart = hostedLine.IndexOf("hosted `", StringComparison.Ordinal) + "hosted `".Length;
+            var hostedNames = hostedLine[hostedStart..hostedLine.IndexOf('`', hostedStart)]
+                .Split(", ", StringSplitOptions.RemoveEmptyEntries);
+            Assert.Contains("Shell", hostedNames);
+            Assert.DoesNotContain("ImageInput", hostedNames);
+
+            await using var lease = await runtime.AcquireAsync(deadline.Token);
+            Assert.Contains(lease.Profile.Tools, tool => tool.Name == "terminal_list");
+            Assert.True(lease.Profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Theory(Timeout = 40_000)]
+    [InlineData("OpenAI", "Responses")]
+    [InlineData("OpenAI", "ChatCompletions")]
+    [InlineData("Anthropic", null)]
+    public async Task UnknownGatewayProfileExposesLocalShell(string provider, string? apiFlavor)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        var root = Path.Combine(Path.GetTempPath(), $"maieutics-unknown-gateway-capabilities-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var configurationFile = Path.Combine(root, "maieutics.json");
+        var source = new JsonObject
+        {
+            ["Provider"] = provider,
+            ["ApiKey"] = "test-key",
+            ["Endpoint"] = "https://selfhost.example.com/v1"
+        };
+        if (apiFlavor is not null) source["ApiFlavor"] = apiFlavor;
+        var document = new JsonObject
+        {
+            ["Maieutics"] = new JsonObject
+            {
+                ["DefaultProfile"] = "default",
+                ["Sources"] = new JsonObject { ["source"] = source },
+                ["Profiles"] = new JsonObject
+                {
+                    ["default"] = new JsonObject
+                    {
+                        ["Source"] = "source",
+                        ["Model"] = "test-model"
+                    }
+                }
+            }
+        };
+        await File.WriteAllTextAsync(configurationFile, document.ToJsonString(), deadline.Token);
+
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+        var host = builder.Build();
+        try
+        {
+            var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
+            var capabilityInfo = Assert.Single(runtime.GetStatus().CapabilityProfiles);
+            Assert.False(capabilityInfo.KnownVendor);
+            Assert.Contains("Shell", capabilityInfo.HostedCapabilities);
+            Assert.DoesNotContain("ImageInput", capabilityInfo.HostedCapabilities);
+
+            await using var lease = await runtime.AcquireAsync(deadline.Token);
+            Assert.Contains(lease.Profile.Tools, tool => tool.Name == "terminal_list");
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Theory(Timeout = 40_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConfiguredVendorDeclarationGovernsLocalShell(bool declareShell)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        var root = Path.Combine(Path.GetTempPath(), $"maieutics-vendor-shell-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var configurationFile = Path.Combine(root, "maieutics.json");
+        var declaredCapabilities = declareShell
+            ? new JsonArray("WebSearch", "Shell")
+            : new JsonArray("WebSearch");
+        var document = new JsonObject
+        {
+            ["Maieutics"] = new JsonObject
+            {
+                ["DefaultProfile"] = "gpt",
+                ["Sources"] = new JsonObject
+                {
+                    ["fake"] = new JsonObject
+                    {
+                        ["Provider"] = "Fake",
+                        ["Endpoint"] = "https://opencode.ai/v1"
+                    }
+                },
+                ["Profiles"] = new JsonObject
+                {
+                    ["gpt"] = new JsonObject
+                    {
+                        ["Source"] = "fake",
+                        ["Model"] = "gpt-5"
+                    }
+                },
+                ["Vendors"] = new JsonObject
+                {
+                    ["opencode"] = new JsonObject
+                    {
+                        ["Endpoints"] = new JsonArray("https://opencode.ai/v1"),
+                        ["Models"] = new JsonObject
+                        {
+                            ["gpt-5"] = new JsonObject
+                            {
+                                ["Capabilities"] = declaredCapabilities
+                            }
+                        }
+                    }
+                },
+            }
+        };
+        await File.WriteAllTextAsync(configurationFile, document.ToJsonString(), deadline.Token);
+
+        var factory = new EndpointAwareChatClientFactory { FormatCapabilities = ["WebSearch", "Shell"] };
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+        builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory>(factory);
+        var host = builder.Build();
+        try
+        {
+            var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
+            var capabilityInfo = Assert.Single(runtime.GetStatus().CapabilityProfiles);
+            Assert.True(capabilityInfo.KnownVendor);
+            Assert.Equal(declareShell ? ["Shell", "WebSearch"] : ["WebSearch"], capabilityInfo.HostedCapabilities);
+
+            await using var lease = await runtime.AcquireAsync(deadline.Token);
+            Assert.Equal(
+                declareShell,
+                lease.Profile.Tools.Any(tool => tool.Name == "terminal_list"));
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
+        }
     }
 
     [Fact(Timeout = 40_000)]
@@ -2180,6 +2400,49 @@ public sealed class MaieuticsConfigurationTests
             Assert.All(factory.Clients, static client => Assert.True(client.Disposed));
             await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
         }
+    }
+
+    private static string CreateVendorResponsesProfileConfiguration(params string[] modelCapabilities)
+    {
+        var capabilities = new JsonArray();
+        foreach (var capability in modelCapabilities) capabilities.Add(capability);
+        return new JsonObject
+        {
+            ["Maieutics"] = new JsonObject
+            {
+                ["DefaultProfile"] = "gpt",
+                ["Sources"] = new JsonObject
+                {
+                    ["fake"] = new JsonObject
+                    {
+                        ["Provider"] = "Fake",
+                        ["Endpoint"] = "https://opencode.ai/v1"
+                    }
+                },
+                ["Profiles"] = new JsonObject
+                {
+                    ["gpt"] = new JsonObject
+                    {
+                        ["Source"] = "fake",
+                        ["Model"] = "gpt-5"
+                    }
+                },
+                ["Vendors"] = new JsonObject
+                {
+                    ["opencode"] = new JsonObject
+                    {
+                        ["Endpoints"] = new JsonArray("https://opencode.ai/v1"),
+                        ["Models"] = new JsonObject
+                        {
+                            ["gpt-5"] = new JsonObject
+                            {
+                                ["Capabilities"] = capabilities
+                            }
+                        }
+                    }
+                },
+            }
+        }.ToJsonString();
     }
 
     private static string CreateVendorModelCatalogConfiguration(string modelCapability)
@@ -2565,13 +2828,18 @@ public sealed class MaieuticsConfigurationTests
 
         public IReadOnlyList<string> FormatCapabilities { get; set; } = [];
 
+        public List<TrackingChatClient> Clients { get; } = [];
+
+        public List<IReadOnlyList<string>> CreatedCapabilities { get; } = [];
+
         public IConfiguredChatClientSource BindSource(string sourceId, IConfigurationSection configuration)
         {
             var endpoint = configuration["Endpoint"] is { } raw ? new Uri(raw) : null;
-            return new EndpointAwareSource(endpoint, FormatCapabilities);
+            return new EndpointAwareSource(this, endpoint, FormatCapabilities);
         }
 
         private sealed class EndpointAwareSource(
+            EndpointAwareChatClientFactory factory,
             Uri? endpoint,
             IReadOnlyList<string> formatCapabilities) : IConfiguredChatClientSource
         {
@@ -2590,7 +2858,10 @@ public sealed class MaieuticsConfigurationTests
 
             public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
             {
-                return new TrackingChatClient(model);
+                var client = new TrackingChatClient(model);
+                factory.Clients.Add(client);
+                factory.CreatedCapabilities.Add(resolvedCapabilities);
+                return client;
             }
         }
     }

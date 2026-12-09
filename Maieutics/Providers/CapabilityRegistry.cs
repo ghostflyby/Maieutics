@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Maieutics.Agent;
 using Microsoft.Extensions.Configuration;
 
 namespace Maieutics.Providers;
@@ -7,9 +8,10 @@ namespace Maieutics.Providers;
 ///     A configurable capability knowledge base keyed by vendor, API format, endpoint, and model.
 ///     For each configured model source the potential compatibility is the union of what the source's
 ///     API format can express, what the owning vendor serves for the selected model, and the local
-///     kernel capabilities the built-in catalog carries. The default compatibility is the full
-///     potential for known vendors and nothing for unknown gateways; explicit endpoint profiles
-///     always add on top.
+///     kernel capabilities the format can carry. The default compatibility is the full potential
+///     for known vendors and only the local kernel capabilities for unknown gateways; explicit
+///     endpoint profiles always add on top, and an explicit vendor declaration can withhold a
+///     local kernel capability by omission.
 /// </summary>
 internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
 {
@@ -34,8 +36,8 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
     /// <summary>
     ///     Capabilities the local runtime provides instead of the remote API: the terminal tools
     ///     run in the local kernel, and the provider only carries their function definitions.
-    ///     Known vendors can use them; an unknown gateway still needs an explicit profile because
-    ///     its capability surface is otherwise unknown.
+    ///     Every source whose API format can express them receives them by default; an explicit
+    ///     vendor capability declaration remains authoritative and can withhold them.
     /// </summary>
     private static readonly IReadOnlyList<string> LocalKernelCapabilities = ["Shell"];
 
@@ -78,11 +80,13 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
     ///     identity, whether the vendor has known capability knowledge, whether the endpoint
     ///     matched an explicit profile, and the potential and effective capability name sets.
     ///     The potential is the capability ceiling the source's API format and the vendor's served
-    ///     capabilities allow, plus the local kernel capabilities the built-in vendor catalog carries through
-    ///     that format; the effective set is the default (the full potential for a known vendor,
-    ///     nothing for an unknown gateway) plus any explicit endpoint profile. The limit is the
-    ///     matched endpoint profile's ceiling on provider-side built-in tool calls, or null when no
-    ///     endpoint profile (or no limit) is configured.
+    ///     capabilities allow, plus the local kernel capabilities the format can express; the
+    ///     effective set is the default (the full potential for a known vendor, only the local
+    ///     kernel capabilities for an unknown gateway) plus any explicit endpoint profile. A
+    ///     configured vendor capability declaration is authoritative and withholds local kernel
+    ///     capabilities it omits. The limit is the matched endpoint profile's ceiling on
+    ///     provider-side built-in tool calls, or null when no endpoint profile (or no limit) is
+    ///     configured.
     /// </summary>
     internal CapabilityResolution Resolve(IConfiguredChatClientSource source, string model)
     {
@@ -93,10 +97,13 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         var knownVendor = IsKnownVendor(vendorId);
         var endpointProfile = GetEndpointProfile(source.EndpointUri);
         var aggregate = ResolveAggregateCapabilities(source, model, vendorId);
-        var potential = IntersectCapabilities(source.FormatCapabilities, aggregate);
+        var remote = IntersectCapabilities(source.FormatCapabilities, aggregate);
+        var local = ResolveLocalKernelCapabilities(source, vendorId, model);
+        var potential = UnionCapabilities(remote, local);
         var effective = knownVendor
-            ? UnionCapabilities(potential, endpointProfile?.Capabilities ?? [])
+            ? UnionCapabilities(remote, endpointProfile?.Capabilities ?? [])
             : endpointProfile?.Capabilities ?? [];
+        effective = UnionCapabilities(effective, local);
 
         return new CapabilityResolution(
             vendorId,
@@ -164,9 +171,8 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         // capabilities themselves are the aggregate.
         if (vendorId is null) return source.FormatCapabilities;
 
-        // Explicit vendor and model declarations stay authoritative; only the built-in
-        // catalogs add the local kernel capabilities. The intersection with the source's
-        // format in Resolve still decides whether the wire can express them.
+        // Explicit vendor and model declarations stay authoritative; they describe the
+        // remote surface and can withhold local kernel capabilities by omission.
         if (_vendorProfiles.TryGetValue(vendorId, out var vendorProfile))
         {
             if (vendorProfile.ModelCapabilities.TryGetValue(model, out var modelCapabilities))
@@ -177,10 +183,32 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
 
         if (BuiltInVendors.Values.FirstOrDefault(vendor =>
                 string.Equals(vendor.VendorId, vendorId, StringComparison.OrdinalIgnoreCase)) is { } builtIn)
-            return UnionCapabilities(builtIn.Capabilities, LocalKernelCapabilities);
+            return builtIn.Capabilities;
 
         // An explicit vendor without catalog knowledge narrows nothing; the format is the ceiling.
         return source.FormatCapabilities;
+    }
+
+    /// <summary>
+    ///     Resolves the local kernel capabilities the source receives by default. They are local
+    ///     tools, so they depend on the API format expressing function definitions and on function
+    ///     calling being available, not on vendor knowledge. A configured vendor declaration that
+    ///     covers this model is the explicit override and withholds an omitted local capability.
+    /// </summary>
+    private IReadOnlyList<string> ResolveLocalKernelCapabilities(
+        IConfiguredChatClientSource source,
+        string? vendorId,
+        string model)
+    {
+        if (!source.Capabilities.HasFlag(AgentModelCapabilities.FunctionCalling)) return [];
+        if (IsDeclaredByConfiguredVendor(vendorId, model)) return [];
+        return IntersectCapabilities(source.FormatCapabilities, LocalKernelCapabilities);
+    }
+
+    private bool IsDeclaredByConfiguredVendor(string? vendorId, string model)
+    {
+        if (vendorId is null || !_vendorProfiles.TryGetValue(vendorId, out var vendorProfile)) return false;
+        return vendorProfile.ModelCapabilities.ContainsKey(model) || vendorProfile.Capabilities.Count > 0;
     }
 
     private bool IsKnownVendor(string? vendorId)

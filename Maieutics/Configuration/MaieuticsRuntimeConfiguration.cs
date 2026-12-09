@@ -292,7 +292,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         IConfiguredChatClientSource source,
         CapabilityResolution resolution)
     {
-        var (capabilities, _, _) = ResolveSourceCapabilities(source, resolution);
+        var (capabilities, hostedCapabilities, _) = ResolveSourceCapabilities(source, resolution);
         return new MaieuticsCapabilityInfo(
             sourceId,
             model,
@@ -300,7 +300,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             resolution.KnownVendor,
             capabilities,
             resolution.Potential,
-            resolution.Effective);
+            hostedCapabilities);
     }
 
     public async Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)

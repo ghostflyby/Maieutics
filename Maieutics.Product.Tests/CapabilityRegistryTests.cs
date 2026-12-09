@@ -11,11 +11,11 @@ namespace Maieutics.Product.Tests;
 public sealed class CapabilityRegistryTests
 {
     [Fact]
-    public void BuiltInVendorAggregateCarriesLocalKernelCapabilitiesThroughTheFormat()
+    public void BuiltInVendorResolvesLocalKernelCapabilitiesThroughTheFormat()
     {
         var registry = CreateRegistry("{}");
-        // Shell is a local kernel capability of the built-in catalog rather than a remote
-        // vendor capability; the format intersection still drops names the vendor does not serve.
+        // Shell is a local kernel capability rather than a remote vendor capability; the format
+        // still gates it and drops names the vendor does not serve.
         var source = new FakeSource(
             "OpenAI",
             "https://api.openai.com/v1",
@@ -60,7 +60,7 @@ public sealed class CapabilityRegistryTests
     [InlineData("OpenAI", "Responses")]
     [InlineData("OpenAI", "ChatCompletions")]
     [InlineData("Anthropic", null)]
-    public void UnknownGatewayKeepsTheConservativeEmptyDefault(string provider, string? apiFlavor)
+    public void UnknownGatewayDefaultsToLocalKernelCapabilities(string provider, string? apiFlavor)
     {
         var registry = CreateRegistry("{}");
         var source = CreateProviderSource(provider, apiFlavor, "https://selfhost.example.com/v1");
@@ -68,10 +68,47 @@ public sealed class CapabilityRegistryTests
         var resolution = registry.Resolve(source, "test-model");
 
         Assert.False(resolution.KnownVendor);
-        // The format still defines what the gateway could carry; the default grants nothing.
+        // The format still defines the ceiling, and the local terminal tools need no vendor
+        // knowledge because they run in the local kernel rather than the remote API.
         Assert.Contains("Shell", resolution.Potential);
         Assert.Contains("ImageInput", resolution.Potential);
+        Assert.Equal(["Shell"], resolution.Effective);
+    }
+
+    [Fact]
+    public void LocalKernelCapabilitiesRequireFunctionCalling()
+    {
+        var resolution = CreateRegistry("{}").Resolve(
+            new FakeSource("OpenAI", "https://selfhost.example.com/v1", format: ["Shell"], functionCalling: false),
+            "test-model");
+
+        Assert.Contains("Shell", resolution.Potential);
         Assert.Empty(resolution.Effective);
+    }
+
+    [Fact]
+    public void ConfiguredVendorProfileWithoutCapabilityDeclarationKeepsLocalKernelCapabilities()
+    {
+        var registry = CreateRegistry("""
+        {
+          "Vendors": {
+            "opencode": { "Endpoints": ["https://opencode.ai/v1"] }
+          }
+        }
+        """);
+        var source = new FakeSource(
+            "OpenAI",
+            "https://opencode.ai/v1",
+            vendor: "opencode",
+            format: ["Shell", "WebSearch"]);
+
+        var resolution = registry.Resolve(source, "gpt-5");
+
+        Assert.True(resolution.KnownVendor);
+        // Reserving a vendor identity claims no remote capability knowledge, but the local
+        // terminal tools still depend only on the format and function calling.
+        Assert.Equal(["Shell"], resolution.Potential);
+        Assert.Equal(["Shell"], resolution.Effective);
     }
 
     [Fact]
@@ -198,7 +235,7 @@ public sealed class CapabilityRegistryTests
     }
 
     [Fact]
-    public void UnknownGatewayDefaultsToEmptyEffectiveAndNeedsExplicitEndpoints()
+    public void RemoteCapabilitiesOnUnknownGatewayNeedExplicitEndpoints()
     {
         var registry = CreateRegistry("{}");
         var source = new FakeSource("OpenAI", "https://selfhost.example.com/v1", format: ["WebSearch"]);
@@ -207,7 +244,8 @@ public sealed class CapabilityRegistryTests
 
         Assert.False(resolution.KnownVendor);
         Assert.Null(resolution.VendorId);
-        // The format still defines the potential ceiling; only the default is empty.
+        // The format still defines the potential ceiling; without a local kernel capability
+        // or a matching endpoint profile the default stays empty.
         Assert.Equal(["WebSearch"], resolution.Potential);
         Assert.Empty(resolution.Effective);
     }
@@ -727,14 +765,17 @@ public sealed class CapabilityRegistryTests
         string providerName,
         string? endpoint = null,
         string? vendor = null,
-        IReadOnlyList<string>? format = null) : IConfiguredChatClientSource
+        IReadOnlyList<string>? format = null,
+        bool functionCalling = true) : IConfiguredChatClientSource
     {
         public string ProviderName => providerName;
 
         public object ClientGenerationKey => "fake";
 
         public AgentModelCapabilities Capabilities =>
-            AgentModelCapabilities.StreamingText | AgentModelCapabilities.FunctionCalling;
+            functionCalling
+                ? AgentModelCapabilities.StreamingText | AgentModelCapabilities.FunctionCalling
+                : AgentModelCapabilities.StreamingText;
 
         public Uri? EndpointUri => endpoint is null ? null : new Uri(endpoint);
 

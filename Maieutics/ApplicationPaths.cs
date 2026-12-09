@@ -33,10 +33,6 @@ internal sealed record ApplicationPaths(
     /// plugin id, keyed by declaration fingerprint.</summary>
     public string PluginApprovalsPath => Path.Combine(DataRoot, "plugin-approvals.json");
 
-    /// <summary>The persisted endpoint capability probe cache: one record per endpoint and
-    /// model, TTL-bound and clearable from the GUI.</summary>
-    public string EndpointProbesPath => Path.Combine(DataRoot, "endpoint-probes.json");
-
     public string AgentRoot => Path.Combine(DataRoot, "agent");
 
     /// <summary>Per-family transcript databases: one <c>history.db</c> per fork family, keyed

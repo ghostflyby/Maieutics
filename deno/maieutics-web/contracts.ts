@@ -151,10 +151,6 @@ export interface SettingsModel {
   overrideProfileId?: string;
   typedProfile?: boolean;
   profiles: readonly { id: string; model: string; provider: string }[];
-  sources?: readonly string[];
-  discoveryNotice?: string;
   onChange(value: Partial<SessionView["interaction"]>): void;
   onProfile(id: string | null): void;
-  onDiscover?(sourceId: string): void;
-  onProbe?(sourceId: string): void;
 }

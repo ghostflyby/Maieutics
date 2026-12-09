@@ -123,19 +123,6 @@ internal static class AgentChatOptionKeys
     /// <summary>The per-request ceiling on provider-side built-in tool calls
     /// (<see cref="AgentSessionOptions.MaxBuiltinToolCalls" />).</summary>
     internal const string MaxBuiltinToolCalls = "maieutics.maxBuiltinToolCalls";
-
-    /// <summary>Set by a provider's degradation guard on its one safe retry, so the adapter
-    /// omits the rejected reasoning parameters.</summary>
-    internal const string DisableReasoning = "maieutics.disableReasoning";
-
-    /// <summary>Set by a provider's degradation guard on its one safe retry, so the Responses
-    /// adapter stops declaring the native apply_patch tool and tool visibility falls back to the
-    /// standard edit functions.</summary>
-    internal const string DisableApplyPatch = "maieutics.disableApplyPatch";
-
-    /// <summary>Set by a provider's degradation guard on its one safe retry, so the adapter omits
-    /// prompt-cache breakpoints.</summary>
-    internal const string DisablePromptCaching = "maieutics.disablePromptCaching";
 }
 
 internal sealed record AgentInteractionTools(

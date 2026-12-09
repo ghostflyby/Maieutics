@@ -7,7 +7,6 @@ using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.Mcp;
-using Maieutics.Providers.Probing;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -425,100 +424,6 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             .Select(profile => new FrontendModelProfile(
                 profile.Id, profile.Provider, profile.Model, profile.IsSelected))
             .ToArray();
-    }
-
-    /// <summary>Lists the configured model source identifiers for the discovery/probe triggers.</summary>
-    public IReadOnlyList<string> ListModelSources()
-    {
-        return _runtimeConfiguration?.GetModelSourceIds() ?? [];
-    }
-
-    /// <summary>Refreshes one source's model listing for the GUI and VS Code surfaces.</summary>
-    public async Task<FrontendModelDiscoveryResponse[]> DiscoverModelsAsync(
-        string sourceId,
-        CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
-        if (_runtimeConfiguration is null)
-            throw new FrontendFailureException(
-                FrontendErrors.CommandError, "Model profiles are not available in this host.");
-
-        var groups = await _runtimeConfiguration
-            .GetDiscoveredModelsAsync(sourceId, refresh: true, cancellationToken)
-            .ConfigureAwait(false);
-        return groups.Select(group => new FrontendModelDiscoveryResponse(
-                group.SourceId,
-                group.Provider,
-                group.Failure switch
-                {
-                    ModelDiscoveryFailureKind.ProviderError => "provider_error",
-                    _ => null
-                },
-                group.Models.Select(model => new FrontendDiscoveredModel(
-                    model.Id,
-                    model.OwnedBy,
-                    model.CreatedAt,
-                    model.ContextWindow,
-                    model.MaxOutputTokens,
-                    [.. model.InputModalities],
-                    [.. model.OutputModalities],
-                    [.. model.GenerationMethods])).ToArray()))
-            .ToArray();
-    }
-
-    /// <summary>Runs the explicitly triggered endpoint probe and returns the persisted result.</summary>
-    public async Task<FrontendEndpointProbe> ProbeEndpointAsync(
-        string sourceId,
-        string? model,
-        CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
-        if (_runtimeConfiguration is null)
-            throw new FrontendFailureException(
-                FrontendErrors.CommandError, "Model profiles are not available in this host.");
-
-        try
-        {
-            var entry = await _runtimeConfiguration
-                .ProbeEndpointAsync(sourceId, model, cancellationToken)
-                .ConfigureAwait(false);
-            return ToWireProbe(entry);
-        }
-        catch (ArgumentException exception)
-        {
-            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
-        }
-    }
-
-    /// <summary>Lists the unexpired endpoint probe cache entries.</summary>
-    public IReadOnlyList<FrontendEndpointProbe> ListEndpointProbes()
-    {
-        if (_runtimeConfiguration is null) return [];
-        return _runtimeConfiguration.GetEndpointProbes().Select(ToWireProbe).ToArray();
-    }
-
-    /// <summary>Clears the endpoint probe cache.</summary>
-    public void ClearEndpointProbes()
-    {
-        _runtimeConfiguration?.ClearEndpointProbes();
-    }
-
-    private static FrontendEndpointProbe ToWireProbe(EndpointProbeEntry entry)
-    {
-        return new FrontendEndpointProbe(
-            entry.Endpoint,
-            entry.Model,
-            entry.ProbedAt,
-            entry.Capabilities.Responses,
-            entry.Capabilities.ChatCompletions,
-            entry.Capabilities.FunctionCalling,
-            entry.Capabilities.StrictSchema,
-            entry.Capabilities.ApplyPatch,
-            entry.Capabilities.ImageInput,
-            entry.Capabilities.Reasoning,
-            entry.Capabilities.PromptCaching,
-            [.. entry.Negative],
-            entry.Detail);
     }
 
     /// <summary>Converts the fork request's run id or sequence into the number of the source's

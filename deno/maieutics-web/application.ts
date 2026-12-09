@@ -249,6 +249,7 @@ export class BrowserApplication {
       );
       session.structured = this.capabilities?.structuredInput?.version === 1;
       session.typedProfile = this.capabilities?.sessionProfile?.version === 1;
+      session.terminalEnabled = this.capabilities?.terminal?.version === 1;
       session.initialDraft = this.branchDrafts.get(id);
       this.branchDrafts.delete(id);
       this.sessions.set(id, session);

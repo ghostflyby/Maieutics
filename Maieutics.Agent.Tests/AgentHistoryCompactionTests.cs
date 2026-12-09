@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
-using ScriptedChatClient = Maieutics.Testing.ScriptedChatClient;
 
 namespace Maieutics.Agent.Tests;
 
@@ -235,7 +234,7 @@ public sealed class AgentHistoryCompactionTests
             lock (_gate) _turns.Add(turn);
         }
 
-        public AgentTranscript? LoadTranscript(AgentSessionId sessionId)
+        public AgentTranscript LoadTranscript(AgentSessionId sessionId)
         {
             lock (_gate)
                 return new AgentTranscript(sessionId, _turns.Count, _turns.ToImmutableArray());

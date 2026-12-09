@@ -631,14 +631,14 @@ public static class MaieuticsHost
                 acquirer: services.GetRequiredService<PermissionPolicyAcquirer>(),
                 imageStore: services.GetService<IAgentObjectStore>()));
         builder.Services.AddSingleton(static services =>
-            new Execution.WorkspaceInstructions(
+            new WorkspaceInstructions(
                 services.GetRequiredService<Workspace>(),
                 services.GetRequiredService<PermissionPolicyAcquirer>()));
-        builder.Services.AddSingleton(static services => new Memory.MemoryStore(
+        builder.Services.AddSingleton(static services => new MemoryStore(
             services.GetRequiredService<ApplicationPaths>().AgentMemoryPath,
             () => services.GetService<Workspace>()?.RootPath));
         builder.Services.AddSingleton(static services =>
-            new Memory.MemoryFunctions(services.GetRequiredService<Memory.MemoryStore>()));
+            new MemoryFunctions(services.GetRequiredService<MemoryStore>()));
         builder.Services.AddSingleton(static services =>
             new WorkspaceEditFunctions(
                 services.GetRequiredService<Workspace>(),

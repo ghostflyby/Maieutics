@@ -13,10 +13,10 @@ public sealed class FrontendHistoryObserverTests
     {
         var channel = Channel.CreateUnbounded<FrontendEventFrame>();
         var usage = new FrontendContextUsage(120, 1_000, 0.12, 3);
-        var observer = new FrontendHistoryObserver(channel.Writer, () => usage);
         var sessionId = AgentSessionId.Create();
+        var observer = new FrontendHistoryObserver(channel.Writer, sessionId, () => usage);
 
-        observer.OnHistoryEvent(new AgentHistoryCompacted(sessionId, 4, 5, 2, 300, "command"));
+        observer.OnHistoryEvent(new AgentHistoryCompacted(sessionId, 4, 5, 2, "command"));
         observer.OnHistoryEvent(new AgentHistoryTrimmed(sessionId, 5, 1, 2, "evicted"));
 
         Assert.True(channel.Reader.TryRead(out var compacted));

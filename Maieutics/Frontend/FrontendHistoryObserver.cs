@@ -10,10 +10,12 @@ namespace Maieutics.Frontend;
 /// the session description remains the authoritative current usage.</summary>
 internal sealed class FrontendHistoryObserver(
     ChannelWriter<FrontendEventFrame> writer,
+    AgentSessionId sessionId,
     Func<FrontendContextUsage?> context) : IAgentHistoryObserver
 {
     public void OnHistoryEvent(AgentHistoryEvent historyEvent)
     {
+        if (historyEvent.SessionId != sessionId) return;
         var (type, history) = historyEvent switch
         {
             AgentHistoryCompacted compacted => ("history.compacted", new FrontendHistoryEvent(

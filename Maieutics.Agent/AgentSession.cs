@@ -484,10 +484,10 @@ public sealed class AgentSession : IAgentSession
 
         var cutoff = Math.Max(0, snapshot.Turns.Length - Math.Min(options.CompactionRetainTurns,
             snapshot.Turns.Length));
-        if (cutoff <= 0) return new AgentCompactionResult(0, snapshot.Turns.Length, 0, trigger);
+        if (cutoff <= 0) return new AgentCompactionResult(0, snapshot.Turns.Length, 0);
 
         var input = RenderSummaryInput(snapshot.Turns, cutoff, options.CompactionInputCharacters);
-        if (input.Length == 0) return new AgentCompactionResult(0, snapshot.Turns.Length, 0, trigger);
+        if (input.Length == 0) return new AgentCompactionResult(0, snapshot.Turns.Length, 0);
 
         var response = await profile.ChatClient.GetResponseAsync(
             [new ChatMessage(ChatRole.User, "Conversation turns to summarize:\n\n" + input)],
@@ -550,9 +550,8 @@ public sealed class AgentSession : IAgentSession
             committed.Version,
             cutoff,
             committed.Turns.Length,
-            summary.Length,
             trigger));
-        return new AgentCompactionResult(cutoff, committed.Turns.Length, summary.Length, trigger);
+        return new AgentCompactionResult(cutoff, committed.Turns.Length, summary.Length);
     }
 
     /// <summary>Renders the text of the older turns for the summarization request, bounded to
@@ -578,7 +577,7 @@ public sealed class AgentSession : IAgentSession
                     var text = content switch
                     {
                         TextContent textContent when textContent.Text.Length > 0 => textContent.Text,
-                        FunctionCallContent call => $"[tool call] {call.Name ?? "tool"}",
+                        FunctionCallContent call => $"[tool call] {call.Name}",
                         FunctionResultContent result => $"[tool result] {result.Result}",
                         _ => null
                     };

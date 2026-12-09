@@ -1866,8 +1866,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 profile.Identity.Provider,
                 profile.Identity.Model,
                 string.Equals(profile.Id, snapshot.DefaultProfileId, StringComparison.OrdinalIgnoreCase),
-                string.Equals(profile.Id, selectedConfiguredProfileId, StringComparison.OrdinalIgnoreCase),
-                ContextWindow: profile.ContextWindow))
+                string.Equals(profile.Id, selectedConfiguredProfileId, StringComparison.OrdinalIgnoreCase)))
             .ToList();
         if (automaticOverride is not null) profiles.Add(automaticOverride.ToProfileInfo(true));
 

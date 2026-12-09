@@ -180,10 +180,9 @@ public sealed class DenoReplPermissionPresetTests
             ControlAddressForTests(),
             Path.Combine(workspace.Path, "esbuild.wasm"),
             WindowsPipeNameForTests(),
-            TestPermissionPolicies.Unconfigured(PermissionPreset.WorkspaceWrite),
+            TestPermissionPolicies.Unconfigured(),
             ownerSessionId: null,
-            workspaceSnapshot: context.Capture(),
-            preset: PermissionPreset.WorkspaceWrite);
+            workspaceSnapshot: context.Capture());
 
         Assert.False(DenoPermissionResolver.Resolve(policy, "write", projectAgents).IsAllowed);
         Assert.False(DenoPermissionResolver.Resolve(policy, "write", projectSkill).IsAllowed);
@@ -233,11 +232,10 @@ public sealed class DenoReplPermissionPresetTests
             WindowsPipeNameForTests(),
             "preset-session",
             AgentSessionId.Create(),
-            TestPermissionPolicies.Unconfigured(PermissionPreset.WorkspaceWrite),
+            TestPermissionPolicies.Unconfigured(),
             NullLogger.Instance,
             cancellation.Token,
-            workspaceSnapshot: snapshot,
-            preset: PermissionPreset.WorkspaceWrite);
+            workspaceSnapshot: snapshot);
 
         Assert.NotNull(prepared);
         Assert.Same(prepared, registrar.Policy);
@@ -254,10 +252,9 @@ public sealed class DenoReplPermissionPresetTests
             controlAddress,
             esbuildWasm,
             WindowsPipeNameForTests(),
-            TestPermissionPolicies.Unconfigured(PermissionPreset.WorkspaceWrite),
+            TestPermissionPolicies.Unconfigured(),
             ownerSessionId: null,
-            workspaceSnapshot: snapshot,
-            preset: PermissionPreset.WorkspaceWrite);
+            workspaceSnapshot: snapshot);
         foreach (var kind in Enum.GetValues<PermissionKind>())
             AssertEquivalentRules(kind, direct, prepared);
     }

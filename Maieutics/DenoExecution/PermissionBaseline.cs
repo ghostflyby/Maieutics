@@ -210,7 +210,7 @@ internal static class PermissionBaseline
         return $"{ipAddress}:{uri.Port}";
     }
 
-    private sealed class EmptyVariableSource : Execution.IPermissionVariableSource
+    private sealed class EmptyVariableSource : IPermissionVariableSource
     {
         public string? GetVariable(string name)
         {

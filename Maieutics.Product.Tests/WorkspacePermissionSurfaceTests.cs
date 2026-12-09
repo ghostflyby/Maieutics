@@ -410,7 +410,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(denied, "code.cs"), "int a = 1;\n", cancellationToken);
         var edit = new WorkspaceEditFunctions(
             CreateWorkspace(),
-            acquirer: Denying(PermissionKind.Write, denied, PermissionPreset.WorkspaceWrite));
+            acquirer: Denying(PermissionKind.Write, denied));
 
         var writeFailure = await Record.ExceptionAsync(() => InvokeAsync(
             edit.Functions, "write_text", """{"uri":"workspace://local/docs/new.md","content":"x"}"""));

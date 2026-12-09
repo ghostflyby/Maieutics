@@ -613,7 +613,10 @@ public sealed class AgentSession : IAgentSession
         ValidateModelCapabilities(profile, run.Tools.Count);
         var recordingClient = new RecordingChatClient(profile.ChatClient, _objectStore,
             profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
-        var toolState = new RunToolState(this, run, recordingClient, options, _objectStore);
+        using var budget = options.MaxTurnDuration > TimeSpan.Zero
+            ? new AgentTurnDurationBudget(options.MaxTurnDuration, cancellationToken, options.Clock)
+            : null;
+        var toolState = new RunToolState(this, run, recordingClient, options, _objectStore, budget);
         recordingClient.SetUpdateObserver(toolState.ObserveProviderUpdateAsync);
         using var functionClient = new FunctionInvokingChatClient(recordingClient)
         {
@@ -624,10 +627,6 @@ public sealed class AgentSession : IAgentSession
             TerminateOnUnknownCalls = true,
             FunctionInvoker = toolState.InvokeAsync
         };
-        using var budget = options.MaxTurnDuration > TimeSpan.Zero
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
-            : null;
-        if (budget is not null) budget.CancelAfter(options.MaxTurnDuration);
 
         var loopToken = budget?.Token ?? cancellationToken;
         try
@@ -635,7 +634,7 @@ public sealed class AgentSession : IAgentSession
             await TryAutoCompactAsync(profile, loopToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (
-            budget?.IsCancellationRequested == true && !cancellationToken.IsCancellationRequested)
+            budget?.IsExpired == true && !cancellationToken.IsCancellationRequested)
         {
             throw new AgentTurnDurationExceededException(options.MaxTurnDuration);
         }
@@ -683,7 +682,7 @@ public sealed class AgentSession : IAgentSession
             // commits partial progress below instead of failing the whole turn.
         }
         catch (OperationCanceledException) when (
-            budget?.IsCancellationRequested == true && !cancellationToken.IsCancellationRequested)
+            budget?.IsExpired == true && !cancellationToken.IsCancellationRequested)
         {
             throw new AgentTurnDurationExceededException(options.MaxTurnDuration);
         }
@@ -1007,7 +1006,8 @@ public sealed class AgentSession : IAgentSession
         AgentRun run,
         RecordingChatClient recordingClient,
         AgentSessionOptions options,
-        IAgentObjectStore? objectStore)
+        IAgentObjectStore? objectStore,
+        AgentTurnDurationBudget? budget)
     {
         private readonly Dictionary<string, ToolInvocationRecord> _calls = new(StringComparer.Ordinal);
         private readonly List<ChatMessage> _intermediateMessages = [];
@@ -1016,7 +1016,6 @@ public sealed class AgentSession : IAgentSession
         private int _responseCharacters;
         private int _toolCallCount;
         private int _deferredIteration = -1;
-        private readonly long _startedAt = TimeProvider.System.GetTimestamp();
         private long _usageInputTokens;
         private long _usageOutputTokens;
         private long _usageTotalTokens;
@@ -1127,9 +1126,11 @@ public sealed class AgentSession : IAgentSession
                     (!owner.IsDetachedChild && options.InteractionTools?.HumanRequests != false),
                 HumanApprovalAllowed = run.HumanApprovalAllowed,
                 MaxToolResultBytes = options.MaxToolResultBytes,
-                RemainingRunTime = options.MaxTurnDuration > TimeSpan.Zero
-                    ? options.MaxTurnDuration - TimeProvider.System.GetElapsedTime(_startedAt)
-                    : null,
+                // Human waits are budget-exempt, so an interaction tool must not clamp its own
+                // timeout to a budget that is paused for the whole wait.
+                RemainingRunTime = options.InteractionTools?.Contains(function) == true
+                    ? null
+                    : budget?.Remaining,
                 ReturnControl = () => _deferredIteration = recordedIteration
             };
 
@@ -1143,35 +1144,40 @@ public sealed class AgentSession : IAgentSession
 
             JsonElement envelope;
             var successResult = true;
-            try
+            // request_input and its task-plane siblings are human waits: the turn's work
+            // budget is suspended while one of them blocks, matching the approval gate.
+            using (options.InteractionTools?.Contains(function) == true ? budget?.Pause() : null)
             {
-                var result = await function.InvokeAsync(invocation.Arguments, cancellationToken).ConfigureAwait(false);
-                envelope = result switch
+                try
                 {
-                    null => ToolJson.CreateSuccessEnvelope(null),
-                    JsonElement element => ToolJson.CreateSuccessEnvelope(element),
-                    _ => throw new InvalidOperationException(
-                        $"AI function results must be JsonElement or null, but '{result.GetType().Name}' was returned.")
-                };
-            }
-            catch (AgentToolException exception)
-            {
-                successResult = false;
-                envelope = ToolJson.CreateFailureEnvelope(exception.Code, exception.Message);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (AgentException)
-            {
-                await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
-                throw;
-            }
-            catch (Exception exception)
-            {
-                await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
-                throw new AgentToolInvocationException(function.Name, exception);
+                    var result = await function.InvokeAsync(invocation.Arguments, cancellationToken).ConfigureAwait(false);
+                    envelope = result switch
+                    {
+                        null => ToolJson.CreateSuccessEnvelope(null),
+                        JsonElement element => ToolJson.CreateSuccessEnvelope(element),
+                        _ => throw new InvalidOperationException(
+                            $"AI function results must be JsonElement or null, but '{result.GetType().Name}' was returned.")
+                    };
+                }
+                catch (AgentToolException exception)
+                {
+                    successResult = false;
+                    envelope = ToolJson.CreateFailureEnvelope(exception.Code, exception.Message);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (AgentException)
+                {
+                    await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
+                    throw new AgentToolInvocationException(function.Name, exception);
+                }
             }
 
             var images = successResult ? context.Images : [];
@@ -1249,29 +1255,32 @@ public sealed class AgentSession : IAgentSession
                 cancellationToken).ConfigureAwait(false);
 
             AgentToolApprovalDecision decision;
-            try
+            using (budget?.Pause())
             {
-                decision = await approval.Gate.RequestApprovalAsync(
-                    new AgentToolApprovalRequest(
-                        owner.Id,
-                        run.Id,
-                        record.CallId,
-                        function.Name,
-                        record.Arguments.Clone(),
-                        classification,
-                        requiredReason)
-                    { HumanApprovalAllowed = run.HumanApprovalAllowed },
-                    cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                // The run ended while waiting; the caller's cancellation owns the outcome.
-                throw;
-            }
-            catch (Exception exception)
-            {
-                decision = AgentToolApprovalDecision.Deny(
-                    $"The approval gate failed: {exception.Message}");
+                try
+                {
+                    decision = await approval.Gate.RequestApprovalAsync(
+                        new AgentToolApprovalRequest(
+                            owner.Id,
+                            run.Id,
+                            record.CallId,
+                            function.Name,
+                            record.Arguments.Clone(),
+                            classification,
+                            requiredReason)
+                        { HumanApprovalAllowed = run.HumanApprovalAllowed },
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // The run ended while waiting; the caller's cancellation owns the outcome.
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    decision = AgentToolApprovalDecision.Deny(
+                        $"The approval gate failed: {exception.Message}");
+                }
             }
 
             // Report "remembered" only when something actually remembers it: a host that

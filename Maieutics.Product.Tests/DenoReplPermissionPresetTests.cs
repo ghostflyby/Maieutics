@@ -1,5 +1,6 @@
 using Maieutics.Agent;
 using Maieutics.Control;
+using Maieutics.DenoExecution;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
 using Maieutics.Permissions;
@@ -78,13 +79,19 @@ public sealed class DenoReplPermissionPresetTests
         Assert.NotNull(shell.Read);
         Assert.Contains(context.RootPath, JsonStrings(shell.Read.Value));
         Assert.Contains(project, JsonStrings(shell.Read.Value));
-        Assert.NotNull(shell.Write);
-        Assert.Equal(
-            writesAllowed,
-            JsonStrings(shell.Write.Value).Contains(context.RootPath));
-        Assert.Equal(
-            writesAllowed,
-            JsonStrings(shell.Write.Value).Contains(project));
+        // The host shell renders no write key when the policy carries no write grants (the
+        // Windows ReadOnly case); the deny-by-default shell must never name a workspace path.
+        if (writesAllowed)
+        {
+            Assert.NotNull(shell.Write);
+            Assert.Contains(context.RootPath, JsonStrings(shell.Write.Value));
+            Assert.Contains(project, JsonStrings(shell.Write.Value));
+        }
+        else if (shell.Write is { } renderedWrite)
+        {
+            Assert.DoesNotContain(context.RootPath, JsonStrings(renderedWrite));
+            Assert.DoesNotContain(project, JsonStrings(renderedWrite));
+        }
     }
 
     [Theory]
@@ -144,6 +151,50 @@ public sealed class DenoReplPermissionPresetTests
         Assert.Equal(
             writesAllowed,
             withWorkspace.For(PermissionKind.Write).Allow.Contains(project));
+    }
+
+    [Fact]
+    public void TheDerivedOverlayDeniesInstructionSurfacesInsideMountedProjects()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("Creating a mounted project link needs a privilege on Windows.");
+
+        using var workspace = TemporaryWorkspace.Create();
+        var project = Directory.CreateDirectory(Path.Combine(workspace.ParentPath, "project")).FullName;
+        var sourceDirectory = Directory.CreateDirectory(Path.Combine(project, "src")).FullName;
+        var skillDirectory = Directory.CreateDirectory(Path.Combine(project, ".agents", "skills", "x")).FullName;
+        var projectAgents = Path.Combine(project, "AGENTS.md");
+        var projectSkill = Path.Combine(skillDirectory, "SKILL.md");
+        var ordinaryFile = Path.Combine(sourceDirectory, "main.ts");
+        File.WriteAllText(projectAgents, "instructions\n");
+        File.WriteAllText(projectSkill, "skill\n");
+        File.WriteAllText(ordinaryFile, "export const value = 1;\n");
+        var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var context = Workspace.Create(home);
+        context.OpenLink(project, "linked");
+
+        var policy = DenoReplPolicyBuilder.Build(
+            Path.Combine(workspace.Path, "modules"),
+            context.RootPath,
+            Path.Combine(workspace.Path, "deno.json"),
+            Path.Combine(workspace.Path, "deno.lock"),
+            ControlAddressForTests(),
+            Path.Combine(workspace.Path, "esbuild.wasm"),
+            WindowsPipeNameForTests(),
+            TestPermissionPolicies.Unconfigured(PermissionPreset.WorkspaceWrite),
+            ownerSessionId: null,
+            workspaceSnapshot: context.Capture(),
+            preset: PermissionPreset.WorkspaceWrite);
+
+        Assert.False(DenoPermissionResolver.Resolve(policy, "write", projectAgents).IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(policy, "write", projectSkill).IsAllowed);
+        // The deny overlay is surface-specific: the rest of the mounted project stays writable.
+        Assert.True(DenoPermissionResolver.Resolve(policy, "write", ordinaryFile).IsAllowed);
+        Assert.Contains(project, policy.For(PermissionKind.Write).Allow);
+        // The workspace root and the snapshot root are the same directory; the shared walk must
+        // emit each instruction surface once.
+        Assert.Single(
+            policy.For(PermissionKind.Write).Deny,
+            path => string.Equals(path, projectAgents, StringComparison.Ordinal));
     }
 
     [Fact(Timeout = 30_000)]

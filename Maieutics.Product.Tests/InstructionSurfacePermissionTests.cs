@@ -79,6 +79,27 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
     }
 
     [Fact]
+    public void TheSnapshotAwareOverlayStillDeniesTheWorkspaceRootInstructionSurfaces()
+    {
+        var root = _workspace.Path;
+        var skillDirectory = Path.Combine(root, ".agents", "skills", "x");
+        Directory.CreateDirectory(skillDirectory);
+        var agentsPath = Path.Combine(root, "AGENTS.md");
+        var skillPath = Path.Combine(skillDirectory, "SKILL.md");
+        File.WriteAllText(agentsPath, "instructions\n");
+        File.WriteAllText(skillPath, "skill\n");
+
+        var composed = Policy(PermissionKindRules.Empty);
+        var withOverlay = DenoReplPolicyBuilder.DeriveInstructionDenyOverlay(
+            composed, root, CreateWorkspace().Capture());
+
+        Assert.False(DenoPermissionResolver.Resolve(withOverlay, "write", agentsPath).IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(withOverlay, "write", skillPath).IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(
+            withOverlay, "write", Path.Combine(root, "notes.md")).IsAllowed);
+    }
+
+    [Fact]
     public void AnInstructionsAllowKeepsTheSurfaceWritableUnderTheOverlay()
     {
         var root = _workspace.Path;

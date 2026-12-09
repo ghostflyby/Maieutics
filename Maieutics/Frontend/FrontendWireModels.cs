@@ -82,7 +82,8 @@ internal sealed record FrontendHistoryLocation(bool Available, string? Epoch = n
 internal sealed record FrontendViewPage(string SessionId, string Epoch, string Revision, int Total,
     FrontendViewEntry[] Entries);
 
-/// <summary>Exact bounded text and optional presentation data at a block revision.</summary>
+/// <summary>Bounded text and optional presentation data; an open block answers with its current
+/// append-only revision, while a sealed block rejects a stale revision.</summary>
 internal sealed record FrontendViewContent(string EntryId, string Revision, string Text, FrontendViewPresentation? Presentation = null);
 
 /// <summary>Host-selected rendering lane; source text remains in the containing content record.</summary>

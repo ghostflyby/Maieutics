@@ -167,7 +167,7 @@ public sealed class FrontendConversationViewTests
     }
 
     [Fact]
-    public void ContentNeverSubstitutesADifferentRevisionAndFailureSealsOpenBlocks()
+    public void OpenBlocksServeTheirCurrentRevisionWhileSealedBlocksRejectStaleReads()
     {
         var view = new FrontendConversationView("session");
         view.Start("run", "question");
@@ -175,11 +175,13 @@ public sealed class FrontendConversationViewTests
         var page = view.Page(null, 80, null);
         var entry = page.Entries[^1];
         view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: " second"));
-        Assert.Equal("content_revision_gap", Assert.Throws<FrontendFailureException>(() => view.Content(entry.Id, entry.ContentRevision, page.Epoch)).Code);
         var current = view.Page(null, 80, page.Epoch).Entries[^1];
-        Assert.Equal("first second", view.Content(current.Id, current.ContentRevision, page.Epoch).Text);
+        var caughtUp = view.Content(entry.Id, entry.ContentRevision, page.Epoch);
+        Assert.Equal(current.ContentRevision, caughtUp.Revision);
+        Assert.Equal("first second", caughtUp.Text);
         view.Publish(new FrontendEventFrame("run.failed", RunId: "run", Code: "cancelled", Message: "cancelled"));
         Assert.All(view.Page(null, 80, page.Epoch).Entries, row => Assert.Equal("sealed", row.State));
+        Assert.Equal("content_revision_gap", Assert.Throws<FrontendFailureException>(() => view.Content(entry.Id, entry.ContentRevision, page.Epoch)).Code);
         Assert.Equal("epoch_changed", Assert.Throws<FrontendFailureException>(() => view.Page(0, 1, "other")).Code);
         Assert.Equal("invalid_request", Assert.Throws<FrontendFailureException>(() => view.Page(-1, 1, page.Epoch)).Code);
     }
@@ -453,6 +455,46 @@ public sealed class FrontendConversationViewTests
             Assert.Equal("Hello world!", view.Content(completedEntry.Id, completedEntry.ContentRevision, epoch).Text);
         }
         finally { view.Unsubscribe(channel); }
+    }
+
+    [Fact]
+    public void EmptyStreamingDeltasAdvanceNeitherTheRevisionNorTheSubscription()
+    {
+        var view = new FrontendConversationView("session");
+        view.Start("run", "question");
+        var (snapshot, channel) = view.Subscribe();
+        try
+        {
+            var epoch = Assert.IsType<FrontendViewPage>(snapshot.Page).Epoch;
+            var revision = view.Page(null, 80, epoch).Revision;
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: null));
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: ""));
+            view.Publish(new FrontendEventFrame("reasoning.delta", RunId: "run", MessageId: "answer", Text: ""));
+            Assert.False(channel.Reader.TryRead(out _));
+            Assert.Equal(revision, view.Page(null, 80, epoch).Revision);
+            Assert.DoesNotContain(view.Page(null, 80, epoch).Entries, row => row.Kind is "message" or "reasoning-summary");
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: "token"));
+            Assert.True(channel.Reader.TryRead(out var frame));
+            Assert.Equal(revision, Assert.IsType<FrontendViewChange>(frame.Change).BaseRevision);
+        }
+        finally { view.Unsubscribe(channel); }
+    }
+
+    [Fact]
+    public void AppendsNeverExceedTheSharedRetentionBudget()
+    {
+        var view = new FrontendConversationView("session");
+        for (var index = 0; index < 62; index++)
+            view.Start($"filler-{index}", new string('x', 64_000));
+        view.Start("filler-tight", new string('x', 31_982));
+        view.Start("run", "question");
+        view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: "a"));
+        // Only ten characters remain in the shared budget: the next delta must take the bounded
+        // replacement path instead of appending past MaximumRetainedCharacters.
+        view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: new string('b', 12)));
+        Assert.True(view.RetainedCharacters <= 4_000_000, "the append path exceeded the shared retention budget");
+        var entry = view.Page(null, 80, null).Entries[^1];
+        Assert.Equal("unavailable", entry.Kind);
     }
 
     [Fact]

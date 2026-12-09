@@ -26,6 +26,12 @@ interface PendingPage {
   bytes: number;
   overflow: boolean;
 }
+interface PendingAppend {
+  readonly id: string;
+  readonly baseRevision: string;
+  readonly revision: string;
+  readonly text: string;
+}
 
 /** One session connection's framework-neutral state, bounded caches and owned requests. */
 export class ConversationRuntime {
@@ -39,6 +45,8 @@ export class ConversationRuntime {
   readonly #views = new Map<string, ConversationViewState>();
   readonly #pages = new Set<PendingPage>();
   readonly #pageWaiters = new Set<Listener>();
+  readonly #latest = new Map<string, string>();
+  readonly #pendingAppends = new Map<string, PendingAppend[]>();
   #baselineRevision: string | undefined;
   #anchor = 0;
   #disposal: Promise<void> | undefined;
@@ -111,13 +119,99 @@ export class ConversationRuntime {
     }
     return keys;
   }
-  #remember(key: string, text: string, presentation?: TextContent["presentation"]): void {
+  #remember(key: string, text: string, presentation?: TextContent["presentation"]): boolean {
     try {
       this.#cache.put(key, text, this.#contentPins(), presentation);
+      return true;
     } catch (error) {
       // Admission is optional; mounted readers still receive exact text when pins fill the cache.
-      if (!(error instanceof ConversationError && error.code === "content_capacity")) throw error;
+      if (error instanceof ConversationError && error.code === "content_capacity") return false;
+      throw error;
     }
+  }
+  #admit(id: string, revision: string, text: string, presentation?: TextContent["presentation"]) {
+    if (!this.#remember(contentKey(id, revision), text, presentation)) return false;
+    const latest = this.#latest.get(id);
+    if (latest === undefined || compareRevision(revision, latest) > 0) {
+      this.#latest.set(id, revision);
+    }
+    return true;
+  }
+  /** Highest retained revision of one block; cache capacity may have evicted the tracked entry. */
+  #latestText(id: string):
+    | {
+      readonly revision: string;
+      readonly text: string;
+      readonly presentation?: TextContent["presentation"];
+    }
+    | undefined {
+    const revision = this.#latest.get(id);
+    if (revision === undefined) return undefined;
+    const value = this.#cache.content(contentKey(id, revision));
+    if (value === undefined) {
+      this.#latest.delete(id);
+      return undefined;
+    }
+    return { revision, text: value.text, presentation: value.presentation };
+  }
+  #applyAppend(operation: PendingAppend): boolean {
+    const baseKey = contentKey(operation.id, operation.baseRevision);
+    const cached = this.#cache.content(baseKey);
+    if (
+      cached === undefined ||
+      cached.text.length + operation.text.length > this.limits.contentCharacters
+    ) return false;
+    if (
+      !this.#admit(
+        operation.id,
+        operation.revision,
+        cached.text + operation.text,
+        cached.presentation,
+      )
+    ) return false;
+    this.#cache.delete(baseKey);
+    return true;
+  }
+  #receiveAppend(operation: PendingAppend): void {
+    const latest = this.#latestText(operation.id);
+    if (latest !== undefined) {
+      if (compareRevision(operation.revision, latest.revision) <= 0) return;
+      if (operation.baseRevision === latest.revision) {
+        this.#applyAppend(operation);
+        return;
+      }
+      // A delta overlapping retained text cannot be replayed exactly; the authoritative reader
+      // will recover the current revision from the source instead.
+      if (compareRevision(operation.baseRevision, latest.revision) < 0) return;
+    }
+    const queue = this.#pendingAppends.get(operation.id);
+    if (queue) queue.push(operation);
+    else this.#pendingAppends.set(operation.id, [operation]);
+  }
+  /** Replay queued deltas onto the highest retained text so one read covers a fast burst. */
+  #drainAppends(id: string): void {
+    const queue = this.#pendingAppends.get(id);
+    if (queue === undefined) return;
+    let index = 0;
+    while (index < queue.length) {
+      const latest = this.#latestText(id);
+      if (latest === undefined) break;
+      const operation = queue[index];
+      if (compareRevision(operation.revision, latest.revision) <= 0) {
+        queue.splice(index, 1);
+        continue;
+      }
+      if (operation.baseRevision !== latest.revision) {
+        index++;
+        continue;
+      }
+      queue.splice(index, 1);
+      if (!this.#applyAppend(operation)) {
+        queue.length = 0;
+        break;
+      }
+    }
+    if (queue.length === 0) this.#pendingAppends.delete(id);
   }
   async #awaitPage(
     page: ConversationPage,
@@ -227,23 +321,20 @@ export class ConversationRuntime {
       } else pending.changes.push(change);
     }
     for (const waiter of this.#pageWaiters) waiter();
+    const notified = new Set<string>();
+    const appended = new Set<string>();
     for (const operation of change.operations) {
       const id = operation.type === "upsert" ? operation.entry.id : operation.id;
+      notified.add(id);
       if (operation.type === "append") {
-        const cached = this.#cache.content(contentKey(id, operation.baseRevision));
-        if (
-          cached !== undefined &&
-          cached.text.length + operation.text.length <= this.limits.contentCharacters
-        ) {
-          this.#remember(
-            contentKey(id, operation.revision),
-            cached.text + operation.text,
-            cached.presentation,
-          );
-        }
+        this.#receiveAppend(operation);
+        appended.add(id);
+      } else if (operation.type === "upsert" && operation.entry.state === "sealed") {
+        this.#pendingAppends.delete(id);
       }
-      this.#notify(id);
     }
+    for (const id of appended) this.#drainAppends(id);
+    for (const id of notified) this.#notify(id);
     const rows = this.projection.rows;
     if (
       rows.length !== oldRows.length || rows.some((row, i) => row !== oldRows[i]) ||
@@ -254,23 +345,33 @@ export class ConversationRuntime {
   cachedText(id: string, revision: string): string | undefined {
     return this.#cache.get(contentKey(id, revision));
   }
-  /** Deliver exact text even when pinned cache entries leave no retention capacity. */
+  /** Deliver text even when pinned cache entries leave no retention capacity; a live block may
+   * resolve to its newer append-only revision. */
   readText(id: string, revision: string, caller?: AbortSignal): Promise<string> {
     return this.readContent(id, revision, caller).then((content) => content.text);
   }
-  /** Resolve text and its presentation together under the same exact revision and cache budget. */
+  /** Resolve text and its presentation under one revision and cache budget; a live block may
+   * answer with a newer append-only revision instead of failing on a stale read. */
   readContent(id: string, revision: string, caller?: AbortSignal): Promise<TextContent> {
     this.signal.throwIfAborted();
     caller?.throwIfAborted();
-    const key = contentKey(id, revision);
-    const cached = this.#cache.content(key);
+    const cached = this.#cache.content(contentKey(id, revision));
     if (cached !== undefined) return Promise.resolve({ entryId: id, revision, ...cached });
+    const retained = this.#latestText(id);
+    if (retained !== undefined && compareRevision(retained.revision, revision) > 0) {
+      return Promise.resolve({ entryId: id, ...retained });
+    }
     return this.#tasks.run(async (signal) => {
       const content = await this.#source.readContent(id, revision, signal);
       signal.throwIfAborted();
-      if (content.entryId !== id || content.revision !== revision) {
-        throw new ConversationError("content_revision_gap");
-      }
+      if (content.entryId !== id) throw new ConversationError("content_revision_gap");
+      // A live append-only block may answer with a newer revision; an unrelated, older or
+      // unknown-block revision is never substituted.
+      if (
+        content.revision !== revision &&
+        (this.projection.find(id) === undefined ||
+          compareRevision(content.revision, revision) <= 0)
+      ) throw new ConversationError("content_revision_gap");
       if (
         content.text.length > this.limits.contentCharacters ||
         (content.presentation &&
@@ -278,7 +379,12 @@ export class ConversationRuntime {
       ) {
         throw new ConversationError("content_limit");
       }
-      this.#remember(key, content.text, content.presentation);
+      this.#admit(id, content.revision, content.text, content.presentation);
+      this.#drainAppends(id);
+      const latest = this.#latestText(id);
+      if (latest !== undefined && compareRevision(latest.revision, content.revision) > 0) {
+        return { entryId: id, ...latest };
+      }
       return content;
     }, caller);
   }
@@ -369,6 +475,8 @@ export class ConversationRuntime {
         ...views.map((view) => view.input.settled()),
       ]).then(() => {
         this.#cache.clear();
+        this.#latest.clear();
+        this.#pendingAppends.clear();
         this.#projection.clear();
         this.#listeners.clear();
         this.#entryListeners.clear();

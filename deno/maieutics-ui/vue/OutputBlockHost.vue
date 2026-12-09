@@ -53,6 +53,9 @@ let surface: ConversationBlockSurface | undefined;
 let factory: ConversationHost["mountBlock"];
 let drawing: AbortController | undefined;
 let request: AbortController | undefined;
+let loading = false;
+let reload = false;
+let closed = false;
 
 const release = () => {
   drawing?.abort();
@@ -69,26 +72,41 @@ const stopView = props.view.subscribe(() => {
 });
 
 const load = async () => {
-  request?.abort();
-  request = new AbortController();
-  const signal = AbortSignal.any([request.signal, props.view.signal]);
-  const current = entry.value;
-  // Keep the rendered extent while an open message loads its next revision.
-  if (!surface && (current?.kind !== "message" || current.state !== "open")) {
-    content.value = undefined;
-  }
-  failure.value = "";
-  if (
-    !current || current.kind === "unavailable" ||
-    (!props.host.mountBlock && isActivity(current) && !expanded.value)
-  ) {
+  // Coalesce revision changes while a read is in flight; aborting it would discard the text and
+  // refetch every append, starving a fast cold stream.
+  if (closed) return;
+  if (loading) {
+    reload = true;
     return;
   }
+  loading = true;
   try {
-    const value = await props.runtime.readContent(current.id, current.contentRevision, signal);
-    if (!signal.aborted) content.value = value;
-  } catch (error) {
-    if (!signal.aborted) failure.value = messages[historyErrorMessageKey(error)];
+    do {
+      reload = false;
+      request = new AbortController();
+      const signal = AbortSignal.any([request.signal, props.view.signal]);
+      const current = entry.value;
+      // Keep the rendered extent while an open message loads its next revision.
+      if (!surface && (current?.kind !== "message" || current.state !== "open")) {
+        content.value = undefined;
+      }
+      failure.value = "";
+      if (
+        !current || current.kind === "unavailable" ||
+        (!props.host.mountBlock && isActivity(current) && !expanded.value)
+      ) {
+        return;
+      }
+      try {
+        const value = await props.runtime.readContent(current.id, current.contentRevision, signal);
+        if (!signal.aborted) content.value = value;
+      } catch (error) {
+        if (!signal.aborted) failure.value = messages[historyErrorMessageKey(error)];
+      }
+    } while (reload && !closed && !props.view.signal.aborted);
+  } finally {
+    loading = false;
+    request = undefined;
   }
 };
 
@@ -125,6 +143,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  closed = true;
   try {
     release();
   } finally {

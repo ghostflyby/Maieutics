@@ -151,7 +151,11 @@ export class ConversationProjection {
       updates.push({
         ordinal,
         slot: {
-          entry: Object.freeze({ ...slot.entry, contentRevision: operation.revision }),
+          entry: Object.freeze({
+            ...slot.entry,
+            contentRevision: operation.revision,
+            preview: (slot.entry.preview + operation.text).slice(0, 240),
+          }),
           watermark: change.revision,
         },
       });
@@ -201,7 +205,11 @@ export class ConversationProjection {
           throw new ConversationError("content_revision_gap");
         }
         slots.set(slot.entry.ordinal, {
-          entry: Object.freeze({ ...slot.entry, contentRevision: operation.revision }),
+          entry: Object.freeze({
+            ...slot.entry,
+            contentRevision: operation.revision,
+            preview: (slot.entry.preview + operation.text).slice(0, 240),
+          }),
           watermark: change.revision,
         });
       } else {

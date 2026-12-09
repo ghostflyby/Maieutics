@@ -34,6 +34,11 @@ internal sealed class FrontendConversationView(string sessionId)
         get { lock (_gate) return _reservations == 0 && _activeRunId is null && _subscribers.Count == 0; }
     }
 
+    internal int RetainedCharacters
+    {
+        get { lock (_gate) return _retainedCharacters; }
+    }
+
     /// <summary>Diagnostic count of child runs whose rows are still open; zero after the
     /// owning run settles, so a nonzero count means a leaked summary entry.</summary>
     internal int PendingChildRunCount
@@ -116,10 +121,10 @@ internal sealed class FrontendConversationView(string sessionId)
             {
                 case "text.delta":
                 case "reasoning.delta":
-                    if (frame.MessageId is null) break;
+                    if (frame.MessageId is null || string.IsNullOrEmpty(frame.Text)) break;
                     if (frame.Type == "reasoning.delta") messageId += ":summary";
                     var kind = frame.Type == "reasoning.delta" ? "reasoning-summary" : "message";
-                    var delta = frame.Text ?? "";
+                    var delta = frame.Text;
                     var previous = _byId.GetValueOrDefault(messageId);
                     if (previous?.Truncated == true) break;
                     if (previous is not null && previous.Entry.Kind == kind &&
@@ -300,9 +305,11 @@ internal sealed class FrontendConversationView(string sessionId)
         {
             ValidateEpoch(epoch);
             if (!_byId.TryGetValue(id, out var row)) throw new FrontendFailureException("not_found", "No view block matches this id.");
-            if (row.Entry.ContentRevision != revision)
+            // An open block is append-only, so a stale revision is the current text's prefix. Serving
+            // the current revision lets a reader catch up without a rejected exact-revision read.
+            if (row.Entry.ContentRevision != revision && row.Entry.State != "open")
                 throw new FrontendFailureException("content_revision_gap", "The live block has advanced; read its latest index entry.");
-            return new FrontendViewContent(id, revision, row.TextBuilder.ToString(), row.Presentation);
+            return new FrontendViewContent(id, row.Entry.ContentRevision, row.TextBuilder.ToString(), row.Presentation);
         }
     }
 
@@ -357,13 +364,14 @@ internal sealed class FrontendConversationView(string sessionId)
     {
         var appendedLength = row.TextBuilder.Length + delta.Length;
         var available = MaximumRetainedCharacters - _retainedCharacters + row.Size;
-        var limit = Math.Min(MaximumTextCharacters, Math.Max(Truncation.Length, available));
+        var limit = Math.Min(MaximumTextCharacters, available);
         // Crossing either bound takes the replacement path so truncation and retention stay identical.
         if (appendedLength > limit) return false;
         var baseRevision = row.Entry.ContentRevision;
         var contentRevision = Revision(++_revision);
+        var presentationSize = row.Presentation?.Value?.GetRawText().Length ?? 0;
         row.TextBuilder.Append(delta);
-        row.Size = appendedLength;
+        row.Size = appendedLength + presentationSize;
         _retainedCharacters += delta.Length;
         row.Entry = row.Entry with
         {

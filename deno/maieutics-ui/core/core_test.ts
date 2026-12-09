@@ -12,6 +12,7 @@ import {
   type ConversationRow,
   type ConversationSource,
   defaultLimits,
+  textBytes,
 } from "./types.ts";
 
 function entry(ordinal: number, revision = "0"): ConversationEntry {
@@ -145,6 +146,215 @@ Deno.test("append-only changes update the slot in place and keep the rows catalo
   );
   assertEquals(runtime.projection.revision, "1");
   await runtime.dispose();
+});
+
+Deno.test("cold streaming appends become readable from one current-revision read", async () => {
+  const id = "answer";
+  let revision = "1";
+  let text = "Hel";
+  const reads: string[] = [];
+  const runtime = new ConversationRuntime("s", {
+    readPage: () =>
+      Promise.resolve({ sessionId: "s", epoch: "epoch", revision: "0", total: 0, entries: [] }),
+    readContent(entryId, requested, signal) {
+      signal.throwIfAborted();
+      reads.push(requested);
+      // The live block answers with its current append-only revision, like the view endpoint.
+      return Promise.resolve({ entryId, revision, text });
+    },
+  });
+  try {
+    await runtime.loadPage();
+    assert(runtime.apply({
+      epoch: "epoch",
+      baseRevision: "0",
+      revision: "1",
+      total: 1,
+      operations: [{
+        type: "upsert",
+        entry: {
+          id,
+          ordinal: 0,
+          interactionId: "run",
+          kind: "message",
+          contentRevision: "1",
+          preview: "Hel",
+          state: "open",
+        },
+      }],
+    }));
+    for (const delta of ["lo", " wor", "ld"]) {
+      const baseRevision = revision;
+      revision = String(Number(revision) + 1);
+      text += delta;
+      assert(runtime.apply({
+        epoch: "epoch",
+        baseRevision,
+        revision,
+        total: 1,
+        operations: [{ type: "append", id, baseRevision, revision, text: delta }],
+      }));
+    }
+    // No manual pre-warm: the first content read happens only after the whole burst.
+    const content = await runtime.readContent(id, "1");
+    assertEquals(reads, ["1"], "the cold stream must not retry every stale revision");
+    assertEquals(content.revision, revision);
+    assertEquals(content.text, "Hello world");
+    assertEquals(runtime.cachedText(id, revision), "Hello world");
+    revision = "5";
+    text += "!";
+    assert(runtime.apply({
+      epoch: "epoch",
+      baseRevision: "4",
+      revision,
+      total: 1,
+      operations: [{ type: "append", id, baseRevision: "4", revision, text: "!" }],
+    }));
+    assertEquals(runtime.cachedText(id, revision), "Hello world!");
+    assertEquals(reads, ["1"], "appends after the current read must reuse the retained revision");
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+Deno.test("queued appends stitch forward when a current read lags the projection", async () => {
+  const id = "answer";
+  const reads: string[] = [];
+  const runtime = new ConversationRuntime("s", {
+    readPage: () =>
+      Promise.resolve({ sessionId: "s", epoch: "epoch", revision: "0", total: 0, entries: [] }),
+    readContent(entryId, requested, signal) {
+      signal.throwIfAborted();
+      reads.push(requested);
+      // This read landed at revision 2 while the projection already advanced to 3.
+      return Promise.resolve({ entryId, revision: "2", text: "Hello" });
+    },
+  });
+  try {
+    await runtime.loadPage();
+    assert(runtime.apply({
+      epoch: "epoch",
+      baseRevision: "0",
+      revision: "1",
+      total: 1,
+      operations: [{
+        type: "upsert",
+        entry: {
+          id,
+          ordinal: 0,
+          interactionId: "run",
+          kind: "message",
+          contentRevision: "1",
+          preview: "Hel",
+          state: "open",
+        },
+      }],
+    }));
+    for (const [baseRevision, revision, text] of [["1", "2", "lo"], ["2", "3", " wor"]] as const) {
+      assert(runtime.apply({
+        epoch: "epoch",
+        baseRevision,
+        revision,
+        total: 1,
+        operations: [{ type: "append", id, baseRevision, revision, text }],
+      }));
+    }
+    const content = await runtime.readContent(id, "1");
+    assertEquals(reads, ["1"]);
+    assertEquals(content.revision, "3");
+    assertEquals(content.text, "Hello wor");
+    assertEquals(
+      runtime.cachedText(id, "2"),
+      undefined,
+      "the stitched base revision must be evicted",
+    );
+    assertEquals(runtime.cachedText(id, "3"), "Hello wor");
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+Deno.test("append streaming keeps the text cache proportional to the live body", async () => {
+  const id = "e0";
+  const runtime = new ConversationRuntime("s", source(1));
+  try {
+    await runtime.loadPage();
+    const base = await runtime.readText(id, "0");
+    let revision = "0";
+    for (let index = 1; index <= 1000; index++) {
+      const baseRevision = revision;
+      revision = String(index);
+      assert(runtime.apply({
+        epoch: "epoch",
+        baseRevision,
+        revision,
+        total: 1,
+        operations: [{
+          type: "append",
+          id,
+          baseRevision,
+          revision,
+          text: "abcdefghij",
+        }],
+      }));
+    }
+    const final = base + "abcdefghij".repeat(1000);
+    assertEquals(runtime.cachedText(id, "0"), undefined, "the dead base revision must be evicted");
+    assertEquals(runtime.cachedText(id, revision), final);
+    assert(
+      runtime.statistics.contentBytes <= textBytes(final) + 64,
+      "each delta retained a dead intermediate revision",
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+Deno.test("append-only updates extend the preview and truncate it at the body bound", async () => {
+  const runtime = new ConversationRuntime("s", source(1));
+  try {
+    await runtime.loadPage();
+    assert(runtime.apply({
+      epoch: "epoch",
+      baseRevision: "0",
+      revision: "1",
+      total: 1,
+      operations: [{ type: "append", id: "e0", baseRevision: "0", revision: "1", text: " plus" }],
+    }));
+    assertEquals(runtime.projection.find("e0")?.preview, "record:0 plus");
+    assert(runtime.apply({
+      epoch: "epoch",
+      baseRevision: "1",
+      revision: "2",
+      total: 1,
+      operations: [{
+        type: "append",
+        id: "e0",
+        baseRevision: "1",
+        revision: "2",
+        text: "x".repeat(300),
+      }],
+    }));
+    const preview = runtime.projection.find("e0")?.preview ?? "";
+    assertEquals(preview.length, 240);
+    assert(preview.startsWith("record:0 plusxxx"), "an append did not extend its preview");
+  } finally {
+    await runtime.dispose();
+  }
+  const general = new ConversationRuntime("s", source(1));
+  try {
+    await general.loadPage();
+    assert(general.apply({
+      epoch: "epoch",
+      baseRevision: "0",
+      revision: "1",
+      total: 2,
+      operations: [{ type: "append", id: "e0", baseRevision: "0", revision: "1", text: " tail" }],
+    }));
+    assertEquals(general.projection.find("e0")?.preview, "record:0 tail");
+  } finally {
+    await general.dispose();
+  }
 });
 
 Deno.test("an invalid append cannot publish the valid prefix of its change", async () => {

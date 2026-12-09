@@ -23,6 +23,12 @@ export interface ManagementSnapshot {
   }[];
   pluginHostState: string;
   plugins: { id: string; name: string; state: string; workers: number }[];
+  sandbox?: {
+    mode: string;
+    launcherAvailable: boolean;
+    launcher?: string;
+    detail: string;
+  };
 }
 
 export interface DeclarationItem {

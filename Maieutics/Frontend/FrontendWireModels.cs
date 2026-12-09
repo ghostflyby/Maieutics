@@ -38,7 +38,9 @@ internal sealed record FrontendCapabilities(
 internal sealed record FrontendManagementCapability(int Version);
 internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, string ReloadOutcome, long ReloadAttempt,
     FrontendSessionProfile Profile, string WorkspaceRoot, FrontendProject[] Projects, FrontendMcpStatus[] Mcp,
-    FrontendPermissionStatus[] Permissions, string PluginHostState, FrontendPluginStatus[] Plugins);
+    FrontendPermissionStatus[] Permissions, string PluginHostState, FrontendPluginStatus[] Plugins,
+    FrontendSandboxStatus? Sandbox = null);
+internal sealed record FrontendSandboxStatus(string Mode, bool LauncherAvailable, string? Launcher, string Detail);
 internal sealed record FrontendProject(string Name, string Path, string State);
 internal sealed record FrontendMcpStatus(string Id, string Transport, string State, int AvailableTools, int TotalTools);
 internal sealed record FrontendPermissionStatus(string Kind, bool AllowAll, bool DenyAll, int Allows, int Denies);

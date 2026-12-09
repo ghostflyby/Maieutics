@@ -5,11 +5,40 @@ using Maieutics.DenoRepl;
 using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Plugins;
+using Maieutics.Processes;
 
 namespace Maieutics.Product.Tests;
 
 public sealed class MaieuticsStatusTests
 {
+    [Fact]
+    public void RenderingReportsTheProcessSandboxLauncherStatus()
+    {
+        var snapshot = new MaieuticsStatusSnapshot(
+            new MaieuticsRuntimeStatus(
+                7,
+                new MaieuticsModelProfileSelection("profile", "profile", false, []),
+                new MaieuticsConfigurationReloadInfo(9, MaieuticsConfigurationReloadOutcome.Applied, 7),
+                [])
+            {
+                Sandbox = new ProcessSandboxStatus(
+                    "Prefer",
+                    LauncherAvailable: false,
+                    Launcher: null,
+                    "No native OS sandbox launcher exists on Windows; each process launch is reviewed instead.")
+            },
+            new WorkspaceSnapshot("/secret/workspace", 3, null),
+            new PluginHostStatus(PluginHostState.Ready, 0, 0, true, true),
+            [],
+            new DenoReplListResult([]));
+
+        var markdown = MaieuticsStatusRenderer.Render(snapshot);
+
+        Assert.Contains("Process sandbox: mode `Prefer`", markdown);
+        Assert.Contains("no native launcher", markdown);
+        Assert.Contains("No native OS sandbox launcher exists on Windows", markdown);
+    }
+
     [Fact]
     public void RenderingIncludesOperationalStateAndRedactsWorkspaceAndReplPaths()
     {

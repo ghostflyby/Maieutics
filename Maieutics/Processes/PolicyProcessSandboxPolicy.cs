@@ -39,6 +39,18 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         _trustedProjectRoots = trustedProjectRoots;
     }
 
+    public ProcessSandboxStatus GetStatus()
+    {
+        var launcher = OperatingSystem.IsMacOS() ? _locateSeatbelt() :
+            OperatingSystem.IsLinux() ? _locateBubblewrap() : null;
+        var detail = launcher is not null
+            ? $"Processes launch through the sandbox launcher at '{launcher}'."
+            : OperatingSystem.IsWindows()
+                ? "No native OS sandbox launcher exists on Windows; each process launch is reviewed instead."
+                : "No process sandbox launcher is available (sandbox-exec on macOS, bubblewrap on Linux).";
+        return new ProcessSandboxStatus(_mode.ToString(), launcher is not null, launcher, detail);
+    }
+
     public ProcessLaunchPlan Plan(
         EffectivePolicy policy,
         string executable,

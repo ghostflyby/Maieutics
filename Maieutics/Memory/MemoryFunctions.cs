@@ -27,17 +27,17 @@ internal sealed class MemoryFunctions
         Functions =
         [
             CreateFunction(
-                (Func<AIFunctionArguments, string?, CancellationToken, ValueTask<MemoryListView>>)ListAsync,
+                (Func<string?, CancellationToken, ValueTask<MemoryListView>>)ListAsync,
                 "memory_list",
                 "Lists durable memory notes. scope is 'user' (follows the user across workspaces) " +
                 "or 'project' (belongs to the current workspace); omit it to list both."),
             CreateFunction(
-                (Func<AIFunctionArguments, string, string, string?, CancellationToken, ValueTask<MemoryWriteResult>>)WriteAsync,
+                (Func<string, string, string?, CancellationToken, ValueTask<MemoryWriteResult>>)WriteAsync,
                 "memory_write",
                 "Creates a durable note, or replaces one when id is supplied. scope is 'user' or " +
                 "'project'. Notes are injected into future turns; keep them short and factual."),
             CreateFunction(
-                (Func<AIFunctionArguments, string, string, CancellationToken, ValueTask<MemoryDeleteResult>>)DeleteAsync,
+                (Func<string, string, CancellationToken, ValueTask<MemoryDeleteResult>>)DeleteAsync,
                 "memory_delete",
                 "Deletes one durable note by scope and id.")
         ];
@@ -59,7 +59,6 @@ internal sealed class MemoryFunctions
 
     [Description("Lists durable memory notes.")]
     private ValueTask<MemoryListView> ListAsync(
-        AIFunctionArguments arguments,
         [Description("'user', 'project', or omitted for both.")]
         string? scope = null,
         CancellationToken cancellationToken = default)
@@ -83,7 +82,6 @@ internal sealed class MemoryFunctions
 
     [Description("Creates or replaces one durable memory note.")]
     private ValueTask<MemoryWriteResult> WriteAsync(
-        AIFunctionArguments arguments,
         [Description("'user' or 'project'.")]
         string scope,
         [Description("The note text; bounded to a few thousand characters.")]
@@ -111,7 +109,6 @@ internal sealed class MemoryFunctions
 
     [Description("Deletes one durable memory note.")]
     private ValueTask<MemoryDeleteResult> DeleteAsync(
-        AIFunctionArguments arguments,
         [Description("'user' or 'project'.")]
         string scope,
         [Description("The note id to delete.")]

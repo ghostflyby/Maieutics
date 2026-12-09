@@ -23,6 +23,23 @@ Deno.test("only complete kernel command leaders bypass ordinary structured submi
   ) {
     assertEquals(isCommandInput(text), false, text);
   }
+  for (
+    const prefix of [
+      "compact",
+      "mcp",
+      "model",
+      "permissions",
+      "plugin",
+      "session",
+      "status",
+      "workspace",
+    ]
+  ) {
+    assertEquals(isCommandInput(`  /${prefix.toUpperCase()}\tlist`), true, prefix);
+    assertEquals(isCommandInput(`/${prefix}`), true, prefix);
+    assertEquals(isCommandInput(`/${prefix}-example`), false, prefix);
+  }
+  assertEquals(isCommandInput("/maieutics"), false);
 });
 
 Deno.test("oversized recoverable drafts have a recognizable local rejection", () => {

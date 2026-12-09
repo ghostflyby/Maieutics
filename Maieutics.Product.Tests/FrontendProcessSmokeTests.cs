@@ -747,12 +747,12 @@ public sealed class FrontendProcessSmokeTests
                 Assert.NotEmpty(provider.RequestBodies);
                 Assert.All(provider.RequestBodies, request =>
                 {
-                    var body = request.GetRawText();
-                    Assert.Contains("VitePress-based Markdown", body);
+                    var requestText = request.GetRawText();
+                    Assert.Contains("VitePress-based Markdown", requestText);
                     // The ephemeral host must still compose the skill catalogue into the
                     // system prompt instead of silently dropping it.
-                    Assert.Contains("## Skills", body);
-                    Assert.Contains("smoke: Smoke test context (skill://smoke)", body);
+                    Assert.Contains("## Skills", requestText);
+                    Assert.Contains("smoke: Smoke test context (skill://smoke)", requestText);
                 });
             }
             finally

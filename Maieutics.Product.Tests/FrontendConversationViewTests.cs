@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Maieutics.Frontend;
 
@@ -179,6 +180,8 @@ public sealed class FrontendConversationViewTests
         var caughtUp = view.Content(entry.Id, entry.ContentRevision, page.Epoch);
         Assert.Equal(current.ContentRevision, caughtUp.Revision);
         Assert.Equal("first second", caughtUp.Text);
+        var future = (long.Parse(current.ContentRevision, CultureInfo.InvariantCulture) + 1).ToString(CultureInfo.InvariantCulture);
+        Assert.Equal("content_revision_gap", Assert.Throws<FrontendFailureException>(() => view.Content(entry.Id, future, page.Epoch)).Code);
         view.Publish(new FrontendEventFrame("run.failed", RunId: "run", Code: "cancelled", Message: "cancelled"));
         Assert.All(view.Page(null, 80, page.Epoch).Entries, row => Assert.Equal("sealed", row.State));
         Assert.Equal("content_revision_gap", Assert.Throws<FrontendFailureException>(() => view.Content(entry.Id, entry.ContentRevision, page.Epoch)).Code);

@@ -305,9 +305,12 @@ internal sealed class FrontendConversationView(string sessionId)
         {
             ValidateEpoch(epoch);
             if (!_byId.TryGetValue(id, out var row)) throw new FrontendFailureException("not_found", "No view block matches this id.");
-            // An open block is append-only, so a stale revision is the current text's prefix. Serving
-            // the current revision lets a reader catch up without a rejected exact-revision read.
-            if (row.Entry.ContentRevision != revision && row.Entry.State != "open")
+            // An open block is append-only, so an older revision is the current text's prefix and the
+            // current body lets a reader catch up; a future revision is never this block's content.
+            if (row.Entry.ContentRevision != revision &&
+                (row.Entry.State != "open" ||
+                 !long.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out var requested) ||
+                 requested > long.Parse(row.Entry.ContentRevision, NumberStyles.None, CultureInfo.InvariantCulture)))
                 throw new FrontendFailureException("content_revision_gap", "The live block has advanced; read its latest index entry.");
             return new FrontendViewContent(id, row.Entry.ContentRevision, row.TextBuilder.ToString(), row.Presentation);
         }
@@ -365,11 +368,11 @@ internal sealed class FrontendConversationView(string sessionId)
         var appendedLength = row.TextBuilder.Length + delta.Length;
         var available = MaximumRetainedCharacters - _retainedCharacters + row.Size;
         var limit = Math.Min(MaximumTextCharacters, available);
+        var presentationSize = row.Presentation?.Value?.GetRawText().Length ?? 0;
         // Crossing either bound takes the replacement path so truncation and retention stay identical.
-        if (appendedLength > limit) return false;
+        if (appendedLength > limit || appendedLength + presentationSize > available) return false;
         var baseRevision = row.Entry.ContentRevision;
         var contentRevision = Revision(++_revision);
-        var presentationSize = row.Presentation?.Value?.GetRawText().Length ?? 0;
         row.TextBuilder.Append(delta);
         row.Size = appendedLength + presentationSize;
         _retainedCharacters += delta.Length;

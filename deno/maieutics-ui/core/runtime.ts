@@ -32,6 +32,10 @@ interface PendingAppend {
   readonly revision: string;
   readonly text: string;
 }
+interface PendingAppendQueue {
+  readonly operations: PendingAppend[];
+  characters: number;
+}
 
 /** One session connection's framework-neutral state, bounded caches and owned requests. */
 export class ConversationRuntime {
@@ -46,7 +50,7 @@ export class ConversationRuntime {
   readonly #pages = new Set<PendingPage>();
   readonly #pageWaiters = new Set<Listener>();
   readonly #latest = new Map<string, string>();
-  readonly #pendingAppends = new Map<string, PendingAppend[]>();
+  readonly #pendingAppends = new Map<string, PendingAppendQueue>();
   #baselineRevision: string | undefined;
   #anchor = 0;
   #disposal: Promise<void> | undefined;
@@ -80,8 +84,11 @@ export class ConversationRuntime {
     activeRequests: number;
     queuedRequests: number;
     waitingPages: number;
+    pendingAppends: number;
     views: number;
   } {
+    let pendingAppends = 0;
+    for (const queue of this.#pendingAppends.values()) pendingAppends += queue.operations.length;
     return {
       entries: this.projection.size,
       ranges: this.projection.rows.filter((row) => row.type === "range").length,
@@ -89,6 +96,7 @@ export class ConversationRuntime {
       activeRequests: this.#tasks.active,
       queuedRequests: this.#tasks.queued,
       waitingPages: this.#pageWaiters.size,
+      pendingAppends,
       views: this.#views.size,
     };
   }
@@ -172,12 +180,16 @@ export class ConversationRuntime {
     this.#cache.delete(baseKey);
     return true;
   }
+  #discardAppends(id: string): void {
+    this.#pendingAppends.delete(id);
+    this.#latest.delete(id);
+  }
   #receiveAppend(operation: PendingAppend): void {
     const latest = this.#latestText(operation.id);
     if (latest !== undefined) {
       if (compareRevision(operation.revision, latest.revision) <= 0) return;
       if (operation.baseRevision === latest.revision) {
-        this.#applyAppend(operation);
+        if (!this.#applyAppend(operation)) this.#discardAppends(operation.id);
         return;
       }
       // A delta overlapping retained text cannot be replayed exactly; the authoritative reader
@@ -185,33 +197,54 @@ export class ConversationRuntime {
       if (compareRevision(operation.baseRevision, latest.revision) < 0) return;
     }
     const queue = this.#pendingAppends.get(operation.id);
-    if (queue) queue.push(operation);
-    else this.#pendingAppends.set(operation.id, [operation]);
+    if (queue === undefined) {
+      this.#pendingAppends.set(operation.id, {
+        operations: [operation],
+        characters: operation.text.length,
+      });
+      return;
+    }
+    // Queued deltas cannot exceed the block's retained body bound; a reader must refresh from
+    // the source once the queue could no longer become one admissible body.
+    if (queue.characters + operation.text.length > this.limits.contentCharacters) {
+      this.#discardAppends(operation.id);
+      return;
+    }
+    queue.operations.push(operation);
+    queue.characters += operation.text.length;
   }
   /** Replay queued deltas onto the highest retained text so one read covers a fast burst. */
   #drainAppends(id: string): void {
     const queue = this.#pendingAppends.get(id);
     if (queue === undefined) return;
+    const operations = queue.operations;
     let index = 0;
-    while (index < queue.length) {
+    while (index < operations.length) {
       const latest = this.#latestText(id);
       if (latest === undefined) break;
-      const operation = queue[index];
+      const operation = operations[index];
       if (compareRevision(operation.revision, latest.revision) <= 0) {
-        queue.splice(index, 1);
+        queue.characters -= operation.text.length;
+        operations.splice(index, 1);
         continue;
+      }
+      // A delta beyond a gap in the retained chain can never be replayed from retained text.
+      if (compareRevision(operation.baseRevision, latest.revision) > 0) {
+        this.#discardAppends(id);
+        return;
       }
       if (operation.baseRevision !== latest.revision) {
         index++;
         continue;
       }
-      queue.splice(index, 1);
+      operations.splice(index, 1);
+      queue.characters -= operation.text.length;
       if (!this.#applyAppend(operation)) {
-        queue.length = 0;
-        break;
+        this.#discardAppends(id);
+        return;
       }
     }
-    if (queue.length === 0) this.#pendingAppends.delete(id);
+    if (operations.length === 0) this.#pendingAppends.delete(id);
   }
   async #awaitPage(
     page: ConversationPage,
@@ -329,8 +362,9 @@ export class ConversationRuntime {
       if (operation.type === "append") {
         this.#receiveAppend(operation);
         appended.add(id);
-      } else if (operation.type === "upsert" && operation.entry.state === "sealed") {
+      } else {
         this.#pendingAppends.delete(id);
+        if (operation.type === "remove") this.#latest.delete(id);
       }
     }
     for (const id of appended) this.#drainAppends(id);
@@ -357,21 +391,23 @@ export class ConversationRuntime {
     caller?.throwIfAborted();
     const cached = this.#cache.content(contentKey(id, revision));
     if (cached !== undefined) return Promise.resolve({ entryId: id, revision, ...cached });
+    // Only an open, append-only block may answer a stale revision with its current body.
+    const open = this.projection.find(id)?.state === "open";
     const retained = this.#latestText(id);
-    if (retained !== undefined && compareRevision(retained.revision, revision) > 0) {
+    if (open && retained !== undefined && compareRevision(retained.revision, revision) > 0) {
       return Promise.resolve({ entryId: id, ...retained });
     }
     return this.#tasks.run(async (signal) => {
       const content = await this.#source.readContent(id, revision, signal);
       signal.throwIfAborted();
       if (content.entryId !== id) throw new ConversationError("content_revision_gap");
-      // A live append-only block may answer with a newer revision; an unrelated, older or
+      // A live append-only block may answer with a newer revision; an unrelated, older, sealed or
       // unknown-block revision is never substituted.
       if (
-        content.revision !== revision &&
-        (this.projection.find(id) === undefined ||
-          compareRevision(content.revision, revision) <= 0)
-      ) throw new ConversationError("content_revision_gap");
+        content.revision !== revision && (!open || compareRevision(content.revision, revision) <= 0)
+      ) {
+        throw new ConversationError("content_revision_gap");
+      }
       if (
         content.text.length > this.limits.contentCharacters ||
         (content.presentation &&
@@ -381,9 +417,11 @@ export class ConversationRuntime {
       }
       this.#admit(id, content.revision, content.text, content.presentation);
       this.#drainAppends(id);
-      const latest = this.#latestText(id);
-      if (latest !== undefined && compareRevision(latest.revision, content.revision) > 0) {
-        return { entryId: id, ...latest };
+      if (this.projection.find(id)?.state === "open") {
+        const latest = this.#latestText(id);
+        if (latest !== undefined && compareRevision(latest.revision, content.revision) > 0) {
+          return { entryId: id, ...latest };
+        }
       }
       return content;
     }, caller);

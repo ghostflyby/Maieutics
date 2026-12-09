@@ -7,10 +7,9 @@ namespace Maieutics.Providers.OpenAI;
 ///     Enforces the configured per-request ceiling on provider-side built-in tool calls
 ///     (<see cref="AgentChatOptionKeys.MaxBuiltinToolCalls" />) for providers whose wire has no
 ///     native cap parameter. The provider executes built-in tools like web search server-side,
-///     so the ceiling cannot be pushed onto the request; instead the client counts every
-///     provider-hosted tool call the response surfaces — not just web search — and fails the
-///     request with a typed error once the ceiling is exceeded. Local function calls are not
-///     built-in calls and are excluded. With no configured limit this wrapper is pass-through.
+///     so the ceiling cannot be pushed onto the request; instead the client counts the built-in
+///     tool calls the response surfaces and fails the request with a typed error once the
+///     ceiling is exceeded. With no configured limit this wrapper is pass-through.
 /// </summary>
 internal sealed class BuiltinToolCallLimitChatClient(IChatClient innerClient) : IChatClient
 {
@@ -41,7 +40,7 @@ internal sealed class BuiltinToolCallLimitChatClient(IChatClient innerClient) : 
         {
             if (limit is { } ceiling)
             {
-                seen += CountBuiltinCalls(update.Contents);
+                seen += update.Contents.OfType<WebSearchToolCallContent>().Count();
                 if (seen > ceiling)
                     throw new AgentToolLimitExceededException("MaxBuiltinToolCalls", ceiling);
             }
@@ -69,20 +68,7 @@ internal sealed class BuiltinToolCallLimitChatClient(IChatClient innerClient) : 
     {
         if (ReadMaxBuiltinToolCalls(options) is not { } ceiling) return;
 
-        if (CountBuiltinCalls(contents) > ceiling)
-            throw new AgentToolLimitExceededException("MaxBuiltinToolCalls", ceiling);
-    }
-
-    /// <summary>Counts provider-executed tool calls. Every hosted tool content derives from
-    /// <see cref="ToolCallContent" />; the local function contract is excluded because the
-    /// runtime bounds those separately.</summary>
-    private static int CountBuiltinCalls(IEnumerable<AIContent> contents)
-    {
-        var count = 0;
-        foreach (var content in contents)
-            if (content is ToolCallContent and not FunctionCallContent)
-                count++;
-
-        return count;
+        var seen = contents.OfType<WebSearchToolCallContent>().Count();
+        if (seen > ceiling) throw new AgentToolLimitExceededException("MaxBuiltinToolCalls", ceiling);
     }
 }

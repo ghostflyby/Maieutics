@@ -37,35 +37,4 @@ internal interface IConfiguredChatClientSource
     ///     wire-specific features whose availability is not implied by the API format alone.
     /// </summary>
     IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities);
-
-    /// <summary>
-    ///     Creates the chat client with the profile-level request controls (output ceiling and
-    ///     reasoning effort) that a source's own defaults may not express. A source that has no
-    ///     use for them keeps the default implementation.
-    /// </summary>
-    IChatClient Create(
-        string model,
-        ChatClientProfileSettings settings,
-        IReadOnlyList<string> resolvedCapabilities) =>
-        Create(model, resolvedCapabilities);
-}
-
-/// <summary>Request controls a model profile can override on its source. A null member keeps
-/// the source's configured value.</summary>
-internal sealed record ChatClientProfileSettings(int? MaxOutputTokens = null, string? ReasoningEffort = null)
-{
-    internal static ChatClientProfileSettings Default { get; } = new();
-
-    internal void Validate()
-    {
-        if (MaxOutputTokens is { } maxOutputTokens and < 1)
-            throw new ArgumentOutOfRangeException(
-                nameof(MaxOutputTokens),
-                maxOutputTokens,
-                "A model profile's MaxOutputTokens must be at least 1.");
-        if (ReasoningEffort is not null && string.IsNullOrWhiteSpace(ReasoningEffort))
-            throw new ArgumentException(
-                "A model profile's ReasoningEffort must not be empty when present.",
-                nameof(ReasoningEffort));
-    }
 }

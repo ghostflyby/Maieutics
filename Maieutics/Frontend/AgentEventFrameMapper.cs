@@ -28,16 +28,14 @@ internal static class AgentEventFrameMapper
                 RunId: message.RunId.Value.ToString("N"),
                 Sequence: message.Sequence,
                 MessageId: message.AgentMessageId.Value.ToString("N"),
-                AgentMessage: FrontendTranscriptMapper.ToMessage(message.Message))
-            { TranscriptIndex = message.TranscriptIndex },
+                AgentMessage: FrontendTranscriptMapper.ToMessage(message.Message)) { TranscriptIndex = message.TranscriptIndex },
             AgentToolStarted started => new FrontendEventFrame(
                 "tool.started",
                 RunId: started.RunId.Value.ToString("N"),
                 Sequence: started.Sequence,
                 CallId: started.CallId.Value.ToString("N"),
                 Tool: started.ToolName,
-                Arguments: started.Arguments)
-            { TranscriptCallId = started.TranscriptCallId },
+                Arguments: started.Arguments) { TranscriptCallId = started.TranscriptCallId },
             AgentToolProgress progress => new FrontendEventFrame(
                 "tool.progress",
                 RunId: progress.RunId.Value.ToString("N"),
@@ -49,8 +47,7 @@ internal static class AgentEventFrameMapper
                 RunId: finished.RunId.Value.ToString("N"),
                 Sequence: finished.Sequence,
                 CallId: finished.CallId.Value.ToString("N"),
-                Result: finished.Result)
-            { SupportsImageDelivery = finished.SupportsImageDelivery },
+                Result: finished.Result) { SupportsImageDelivery = finished.SupportsImageDelivery },
             AgentToolApprovalRequested approvalRequested => new FrontendEventFrame(
                 "tool.approval_requested",
                 RunId: approvalRequested.RunId.Value.ToString("N"),
@@ -71,11 +68,6 @@ internal static class AgentEventFrameMapper
                 "turn.truncated",
                 RunId: turnTruncated.RunId.Value.ToString("N"),
                 Sequence: turnTruncated.Sequence),
-            AgentProviderNotice providerNotice => new FrontendEventFrame(
-                "provider.notice",
-                RunId: providerNotice.RunId.Value.ToString("N"),
-                Sequence: providerNotice.Sequence,
-                Message: providerNotice.Message),
             _ => null
         };
     }

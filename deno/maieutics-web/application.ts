@@ -32,7 +32,7 @@ import type {
   BrowserBranchDialogModel,
   BrowserHistoryDialogModel,
 } from "./appModel.ts";
-import type { Artifact, ArtifactPreviewModel, EndpointProbeView } from "./contracts.ts";
+import type { Artifact, ArtifactPreviewModel } from "./contracts.ts";
 import type { ManagementRequest } from "../maieutics-frontend/frontendManagement.ts";
 import type { BranchTarget, CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
 import type { HistoryHit, HistorySearchPage } from "../maieutics-frontend/frontendConversation.ts";
@@ -83,9 +83,6 @@ export class BrowserApplication {
   private connection: BrowserConnection | undefined;
   private capabilities: Capabilities | undefined;
   private profiles: { id: string; provider: string; model: string }[] = [];
-  private modelSources: string[] = [];
-  private endpointProbes: EndpointProbeView[] = [];
-  private discoveryNotice = "";
   private viewModel: ShallowRef<BrowserAppModel> | undefined;
   private app: App | undefined;
   private page: "conversation" | "settings" | "snapshot" = "conversation";
@@ -263,120 +260,10 @@ export class BrowserApplication {
     document.title = `${session.state.info.title ?? this.localize("newConversation")} · Maieutics`;
     this.changed();
     if (settings) {
-      await Promise.all([
-        session.refreshSettings(),
-        this.refreshProfiles(),
-        this.refreshSources(),
-        this.refreshProbes(),
-      ]);
+      await Promise.all([session.refreshSettings(), this.refreshProfiles()]);
       if (generation !== this.navGeneration) return;
       this.changed();
     }
-  }
-  private async refreshSources() {
-    if (!this.connection) return;
-    try {
-      const sources = await this.connection.request<string[]>(
-        "/v1/model/sources",
-        this.owner.signal,
-      );
-      if (Array.isArray(sources)) {
-        this.modelSources = sources.filter((source) => typeof source === "string").slice(0, 32);
-        this.changed();
-      }
-    } catch {
-      // A transient source listing failure keeps the existing catalog.
-    }
-  }
-  /** Explicitly refreshes one source's model listing (never runs on startup). */
-  private async discoverModels(sourceId: string) {
-    if (!this.connection) return;
-    this.discoveryNotice = this.localize("discoveringModels", sourceId);
-    this.changed();
-    try {
-      const groups = await this.connection.request<
-        { sourceId: string; models: { id: string }[]; failure?: string | null }[]
-      >(
-        `/v1/model/sources/${encodeURIComponent(sourceId)}/discover`,
-        this.owner.signal,
-        "POST",
-      );
-      const count = Array.isArray(groups)
-        ? groups.reduce((total, group) => total + (group.models?.length ?? 0), 0)
-        : 0;
-      this.discoveryNotice = this.localize("discoveredModels", String(count));
-      await this.refreshProfiles();
-    } catch {
-      this.discoveryNotice = this.localize("modelDiscoveryFailed");
-    }
-    this.changed();
-  }
-  /** Explicitly probes one source endpoint; the kernel records the result in its cache. */
-  private async probeEndpoint(sourceId: string) {
-    if (!this.connection) return;
-    this.discoveryNotice = this.localize("probingEndpoint", sourceId);
-    this.changed();
-    try {
-      const probe = await this.connection.request<{
-        responses: boolean;
-        chatCompletions: boolean;
-        functionCalling: boolean;
-        strictSchema: boolean;
-        applyPatch: boolean;
-        imageInput: boolean;
-        reasoning: boolean;
-        promptCaching: boolean;
-        detail?: string | null;
-      }>(
-        `/v1/model/sources/${encodeURIComponent(sourceId)}/probe`,
-        this.owner.signal,
-        "POST",
-        {},
-      );
-      const supported = [
-        probe.responses ? "Responses" : "",
-        probe.chatCompletions ? "ChatCompletions" : "",
-        probe.functionCalling ? "tools" : "",
-        probe.strictSchema ? "strict schema" : "",
-        probe.applyPatch ? "apply_patch" : "",
-        probe.imageInput ? "images" : "",
-        probe.reasoning ? "reasoning" : "",
-        probe.promptCaching ? "prompt caching" : "",
-      ].filter((name) => name.length > 0);
-      this.discoveryNotice = supported.length > 0
-        ? this.localize("probedEndpoint", supported.join(", "))
-        : probe.detail ?? this.localize("probeUnsupported");
-    } catch {
-      this.discoveryNotice = this.localize("probeFailed");
-    }
-    this.changed();
-  }
-  private async refreshProbes() {
-    if (!this.connection) return;
-    try {
-      const probes = await this.connection.request<EndpointProbeView[]>(
-        "/v1/model/probes",
-        this.owner.signal,
-      );
-      if (Array.isArray(probes)) {
-        this.endpointProbes = probes.slice(0, 32);
-        this.changed();
-      }
-    } catch {
-      // A transient probe-cache read keeps the last displayed entries.
-    }
-  }
-  /** Clears the persisted probe cache after the user asks for it. */
-  private async clearProbes() {
-    if (!this.connection) return;
-    try {
-      await this.connection.request<void>("/v1/model/probes", this.owner.signal, "DELETE");
-      this.endpointProbes = [];
-      this.discoveryNotice = this.localize("probesCleared");
-    } catch {
-      this.discoveryNotice = this.localize("probeClearFailed");
-    }
-    this.changed();
   }
   private async refreshProfiles() {
     if (!this.connection) return;
@@ -991,9 +878,6 @@ export class BrowserApplication {
           overrideProfileId: state.overrideProfileId,
           typedProfile: current?.typedProfile,
           profiles: this.profiles,
-          sources: this.modelSources,
-          discoveryNotice: this.discoveryNotice,
-          probes: this.endpointProbes,
           onChange: (value: Partial<typeof state.interaction>) =>
             this.act(() => current?.settings(value) ?? Promise.resolve()),
           onProfile: (id: string | null) =>
@@ -1001,10 +885,6 @@ export class BrowserApplication {
               this.message = "";
               return current?.profile(id) ?? Promise.resolve();
             }),
-          onDiscover: (sourceId: string) => this.act(() => this.discoverModels(sourceId)),
-          onProbe: (sourceId: string) => this.act(() => this.probeEndpoint(sourceId)),
-          onRefreshProbes: () => this.act(() => this.refreshProbes()),
-          onClearProbes: () => this.act(() => this.clearProbes()),
         }
         : undefined,
       connectionInfo: {

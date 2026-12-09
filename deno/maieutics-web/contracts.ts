@@ -144,21 +144,6 @@ export interface AppearanceModel {
   theme: string;
   onTheme(theme: string): void;
 }
-export interface EndpointProbeView {
-  endpoint: string;
-  model: string;
-  probedAt: string;
-  responses: boolean;
-  chatCompletions: boolean;
-  functionCalling: boolean;
-  strictSchema: boolean;
-  applyPatch: boolean;
-  imageInput: boolean;
-  reasoning: boolean;
-  promptCaching: boolean;
-  negative: readonly string[];
-  detail?: string | null;
-}
 export interface SettingsModel {
   interaction: SessionView["interaction"];
   disabled?: boolean;
@@ -166,13 +151,6 @@ export interface SettingsModel {
   overrideProfileId?: string;
   typedProfile?: boolean;
   profiles: readonly { id: string; model: string; provider: string }[];
-  sources?: readonly string[];
-  discoveryNotice?: string;
-  probes?: readonly EndpointProbeView[];
   onChange(value: Partial<SessionView["interaction"]>): void;
   onProfile(id: string | null): void;
-  onDiscover?(sourceId: string): void;
-  onProbe?(sourceId: string): void;
-  onRefreshProbes?(): void;
-  onClearProbes?(): void;
 }

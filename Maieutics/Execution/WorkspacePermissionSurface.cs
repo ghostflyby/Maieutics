@@ -5,39 +5,43 @@ namespace Maieutics.Execution;
 
 /// <summary>
 ///     The model-tool surface's permission baseline and the shared judge for the kernel's
-///     workspace read/write gates. The baseline grants read and write of the workspace root and
-///     of every healthy registered managed project link's canonical target — exactly what the
-///     kernel's own containment gave these tools before a policy existed — so an unconfigured
-///     host keeps its behavior while configuration denials subtract uniformly from local and
-///     bridged calls (AGENTS.md invariant 20): attaching an IDE frontend can never change what a
-///     session may read or write. Instruction surfaces keep their own stricter gate and are not
-///     loosened by this baseline.
+///     workspace read/write gates. The baseline always grants read of the workspace root and of
+///     every healthy registered managed project link's canonical target; write follows the active
+///     <see cref="PermissionPreset"/> (absent under <see cref="PermissionPreset.ReadOnly"/>, and
+///     granted under <see cref="PermissionPreset.WorkspaceWrite"/> and
+///     <see cref="PermissionPreset.FullAccess"/>). Under the default preset that is exactly the
+///     containment the tools had before a policy existed — so an unconfigured host keeps its
+///     behavior while configuration denials subtract uniformly from local and bridged calls
+///     (AGENTS.md invariant 20): attaching an IDE frontend can never change what a session may
+///     read or write. A withheld or missing link target never receives a grant. Instruction
+///     surfaces keep their own stricter gate and are not loosened by this baseline.
 /// </summary>
 internal static class WorkspacePermissionSurface
 {
-    /// <summary>The calling-surface baseline for model-initiated workspace tools: read and write
-    /// of the workspace root and of the targets the snapshot's healthy managed links resolve to —
-    /// the containment the tools enforced before permissions existed, widened to the projects the
+    /// <summary>The calling-surface baseline for model-initiated workspace tools: read of the
+    /// workspace root and of the targets the snapshot's healthy managed links resolve to — the
+    /// containment the tools enforced before permissions existed, widened to the projects the
     /// workspace home mounts under <c>projects/&lt;name&gt;</c>. The mounts are logical; the
     /// verdicts are physical, so the grant must name the link target, not the root-relative
-    /// link path.</summary>
-    internal static PermissionLayer ModelToolBaseline(WorkspaceSnapshot workspace)
+    /// link path. Writes follow <paramref name="preset"/>: <see cref="PermissionPreset.ReadOnly"/>
+    /// adds no workspace write grant, while the two writable presets grant the same workspace
+    /// plane (full-access differs only in the approval and network halves of the documented
+    /// table).</summary>
+    internal static PermissionLayer ModelToolBaseline(WorkspaceSnapshot workspace, PermissionPreset preset)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         var roots = MountedProjectRoots(workspace);
         var read = new List<string>(roots.Count + 1) { workspace.RootPath };
         read.AddRange(roots);
-        var write = new List<string>(roots.Count + 1) { workspace.RootPath };
-        write.AddRange(roots);
 
-        return new PermissionLayer
+        var kinds = new Dictionary<PermissionKind, PermissionKindRules>
         {
-            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
-            {
-                [PermissionKind.Read] = new() { Allow = read },
-                [PermissionKind.Write] = new() { Allow = write }
-            }
+            [PermissionKind.Read] = new() { Allow = read }
         };
+        if (preset != PermissionPreset.ReadOnly)
+            kinds[PermissionKind.Write] = new() { Allow = [.. read] };
+
+        return new PermissionLayer { Kinds = kinds };
     }
 
     /// <summary>The physical link targets the surface may grant: registered links whose last
@@ -93,7 +97,7 @@ internal static class WorkspacePermissionSurface
         AgentSessionId? sessionId)
     {
         ArgumentNullException.ThrowIfNull(acquirer);
-        return acquirer.Acquire(ModelToolBaseline(workspace.Capture()), sessionId);
+        return acquirer.Acquire(ModelToolBaseline(workspace.Capture(), acquirer.Preset), sessionId);
     }
 
     /// <summary>Whether one physical path is permitted under an already-acquired policy:

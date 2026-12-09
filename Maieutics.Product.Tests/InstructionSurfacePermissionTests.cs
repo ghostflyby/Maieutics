@@ -113,6 +113,7 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
         }
 
         var current = await executor.ExecuteAsync("%permissions current", session, TestContext.Current.CancellationToken);
+        Assert.Contains("preset: workspace-write", current.Markdown, StringComparison.Ordinal);
         Assert.Contains("/usr/bin/curl", current.Markdown, StringComparison.Ordinal);
 
         await executor.ExecuteAsync("%permissions clear", session, TestContext.Current.CancellationToken);
@@ -373,16 +374,16 @@ public sealed class InstructionSurfacePermissionTests : IDisposable
         var write = edit.Functions.Single(static function => function.Name == "write_text");
         await write.InvokeAsync(new AIFunctionArguments(
                 new Dictionary<string, object?> { ["uri"] = uri, ["content"] = "# hi" })
+        {
+            Context = new Dictionary<object, object?>
             {
-                Context = new Dictionary<object, object?>
-                {
-                    [typeof(AgentToolContext)] = new AgentToolContext(
+                [typeof(AgentToolContext)] = new AgentToolContext(
                         session ?? AgentSessionId.Create(),
                         AgentRunId.Create(),
                         AgentToolCallId.Create(),
                         static (_, _) => ValueTask.CompletedTask)
-                }
-            },
+            }
+        },
             cancellationToken);
     }
 

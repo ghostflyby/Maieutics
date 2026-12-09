@@ -1,4 +1,5 @@
 using Maieutics.Agent;
+using Maieutics.Execution;
 using Maieutics.Permissions;
 using Microsoft.Extensions.Logging;
 
@@ -56,7 +57,9 @@ internal static class DenoReplPolicyCache
         PermissionPolicyAcquirer acquirer,
         ILogger logger,
         CancellationToken cancellationToken = default,
-        bool restrictNativeRun = false)
+        bool restrictNativeRun = false,
+        WorkspaceSnapshot? workspaceSnapshot = null,
+        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
     {
         EffectivePolicy? policy;
         try
@@ -73,7 +76,9 @@ internal static class DenoReplPolicyCache
                     ownerSessionId,
                     logger,
                     cancellationToken,
-                    restrictNativeRun)
+                    restrictNativeRun,
+                    workspaceSnapshot,
+                    preset)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

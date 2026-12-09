@@ -18,7 +18,7 @@ internal sealed class FrontendManagement(
         if (!AgentSessionId.TryParse(session.Id, out var id))
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid session id.");
         var snapshot = status.Capture();
-        var policy = permissions.Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot.Workspace), id);
+        var policy = permissions.Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot.Workspace, permissions.Preset), id);
         var projects = snapshot.Workspace.Links;
         return new(
             snapshot.Runtime.Version, snapshot.Runtime.LastReload.Outcome.ToString(),
@@ -76,7 +76,7 @@ internal sealed class FrontendManagement(
         var file = edits.Changes.Find(id, fileId) ??
             throw new FrontendFailureException(FrontendErrors.NotFound, "This file change is no longer retained.");
         var workspace = status.Capture().Workspace;
-        var policy = permissions.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspace), id);
+        var policy = permissions.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspace, permissions.Preset), id);
         if (!WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Read, file.PhysicalPath))
             throw new FrontendFailureException("workspace_read_forbidden", "The current workspace policy denies reading this file.");
         return new(ToFile(file), file.Diff?.Unified, file.Diff?.Truncated ?? false, file.BeforePreview,

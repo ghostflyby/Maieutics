@@ -1,6 +1,7 @@
 using System.Diagnostics;
-using Maieutics.DenoExecution;
 using Maieutics.Agent;
+using Maieutics.DenoExecution;
+using Maieutics.Execution;
 using Maieutics.Permissions;
 using Microsoft.Extensions.Logging;
 
@@ -9,9 +10,11 @@ namespace Maieutics.DenoRepl;
 /// <summary>
 ///     Computes the <see cref="EffectivePolicy"/> the kernel authorizes for one Deno REPL
 ///     session, independent of who derives the REPL child (ADR 0020 decision 1). The policy is the
-///     layered overlay built by <see cref="PermissionBaseline.ForDenoRepl"/> (built-in baseline,
-///     app-wide defaults, project/workspace profile, session override; denials always win) plus the
-///     esbuild-wasm read grant, which is resolved by a short <c>deno eval</c> (I/O). The kernel is
+///     layered overlay built by <see cref="PermissionBaseline.ForDenoReplLayer"/> (built-in
+///     baseline, app-wide defaults, project/workspace profile, session override; denials always
+///     win) plus the esbuild-wasm read grant, which is resolved by a short <c>deno eval</c> (I/O).
+///     The baseline layer composes the active <see cref="PermissionPreset"/>'s workspace plane
+///     under the REPL-specific module and socket grants. The kernel is
 ///     the permission authority: the policy is computed here, pre-cached by session id before the
 ///     host derives the REPL, and registered with the permission broker for the child's pid; the
 ///     host is only the enforcement point.
@@ -39,7 +42,9 @@ internal static class DenoReplPolicyBuilder
         AgentSessionId? ownerSessionId,
         ILogger logger,
         CancellationToken cancellationToken = default,
-        bool restrictNativeRun = false)
+        bool restrictNativeRun = false,
+        WorkspaceSnapshot? workspaceSnapshot = null,
+        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         ArgumentException.ThrowIfNullOrWhiteSpace(moduleDirectory);
@@ -57,7 +62,7 @@ internal static class DenoReplPolicyBuilder
             .ConfigureAwait(false);
         if (esbuildWasm is null) return null;
         var policy = Build(moduleDirectory, workingDirectory, configFile, lockFile, ipcAddress, esbuildWasm,
-            windowsPipeName, acquirer, ownerSessionId);
+            windowsPipeName, acquirer, ownerSessionId, workspaceSnapshot, preset);
         if (!restrictNativeRun) return policy;
 
         // Explicit run grants still govern the kernel's launch plan. The broker and the
@@ -81,7 +86,9 @@ internal static class DenoReplPolicyBuilder
         string esbuildWasm,
         string? windowsPipeName,
         PermissionPolicyAcquirer acquirer,
-        AgentSessionId? ownerSessionId)
+        AgentSessionId? ownerSessionId,
+        WorkspaceSnapshot? workspaceSnapshot = null,
+        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
     {
         var baseline = PermissionBaseline.ForDenoReplLayer(
             moduleDirectory,
@@ -90,7 +97,9 @@ internal static class DenoReplPolicyBuilder
             lockFile,
             ipcAddress,
             esbuildWasm,
-            windowsPipeName);
+            windowsPipeName,
+            workspaceSnapshot,
+            preset);
         // The full acquisition path (ADR 0018 Phase 5): the launch-time baseline overlaid with
         // the configuration-owned layers; the override lookup scopes by the owning Agent session.
         var composed = acquirer.Acquire(baseline, ownerSessionId);

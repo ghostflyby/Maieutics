@@ -222,6 +222,12 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<IConfiguredChatClientFactory, OpenAiChatClientFactory>();
         builder.Services.AddSingleton<IConfiguredChatClientFactory, AnthropicChatClientFactory>();
         builder.Services.AddSingleton<PermissionOverrideRegistry>();
+        // The active workspace preset is read from configuration on every acquisition so a
+        // reload applies at the next owning scope. An invalid value fails startup here instead of
+        // silently selecting a tier.
+        var permissionPresetSource = new PermissionPresetSource(builder.Configuration);
+        _ = permissionPresetSource.Current;
+        builder.Services.AddSingleton(permissionPresetSource);
         builder.Services.AddSingleton<MaieuticsRuntimeConfiguration>();
         // The configuration object owns the two configuration-derived layers of the overlay, so
         // it is the layer source the acquirer resolves. Without this registration the acquirer's
@@ -234,7 +240,8 @@ public static class MaieuticsHost
         builder.Services.AddSingleton(static services =>
             new PermissionPolicyAcquirer(
                 services.GetRequiredService<IPermissionLayerSource>,
-                services.GetRequiredService<IPermissionVariableSource>()));
+                services.GetRequiredService<IPermissionVariableSource>(),
+                () => services.GetRequiredService<PermissionPresetSource>().Current));
         builder.Services.AddSingleton<IMaieuticsRuntimeConfiguration>(static services =>
             services.GetRequiredService<MaieuticsRuntimeConfiguration>());
         builder.Services.AddSingleton<IAgentRunProfileProvider>(static services =>
@@ -588,6 +595,7 @@ public static class MaieuticsHost
                 services.GetRequiredService<ILogger<DenoReplProcess>>(),
                 services.GetRequiredService<DenoPermissionBroker>(),
                 services.GetRequiredService<PermissionPolicyAcquirer>(),
+                services.GetRequiredService<Workspace>(),
                 services.GetService<PluginHostManager>(),
                 services.GetService<IReplPolicyRegistrar>(),
                 services.GetRequiredService<ReplOwnerPolicyCache>(),

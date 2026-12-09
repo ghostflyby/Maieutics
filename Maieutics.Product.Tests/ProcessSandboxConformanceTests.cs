@@ -78,7 +78,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         var temporary = Directory.CreateDirectory(Path.Combine(physicalParent, "sandbox-temp")).FullName;
 
         var policy = TestPermissionPolicies.Unconfigured().Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(context.Capture()));
+            WorkspacePermissionSurface.ModelToolBaseline(context.Capture(), PermissionPreset.WorkspaceWrite));
         var profile = PolicyProcessSandboxPolicy.Classify(
             policy, "/bin/echo", [], temporary, context.RootPath,
             trustedProjectRoots: WorkspacePermissionSurface.MountedProjectRoots(context.Capture()));
@@ -93,6 +93,40 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
             Assert.Contains(
                 $"(allow file-write* (subpath \"{project}\")",
                 PolicyProcessSandboxPolicy.BuildSeatbeltProfile(profile));
+    }
+
+    [Theory]
+    [InlineData("read-only", false)]
+    [InlineData("workspace-write", true)]
+    [InlineData("full-access", true)]
+    public void ClassifyFollowsTheWorkspacePreset(string presetName, bool writesAllowed)
+    {
+        var preset = PermissionPresets.Parse(presetName);
+        using var workspace = TemporaryWorkspace.Create();
+        var physicalParent = PolicyProcessSandboxPolicy.ResolveRealPath(workspace.ParentPath) ?? workspace.ParentPath;
+        var project = Directory.CreateDirectory(Path.Combine(physicalParent, "project")).FullName;
+        var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var context = Workspace.Create(home);
+        context.OpenLink(project, "linked");
+        var temporary = Directory.CreateDirectory(Path.Combine(physicalParent, "sandbox-temp")).FullName;
+
+        var policy = TestPermissionPolicies.Unconfigured(preset).Acquire(
+            WorkspacePermissionSurface.ModelToolBaseline(context.Capture(), preset));
+        var profile = PolicyProcessSandboxPolicy.Classify(
+            policy, "/bin/echo", [], temporary, context.RootPath);
+
+        Assert.Contains(context.RootPath, profile.ReadOnlyPaths);
+        Assert.Contains(project, profile.ReadOnlyPaths);
+        if (writesAllowed)
+        {
+            Assert.Contains(context.RootPath, profile.WritablePaths);
+            Assert.Contains(project, profile.WritablePaths);
+        }
+        else
+        {
+            Assert.DoesNotContain(context.RootPath, profile.WritablePaths);
+            Assert.DoesNotContain(project, profile.WritablePaths);
+        }
     }
 
     [Fact(Timeout = 30_000)]
@@ -189,7 +223,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
                     [PermissionKind.Read] = new() { Deny = [absent] }
                 }
             }), new VariableSource());
-        var policy = explicitDeny.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspace.Capture()));
+        var policy = explicitDeny.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspace.Capture(), PermissionPreset.WorkspaceWrite));
         Assert.IsType<ProcessLaunchPlan.DeniedPlan>(
             sandbox.Plan(policy, "/bin/sh", [], workingDirectory: PhysicalWorkspace));
     }
@@ -229,7 +263,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         using var budget = Budget(TestContext.Current.CancellationToken);
         var options = new TerminalOptions { GracefulExitTimeout = TimeSpan.FromSeconds(2) };
         var policy = TestPermissionPolicies.Unconfigured().Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(PhysicalSnapshot()));
+            WorkspacePermissionSurface.ModelToolBaseline(PhysicalSnapshot(), PermissionPreset.WorkspaceWrite));
         await using var session = new TerminalSession("sandbox", false, PhysicalWorkspace,
             TerminalSessionKind.Persistent, shell, shell == "/bin/zsh" ? ["-f", "-i"] : ["-i"],
             policy, options, new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
@@ -405,7 +439,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
             printf 'hidden\n'
             """;
         var policy = TestPermissionPolicies.Unconfigured().Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(PhysicalSnapshot()));
+            WorkspacePermissionSurface.ModelToolBaseline(PhysicalSnapshot(), PermissionPreset.WorkspaceWrite));
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
             readMode: MaieuticsProcessSandboxReadMode.HostRead, protectedPaths: [protectedFile]);
         var plan = Assert.IsType<ProcessLaunchPlan.LaunchPlan>(

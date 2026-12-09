@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
+using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Permissions;
 using Maieutics.Processes;
@@ -1042,7 +1043,9 @@ internal sealed class McpServerGeneration
                     }
 
                     exposed.Add(new TimeoutAIFunction(
-                        new ProgressReportingAIFunction(tool, definition.Id, _logger, elicitationCoordinator),
+                        new ClassifiedAIFunction(
+                            new ProgressReportingAIFunction(tool, definition.Id, _logger, elicitationCoordinator),
+                            Classify(tool), definition.Id),
                         definition.RequestTimeout, definition.Id));
                     info.Add(new MaieuticsMcpToolInfo(name, name, true));
                 }
@@ -1227,7 +1230,9 @@ internal sealed class McpServerGeneration
                 }
 
                 AIFunction surface = new TimeoutAIFunction(
-                    new ProgressReportingAIFunction(source, definition.Id, _logger, elicitationCoordinator),
+                    new ClassifiedAIFunction(
+                        new ProgressReportingAIFunction(source, definition.Id, _logger, elicitationCoordinator),
+                        Classify(source), definition.Id),
                     definition.RequestTimeout, definition.Id);
                 if (exposedName != remoteName || description is not null || schema is not null)
                     surface = new RenamingAIFunction(surface, exposedName, description, schema, definition.Id);
@@ -1263,6 +1268,38 @@ internal sealed class McpServerGeneration
             stream.Position = 0;
             using var document = JsonDocument.Parse(stream);
             return document.RootElement.Clone();
+        }
+
+        private static AgentToolClassification Classify(McpClientTool tool) =>
+            Classify(tool.ProtocolTool.Annotations);
+
+        /// <summary>Maps one server's tool annotations onto the approval classification. The
+        /// MCP contract treats both hints as advisory and says an unannotated tool should be
+        /// assumed destructive, so absence defaults to destructive while an explicit read-only
+        /// hint exempts the tool from the destructive rule.</summary>
+        internal static AgentToolClassification Classify(ToolAnnotations? annotations)
+        {
+            var readOnly = annotations?.ReadOnlyHint == true;
+            return new AgentToolClassification(
+                ReadOnly: readOnly,
+                Destructive: annotations?.DestructiveHint ?? !readOnly);
+        }
+
+        /// <summary>Carries the approval classification on a discovered MCP tool. The wrapper
+        /// sits inside the timeout/progress surfaces so every delegating wrapper forwards the
+        /// same hints to the Agent runtime's approval gate.</summary>
+        // ReSharper disable once InconsistentNaming
+        private sealed class ClassifiedAIFunction(AIFunction innerFunction, AgentToolClassification classification,
+            string serverId) : DelegatingAIFunction(innerFunction), IMcpServerTool
+        {
+            private readonly AdditionalPropertiesDictionary _properties = new()
+            {
+                [AgentToolClassification.PropertiesKey] = classification
+            };
+
+            public string ServerId { get; } = serverId;
+
+            public override IReadOnlyDictionary<string, object?> AdditionalProperties => _properties;
         }
 
         /// <summary>Renames / re-describes / re-schemas a tool surface without

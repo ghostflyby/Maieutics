@@ -224,6 +224,12 @@ public sealed record AgentToolApprovalPolicy
     /// Defaults to true: a destructive tool is exactly what the gate exists for.</summary>
     public bool RequireForDestructive { get; init; } = true;
 
+    /// <summary>Gets whether a tool the producer declared mutating (and not read-only)
+    /// requires approval. Defaults to false so the documented workspace-write posture asks
+    /// only for destructive or name-matched calls; a read-only preset or a stricter policy can
+    /// enable it.</summary>
+    public bool RequireForMutating { get; init; }
+
     /// <summary>Gets whether a tool the producer declared read-only is exempt even when its
     /// name matches <see cref="Require" />. Defaults to true — a hint in the widening direction.</summary>
     public bool ExemptReadOnly { get; init; } = true;
@@ -248,6 +254,12 @@ public sealed record AgentToolApprovalPolicy
         if (classification is { Destructive: true } && RequireForDestructive)
         {
             reason = $"The tool '{toolName}' declares that it may destroy data or resources.";
+            return true;
+        }
+
+        if (classification is { ReadOnly: false, Destructive: false } && RequireForMutating)
+        {
+            reason = $"The tool '{toolName}' declares that it changes state.";
             return true;
         }
 

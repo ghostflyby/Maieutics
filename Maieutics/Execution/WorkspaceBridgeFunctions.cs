@@ -74,12 +74,7 @@ internal sealed class WorkspaceBridgeFunctions
     {
         return AIFunctionFactory.Create(
             method,
-            new AIFunctionFactoryOptions
-            {
-                Name = name,
-                Description = description,
-                SerializerOptions = SerializerOptions
-            });
+            BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
     [Description("Reads one workspace file's full text through the IDE bridge.")]

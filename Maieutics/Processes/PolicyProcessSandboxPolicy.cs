@@ -16,6 +16,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
     private readonly IReadOnlyList<string> _protectedPaths;
     private readonly IReadOnlyList<string> _optionalProtectedPaths;
     private readonly Func<IReadOnlyList<string>>? _trustedProjectRoots;
+    private readonly IReadOnlyList<string> _buildCachePaths;
 
     internal PolicyProcessSandboxPolicy(
         ProcessSandboxMode mode,
@@ -26,7 +27,8 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         MaieuticsProcessSandboxReadMode readMode = MaieuticsProcessSandboxReadMode.Allowlist,
         IReadOnlyList<string>? protectedPaths = null,
         IReadOnlyList<string>? optionalProtectedPaths = null,
-        Func<IReadOnlyList<string>>? trustedProjectRoots = null)
+        Func<IReadOnlyList<string>>? trustedProjectRoots = null,
+        IReadOnlyList<string>? buildCachePaths = null)
     {
         _mode = mode;
         _readMode = readMode;
@@ -37,6 +39,10 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         _createTemporaryDirectory = createTemporaryDirectory ??
             (static () => Directory.CreateTempSubdirectory("maieutics-spawn-").FullName);
         _trustedProjectRoots = trustedProjectRoots;
+        _buildCachePaths = buildCachePaths?
+            .Where(static path => !string.IsNullOrWhiteSpace(path))
+            .Select(Path.GetFullPath)
+            .ToArray() ?? [];
     }
 
     public ProcessSandboxStatus GetStatus()
@@ -113,7 +119,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             temporaryDirectory = _createTemporaryDirectory();
             var profile = Classify(policy, executable, arguments, temporaryDirectory, workingDirectory,
                 _readMode == MaieuticsProcessSandboxReadMode.HostRead, _protectedPaths, _optionalProtectedPaths,
-                _trustedProjectRoots?.Invoke());
+                _trustedProjectRoots?.Invoke(), _buildCachePaths);
             var argv = OperatingSystem.IsMacOS()
                 ? RenderSeatbelt(launcher, profile, executable, arguments, hasTerminal)
                 : RenderLinuxLaunch(launcher, profile, executable, arguments, temporaryDirectory);
@@ -196,7 +202,8 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         bool hostRead = false,
         IReadOnlyList<string>? protectedPaths = null,
         IReadOnlyList<string>? optionalProtectedPaths = null,
-        IReadOnlyList<string>? trustedProjectRoots = null)
+        IReadOnlyList<string>? trustedProjectRoots = null,
+        IReadOnlyList<string>? buildCachePaths = null)
     {
         ArgumentNullException.ThrowIfNull(policy);
         var read = policy.For(PermissionKind.Read);
@@ -213,6 +220,19 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         }
 
         var trusted = new List<string>(system);
+
+        // Opt-in build caches are kernel configuration, not cell output: an existing directory
+        // joins the writable set so a sandboxed build can populate NuGet/npm/Deno/Cargo caches.
+        if (!write.DenyAll && buildCachePaths is not null)
+        {
+            foreach (var cache in buildCachePaths)
+            {
+                if (!Directory.Exists(cache)) continue;
+                writable.Add(cache);
+                system.Add(cache);
+                trusted.Add(cache);
+            }
+        }
 
         // The kernel-fixed workspace root is trusted: its spelling is chosen by the kernel
         // (not by anything a cell can plant), so it resolves without the steering guard —

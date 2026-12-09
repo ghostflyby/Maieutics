@@ -465,6 +465,51 @@ public sealed class ProcessSandboxTests : IDisposable
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task AWorkingDirectoryInsideTheWorkspaceRunsTheChildThere()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The shell stand-in is unix sh.");
+
+        var inside = Path.Combine(_workspace.Path, "project");
+        Directory.CreateDirectory(inside);
+        var marker = Path.Combine(inside, "cwd-marker.txt");
+        var functions = CreateFunctions(mode: ProcessSandboxMode.Off);
+        var result = (JsonElement)(await InvokeAsync(functions, "process_spawn", $$"""
+            {"executable":"/bin/sh","arguments":["-c","touch cwd-marker.txt"],"cwd":{{JsonSerializer.Serialize(inside)}}}
+            """, cancellationToken: TestContext.Current.CancellationToken))!;
+
+        Assert.Equal(0, result.GetProperty("exitCode").GetInt32());
+        Assert.True(File.Exists(marker), "the child ran in the requested workspace directory");
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AWorkingDirectoryOutsideTheWorkspaceIsRejected()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The shell stand-in is unix sh.");
+
+        var outside = Path.GetTempPath();
+        var functions = CreateFunctions(mode: ProcessSandboxMode.Off);
+        var failure = await Assert.ThrowsAnyAsync<AgentToolException>(() => InvokeAsync(
+            functions, "process_spawn", $$"""
+            {"executable":"/bin/sh","arguments":["-c","true"],"cwd":{{JsonSerializer.Serialize(outside)}}}
+            """, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal("process_spawn_cwd_forbidden", failure.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AMissingWorkingDirectoryIsRejected()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The shell stand-in is unix sh.");
+
+        var missing = Path.Combine(_workspace.Path, $"missing-{Guid.NewGuid():N}");
+        var functions = CreateFunctions(mode: ProcessSandboxMode.Off);
+        var failure = await Assert.ThrowsAnyAsync<AgentToolException>(() => InvokeAsync(
+            functions, "process_spawn", $$"""
+            {"executable":"/bin/sh","arguments":["-c","true"],"cwd":{{JsonSerializer.Serialize(missing)}}}
+            """, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal("process_spawn_cwd_unavailable", failure.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task OutputPastTheCapIsTruncatedWithoutKillingTheChild()
     {
         TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
@@ -583,6 +628,30 @@ public sealed class ProcessSandboxTests : IDisposable
             functions, "process_spawn", """{"executable":"unused"}"""));
         Assert.Equal("process_spawn_failed", failure.Code);
         Assert.False(Directory.Exists(temporary), "A launcher start failure must release the plan's owned filesystem resources.");
+    }
+
+    [Fact]
+    public void ExistingBuildCachePathsJoinTheWritableSandboxMounts()
+    {
+        var cache = Directory.CreateTempSubdirectory("maieutics-cache-test-").FullName;
+        var missing = Path.Combine(cache, "missing");
+        try
+        {
+            var profile = PolicyProcessSandboxPolicy.Classify(
+                EffectivePolicy.Default,
+                "/bin/echo",
+                [],
+                sandboxedTemporaryDirectory: Path.Combine(Path.GetTempPath(), $"sandbox-{Guid.NewGuid():N}"),
+                buildCachePaths: [cache, missing]);
+
+            Assert.Contains(cache, profile.WritablePaths);
+            Assert.Contains(cache, profile.TrustedPaths);
+            Assert.DoesNotContain(missing, profile.WritablePaths);
+        }
+        finally
+        {
+            Directory.Delete(cache, recursive: true);
+        }
     }
 
     [Fact(Timeout = 30_000)]

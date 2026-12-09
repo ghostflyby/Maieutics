@@ -6,34 +6,29 @@ namespace Maieutics.Execution;
 /// <summary>
 ///     The model-tool surface's permission baseline and the shared judge for the kernel's
 ///     workspace read/write gates. The baseline grants read and write of the workspace root and
-///     of every registered managed project link's canonical target — exactly what the kernel's
-///     own containment gave these tools before a policy existed — so an unconfigured host keeps
-///     its behavior while configuration denials subtract uniformly from local and bridged calls
-///     (AGENTS.md invariant 20): attaching an IDE frontend can never change what a session may
-///     read or write. Instruction surfaces keep their own stricter gate and are not loosened by
-///     this baseline.
+///     of every healthy registered managed project link's canonical target — exactly what the
+///     kernel's own containment gave these tools before a policy existed — so an unconfigured
+///     host keeps its behavior while configuration denials subtract uniformly from local and
+///     bridged calls (AGENTS.md invariant 20): attaching an IDE frontend can never change what a
+///     session may read or write. Instruction surfaces keep their own stricter gate and are not
+///     loosened by this baseline.
 /// </summary>
 internal static class WorkspacePermissionSurface
 {
     /// <summary>The calling-surface baseline for model-initiated workspace tools: read and write
-    /// of the workspace root and of the targets the snapshot's managed links resolve to — the
-    /// containment the tools enforced before permissions existed, widened to the projects the
+    /// of the workspace root and of the targets the snapshot's healthy managed links resolve to —
+    /// the containment the tools enforced before permissions existed, widened to the projects the
     /// workspace home mounts under <c>projects/&lt;name&gt;</c>. The mounts are logical; the
     /// verdicts are physical, so the grant must name the link target, not the root-relative
     /// link path.</summary>
     internal static PermissionLayer ModelToolBaseline(WorkspaceSnapshot workspace)
     {
         ArgumentNullException.ThrowIfNull(workspace);
-        var read = new List<string> { workspace.RootPath };
-        var write = new List<string> { workspace.RootPath };
-        if (workspace.Links is { } links)
-        {
-            foreach (var target in links.TargetsByName.Values)
-            {
-                read.Add(target);
-                write.Add(target);
-            }
-        }
+        var roots = MountedProjectRoots(workspace);
+        var read = new List<string>(roots.Count + 1) { workspace.RootPath };
+        read.AddRange(roots);
+        var write = new List<string>(roots.Count + 1) { workspace.RootPath };
+        write.AddRange(roots);
 
         return new PermissionLayer
         {
@@ -43,6 +38,31 @@ internal static class WorkspacePermissionSurface
                 [PermissionKind.Write] = new() { Allow = write }
             }
         };
+    }
+
+    /// <summary>The physical link targets the surface may grant: registered links whose last
+    /// health state is <see cref="WorkspaceLinkState.Verified" /> or
+    /// <see cref="WorkspaceLinkState.Relocated" />, and whose path a permission pattern can carry
+    /// literally. A withheld or missing target never receives a grant. A target carrying the
+    /// Deno list separator or a variable token is skipped for that project instead of failing the
+    /// whole policy or expanding the directory name — the surface fails closed there.</summary>
+    internal static IReadOnlyList<string> MountedProjectRoots(WorkspaceSnapshot workspace)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        if (workspace.Links is not { } links) return [];
+
+        var roots = new List<string>(links.TargetsByName.Count);
+        foreach (var (name, target) in links.TargetsByName)
+        {
+            if (!links.HealthByName.TryGetValue(name, out var health) ||
+                health.State is not (WorkspaceLinkState.Verified or WorkspaceLinkState.Relocated))
+                continue;
+            if (target.Contains(',') || target.Contains("${", StringComparison.Ordinal)) continue;
+
+            roots.Add(target);
+        }
+
+        return roots;
     }
 
     /// <summary>Acquires the surface policy for the calling session and enforces one physical
@@ -131,14 +151,23 @@ internal static class WorkspacePermissionSurface
         throw InstructionForbidden(decoded);
     }
 
-    /// <summary>The physical address of one instruction surface: the workspace root joined with
-    /// the normalized relative path.</summary>
+    /// <summary>The physical address of one instruction surface. A path through the managed
+    /// <c>projects/&lt;name&gt;</c> hop resolves to the registered target, so an explicit allow
+    /// written with the real project path admits the logical spelling as well. Traversal
+    /// segments keep the lexical collapse the write path itself would apply.</summary>
     internal static string PhysicalInstructionPath(Workspace workspace, string relativePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
-        return Path.GetFullPath(Path.Combine(
-            workspace.Capture().RootPath,
-            relativePath.Replace('\\', Path.DirectorySeparatorChar)));
+        var snapshot = workspace.Capture();
+        var normalized = relativePath.Replace('\\', '/');
+        var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0) return snapshot.RootPath;
+        if (segments.Any(static segment => segment is "." or ".."))
+            return Path.GetFullPath(Path.Combine(
+                snapshot.RootPath,
+                normalized.Replace('/', Path.DirectorySeparatorChar)));
+
+        return snapshot.ToPhysicalPath(segments);
     }
 
     private static AgentToolException InstructionForbidden(string relativePath)

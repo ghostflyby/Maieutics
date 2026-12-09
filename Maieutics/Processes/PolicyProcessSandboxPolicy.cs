@@ -15,6 +15,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
     private readonly MaieuticsProcessSandboxReadMode _readMode;
     private readonly IReadOnlyList<string> _protectedPaths;
     private readonly IReadOnlyList<string> _optionalProtectedPaths;
+    private readonly Func<IReadOnlyList<string>>? _trustedProjectRoots;
 
     internal PolicyProcessSandboxPolicy(
         ProcessSandboxMode mode,
@@ -24,7 +25,8 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         string? bubblewrapPath = null,
         MaieuticsProcessSandboxReadMode readMode = MaieuticsProcessSandboxReadMode.Allowlist,
         IReadOnlyList<string>? protectedPaths = null,
-        IReadOnlyList<string>? optionalProtectedPaths = null)
+        IReadOnlyList<string>? optionalProtectedPaths = null,
+        Func<IReadOnlyList<string>>? trustedProjectRoots = null)
     {
         _mode = mode;
         _readMode = readMode;
@@ -34,6 +36,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         _locateBubblewrap = locateBubblewrap ?? (() => LocateBubblewrap(bubblewrapPath));
         _createTemporaryDirectory = createTemporaryDirectory ??
             (static () => Directory.CreateTempSubdirectory("maieutics-spawn-").FullName);
+        _trustedProjectRoots = trustedProjectRoots;
     }
 
     public ProcessLaunchPlan Plan(
@@ -97,7 +100,8 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         {
             temporaryDirectory = _createTemporaryDirectory();
             var profile = Classify(policy, executable, arguments, temporaryDirectory, workingDirectory,
-                _readMode == MaieuticsProcessSandboxReadMode.HostRead, _protectedPaths, _optionalProtectedPaths);
+                _readMode == MaieuticsProcessSandboxReadMode.HostRead, _protectedPaths, _optionalProtectedPaths,
+                _trustedProjectRoots?.Invoke());
             var argv = OperatingSystem.IsMacOS()
                 ? RenderSeatbelt(launcher, profile, executable, arguments, hasTerminal)
                 : RenderLinuxLaunch(launcher, profile, executable, arguments, temporaryDirectory);
@@ -179,7 +183,8 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         string? trustedWorkspaceRoot = null,
         bool hostRead = false,
         IReadOnlyList<string>? protectedPaths = null,
-        IReadOnlyList<string>? optionalProtectedPaths = null)
+        IReadOnlyList<string>? optionalProtectedPaths = null,
+        IReadOnlyList<string>? trustedProjectRoots = null)
     {
         ArgumentNullException.ThrowIfNull(policy);
         var read = policy.For(PermissionKind.Read);
@@ -195,11 +200,21 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             system.Add(sandboxedTemporaryDirectory);
         }
 
+        var trusted = new List<string>(system);
+
         // The kernel-fixed workspace root is trusted: its spelling is chosen by the kernel
         // (not by anything a cell can plant), so it resolves without the steering guard —
         // which exists for policy-derived paths whose trees the cell can populate.
         if (trustedWorkspaceRoot is not null)
+        {
             system.Add(trustedWorkspaceRoot);
+            trusted.Add(trustedWorkspaceRoot);
+        }
+
+        // Registered project roots are kernel-owned mount targets like the root: trusting their
+        // spelling keeps a symlinked ancestor (macOS /var -> /private/var) from silently
+        // dropping the grant the baseline just issued.
+        if (trustedProjectRoots is not null) trusted.AddRange(trustedProjectRoots);
 
         // Fail-closed network switch: only an unqualified grant turns the network on; any
         // denial at all (host allowlists are not expressible in a launch profile) keeps it off.
@@ -210,7 +225,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             ReadOnlyPaths: [.. read.Allow, .. system],
             WritablePaths: writable,
             ReadDeniedPaths: [.. read.Deny, .. protectedPaths ?? []],
-            TrustedPaths: system,
+            TrustedPaths: trusted,
             NetworkAllowed: networkAllowed,
             WriteDeniedPaths: write.Deny,
             HostRead: hostRead,
@@ -416,10 +431,10 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             }.FirstOrDefault(File.Exists);
 
     /// <summary>The filesystem and network scope one sandbox enforces; the platform renderers
-    /// are the only consumers. <see cref="TrustedPaths" /> names the kernel-owned entries
-    /// (the system basics and the per-spawn temporary directory): they resolve without the
-    /// steering guard, which exists for policy-derived paths whose trees the cell can
-    /// populate.</summary>
+    /// are the only consumers. <see cref="TrustedPaths" /> names the kernel-owned entries (the
+    /// system basics, the per-spawn temporary directory, and the registered project roots): they
+    /// resolve without the steering guard, which exists for policy-derived paths whose trees the
+    /// cell can populate.</summary>
     internal sealed record SandboxProfile(
         IReadOnlyList<string> ReadOnlyPaths,
         IReadOnlyList<string> WritablePaths,

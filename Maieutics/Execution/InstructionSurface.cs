@@ -9,7 +9,8 @@ internal static class InstructionSurface
 {
     /// <summary>Whether one workspace-relative path (forward slashes, no leading
     /// separator) is an instruction surface: any <c>AGENTS.md</c> at any depth, or
-    /// any file under <c>.agents/</c>.</summary>
+    /// any file under a <c>.agents/</c> directory at any depth — including the
+    /// mounted-project spellings under <c>projects/&lt;name&gt;/</c>.</summary>
     public static bool IsInstructionSurface(string relativePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
@@ -21,6 +22,7 @@ internal static class InstructionSurface
             string.Equals(normalized, "AGENTS.md", StringComparison.OrdinalIgnoreCase))
             return true;
 
-        return normalized.StartsWith(".agents/", StringComparison.Ordinal);
+        return normalized.StartsWith(".agents/", StringComparison.Ordinal) ||
+               normalized.Contains("/.agents/", StringComparison.Ordinal);
     }
 }

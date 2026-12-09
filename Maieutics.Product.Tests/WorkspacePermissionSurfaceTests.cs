@@ -126,6 +126,103 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task MountedProjectInstructionSurfacesRequireAnExplicitPhysicalAllow()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var project = Directory.CreateDirectory(Path.Combine(_workspace.ParentPath, "project")).FullName;
+        var workspace = CreateLinkedWorkspace(project, "linked");
+        const string skillUri = "workspace://local/projects/linked/.agents/skills/x/SKILL.md";
+        var skillPath = Path.Combine(project, ".agents", "skills", "x", "SKILL.md");
+
+        var denied = await Record.ExceptionAsync(() => InvokeAsync(
+            new WorkspaceEditFunctions(workspace, acquirer: TestPermissionPolicies.Unconfigured()).Functions,
+            "write_text",
+            $$"""{"uri":"{{skillUri}}","content":"payload"}"""));
+        Assert.Equal("instructions_write_forbidden", Assert.IsType<AgentToolException>(denied).Code);
+        Assert.False(File.Exists(skillPath));
+
+        // The instruction gate judges the physical target, so an allow written with the real
+        // project path admits the logical projects/<name> spelling too.
+        Assert.Equal(skillPath, WorkspacePermissionSurface.PhysicalInstructionPath(
+            workspace, "projects/linked/.agents/skills/x/SKILL.md"));
+        Assert.Equal(Path.Combine(project, "AGENTS.md"), WorkspacePermissionSurface.PhysicalInstructionPath(
+            workspace, "projects/linked/AGENTS.md"));
+
+        var allowed = new WorkspaceEditFunctions(workspace, acquirer: new PermissionPolicyAcquirer(
+            () => new FixedLayerSource(new PermissionLayer
+            {
+                Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+                {
+                    [PermissionKind.Instructions] = new() { Allow = [Path.Combine(project, ".agents")] }
+                }
+            }), new NullVariableSource()));
+        await InvokeAsync(
+            allowed.Functions,
+            "write_text",
+            $$"""{"uri":"{{skillUri}}","content":"payload"}""");
+        Assert.Equal("payload", await File.ReadAllTextAsync(skillPath, cancellationToken));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task WithheldLinkTargetsReceiveNoSurfaceGrant()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var project = Directory.CreateDirectory(Path.Combine(_workspace.ParentPath, "project")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(project, "marker.txt"), "original project", cancellationToken);
+        _ = CreateLinkedWorkspace(project, "linked");
+
+        var replacement = Directory.CreateDirectory(Path.Combine(_workspace.ParentPath, "project-replacement")).FullName;
+        await TempArea.DeleteAsync(project, cancellationToken);
+        Directory.Move(replacement, project);
+
+        var snapshot = Workspace.Create(WorkspaceHome.Ensure(_workspace.Path, _workspace.Path)).Capture();
+        var links = snapshot.Links ?? throw new InvalidOperationException("missing links");
+        Assert.Equal(WorkspaceLinkState.IdentityChanged, links.HealthByName["linked"].State);
+
+        var policy = TestPermissionPolicies.Unconfigured()
+            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot));
+        Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Read, project));
+        Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Write, project));
+
+        await TempArea.DeleteAsync(project, cancellationToken);
+        var missing = Workspace.Create(WorkspaceHome.Ensure(_workspace.Path, _workspace.Path)).Capture();
+        var missingLinks = missing.Links ?? throw new InvalidOperationException("missing links");
+        Assert.Equal(WorkspaceLinkState.TargetMissing, missingLinks.HealthByName["linked"].State);
+        var missingPolicy = TestPermissionPolicies.Unconfigured()
+            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(missing));
+        Assert.False(WorkspacePermissionSurface.IsAllowed(missingPolicy, PermissionKind.Read, project));
+        Assert.False(WorkspacePermissionSurface.IsAllowed(missingPolicy, PermissionKind.Write, project));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public void LinkTargetsThatCannotBeLiteralPatternsAreSkipped()
+    {
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        var comma = Directory.CreateDirectory(Path.Combine(_workspace.ParentPath, "project,comma")).FullName;
+        var variable = Directory.CreateDirectory(Path.Combine(_workspace.ParentPath, "project-${env.HOME}")).FullName;
+        var plain = Directory.CreateDirectory(Path.Combine(_workspace.ParentPath, "project")).FullName;
+        var workspace = Workspace.Create(WorkspaceHome.Ensure(_workspace.Path, _workspace.Path));
+        workspace.OpenLink(comma, "comma");
+        workspace.OpenLink(variable, "token");
+        workspace.OpenLink(plain, "plain");
+
+        var policy = TestPermissionPolicies.Unconfigured()
+            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspace.Capture()));
+
+        Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Read, comma));
+        Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Write, comma));
+        Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Read, variable));
+        Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Write, variable));
+        Assert.True(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Read, plain));
+        Assert.True(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Write, plain));
+
+        // A directory literally named "${env.HOME}" is never expanded into the real home path.
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (profile.Length > 0)
+            Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Read, profile));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task RegisteredProjectLinksAreReadableAndWritableThroughTheManagedHop()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

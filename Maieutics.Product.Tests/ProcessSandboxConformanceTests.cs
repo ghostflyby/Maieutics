@@ -80,10 +80,12 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         var policy = TestPermissionPolicies.Unconfigured().Acquire(
             WorkspacePermissionSurface.ModelToolBaseline(context.Capture()));
         var profile = PolicyProcessSandboxPolicy.Classify(
-            policy, "/bin/echo", [], temporary, context.RootPath);
+            policy, "/bin/echo", [], temporary, context.RootPath,
+            trustedProjectRoots: WorkspacePermissionSurface.MountedProjectRoots(context.Capture()));
 
         Assert.Contains(project, profile.WritablePaths);
         Assert.Contains(project, profile.ReadOnlyPaths);
+        Assert.Contains(project, profile.TrustedPaths);
         Assert.Contains(context.RootPath, profile.WritablePaths);
         // Seatbelt is macOS-only and its SBPL literals escape Windows separators, so the
         // rendered grant is only meaningful on the Unix hosts that can launch it.
@@ -91,6 +93,40 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
             Assert.Contains(
                 $"(allow file-write* (subpath \"{project}\")",
                 PolicyProcessSandboxPolicy.BuildSeatbeltProfile(profile));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TerminalRunWritesInsideAMountedProjectWithASymlinkedAncestor()
+    {
+        RequireUnix();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var actualParent = Directory.CreateDirectory(Path.Combine(PhysicalParent, "actual-parent")).FullName;
+        var aliasParent = Path.Combine(PhysicalParent, "alias-parent");
+        Directory.CreateSymbolicLink(aliasParent, actualParent);
+        // Deliberately keep the caller's spelling: no ResolveRealPath here, so the registered
+        // target reaches the sandbox with a symlinked ancestor.
+        var project = Directory.CreateDirectory(Path.Combine(aliasParent, "project")).FullName;
+        var physicalProject = PolicyProcessSandboxPolicy.ResolveRealPath(project);
+        Assert.NotNull(physicalProject);
+        Assert.NotEqual(project, physicalProject);
+        var home = WorkspaceHome.Ensure(
+            Directory.CreateDirectory(Path.Combine(PhysicalParent, "symlink-home")).FullName, PhysicalParent);
+        var context = Workspace.Create(home);
+        context.OpenLink(project, "mounted");
+        var output = Path.Combine(project, "written.txt");
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
+            trustedProjectRoots: () => WorkspacePermissionSurface.MountedProjectRoots(context.Capture()));
+        await using var registry = new TerminalRegistry(
+            context, new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
+            TestPermissionPolicies.Unconfigured(), new ProcessExecution(sandbox));
+
+        var result = await registry.RunOnceAsync(AgentSessionId.Create(), "/bin/sh",
+            ["-c", "printf mounted >\"$1\"", "sandbox-test", output],
+            TimeSpan.FromSeconds(15), new TerminalSnapshotRequest(), budget.Token);
+
+        Assert.True(result.Settled);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("mounted", await File.ReadAllTextAsync(output, budget.Token));
     }
 
     [Fact(Timeout = 30_000)]

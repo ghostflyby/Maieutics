@@ -352,26 +352,6 @@ public sealed class AgentTranscriptSessionTests
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task ProviderNoticeStreamsAsANonFatalDiagnosticEvent()
-    {
-        var update = new ChatResponseUpdate(ChatRole.Assistant, "answer")
-        {
-            MessageId = "response",
-            AdditionalProperties = new AdditionalPropertiesDictionary
-            {
-                [AgentProviderNotice.UpdatePropertyName] = "The endpoint rejected the native apply_patch tool."
-            }
-        };
-        var session = new AgentSession(new RecordingClient((_, _) => StreamUpdatesAsync(update)));
-
-        var turn = await CompleteTurnAsync(session, "question", TestContext.Current.CancellationToken);
-
-        var notice = Assert.Single(turn.Events.OfType<AgentProviderNotice>());
-        Assert.Equal("The endpoint rejected the native apply_patch tool.", notice.Message);
-        Assert.Equal("answer", turn.Result.AssistantMessage.Text);
-    }
-
-    [Fact(Timeout = 30_000)]
     public async Task CancellationAfterSummaryCommitsContextWithoutSummaryAndReleasesTheSession()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

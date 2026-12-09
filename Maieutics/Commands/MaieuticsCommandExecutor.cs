@@ -984,13 +984,6 @@ internal sealed class MaieuticsCommandExecutor(
                 output.Append("- ").Append(MarkdownText.CodeSpan(model.Id));
                 if (model.ContextWindow.HasValue)
                     output.Append(" (").Append(model.ContextWindow.Value).Append(" context)");
-                else if (model.MaxOutputTokens.HasValue)
-                    output.Append(" (").Append(model.MaxOutputTokens.Value).Append(" max output)");
-
-                if (model.InputModalities.Count > 0)
-                    output.Append(" — input: ").Append(string.Join(", ", model.InputModalities));
-                if (model.GenerationMethods.Count > 0)
-                    output.Append("; ").Append(string.Join(", ", model.GenerationMethods));
 
                 var configured = configuredModelIds
                     .Contains((group.SourceId, model.Id));

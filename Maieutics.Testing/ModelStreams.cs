@@ -9,20 +9,8 @@ namespace Maieutics.Testing;
 public static class ModelStreams
 {
     /// <summary>Serves the raw SSE answer stream for the CreateChatCompletionsStream scenario; see the shape below.</summary>
-    public static string CreateChatCompletionsStream(
-        string text,
-        string? reasoning = null,
-        long cachedTokens = 0,
-        long reasoningTokens = 0)
+    public static string CreateChatCompletionsStream(string text, string? reasoning = null)
     {
-        var usage = cachedTokens == 0 && reasoningTokens == 0
-            ? string.Empty
-            : "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"created\":0," +
-              "\"model\":\"test-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":1," +
-              "\"completion_tokens\":1,\"total_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":" +
-              cachedTokens.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-              "},\"completion_tokens_details\":{\"reasoning_tokens\":" +
-              reasoningTokens.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}}}\n\n";
         return (reasoning is null
                    ? string.Empty
                    : "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"created\":0," +
@@ -35,7 +23,6 @@ public static class ModelStreams
                "},\"finish_reason\":null}]}\n\n" +
                "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"created\":0," +
                "\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
-               usage +
                "data: [DONE]\n\n";
     }
 
@@ -54,15 +41,9 @@ public static class ModelStreams
     }
 
     /// <summary>Serves the raw SSE answer stream for the CreateResponsesStream scenario; see the shape below.</summary>
-    public static string CreateResponsesStream(
-        string text,
-        string? reasoning = null,
-        long cachedTokens = 0,
-        long reasoningTokens = 0)
+    public static string CreateResponsesStream(string text, string? reasoning = null)
     {
-        if (reasoning is not null)
-            return AddReasoningSummary(
-                CreateResponsesStream(text, reasoning: null, cachedTokens, reasoningTokens), reasoning);
+        if (reasoning is not null) return AddReasoningSummary(CreateResponsesStream(text), reasoning);
 
         const string inProgressResponse =
             "{\"id\":\"resp-test\",\"object\":\"response\",\"created_at\":0," +
@@ -87,12 +68,8 @@ public static class ModelStreams
             "\"temperature\":null,\"text\":{\"format\":{\"type\":\"text\"}}," +
             "\"tool_choice\":\"auto\",\"tools\":[],\"top_p\":null," +
             "\"truncation\":\"disabled\",\"usage\":{\"input_tokens\":1," +
-            "\"input_tokens_details\":{\"cached_tokens\":" +
-            cachedTokens.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-            "},\"output_tokens\":1," +
-            "\"output_tokens_details\":{\"reasoning_tokens\":" +
-            reasoningTokens.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-            "},\"total_tokens\":2}," +
+            "\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":1," +
+            "\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":2}," +
             "\"metadata\":{}}";
 
         return
@@ -416,51 +393,6 @@ public static class ModelStreams
 
                event: message_delta
                data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5,"server_tool_use":{"web_search_requests":1}}}
-
-               event: message_stop
-               data: {"type":"message_stop"}
-
-               """;
-    }
-
-    /// <summary>A modern Claude turn: signed extended thinking, a redacted thinking block, the
-    /// answer text, and usage carrying cache creation/read counts. The signature is a fixed
-    /// opaque value the replay assertions can look for.</summary>
-    public static string CreateThinkingStream()
-    {
-        return """
-               event: message_start
-               data: {"type":"message_start","message":{"id":"msg_think","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0,"cache_creation_input_tokens":7,"cache_read_input_tokens":3}}}
-
-               event: content_block_start
-               data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
-
-               event: content_block_delta
-               data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me reason."}}
-
-               event: content_block_delta
-               data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIGNATURE-OPAQUE"}}
-
-               event: content_block_stop
-               data: {"type":"content_block_stop","index":0}
-
-               event: content_block_start
-               data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"REDACTED-OPAQUE"}}
-
-               event: content_block_stop
-               data: {"type":"content_block_stop","index":1}
-
-               event: content_block_start
-               data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}
-
-               event: content_block_delta
-               data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Modern answer."}}
-
-               event: content_block_stop
-               data: {"type":"content_block_stop","index":2}
-
-               event: message_delta
-               data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}
 
                event: message_stop
                data: {"type":"message_stop"}

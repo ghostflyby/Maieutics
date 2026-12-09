@@ -18,7 +18,6 @@ using Maieutics.Plugins.Contributions;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
 using Maieutics.Providers.OpenAI;
-using Maieutics.Providers.Probing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -220,9 +219,6 @@ public static class MaieuticsHost
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(applicationPaths);
         builder.Services.AddSingleton(workspaceHome);
-        builder.Services.AddSingleton(static services => new EndpointProbeStore(
-            services.GetRequiredService<ApplicationPaths>().EndpointProbesPath,
-            services.GetRequiredService<TimeProvider>()));
         builder.Services.AddSingleton<IConfiguredChatClientFactory, OpenAiChatClientFactory>();
         builder.Services.AddSingleton<IConfiguredChatClientFactory, AnthropicChatClientFactory>();
         builder.Services.AddSingleton<PermissionOverrideRegistry>();

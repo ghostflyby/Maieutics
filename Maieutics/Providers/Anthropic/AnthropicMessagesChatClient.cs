@@ -1,7 +1,5 @@
 using System.Buffers;
-using System.Net;
 using System.Net.Http.Headers;
-using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -13,6 +11,7 @@ namespace Maieutics.Providers.Anthropic;
 internal sealed class AnthropicMessagesChatClient : IChatClient
 {
     private const string AnthropicVersion = "2023-06-01";
+    private const int DefaultMaxOutputTokens = 4096;
 
     /// <summary>Anthropic's server-executed web search tool. The version selects behavior; no
     /// beta header is involved.</summary>
@@ -25,104 +24,22 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
     /// indices valid across turns (an altered or dropped value is a 400).</summary>
     internal const string RawBlockProperty = "anthropicRawBlock";
 
-    /// <summary>The process-wide connection pool. One handler per client would exhaust sockets
-    /// under repeated profile generations while pooling here keeps keep-alive reuse.</summary>
-    private static readonly SocketsHttpHandler SharedHandler = new()
-    {
-        AutomaticDecompression = DecompressionMethods.None,
-        ConnectTimeout = TimeSpan.FromSeconds(20),
-        PooledConnectionLifetime = TimeSpan.FromMinutes(10)
-    };
-
     private readonly HttpClient _httpClient;
-    private readonly bool _ownsHttpClient;
-    private readonly AnthropicChatSettings _settings;
     private readonly string _model;
 
-    /// <summary>Uses a source-owned client so every profile generation of one source shares the
-    /// same pooled connection state; the caller keeps it alive for the source's lifetime.</summary>
     internal AnthropicMessagesChatClient(
         string model,
-        HttpClient httpClient,
-        AnthropicChatSettings settings)
+        string apiKey,
+        Uri? endpoint,
+        HttpMessageHandler? handler = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
-        _model = model;
-        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
-        _ownsHttpClient = false;
-    }
-
-    /// <summary>Creates the source-owned client used by every profile generation of one source.
-    /// The connection pool is the process-wide handler, so the per-source client carries only
-    /// credentials and the base address.</summary>
-    internal static HttpClient CreatePooledHttpClient(string apiKey, Uri? endpoint)
-    {
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
-        var client = new HttpClient(SharedHandler, disposeHandler: false)
-        {
-            BaseAddress = NormalizeEndpoint(endpoint ?? new Uri("https://api.anthropic.com/"))
-        };
-        client.DefaultRequestHeaders.Add("anthropic-version", AnthropicVersion);
-        client.DefaultRequestHeaders.Add("x-api-key", apiKey);
-        return client;
-    }
-
-    internal AnthropicMessagesChatClient(
-        string model,
-        string apiKey,
-        Uri? endpoint,
-        HttpMessageHandler? handler = null)
-        : this(
-            model,
-            apiKey,
-            endpoint,
-            new AnthropicSourceOptions(apiKey, endpoint).ResolveSettings(null, null),
-            handler)
-    {
-    }
-
-    internal AnthropicMessagesChatClient(
-        string model,
-        AnthropicChatSettings settings,
-        HttpMessageHandler? handler = null)
-        : this(model, apiKey: null, endpoint: null, settings, handler)
-    {
-    }
-
-    /// <summary>Binds the client to one configured source and model. The API key travels in the
-    /// client's default headers, so the pooled handler stays shared while credentials remain
-    /// per source generation.</summary>
-    internal AnthropicMessagesChatClient(
-        string model,
-        string apiKey,
-        Uri? endpoint,
-        AnthropicChatSettings settings)
-        : this(model, apiKey, endpoint, settings, handler: null)
-    {
-    }
-
-    private AnthropicMessagesChatClient(
-        string model,
-        string? apiKey,
-        Uri? endpoint,
-        AnthropicChatSettings settings,
-        HttpMessageHandler? handler)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(model);
         _model = model;
-        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
-        _httpClient = handler is null
-            ? new HttpClient(SharedHandler, disposeHandler: false)
-            : new HttpClient(handler, true);
+        _httpClient = handler is null ? new HttpClient() : new HttpClient(handler, true);
         _httpClient.BaseAddress = NormalizeEndpoint(endpoint ?? new Uri("https://api.anthropic.com/"));
+        _httpClient.DefaultRequestHeaders.Add("x-api-key", apiKey);
         _httpClient.DefaultRequestHeaders.Add("anthropic-version", AnthropicVersion);
-        _ownsHttpClient = true;
-        if (apiKey is not null)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
-            _httpClient.DefaultRequestHeaders.Add("x-api-key", apiKey);
-        }
     }
 
     public async Task<ChatResponse> GetResponseAsync(
@@ -165,17 +82,36 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                 new HttpRequestException("The provider rejected the request.", null, response.StatusCode));
         }
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var reader = new StreamReader(stream, Encoding.UTF8, false);
+
+        var eventData = new StringBuilder();
         var blocks = new Dictionary<int, StreamingBlock>();
         var messageUsage = new MessageUsage();
-        // The BCL parser owns SSE framing (multi-line data, CRLF, comments, and an EOF that
-        // closes the final event without a trailing blank line), so the adapter only maps each
-        // event payload.
-        await foreach (var item in SseParser.Create(new EndOfStreamTerminatedStream(stream))
-                           .EnumerateAsync(cancellationToken).ConfigureAwait(false))
+        while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
-            if (string.IsNullOrWhiteSpace(item.Data)) continue;
+            if (line.Length != 0)
+            {
+                if (line.StartsWith("data:", StringComparison.Ordinal))
+                {
+                    if (eventData.Length > 0) eventData.Append('\n');
 
-            foreach (var update in ProcessEvent(item.Data, blocks, messageUsage))
+                    eventData.Append(line.AsSpan("data:".Length).TrimStart());
+                }
+
+                continue;
+            }
+
+            if (eventData.Length == 0) continue;
+
+            foreach (var update in ProcessEvent(eventData.ToString(), blocks, messageUsage))
+                yield return update;
+
+            eventData.Clear();
+        }
+
+        if (eventData.Length > 0)
+        {
+            foreach (var update in ProcessEvent(eventData.ToString(), blocks, messageUsage))
                 yield return update;
         }
 
@@ -190,7 +126,7 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
 
     public void Dispose()
     {
-        if (_ownsHttpClient) _httpClient.Dispose();
+        _httpClient.Dispose();
     }
 
     private static IReadOnlyList<ChatResponseUpdate> ProcessEvent(
@@ -235,8 +171,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
 
         usage.InputTokens = ReadTokenCount(reported, "input_tokens");
         usage.OutputTokens = ReadTokenCount(reported, "output_tokens");
-        usage.CacheCreationInputTokens = ReadTokenCount(reported, "cache_creation_input_tokens");
-        usage.CacheReadInputTokens = ReadTokenCount(reported, "cache_read_input_tokens");
     }
 
     /// <summary>Emits the message's usage as one usage content. Anthropic reports input tokens
@@ -247,28 +181,12 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
     private static IReadOnlyList<ChatResponseUpdate> FinishMessage(JsonElement root, MessageUsage usage)
     {
         if (root.TryGetProperty("usage", out var reported))
-        {
             usage.OutputTokens = ReadTokenCount(reported, "output_tokens") ?? usage.OutputTokens;
-            usage.CacheCreationInputTokens =
-                ReadTokenCount(reported, "cache_creation_input_tokens") ?? usage.CacheCreationInputTokens;
-            usage.CacheReadInputTokens =
-                ReadTokenCount(reported, "cache_read_input_tokens") ?? usage.CacheReadInputTokens;
-        }
 
-        var uncachedInputTokens = usage.InputTokens;
+        var inputTokens = usage.InputTokens;
         var outputTokens = usage.OutputTokens;
-        var cacheCreationTokens = usage.CacheCreationInputTokens;
-        var cacheReadTokens = usage.CacheReadInputTokens;
-        if (uncachedInputTokens is null && outputTokens is null && cacheCreationTokens is null &&
-            cacheReadTokens is null)
-            return [];
+        if (inputTokens is null && outputTokens is null) return [];
 
-        // Anthropic's input_tokens counts only the uncached prefix; cache creation and read
-        // tokens complete the provider-neutral input total. The read count also stays visible
-        // as the cached-input subset the runtime reports.
-        var inputTokens = uncachedInputTokens is null && cacheCreationTokens is null && cacheReadTokens is null
-            ? (long?)null
-            : (uncachedInputTokens ?? 0) + (cacheCreationTokens ?? 0) + (cacheReadTokens ?? 0);
         return
         [
             new ChatResponseUpdate(
@@ -278,14 +196,7 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                     {
                         InputTokenCount = inputTokens,
                         OutputTokenCount = outputTokens,
-                        TotalTokenCount = (inputTokens ?? 0) + (outputTokens ?? 0),
-                        CachedInputTokenCount = cacheReadTokens,
-                        AdditionalCounts = cacheCreationTokens is { } creation
-                            ? new AdditionalPropertiesDictionary<long>
-                            {
-                                ["cache_creation_input_tokens"] = creation
-                            }
-                            : null
+                        TotalTokenCount = (inputTokens ?? 0) + (outputTokens ?? 0)
                     })
                 ])
         ];
@@ -353,30 +264,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
 
                 return [];
             }
-            case "thinking_delta":
-            {
-                if (!blocks.TryGetValue(index, out var thinking) ||
-                    thinking.Kind != StreamingBlockKind.Thinking)
-                    throw new InvalidDataException(
-                        $"Anthropic streamed thinking text for unknown content block {index}.");
-
-                if (delta.TryGetProperty("thinking", out var text) &&
-                    text.ValueKind == JsonValueKind.String)
-                    thinking.TextBuilder.Append(text.GetString());
-                return [];
-            }
-            case "signature_delta":
-            {
-                if (!blocks.TryGetValue(index, out var thinking) ||
-                    thinking.Kind != StreamingBlockKind.Thinking)
-                    throw new InvalidDataException(
-                        $"Anthropic streamed a thinking signature for unknown content block {index}.");
-
-                if (delta.TryGetProperty("signature", out var signature) &&
-                    signature.ValueKind == JsonValueKind.String)
-                    thinking.Signature = signature.GetString();
-                return [];
-            }
             default:
                 return [];
         }
@@ -410,10 +297,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                         ChatRole.Assistant,
                         [CreateServerToolUseContent(block)])
                 ];
-            case StreamingBlockKind.Thinking:
-                return CreateThinkingUpdate(block);
-            case StreamingBlockKind.RedactedThinking:
-                return CreateRedactedThinkingUpdate(block);
             case StreamingBlockKind.Text:
             {
                 // The text and its citations both arrive as deltas, so the complete block can
@@ -485,54 +368,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         return content;
     }
 
-    /// <summary>Builds the private reasoning content for a completed thinking block. The exact
-    /// wire form is preserved so the next turn replays the provider's signature unchanged; the
-    /// runtime keeps the content out of the public transcript.</summary>
-    private static IReadOnlyList<ChatResponseUpdate> CreateThinkingUpdate(StreamingBlock block)
-    {
-        var content = new TextReasoningContent(block.TextBuilder.ToString())
-        {
-            ProtectedData = block.Signature
-        };
-        var raw = block.RawBlock ?? BuildThinkingBlock(block);
-        content.AdditionalProperties = new AdditionalPropertiesDictionary
-        {
-            [RawBlockProperty] = raw
-        };
-        return [new ChatResponseUpdate(ChatRole.Assistant, [content])];
-    }
-
-    private static IReadOnlyList<ChatResponseUpdate> CreateRedactedThinkingUpdate(StreamingBlock block)
-    {
-        if (block.RawBlock is not { } raw)
-            throw new InvalidDataException("Anthropic redacted a thinking block without its payload.");
-
-        var content = new TextReasoningContent(null)
-        {
-            ProtectedData = block.Signature,
-            AdditionalProperties = new AdditionalPropertiesDictionary
-            {
-                [RawBlockProperty] = raw
-            }
-        };
-        return [new ChatResponseUpdate(ChatRole.Assistant, [content])];
-    }
-
-    private static JsonElement BuildThinkingBlock(StreamingBlock block)
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        using var writer = new Utf8JsonWriter(buffer);
-        writer.WriteStartObject();
-        writer.WriteString("type", "thinking");
-        writer.WriteString("thinking", block.TextBuilder.ToString());
-        writer.WriteString("signature", block.Signature ?? string.Empty);
-        writer.WriteEndObject();
-        writer.Flush();
-        using var document = JsonDocument.Parse(buffer.WrittenMemory);
-        return document.RootElement.Clone();
-    }
-
-
     private static JsonElement BuildServerToolUseBlock(
         StreamingBlock block,
         Dictionary<string, object?> arguments)
@@ -589,11 +424,8 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         using var writer = new Utf8JsonWriter(buffer);
         writer.WriteStartObject();
         writer.WriteString("model", _model);
-        writer.WriteNumber("max_tokens", options?.MaxOutputTokens ?? _settings.MaxOutputTokens);
+        writer.WriteNumber("max_tokens", options?.MaxOutputTokens ?? DefaultMaxOutputTokens);
         writer.WriteBoolean("stream", true);
-        WriteThinking(writer, options);
-        var promptCaching = _settings.PromptCaching &&
-                            options?.AdditionalProperties?.ContainsKey(AgentChatOptionKeys.DisablePromptCaching) != true;
 
         var systemBlocks = materialized
             .Where(static message => message.Role == ChatRole.System)
@@ -603,64 +435,26 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         if (systemBlocks.Count > 0)
         {
             writer.WriteStartArray("system");
-            for (var index = 0; index < systemBlocks.Count; index++)
+            foreach (var text in systemBlocks)
             {
                 writer.WriteStartObject();
                 writer.WriteString("type", "text");
-                writer.WriteString("text", systemBlocks[index]);
-                if (promptCaching && index == systemBlocks.Count - 1) WriteCacheControl(writer);
+                writer.WriteString("text", text);
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
         }
 
-        var conversation = materialized.Where(static message => message.Role != ChatRole.System).ToArray();
-        var cacheBoundary = promptCaching
-            ? Array.FindLastIndex(conversation, static message => message.Role == ChatRole.User)
-            : -1;
         writer.WritePropertyName("messages");
         writer.WriteStartArray();
-        for (var index = 0; index < conversation.Length; index++)
-            WriteMessage(writer, conversation[index], cacheBoundary == index);
+        foreach (var message in materialized.Where(static message => message.Role != ChatRole.System))
+            WriteMessage(writer, message);
 
         writer.WriteEndArray();
-        WriteTools(writer, options?.Tools, ReadMaxBuiltinToolCalls(options), promptCaching);
+        WriteTools(writer, options?.Tools, ReadMaxBuiltinToolCalls(options));
         writer.WriteEndObject();
         writer.Flush();
         return buffer.WrittenSpan.ToArray();
-    }
-
-    /// <summary>Writes the configured extended-thinking request. A budget uses the explicit
-    /// enabled form; an adaptive effort uses the provider's adaptive mode with its output
-    /// configuration. A degradation retry asks for the parameter-free form.</summary>
-    private void WriteThinking(Utf8JsonWriter writer, ChatOptions? options)
-    {
-        if (options?.AdditionalProperties?.ContainsKey(AgentChatOptionKeys.DisableReasoning) == true) return;
-
-        if (_settings.ThinkingBudgetTokens is { } budgetTokens)
-        {
-            writer.WriteStartObject("thinking");
-            writer.WriteString("type", "enabled");
-            writer.WriteNumber("budget_tokens", budgetTokens);
-            writer.WriteEndObject();
-            return;
-        }
-
-        if (_settings.ThinkingEffort is not { } effort) return;
-
-        writer.WriteStartObject("thinking");
-        writer.WriteString("type", "adaptive");
-        writer.WriteEndObject();
-        writer.WriteStartObject("output_config");
-        writer.WriteString("effort", effort);
-        writer.WriteEndObject();
-    }
-
-    private static void WriteCacheControl(Utf8JsonWriter writer)
-    {
-        writer.WriteStartObject("cache_control");
-        writer.WriteString("type", "ephemeral");
-        writer.WriteEndObject();
     }
 
     /// <summary>Extracts the runtime's per-request ceiling on built-in tool calls from the
@@ -673,43 +467,23 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
             : null;
     }
 
-    private static void WriteMessage(Utf8JsonWriter writer, ChatMessage message, bool cacheBoundary)
+    private static void WriteMessage(Utf8JsonWriter writer, ChatMessage message)
     {
         writer.WriteStartObject();
         writer.WriteString("role", message.Role == ChatRole.Assistant ? "assistant" : "user");
         writer.WritePropertyName("content");
         writer.WriteStartArray();
-        var contents = MergeAssistantText(message);
-        for (var index = 0; index < contents.Count; index++)
-        {
-            var content = contents[index];
-            var cacheLast = cacheBoundary && index == contents.Count - 1;
+        foreach (var content in MergeAssistantText(message))
             switch (content)
             {
                 case TextContent text:
                     // The merged block carries a preserved wire form when the provider's text
                     // block had citations, and is rebuilt from the neutral fields otherwise.
-                    if (TryWriteRawBlock(writer, text, cacheLast)) break;
+                    if (TryWriteRawBlock(writer, text)) break;
 
                     writer.WriteStartObject();
                     writer.WriteString("type", "text");
                     writer.WriteString("text", text.Text);
-                    if (cacheLast) WriteCacheControl(writer);
-                    writer.WriteEndObject();
-                    break;
-                case TextReasoningContent reasoning:
-                    // Signed thinking blocks must replay verbatim; their signature is what
-                    // binds the block to the provider's internal reasoning state.
-                    if (TryWriteRawBlock(writer, reasoning, cacheLast: false)) break;
-
-                    if (reasoning.ProtectedData is not { Length: > 0 } signature)
-                        throw new NotSupportedException(
-                            "An Anthropic thinking block cannot be replayed without its signature.");
-
-                    writer.WriteStartObject();
-                    writer.WriteString("type", "thinking");
-                    writer.WriteString("thinking", reasoning.Text);
-                    writer.WriteString("signature", signature);
                     writer.WriteEndObject();
                     break;
                 case DataContent { MediaType: "image/png" or "image/jpeg" or "image/gif" or "image/webp" } image:
@@ -720,18 +494,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                     writer.WriteString("media_type", image.MediaType);
                     writer.WriteBase64String("data", image.Data.Span);
                     writer.WriteEndObject();
-                    if (cacheLast) WriteCacheControl(writer);
-                    writer.WriteEndObject();
-                    break;
-                case DataContent { MediaType: "application/pdf" } document:
-                    writer.WriteStartObject();
-                    writer.WriteString("type", "document");
-                    writer.WriteStartObject("source");
-                    writer.WriteString("type", "base64");
-                    writer.WriteString("media_type", document.MediaType);
-                    writer.WriteBase64String("data", document.Data.Span);
-                    writer.WriteEndObject();
-                    if (cacheLast) WriteCacheControl(writer);
                     writer.WriteEndObject();
                     break;
                 case FunctionCallContent call:
@@ -741,7 +503,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                     writer.WriteString("name", call.Name);
                     writer.WritePropertyName("input");
                     WriteArguments(writer, call.Arguments);
-                    if (cacheLast) WriteCacheControl(writer);
                     writer.WriteEndObject();
                     break;
                 case FunctionResultContent result:
@@ -749,20 +510,19 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                     writer.WriteString("type", "tool_result");
                     writer.WriteString("tool_use_id", result.CallId);
                     writer.WriteString("content", FormatResult(result.Result));
-                    if (cacheLast) WriteCacheControl(writer);
                     writer.WriteEndObject();
                     break;
                 case WebSearchToolCallContent search:
                     // Replay the exact server_tool_use block Anthropic sent. Its input and id
                     // are what the following result block is bound to.
-                    if (TryWriteRawBlock(writer, search, cacheLast)) break;
+                    if (TryWriteRawBlock(writer, search)) break;
 
                     throw new NotSupportedException(
                         "An Anthropic web search call cannot be replayed without its original wire block.");
                 case WebSearchToolResultContent searchResult:
                     // Replay verbatim so encrypted_content survives; an altered or dropped
                     // value makes Anthropic reject the follow-up request.
-                    if (TryWriteRawBlock(writer, searchResult, cacheLast)) break;
+                    if (TryWriteRawBlock(writer, searchResult)) break;
 
                     throw new NotSupportedException(
                         "An Anthropic web search result cannot be replayed without its original wire block.");
@@ -772,7 +532,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                     throw new NotSupportedException(
                         $"Anthropic Messages does not support content type '{content.GetType().Name}'.");
             }
-        }
 
         writer.WriteEndArray();
         writer.WriteEndObject();
@@ -824,11 +583,9 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
     }
 
     /// <summary>Writes the content's preserved wire block, when it has one. Returns false when
-    /// there is nothing to replay and the caller should use its neutral projection, or when a
-    /// cache breakpoint must be injected and the preserved block cannot carry it.</summary>
-    private static bool TryWriteRawBlock(Utf8JsonWriter writer, AIContent content, bool cacheLast)
+    /// there is nothing to replay and the caller should use its neutral projection.</summary>
+    private static bool TryWriteRawBlock(Utf8JsonWriter writer, AIContent content)
     {
-        if (cacheLast) return false;
         if (content.AdditionalProperties is not { } properties ||
             !properties.TryGetValue(RawBlockProperty, out var value) ||
             value is not JsonElement block)
@@ -838,20 +595,14 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         return true;
     }
 
-    private void WriteTools(
-        Utf8JsonWriter writer,
-        IList<AITool>? tools,
-        int? maxBuiltinToolCalls,
-        bool promptCaching)
+    private static void WriteTools(Utf8JsonWriter writer, IList<AITool>? tools, int? maxBuiltinToolCalls)
     {
         if (tools is not { Count: > 0 }) return;
 
         writer.WritePropertyName("tools");
         writer.WriteStartArray();
-        for (var index = 0; index < tools.Count; index++)
+        foreach (var tool in tools)
         {
-            var tool = tools[index];
-            var cacheLast = promptCaching && index == tools.Count - 1;
             switch (tool)
             {
                 case AIFunctionDeclaration function:
@@ -862,7 +613,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
 
                     writer.WritePropertyName("input_schema");
                     function.JsonSchema.WriteTo(writer);
-                    if (cacheLast) WriteCacheControl(writer);
                     writer.WriteEndObject();
                     break;
                 case HostedWebSearchTool:
@@ -873,7 +623,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                     writer.WriteString("type", WebSearchToolType);
                     writer.WriteString("name", WebSearchToolName);
                     if (maxBuiltinToolCalls is { } maxUses) writer.WriteNumber("max_uses", maxUses);
-                    if (cacheLast) WriteCacheControl(writer);
                     writer.WriteEndObject();
                     break;
                 default:
@@ -994,33 +743,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
 
                 return [];
             }
-            case "thinking":
-            {
-                var thinking = StreamingBlock.Thinking();
-                if (block.TryGetProperty("thinking", out var text) && text.ValueKind == JsonValueKind.String)
-                    thinking.TextBuilder.Append(text.GetString());
-                if (block.TryGetProperty("signature", out var signature) &&
-                    signature.ValueKind == JsonValueKind.String)
-                    thinking.Signature = signature.GetString();
-
-                if (!blocks.TryAdd(index, thinking))
-                    throw new InvalidDataException($"Anthropic repeated content block index {index}.");
-
-                return [];
-            }
-            case "redacted_thinking":
-            {
-                // The redacted payload is opaque but load-bearing: it replays verbatim so the
-                // provider can restore the reasoning state it withheld from the client.
-                var redacted = StreamingBlock.RedactedThinking(block.Clone());
-                if (block.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.String)
-                    redacted.Signature = data.GetString();
-
-                if (!blocks.TryAdd(index, redacted))
-                    throw new InvalidDataException($"Anthropic repeated content block index {index}.");
-
-                return [];
-            }
             case "web_search_tool_result":
             {
                 var toolUseId = block.GetProperty("tool_use_id").GetString()
@@ -1080,76 +802,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         return value.EndsWith('/') ? endpoint : new Uri(value + '/');
     }
 
-    /// <summary>Terminates a final SSE event that the server closed without a trailing blank
-    /// line. The BCL parser dispatches an event only on a line boundary, so a stream that ends
-    /// mid-line would otherwise lose its last event; appending blank lines at EOF makes the EOF
-    /// itself the boundary.</summary>
-    private sealed class EndOfStreamTerminatedStream(Stream inner) : Stream
-    {
-        private static readonly byte[] Terminator = "\n\n"u8.ToArray();
-        private int _terminatorOffset;
-        private bool _terminated;
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count)
-        {
-            throw new NotSupportedException();
-        }
-
-        public override async ValueTask<int> ReadAsync(
-            Memory<byte> buffer,
-            CancellationToken cancellationToken = default)
-        {
-            if (_terminated) return 0;
-
-            var read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (read != 0) return read;
-            if (_terminatorOffset >= Terminator.Length)
-            {
-                _terminated = true;
-                return 0;
-            }
-
-            var remaining = Terminator.Length - _terminatorOffset;
-            var count = Math.Min(buffer.Length, remaining);
-            Terminator.AsMemory(_terminatorOffset, count).CopyTo(buffer);
-            _terminatorOffset += count;
-            return count;
-        }
-
-        public override void Flush()
-        {
-        }
-
-        public override long Seek(long offset, SeekOrigin origin)
-        {
-            throw new NotSupportedException();
-        }
-
-        public override void SetLength(long value)
-        {
-            throw new NotSupportedException();
-        }
-
-        public override void Write(byte[] buffer, int offset, int count)
-        {
-            throw new NotSupportedException();
-        }
-    }
-
     /// <summary>The usage Anthropic has reported for the message currently streaming. Input
     /// tokens arrive with <c>message_start</c> and the final output count with
     /// <c>message_delta</c>; both sides are cumulative for the message, so the latest report
@@ -1159,10 +811,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         internal long? InputTokens { get; set; }
 
         internal long? OutputTokens { get; set; }
-
-        internal long? CacheCreationInputTokens { get; set; }
-
-        internal long? CacheReadInputTokens { get; set; }
     }
 
     private sealed class StreamingBlock(StreamingBlockKind kind, string callId = "", string name = "")
@@ -1182,10 +830,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         /// <summary>Citations attached to a text block, in arrival order.</summary>
         internal List<JsonElement> Citations { get; } = [];
 
-        /// <summary>The provider signature of a thinking block, or the opaque payload of a
-        /// redacted thinking block.</summary>
-        internal string? Signature { get; set; }
-
         /// <summary>The exact wire block, when Anthropic supplied one whole.</summary>
         internal JsonElement? RawBlock { get; set; }
 
@@ -1194,19 +838,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
             return new StreamingBlock(StreamingBlockKind.Text)
             {
                 RawBlock = block?.Clone()
-            };
-        }
-
-        internal static StreamingBlock Thinking()
-        {
-            return new StreamingBlock(StreamingBlockKind.Thinking);
-        }
-
-        internal static StreamingBlock RedactedThinking(JsonElement block)
-        {
-            return new StreamingBlock(StreamingBlockKind.RedactedThinking)
-            {
-                RawBlock = block
             };
         }
 
@@ -1224,8 +855,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
     private enum StreamingBlockKind
     {
         Text,
-        Thinking,
-        RedactedThinking,
         ToolCall,
         ServerToolUse
     }

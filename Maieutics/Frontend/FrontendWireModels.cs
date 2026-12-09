@@ -367,46 +367,6 @@ internal sealed record FrontendModelProfile(
     [property: JsonPropertyName("selected")]
     bool Selected);
 
-/// <summary>One model returned by a source's explicit discovery refresh.</summary>
-internal sealed record FrontendDiscoveredModel(
-    [property: JsonPropertyName("id")] string Id,
-    [property: JsonPropertyName("ownedBy")] string? OwnedBy,
-    [property: JsonPropertyName("createdAt")] DateTime? CreatedAt,
-    [property: JsonPropertyName("contextWindow")] long? ContextWindow,
-    [property: JsonPropertyName("maxOutputTokens")] long? MaxOutputTokens,
-    [property: JsonPropertyName("inputModalities")] string[] InputModalities,
-    [property: JsonPropertyName("outputModalities")] string[] OutputModalities,
-    [property: JsonPropertyName("generationMethods")] string[] GenerationMethods);
-
-/// <summary>One source's discovery refresh result.</summary>
-internal sealed record FrontendModelDiscoveryResponse(
-    [property: JsonPropertyName("sourceId")] string SourceId,
-    [property: JsonPropertyName("provider")] string Provider,
-    [property: JsonPropertyName("failure")] string? Failure,
-    [property: JsonPropertyName("models")] FrontendDiscoveredModel[] Models);
-
-/// <summary>The optional model selector for a probe request.</summary>
-internal sealed record FrontendEndpointProbeRequest(
-    [property: JsonPropertyName("model")] string? Model);
-
-/// <summary>A persisted endpoint probe result.</summary>
-internal sealed record FrontendEndpointProbe(
-    [property: JsonPropertyName("endpoint")] string Endpoint,
-    [property: JsonPropertyName("model")] string Model,
-    [property: JsonPropertyName("probedAt")] DateTimeOffset ProbedAt,
-    [property: JsonPropertyName("responses")] bool Responses,
-    [property: JsonPropertyName("chatCompletions")]
-    bool ChatCompletions,
-    [property: JsonPropertyName("functionCalling")]
-    bool FunctionCalling,
-    [property: JsonPropertyName("strictSchema")] bool StrictSchema,
-    [property: JsonPropertyName("applyPatch")] bool ApplyPatch,
-    [property: JsonPropertyName("imageInput")] bool ImageInput,
-    [property: JsonPropertyName("reasoning")] bool Reasoning,
-    [property: JsonPropertyName("promptCaching")] bool PromptCaching,
-    [property: JsonPropertyName("negative")] string[] Negative,
-    [property: JsonPropertyName("detail")] string? Detail);
-
 /// <summary>A status answer.</summary>
 internal sealed record FrontendStatusResponse(
     [property: JsonPropertyName("markdown")]
@@ -692,14 +652,6 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendUsage))]
 [JsonSerializable(typeof(FrontendModelProfile))]
 [JsonSerializable(typeof(FrontendModelProfile[]))]
-[JsonSerializable(typeof(FrontendDiscoveredModel))]
-[JsonSerializable(typeof(FrontendDiscoveredModel[]))]
-[JsonSerializable(typeof(FrontendModelDiscoveryResponse))]
-[JsonSerializable(typeof(FrontendModelDiscoveryResponse[]))]
-[JsonSerializable(typeof(FrontendEndpointProbeRequest))]
-[JsonSerializable(typeof(FrontendEndpointProbe))]
-[JsonSerializable(typeof(FrontendEndpointProbe[]))]
-[JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(FrontendStatusResponse))]
 [JsonSerializable(typeof(FrontendInputAnswer))]
 [JsonSerializable(typeof(FrontendIdeAnswer))]

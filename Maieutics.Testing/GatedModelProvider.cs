@@ -93,6 +93,7 @@ public sealed class GatedModelProvider : IAsyncDisposable
     /// <param name="applyPatchOperationJson">Apply-patch flow: the operation JSON.</param>
     /// <param name="webSearchFlow">Serve a server-executed web-search answer.</param>
     /// <param name="webSearchCalls">Web-search flow: how many search items to emit.</param>
+    /// <param name="thinkingFlow">Anthropic only: serve an extended-thinking stream.</param>
     public GatedModelProvider(
         ModelApiFlavor flavor = ModelApiFlavor.ChatCompletions,
         ProviderGateMode mode = ProviderGateMode.Gated,

@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using Maieutics.Agent;
 using Maieutics.Providers;
 using Maieutics.Providers.Probing;
-using Maieutics.Testing;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics.Product.Tests;
@@ -132,14 +131,14 @@ public sealed class CapabilityDegradationChatClientTests
     {
         await Task.Yield();
         cancellationToken.ThrowIfCancellationRequested();
-        throw new AgentProviderException(
-            AgentProviderFailureKind.InvalidRequest,
-            new InvalidOperationException("rejected"),
-            status,
-            "invalid_request_error");
-#pragma warning disable CS0162
+        if (status is >= 400 and <= 599)
+            throw new AgentProviderException(
+                AgentProviderFailureKind.InvalidRequest,
+                new InvalidOperationException("rejected"),
+                status,
+                "invalid_request_error");
+
         yield break;
-#pragma warning restore CS0162
     }
 
     private static async IAsyncEnumerable<ChatResponseUpdate> YieldAsync(

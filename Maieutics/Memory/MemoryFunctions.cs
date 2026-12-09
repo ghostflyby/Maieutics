@@ -163,7 +163,7 @@ internal sealed class MemoryResourceProvider(MemoryStore store) : IResourceCatal
             "text/plain; charset=utf-8"));
     }
 
-    public ValueTask<System.Collections.Immutable.ImmutableArray<ResourceCatalogEntry>> ListAsync(
+    public ValueTask<ImmutableArray<ResourceCatalogEntry>> ListAsync(
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

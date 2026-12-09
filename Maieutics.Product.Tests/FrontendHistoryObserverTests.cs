@@ -16,7 +16,7 @@ public sealed class FrontendHistoryObserverTests
         var observer = new FrontendHistoryObserver(channel.Writer, () => usage);
         var sessionId = AgentSessionId.Create();
 
-        observer.OnHistoryEvent(new AgentHistoryCompacted(sessionId, 4, 5, 2, 300, "command"));
+        observer.OnHistoryEvent(new AgentHistoryCompacted(sessionId, 4, 5, 2, "command"));
         observer.OnHistoryEvent(new AgentHistoryTrimmed(sessionId, 5, 1, 2, "evicted"));
 
         Assert.True(channel.Reader.TryRead(out var compacted));

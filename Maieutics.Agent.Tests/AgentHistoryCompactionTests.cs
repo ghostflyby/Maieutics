@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
-using ScriptedChatClient = Maieutics.Testing.ScriptedChatClient;
 
 namespace Maieutics.Agent.Tests;
 
@@ -39,6 +38,7 @@ public sealed class AgentHistoryCompactionTests
         Assert.Contains("earlier work was summarized", snapshot.Turns[0].Messages[0].Text);
         Assert.Equal("three", snapshot.Turns[1].Messages[0].Text);
         var compacted = Assert.Single(observer.Events.OfType<AgentHistoryCompacted>());
+        Assert.Equal(session.Id, compacted.SessionId);
         Assert.Equal(2, compacted.SummarizedTurns);
         Assert.Equal("test", compacted.Trigger);
 
@@ -235,7 +235,7 @@ public sealed class AgentHistoryCompactionTests
             lock (_gate) _turns.Add(turn);
         }
 
-        public AgentTranscript? LoadTranscript(AgentSessionId sessionId)
+        public AgentTranscript LoadTranscript(AgentSessionId sessionId)
         {
             lock (_gate)
                 return new AgentTranscript(sessionId, _turns.Count, _turns.ToImmutableArray());

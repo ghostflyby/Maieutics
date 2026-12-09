@@ -238,6 +238,13 @@ public sealed record AgentTranscript
 public sealed record AgentTranscriptTurn
 {
     /// <summary>Initializes a transcript turn with its model identity.</summary>
+    /// <param name="runId">The run that produced the turn; it cannot be empty.</param>
+    /// <param name="messages">The committed messages in provider order. The turn must start with
+    /// a user message and, unless truncated, end with an assistant message.</param>
+    /// <param name="modelIdentity">The model identity that produced the assistant content, or
+    /// <see langword="null" /> when the identity is unknown.</param>
+    /// <param name="truncated">Whether the turn was interrupted or exhausted its budget before a
+    /// validated final answer, so it may not end with an assistant message.</param>
     /// <param name="summary">Whether this turn is a durable history summary that replaced older
     /// turns. The raw replaced turns stay in the transcript store for audit and export.</param>
     public AgentTranscriptTurn(

@@ -29,14 +29,15 @@ internal sealed class CapabilityDegradationChatClient(
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
+        IReadOnlyList<ChatMessage> materialized = messages as IReadOnlyList<ChatMessage> ?? messages.ToList();
         try
         {
-            return await inner.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
+            return await inner.GetResponseAsync(materialized, options, cancellationToken).ConfigureAwait(false);
         }
         catch (AgentProviderException exception) when (TryDecide(exception, out var decision))
         {
             Report(decision);
-            return await RetryAsync(messages, options, decision, cancellationToken).ConfigureAwait(false);
+            return await RetryAsync(materialized, options, decision, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -45,10 +46,10 @@ internal sealed class CapabilityDegradationChatClient(
         ChatOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        IReadOnlyList<ChatMessage> materialized = messages as IReadOnlyList<ChatMessage> ?? messages.ToList();
         var yielded = false;
-        var degradation = false;
-        var decision = default(DegradationDecision);
-        var enumerator = inner.GetStreamingResponseAsync(messages, options, cancellationToken)
+        DegradationDecision decision;
+        var enumerator = inner.GetStreamingResponseAsync(materialized, options, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
         try
         {
@@ -63,7 +64,6 @@ internal sealed class CapabilityDegradationChatClient(
                 }
                 catch (AgentProviderException exception) when (!yielded && TryDecide(exception, out decision))
                 {
-                    degradation = true;
                     break;
                 }
 
@@ -77,11 +77,9 @@ internal sealed class CapabilityDegradationChatClient(
             await enumerator.DisposeAsync().ConfigureAwait(false);
         }
 
-        if (!degradation) yield break;
-
         Report(decision);
         var fallback = (decision.FlavorFallback ?? inner)
-            .GetStreamingResponseAsync(messages, BuildFallbackOptions(options, decision), cancellationToken)
+            .GetStreamingResponseAsync(materialized, BuildFallbackOptions(options, decision), cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
         var noticed = false;
         try

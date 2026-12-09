@@ -129,8 +129,7 @@ internal sealed record MaieuticsModelProfileInfo(
     string Model,
     bool IsDefault,
     bool IsSelected,
-    bool IsAutomatic = false,
-    long? ContextWindow = null);
+    bool IsAutomatic = false);
 
 internal static class MaieuticsAutomaticProfileSelector
 {

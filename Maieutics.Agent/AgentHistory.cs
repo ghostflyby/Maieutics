@@ -19,12 +19,10 @@ public sealed record AgentContextUsage(long UsedTokens, long? CapacityTokens, in
 /// <param name="RetainedTurns">The number of turns kept in the replayed history, including the
 /// summary turn itself.</param>
 /// <param name="SummaryCharacters">The character length of the generated summary.</param>
-/// <param name="Trigger">The caller-supplied label describing what started the compaction.</param>
 public sealed record AgentCompactionResult(
     int SummarizedTurns,
     int RetainedTurns,
-    int SummaryCharacters,
-    string Trigger);
+    int SummaryCharacters);
 
 /// <summary>One typed notification about the canonical history's retention or compaction.</summary>
 public abstract record AgentHistoryEvent
@@ -54,7 +52,6 @@ public sealed record AgentHistoryCompacted(
     long Version,
     int SummarizedTurns,
     int RetainedTurns,
-    int SummaryCharacters,
     string Trigger) : AgentHistoryEvent(SessionId, Version);
 
 /// <summary>Turns were removed from the replayed history by the retention limits.</summary>

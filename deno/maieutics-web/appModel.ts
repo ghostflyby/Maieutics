@@ -172,6 +172,7 @@ export interface BrowserConnectedShellModel {
   readonly management?: {
     readonly sessionId: string;
     readonly request: ManagementRequest;
+    readonly memoryEnabled: boolean;
   };
   readonly onReturnToConversation?: () => void;
   readonly activeSnapshot?: BrowserSnapshotView;

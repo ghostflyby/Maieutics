@@ -17,6 +17,8 @@ export interface Capabilities {
   sessionProfile?: { version: number };
   history?: { version: number };
   management?: { version: number };
+  memory?: { version: number };
+  context?: { version: number };
   structuredInput?: { version: number; maxContextItems: number };
   protocolVersion: number;
   serverVersion: string;
@@ -49,6 +51,21 @@ export interface SessionProfile {
   effectiveProfileId: string | null;
 }
 
+export interface ContextUsage {
+  usedTokens: number;
+  capacityTokens?: number;
+  ratio?: number;
+  retainedTurns: number;
+}
+
+export interface HistoryEvent {
+  version: number;
+  removedTurns: number;
+  retainedTurns: number;
+  trigger: string;
+  context?: ContextUsage;
+}
+
 export interface SessionInfo {
   id: string;
   turns: number;
@@ -64,6 +81,8 @@ export interface SessionInfo {
   titleMode?: "auto" | "initial" | "manual";
   titleLocked?: boolean;
   titleSource?: "preview" | "derived" | "initial" | "tool" | "manual";
+  /** Estimated context-window usage at describe time; absent on older servers. */
+  context?: ContextUsage;
 }
 
 export interface StoredSession {
@@ -103,6 +122,8 @@ export interface TranscriptMessage {
 export interface TranscriptTurn {
   runId: string;
   truncated: boolean;
+  /** A durable summary turn that replaced older turns in the replayed history. */
+  summary?: boolean;
   model?: { profileId: string; provider: string; model: string };
   messages: TranscriptMessage[];
   authoredInput?: import("./frontendInput.ts").StructuredInput;
@@ -251,6 +272,8 @@ export type EventFrameType =
   | "turn.truncated"
   | "session.updated"
   | "session.profile_changed"
+  | "history.compacted"
+  | "history.trimmed"
   | "run.completed"
   | "run.failed"
   | "run.missing"
@@ -313,6 +336,9 @@ export interface EventFrame {
   /** The server-owned session queue's full state, carried by `queue.updated`
    * frames (no sequence number; idempotent replacement). */
   queue?: QueueState;
+  /** Session-level history lifecycle: an explicit `history.compacted`/`history.trimmed`
+   * notification carrying refreshed context usage. */
+  history?: HistoryEvent;
 }
 
 /** Comm types are re-exported from the shared codec so protocol consumers have

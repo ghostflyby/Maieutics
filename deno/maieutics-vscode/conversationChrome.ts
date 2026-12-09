@@ -29,7 +29,7 @@ export function conversationChrome(labels: {
     escapeHtml(labels.conversation)
   }"><header class="conversation-toolbar"><span id="status" role="status">${
     escapeHtml(labels.connecting)
-  }</span>${actions}</header><div id="history"></div>${footer}</main>`;
+  }</span><span id="context-usage" hidden></span>${actions}</header><div id="history"></div>${footer}</main>`;
 }
 
 /** Escape text in HTML and quoted attributes. */

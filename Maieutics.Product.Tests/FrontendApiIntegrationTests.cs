@@ -550,6 +550,8 @@ public sealed class FrontendApiIntegrationTests
         var session = await client.GetFromJsonAsync<JsonElement>("/v1/agent/session", TestContext.Current.CancellationToken);
         Assert.Equal(session.GetProperty("id").GetString(), capabilities.GetProperty("session").GetProperty("id").GetString());
         Assert.Equal(32, (capabilities.GetProperty("session").GetProperty("id").GetString() ?? throw new InvalidOperationException("the assertion subject is null")).Length);
+        Assert.Contains("document", capabilities.GetProperty("inputMedia").GetProperty("media")
+            .EnumerateArray().Select(static value => value.GetString()));
         Assert.Equal(0, session.GetProperty("turns").GetInt64());
         // The composition root wires the SQLite family store whenever ApplicationPaths
         // resolve, so the active session always reports persistence enabled.

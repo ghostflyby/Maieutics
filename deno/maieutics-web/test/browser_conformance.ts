@@ -228,6 +228,41 @@ export async function runBrowserConformance(): Promise<string[]> {
     } finally {
       HTMLInputElement.prototype.click = inputClick;
     }
+    HTMLInputElement.prototype.click = function () {
+      const files = new DataTransfer();
+      files.items.add(
+        new File(
+          [new TextEncoder().encode("%PDF-1.7\nfixture\n%%EOF\n")],
+          "doc.pdf",
+          { type: "application/pdf" },
+        ),
+      );
+      this.files = files.files;
+      this.dispatchEvent(new Event("change"));
+    };
+    try {
+      button(root, "添加上下文").click();
+      await waitFor(
+        () => !!root.querySelector(".mui-context-picker"),
+        "context picker did not reopen for a PDF attachment",
+      );
+      button(root, "选择文件…").click();
+      await waitFor(
+        () =>
+          [...root.querySelectorAll(".mui-context li")].some((item) =>
+            item.textContent?.includes("doc.pdf")
+          ),
+        "document-capable browser upload did not accept the PDF attachment",
+      );
+      root.querySelector<HTMLButtonElement>(".mui-context button")?.click();
+      await waitFor(
+        () => root.querySelectorAll(".mui-context li").length === 0,
+        "PDF attachment could not be removed from the draft",
+      );
+      passed.push("document-capable browser uploads accept PDF attachments");
+    } finally {
+      HTMLInputElement.prototype.click = inputClick;
+    }
     button(root, "添加上下文").click();
     await waitFor(
       () => !!root.querySelector(".mui-context-picker"),
@@ -323,6 +358,20 @@ export async function runBrowserConformance(): Promise<string[]> {
       "alpha",
       "selected Skill was flattened instead of submitted explicitly",
     );
+    await fetch("/fixture/provider-notice");
+    await waitFor(
+      () =>
+        root.textContent?.includes(
+          "提供方提示：The endpoint rejected the native apply_patch tool.",
+        ) ===
+          true,
+      "provider notice frame did not reach the non-blocking banner",
+    );
+    assert(
+      root.textContent?.includes("运行中") === true,
+      "provider notice changed the active run status",
+    );
+    passed.push("provider notice frames surface as localized non-blocking diagnostics");
     await fetch("/fixture/request");
     await waitFor(
       () => root.textContent?.includes("为交付填写姓名") === true,

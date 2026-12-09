@@ -704,7 +704,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         var composed = _subagents is null && _interactionTools is null && _promptComposer is null
             ? inner
             : new InteractionProfileProvider(inner, _subagents, _interactionTools, _promptComposer,
-                () => InteractionFor(sessionId));
+                () => InteractionFor(sessionId), _objectStore is not null);
         return new TitleProfileProvider(composed, Titles, sessionId);
     }
 
@@ -715,7 +715,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AgentSubagentOptions? subagents,
         AgentInteractionTools? interactionTools,
         SystemPromptComposer? promptComposer,
-        Func<(bool HumanRequests, bool ImageOutput)> interaction) : IAgentRunProfileProvider
+        Func<(bool HumanRequests, bool ImageOutput)> interaction,
+        bool documents) : IAgentRunProfileProvider
     {
         public async Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)
         {
@@ -731,7 +732,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 {
                     Subagents = subagents ?? profile.Options.Subagents,
                     InteractionTools = availableInteractionTools ?? profile.Options.InteractionTools,
-                    OutputTarget = AgentOutputTarget.Human(settings.ImageOutput),
+                    OutputTarget = AgentOutputTarget.Human(settings.ImageOutput, documents),
                     ComposeInstructions = promptComposer is null
                         ? profile.Options.ComposeInstructions
                         : promptComposer.ComposeAsync

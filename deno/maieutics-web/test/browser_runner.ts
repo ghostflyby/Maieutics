@@ -134,6 +134,14 @@ const result = await runInBrowser({
           if (path.endsWith("/request")) {
             send(events, { type: "input.request", ...pending });
           }
+          if (path.endsWith("/provider-notice")) {
+            send(events, {
+              type: "provider.notice",
+              runId: run,
+              sequence: 99,
+              message: "The endpoint rejected the native apply_patch tool.",
+            });
+          }
           if (path.endsWith("/finish")) {
             send(events, { type: "run.completed", runId: run });
             run = undefined;
@@ -261,6 +269,7 @@ const result = await runInBrowser({
             workspaceRoot: "fixture",
             inputRequests: { version: 1 },
             outputMedia: { version: 1 },
+            inputMedia: { version: 1, media: ["text", "image", "document"] },
           });
         }
         if (path === "/v1/skills") {
@@ -323,7 +332,8 @@ const result = await runInBrowser({
         }
         if (path.endsWith("/objects")) {
           const bytes = new Uint8Array(await request.arrayBuffer());
-          if (bytes.join(",") !== "0,255,13") {
+          const isPdf = new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
+          if (!isPdf && bytes.join(",") !== "0,255,13") {
             throw new Error("upload did not preserve native bytes");
           }
           return Response.json({

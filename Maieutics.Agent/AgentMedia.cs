@@ -8,13 +8,16 @@ internal enum AgentOutputMedia
 {
     Text = 1,
     Structured = 2,
-    Image = 4
+    Image = 4,
+    Document = 8
 }
 
 internal static class AgentMedia
 {
     internal const int MaximumImages = 4;
     internal const int MaximumImageBytes = 4 * 1024 * 1024;
+    internal const int MaximumDocuments = 4;
+    internal const int MaximumDocumentBytes = 4 * 1024 * 1024;
     private const int MaximumRequestBytes = 12 * 1024 * 1024;
 
     internal static string? DetectImage(ReadOnlySpan<byte> bytes)
@@ -24,6 +27,11 @@ internal static class AgentMedia
         if (bytes.StartsWith("GIF87a"u8) || bytes.StartsWith("GIF89a"u8)) return "image/gif";
         if (bytes.Length >= 12 && bytes.StartsWith("RIFF"u8) && bytes[8..].StartsWith("WEBP"u8)) return "image/webp";
         return null;
+    }
+
+    internal static string? DetectDocument(ReadOnlySpan<byte> bytes)
+    {
+        return bytes.StartsWith("%PDF-"u8) ? "application/pdf" : null;
     }
 
     internal static JsonElement AddReferences(JsonElement result, IReadOnlyList<AgentObjectDescriptor> references)
@@ -81,12 +89,14 @@ internal static class AgentMedia
 
     internal static async ValueTask<IReadOnlyList<ChatMessage>> ProjectAsync(
         IReadOnlyList<ChatMessage> messages, IAgentObjectStore? store, bool supportsImages,
-        CancellationToken cancellationToken)
+        bool supportsDocuments, CancellationToken cancellationToken)
     {
         var projected = new ChatMessage[messages.Count];
         var imagesByMessage = new Dictionary<int, List<AIContent>>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var remaining = MaximumRequestBytes;
+        var images = 0;
+        var documents = 0;
         // Prioritize the current turn over history when the shared image budget is scarce.
         for (var position = messages.Count - 1; position >= 0; position--)
         {
@@ -96,7 +106,9 @@ internal static class AgentMedia
             for (var index = 0; index < copy.Contents.Count; index++)
             {
                 if (!AgentBlobContent.TryParse(copy.Contents[index], out var blob)) continue;
-                var native = message.Role == ChatRole.User ? await OpenAsync(blob).ConfigureAwait(false) : null;
+                var native = message.Role == ChatRole.User
+                    ? await OpenAsync(blob, supportsImages, supportsDocuments).ConfigureAwait(false)
+                    : null;
                 copy.Contents[index] = native ?? (AIContent)new TextContent($"Attachment: objects://{blob.Sha256}");
             }
             projected[position] = copy;
@@ -104,7 +116,8 @@ internal static class AgentMedia
 
             foreach (var reference in References(message))
             {
-                if (await OpenAsync(reference).ConfigureAwait(false) is not { } native) continue;
+                if (await OpenAsync(reference, supportsImages, supportsDocuments).ConfigureAwait(false)
+                    is not { } native) continue;
                 if (!imagesByMessage.TryGetValue(position, out var attachments))
                     imagesByMessage.Add(position, attachments = []);
                 attachments.Add(new TextContent($"Tool image {reference.Name ?? $"objects://{reference.Sha256}"}:"));
@@ -128,11 +141,19 @@ internal static class AgentMedia
         }
         return withAttachments;
 
-        async ValueTask<DataContent?> OpenAsync(AgentObjectDescriptor reference)
+        async ValueTask<DataContent?> OpenAsync(
+            AgentObjectDescriptor reference,
+            bool allowImages,
+            bool allowDocuments)
         {
-            if (!supportsImages || store is null || reference.MediaType is not ("image/png" or "image/jpeg" or "image/gif" or "image/webp") ||
-                reference.Size is <= 0 or > MaximumImageBytes || reference.Size > remaining ||
-                seen.Count >= MaximumImages || seen.Contains(reference.Sha256))
+            if (reference.MediaType is not { } mediaType) return null;
+            var isImage = mediaType is "image/png" or "image/jpeg" or "image/gif" or "image/webp";
+            var isDocument = string.Equals(mediaType, "application/pdf", StringComparison.OrdinalIgnoreCase);
+            if ((isImage && !allowImages) || (isDocument && !allowDocuments) || (!isImage && !isDocument) ||
+                store is null || reference.Size is <= 0 || reference.Size > remaining ||
+                (isImage && (images >= MaximumImages || reference.Size > MaximumImageBytes)) ||
+                (isDocument && (documents >= MaximumDocuments || reference.Size > MaximumDocumentBytes)) ||
+                seen.Contains(reference.Sha256))
                 return null;
 
             try
@@ -142,11 +163,15 @@ internal static class AgentMedia
                 var bytes = new byte[checked((int)reference.Size)];
                 await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
                 var extra = new byte[1];
-                if (await stream.ReadAsync(extra, cancellationToken).ConfigureAwait(false) != 0 ||
-                    DetectImage(bytes) != reference.MediaType)
+                var matches = isImage
+                    ? DetectImage(bytes) == mediaType
+                    : DetectDocument(bytes) is not null;
+                if (await stream.ReadAsync(extra, cancellationToken).ConfigureAwait(false) != 0 || !matches)
                     return null;
                 seen.Add(reference.Sha256);
-                return new DataContent(bytes, reference.MediaType);
+                if (isImage) images++;
+                else documents++;
+                return new DataContent(bytes, mediaType);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
             {

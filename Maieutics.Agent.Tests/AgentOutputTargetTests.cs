@@ -88,6 +88,21 @@ public sealed class AgentOutputTargetTests
         Assert.Contains("Structured data: supported.", detachedInstruction);
     }
 
+    [Fact]
+    public void DocumentReadabilityFollowsTheTargetCapability()
+    {
+        var documentModel = AgentOutputTarget.ParentModel(
+            AgentModelCapabilities.StreamingText | AgentModelCapabilities.DocumentInput);
+        var imageOnlyModel = AgentOutputTarget.ParentModel(
+            AgentModelCapabilities.StreamingText | AgentModelCapabilities.ImageInput);
+
+        Assert.Contains("Documents: supported.", documentModel.Instructions);
+        Assert.Contains("Documents: not supported.", imageOnlyModel.Instructions);
+        Assert.Contains("Documents: supported.", AgentOutputTarget.Human(true, documents: true).Instructions);
+        Assert.Contains("Documents: not supported.", AgentOutputTarget.Human(true).Instructions);
+        Assert.Contains("Documents: not supported.", AgentOutputTarget.Unattended.Instructions);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task TargetInstructionParticipatesInTheAggregateInstructionBudget()
     {

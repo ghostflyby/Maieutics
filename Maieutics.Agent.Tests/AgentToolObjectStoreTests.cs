@@ -143,7 +143,9 @@ public sealed class AgentToolObjectStoreTests
                 [new FunctionResultContent($"call-{index}", AgentMedia.AddReferences(envelope.RootElement, [image]))]));
         }
 
-        var projected = await AgentMedia.ProjectAsync(messages, store, supportsImages: true, TestContext.Current.CancellationToken);
+        var projected = await AgentMedia.ProjectAsync(
+            messages, store, supportsImages: true, supportsDocuments: false,
+            TestContext.Current.CancellationToken);
 
         Assert.Equal(digests, projected.Take(5).SelectMany(AgentMedia.References).Select(image => image.Sha256));
         var attachmentMessage = Assert.Single(projected.Skip(5));

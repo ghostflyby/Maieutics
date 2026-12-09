@@ -24,6 +24,28 @@ public sealed class AgentInputLimitExceededException(int actualCharacters, int m
     public int MaximumCharacters { get; } = maximumCharacters;
 }
 
+/// <summary>Indicates that an attachment exceeded its per-item or per-request bound.</summary>
+public sealed class AgentAttachmentLimitExceededException(
+    string mediaType,
+    string limitName,
+    long actual,
+    long maximum)
+    : AgentException(
+        $"The '{mediaType}' attachment limit '{limitName}' observed {actual}, exceeding the maximum of {maximum}.")
+{
+    /// <summary>Gets the attachment media type.</summary>
+    public string MediaType { get; } = mediaType;
+
+    /// <summary>Gets the exceeded limit name.</summary>
+    public string LimitName { get; } = limitName;
+
+    /// <summary>Gets the observed count or byte size.</summary>
+    public long Actual { get; } = actual;
+
+    /// <summary>Gets the configured maximum.</summary>
+    public long Maximum { get; } = maximum;
+}
+
 /// <summary>Indicates that model output exceeded the configured character limit.</summary>
 public sealed class AgentResponseLimitExceededException(int maximumCharacters)
     : AgentException($"The agent response exceeded the limit of {maximumCharacters} characters.")

@@ -2139,6 +2139,12 @@ public sealed class MaieuticsConfigurationTests
             Assert.DoesNotContain("ImageInput", capabilityInfo.HostedCapabilities);
             Assert.Contains("ImageInput", capabilityInfo.PotentialCapabilities);
             Assert.True(capabilityInfo.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
+            var expectsDocumentInput = provider == "Anthropic";
+            Assert.Equal(expectsDocumentInput,
+                capabilityInfo.Capabilities.HasFlag(AgentModelCapabilities.DocumentInput));
+            Assert.DoesNotContain("DocumentInput", capabilityInfo.HostedCapabilities);
+            Assert.Equal(expectsDocumentInput,
+                capabilityInfo.PotentialCapabilities.Contains("DocumentInput", StringComparer.Ordinal));
 
             var markdown = MaieuticsStatusRenderer.Render(new MaieuticsStatusSnapshot(
                 status,
@@ -2158,6 +2164,8 @@ public sealed class MaieuticsConfigurationTests
             await using var lease = await runtime.AcquireAsync(deadline.Token);
             Assert.Contains(lease.Profile.Tools, tool => tool.Name == "terminal_list");
             Assert.True(lease.Profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
+            Assert.Equal(expectsDocumentInput,
+                lease.Profile.Capabilities.HasFlag(AgentModelCapabilities.DocumentInput));
         }
         finally
         {

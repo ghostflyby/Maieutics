@@ -230,6 +230,9 @@ internal sealed class FrontendHost : IAsyncDisposable
         frontend.MapDelete("/v1/agent/sessions/{sessionId}/queue/{itemId}", HandleDeleteQueuedItem);
         frontend.MapDelete("/v1/agent/sessions/{sessionId}/queue", HandleClearQueue);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/transcript", HandleTranscript);
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/memory", HandleListMemory);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/memory", HandleWriteMemory);
+        frontend.MapDelete("/v1/agent/sessions/{sessionId}/memory/{noteId}", HandleDeleteMemory);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/tasks", HandleListTasks);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/tasks/{kind}/{id}", HandleReadTask);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/tasks/cancel", HandleCancelTask);
@@ -521,7 +524,9 @@ internal sealed class FrontendHost : IAsyncDisposable
             StructuredInput: new FrontendStructuredInputCapability(1, FrontendTurnSubmission.MaxContextItems),
             SessionProfile: _service.HasProfileSelection ? new FrontendSessionProfileCapability(1) : null,
             History: new FrontendHistoryCapability(1),
-            Management: _management is null ? null : new FrontendManagementCapability(1)),
+            Management: _management is null ? null : new FrontendManagementCapability(1),
+            Context: new FrontendContextCapability(1),
+            Memory: _service.HasMemory ? new FrontendMemoryCapability(1) : null),
             FrontendJsonContext.Default.FrontendCapabilities);
     }
 
@@ -679,6 +684,33 @@ internal sealed class FrontendHost : IAsyncDisposable
             Results.Json(new FrontendCommandResponse(
                     $"**View** ensured {_service.RepairObjectView(sessionId)} object link(s) under view/sessions."),
                 FrontendJsonContext.Default.FrontendCommandResponse)));
+    }
+
+    private async Task HandleListMemory(HttpContext context, string sessionId)
+    {
+        await GuardAsync(context, () => Task.FromResult(
+            Results.Json(_service.ListMemory(sessionId), FrontendJsonContext.Default.FrontendMemoryList)));
+    }
+
+    private async Task HandleWriteMemory(HttpContext context, string sessionId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendMemoryWriteRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, () => Task.FromResult(
+            Results.Json(
+                _service.WriteMemory(sessionId, request),
+                FrontendJsonContext.Default.FrontendMemoryWriteResponse)));
+    }
+
+    private async Task HandleDeleteMemory(HttpContext context, string sessionId, string noteId)
+    {
+        var scope = context.Request.Query["scope"].ToString();
+        await GuardAsync(context, () => Task.FromResult(
+            Results.Json(
+                _service.DeleteMemory(sessionId, noteId, scope),
+                FrontendJsonContext.Default.FrontendMemoryDeleteResponse)));
     }
 
     private async Task HandleTurn(HttpContext context, string sessionId)
@@ -1391,6 +1423,40 @@ internal sealed class FrontendHost : IAsyncDisposable
                 await peer.CancelAsync().ConfigureAwait(false);
             }
         }
+        // History notifications are session-level and independent of the run a socket may be
+        // serving: compaction and retention can happen between runs, so they ride this socket's
+        // metadata path rather than any run's sequence.
+        var historyFrames = singleRunId is null
+            ? Channel.CreateBounded<FrontendEventFrame>(new BoundedChannelOptions(64)
+            {
+                SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest
+            })
+            : null;
+        using var historySubscription = historyFrames is null
+            ? null
+            : _service.SubscribeHistory(
+                sessionId,
+                new FrontendHistoryObserver(
+                    historyFrames.Writer,
+                    () => _service.DescribeSession(sessionId).Context));
+        async Task PumpHistoryAsync(Channel<FrontendEventFrame> frames)
+        {
+            try
+            {
+                await foreach (var frame in frames.Reader.ReadAllAsync(serving.Token).ConfigureAwait(false))
+                    await SendAsync(() => SendFrameAsync(socket, frame, serving.Token), serving.Token)
+                        .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (serving.IsCancellationRequested) { }
+            catch (Exception exception)
+            {
+                _logger.LogDebug(
+                    "History socket ended for {SessionId} ({FailureType}).",
+                    sessionId,
+                    exception.GetType().Name);
+            }
+        }
+
         async Task PumpInputsAsync(AgentRequestRegistry.Subscription subscription)
         {
             try
@@ -1416,6 +1482,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         var metadataPump = singleRunId is null ? PumpTitleMetadataAsync() : Task.CompletedTask;
         var profilePump = singleRunId is null && _service.HasProfileSelection ? PumpProfileMetadataAsync() : Task.CompletedTask;
         var inputPump = inputs is null ? Task.CompletedTask : PumpInputsAsync(inputs);
+        var historyPump = historyFrames is null ? Task.CompletedTask : PumpHistoryAsync(historyFrames);
         try
         {
             if (singleRunId is not null)
@@ -1560,7 +1627,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         {
             await serving.CancelAsync().ConfigureAwait(false);
             await metadataLifetime.CancelAsync().ConfigureAwait(false);
-            await Task.WhenAll(metadataPump, profilePump, inputPump).ConfigureAwait(false);
+            await Task.WhenAll(metadataPump, profilePump, inputPump, historyPump).ConfigureAwait(false);
             if (ideRegistration is { } registration) _ideSockets?.Withdraw(sessionId, registration);
             try
             {

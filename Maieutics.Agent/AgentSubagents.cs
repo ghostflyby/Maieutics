@@ -970,7 +970,8 @@ internal sealed class AgentSubagentHost(
                     Subagents = subagents with { MaxDepth = Math.Max(0, subagents.MaxDepth - 1) }
                 };
                 var adjusted = new AgentRunProfile(profile.ChatClient, options, profile.ModelIdentity,
-                    profile.Capabilities, profile.HostedCapabilities, tools, profile.HostedTools);
+                    profile.Capabilities, profile.HostedCapabilities, tools, profile.HostedTools,
+                    profile.ContextWindow);
                 return new ChildLease(lease, adjusted);
             }
             catch

@@ -15,6 +15,7 @@ internal static class MaieuticsCommandLanguage
     private const string CanonicalPermissionsCommand = "%permissions";
     private const string CanonicalPluginCommand = "%plugin";
     private const string CanonicalSessionCommand = "%session";
+    private const string CanonicalCompactCommand = "/compact";
     private const string CanonicalStatusCommand = "%status";
     private const string CanonicalWorkspaceCommand = "%workspace";
     private const string SlashLeader = "/";
@@ -32,6 +33,7 @@ internal static class MaieuticsCommandLanguage
     internal const string Deny = "deny";
     internal const string Open = "open";
     internal const string Close = "close";
+    internal const string Compact = "compact";
     internal const string Fork = "fork";
     internal const string List = "list";
     internal const string Revoke = "revoke";
@@ -48,24 +50,26 @@ internal static class MaieuticsCommandLanguage
     private static readonly string[] CommandPrefixes =
     [
         CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand,
-        CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, LegacyRoot
+        CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, LegacyRoot,
+        CanonicalCompactCommand
     ];
 
     private static readonly string[] RootCompletionMatches =
     [
         CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand,
-        CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, LegacyRoot
+        CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, LegacyRoot,
+        CanonicalCompactCommand
     ];
 
     private static readonly string[] SlashCompletionMatches =
-        [CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand, CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand];
+        [CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand, CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, CanonicalCompactCommand];
 
     private static readonly string[] RootCommandMatches = [Mcp, Model, Permissions, Plugin, Session, Workspace];
     private static readonly string[] McpCommandMatches = [List];
     private static readonly string[] ModelCommandMatches = [Current, List, Use, Reset, Available];
     private static readonly string[] PermissionsCommandMatches = [Current, Allow, Deny, Clear];
     private static readonly string[] PluginCommandMatches = [Approve, List, Revoke];
-    private static readonly string[] SessionCommandMatches = [Current, Fork, Gc, List, New, Rename, Repair, Resume];
+    private static readonly string[] SessionCommandMatches = [Compact, Current, Fork, Gc, List, New, Rename, Repair, Resume];
     private static readonly string[] WorkspaceCommandMatches = [Current, Open, Close];
 
     internal static bool IsCommandCell(string code)
@@ -91,6 +95,9 @@ internal static class MaieuticsCommandLanguage
         ArgumentNullException.ThrowIfNull(arguments);
 
         if (arguments.Length == 0) return null;
+
+        if (arguments[0].Equals(CanonicalCompactCommand, StringComparison.OrdinalIgnoreCase))
+            return arguments.Length == 1 ? [LegacyRoot, Session, Compact] : null;
 
         if (arguments[0].Equals(CanonicalModelCommand, StringComparison.OrdinalIgnoreCase))
             return [LegacyRoot, Model, .. arguments[1..]];

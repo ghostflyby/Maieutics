@@ -140,7 +140,7 @@ Deno.test("an armed bridge propagates timeout and tool unavailability", async ()
   await assertRejects(() => new second.stub.Command("git").output(), Error, "tool_not_found");
 });
 
-Deno.test("armed spawn/outputSync fail typed; cwd, identity, and inherited stdio are refused", async () => {
+Deno.test("armed spawn/outputSync fail typed; identity and inherited stdio are refused", async () => {
   const harness = stubDeno();
   const invoke = harness.invokeWith(() => Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }));
   installProcessBridge(harness.stub, "prefer", invoke);
@@ -148,11 +148,6 @@ Deno.test("armed spawn/outputSync fail typed; cwd, identity, and inherited stdio
 
   assertThrows(() => command.spawn(), Error, "process_spawn_interactive_unsupported");
   assertThrows(() => command.outputSync(), Error, "process_spawn_sync_unsupported");
-  await assertRejects(
-    () => new harness.stub.Command("sh", { cwd: "/tmp" }).output(),
-    Error,
-    "process_spawn_cwd_unsupported",
-  );
   await assertRejects(
     () => new harness.stub.Command("sh", { uid: 1000 }).output(),
     Error,
@@ -168,6 +163,28 @@ Deno.test("armed spawn/outputSync fail typed; cwd, identity, and inherited stdio
     Error,
     "process_spawn_stdin_unsupported",
   );
+});
+
+Deno.test("an armed command forwards its cwd to the kernel", async () => {
+  const harness = stubDeno();
+  const invoke = harness.invokeWith(() =>
+    Promise.resolve({ exitCode: 0, stdout: "", stderr: "", timedOut: false })
+  );
+  installProcessBridge(harness.stub, "prefer", invoke);
+
+  await new harness.stub.Command("git", {
+    args: ["status"],
+    cwd: "/workspace/projects/one",
+  }).output();
+
+  assertEquals(harness.calls, [{
+    tool: "process_spawn",
+    args: {
+      executable: "git",
+      arguments: ["status"],
+      cwd: "/workspace/projects/one",
+    },
+  }]);
 });
 
 Deno.test("a timeout option rides the request as the kill budget", async () => {

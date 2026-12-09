@@ -137,10 +137,21 @@ public sealed class MaieuticsProcessSandboxOptions
     /// <summary>An absolute path to a trusted Linux bubblewrap installation.</summary>
     public string? BubblewrapPath { get; set; }
 
+    /// <summary>Optional absolute build-cache directories (NuGet, npm, Deno, Cargo, and the
+    /// like) that sandboxed commands may read and write. Empty by default; each existing
+    /// directory becomes a writable sandbox mount, while a missing directory is ignored.</summary>
+    public string[] BuildCachePaths { get; set; } = [];
+
     internal void Validate()
     {
         if (BubblewrapPath is not null && !Path.IsPathFullyQualified(BubblewrapPath))
             throw new ArgumentException("The configured bubblewrap path must be absolute.");
+
+        foreach (var path in BuildCachePaths)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+                throw new ArgumentException("Configured build cache paths must be absolute.");
+        }
 
         if (!Enum.IsDefined(ReadMode))
             throw new ArgumentException("The process sandbox read mode must be Allowlist or HostRead.");

@@ -364,7 +364,8 @@ public static class MaieuticsHost
                 // The registered project roots are kernel-owned mount targets; the sandbox
                 // trusts their spelling so a symlinked ancestor cannot drop their grant.
                 trustedProjectRoots: () => WorkspacePermissionSurface.MountedProjectRoots(
-                    services.GetRequiredService<Workspace>().Capture())));
+                    services.GetRequiredService<Workspace>().Capture()),
+                buildCachePaths: processSandboxOptions.BuildCachePaths));
         builder.Services.AddSingleton(frontendOptions);
         builder.Services.AddSingleton<BrowserFrontend>();
         if (frontendOptions.Enabled)

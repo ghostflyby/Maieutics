@@ -180,7 +180,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         Assert.Equal(WorkspaceLinkState.IdentityChanged, links.HealthByName["linked"].State);
 
         var policy = TestPermissionPolicies.Unconfigured()
-            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot));
+            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot, PermissionPreset.WorkspaceWrite));
         Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Read, project));
         Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Write, project));
 
@@ -189,7 +189,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         var missingLinks = missing.Links ?? throw new InvalidOperationException("missing links");
         Assert.Equal(WorkspaceLinkState.TargetMissing, missingLinks.HealthByName["linked"].State);
         var missingPolicy = TestPermissionPolicies.Unconfigured()
-            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(missing));
+            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(missing, PermissionPreset.WorkspaceWrite));
         Assert.False(WorkspacePermissionSurface.IsAllowed(missingPolicy, PermissionKind.Read, project));
         Assert.False(WorkspacePermissionSurface.IsAllowed(missingPolicy, PermissionKind.Write, project));
     }
@@ -207,7 +207,7 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         workspace.OpenLink(plain, "plain");
 
         var policy = TestPermissionPolicies.Unconfigured()
-            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspace.Capture()));
+            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspace.Capture(), PermissionPreset.WorkspaceWrite));
 
         Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Read, comma));
         Assert.False(WorkspacePermissionSurface.IsAllowed(policy, PermissionKind.Write, comma));

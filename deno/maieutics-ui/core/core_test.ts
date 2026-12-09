@@ -123,6 +123,98 @@ Deno.test("mixed messages and tool updates preserve identity, order, and narrow 
   await runtime.dispose();
 });
 
+Deno.test("append-only changes update the slot in place and keep the rows catalog", async () => {
+  const runtime = new ConversationRuntime("s", source(3));
+  await runtime.loadPage();
+  const rows = runtime.projection.rows;
+  const original = await runtime.readText("e0", "0");
+  assert(runtime.apply({
+    epoch: "epoch",
+    baseRevision: "0",
+    revision: "1",
+    total: 3,
+    operations: [{ type: "append", id: "e0", baseRevision: "0", revision: "1", text: " plus" }],
+  }));
+  assert(runtime.projection.rows === rows, "an append must preserve the rows catalog");
+  assertEquals(runtime.projection.get(0)?.contentRevision, "1");
+  assertEquals(runtime.projection.find("e0")?.contentRevision, "1");
+  assertEquals(
+    runtime.cachedText("e0", "1"),
+    original + " plus",
+    "the append fast path must retain runtime content caching",
+  );
+  assertEquals(runtime.projection.revision, "1");
+  await runtime.dispose();
+});
+
+Deno.test("an invalid append cannot publish the valid prefix of its change", async () => {
+  const runtime = new ConversationRuntime("s", source(2));
+  await runtime.loadPage();
+  const rows = runtime.projection.rows;
+  assertThrows(
+    () =>
+      runtime.apply({
+        epoch: "epoch",
+        baseRevision: "0",
+        revision: "1",
+        total: 2,
+        operations: [
+          { type: "append", id: "e0", baseRevision: "0", revision: "1", text: " valid" },
+          { type: "append", id: "e1", baseRevision: "9", revision: "10", text: " invalid" },
+        ],
+      }),
+    ConversationError,
+    "content_revision_gap",
+  );
+  assert(runtime.projection.rows === rows);
+  assertEquals(runtime.projection.get(0)?.contentRevision, "0");
+  assertEquals(runtime.projection.revision, "0");
+  await runtime.dispose();
+});
+
+Deno.test("an append cannot target a sealed slot", async () => {
+  const runtime = new ConversationRuntime("s", source(1));
+  await runtime.loadPage();
+  assert(runtime.apply({
+    epoch: "epoch",
+    baseRevision: "0",
+    revision: "1",
+    total: 1,
+    operations: [{ type: "upsert", entry: { ...entry(0, "1"), state: "sealed" } }],
+  }));
+  assertThrows(
+    () =>
+      runtime.apply({
+        epoch: "epoch",
+        baseRevision: "1",
+        revision: "2",
+        total: 1,
+        operations: [{ type: "append", id: "e0", baseRevision: "1", revision: "2", text: "x" }],
+      }),
+    ConversationError,
+    "content_revision_gap",
+  );
+  assertEquals(runtime.projection.get(0)?.contentRevision, "1");
+  assertEquals(runtime.projection.revision, "1");
+  await runtime.dispose();
+});
+
+Deno.test("an append carrying a larger total still extends the tail range", async () => {
+  const runtime = new ConversationRuntime("s", source(1));
+  await runtime.loadPage();
+  assert(runtime.apply({
+    epoch: "epoch",
+    baseRevision: "0",
+    revision: "1",
+    total: 2,
+    operations: [{ type: "append", id: "e0", baseRevision: "0", revision: "1", text: "x" }],
+  }));
+  assertEquals(runtime.projection.total, 2);
+  assertEquals(runtime.projection.rows.at(-1)?.type, "range");
+  assertEquals(runtime.projection.get(0)?.contentRevision, "1");
+  await runtime.dispose();
+});
+
 Deno.test("an invalid atomic change cannot publish its valid prefix", async () => {
   const runtime = new ConversationRuntime("s", source(4));
   await runtime.loadPage();

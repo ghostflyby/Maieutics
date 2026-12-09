@@ -118,11 +118,14 @@ internal sealed class FrontendConversationView(string sessionId)
                 case "reasoning.delta":
                     if (frame.MessageId is null) break;
                     if (frame.Type == "reasoning.delta") messageId += ":summary";
+                    var kind = frame.Type == "reasoning.delta" ? "reasoning-summary" : "message";
+                    var delta = frame.Text ?? "";
                     var previous = _byId.GetValueOrDefault(messageId);
                     if (previous?.Truncated == true) break;
-                    PutLocked(messageId, run, frame.Type == "reasoning.delta" ? "reasoning-summary" : "message",
-                        (previous?.Text ?? "") + frame.Text, "open", operations,
-                        new FrontendViewPresentation(1, "markdown"));
+                    if (previous is not null && previous.Entry.Kind == kind &&
+                        previous.Entry.State == "open" && AppendLocked(previous, delta, operations)) break;
+                    PutLocked(messageId, run, kind, (previous?.TextBuilder.ToString() ?? "") + delta, "open",
+                        operations, new FrontendViewPresentation(1, "markdown"));
                     break;
                 case "message.completed" when frame.AgentMessage is { } message:
                     // Tool calls/results have their own structured activity rows; avoid duplicating
@@ -155,7 +158,7 @@ internal sealed class FrontendConversationView(string sessionId)
                     if (target is not null && _byId.TryGetValue($"{run}:input", out var input) && input.Entry.Kind == "input")
                     {
                         input.Entry = input.Entry with { Branch = target };
-                        operations.Add(new FrontendViewOperation("upsert", input.Entry));
+                        operations.Add(FrontendViewOperation.Upsert(input.Entry));
                     }
                     foreach (var row in _rows.Where(row => row.Entry.InteractionId == run &&
                         (row.Entry.State == "open" ||
@@ -164,7 +167,7 @@ internal sealed class FrontendConversationView(string sessionId)
                         // Failed, interrupted and truncated replies stay passive.
                         if (row.Entry.Kind == "message" && !row.Truncated && frame.Type == "run.completed" && frame.Truncated is not true)
                         {
-                            PutLocked(row.Entry.Id, run, "message", row.Text, "sealed", operations, new FrontendViewPresentation(1, "assistant"));
+                            PutLocked(row.Entry.Id, run, "message", row.TextBuilder.ToString(), "sealed", operations, new FrontendViewPresentation(1, "assistant"));
                             continue;
                         }
                         if (row.Entry.Kind == "tool")
@@ -173,7 +176,7 @@ internal sealed class FrontendConversationView(string sessionId)
                             continue;
                         }
                         row.Entry = row.Entry with { State = "sealed" };
-                        operations.Add(new FrontendViewOperation("upsert", row.Entry));
+                        operations.Add(FrontendViewOperation.Upsert(row.Entry));
                     }
                     var owned = run == _activeRunId;
                     if (owned) _activeRunId = null;
@@ -299,7 +302,7 @@ internal sealed class FrontendConversationView(string sessionId)
             if (!_byId.TryGetValue(id, out var row)) throw new FrontendFailureException("not_found", "No view block matches this id.");
             if (row.Entry.ContentRevision != revision)
                 throw new FrontendFailureException("content_revision_gap", "The live block has advanced; read its latest index entry.");
-            return new FrontendViewContent(id, revision, row.Text, row.Presentation);
+            return new FrontendViewContent(id, revision, row.TextBuilder.ToString(), row.Presentation);
         }
     }
 
@@ -350,6 +353,27 @@ internal sealed class FrontendConversationView(string sessionId)
     private FrontendViewPage PageLocked(int offset, int limit) => new(sessionId, _epoch, Revision(_revision),
         _rows.Count, _rows.Skip(offset).Take(limit).Select(row => row.Entry).ToArray());
 
+    private bool AppendLocked(Row row, string delta, List<FrontendViewOperation> operations)
+    {
+        var appendedLength = row.TextBuilder.Length + delta.Length;
+        var available = MaximumRetainedCharacters - _retainedCharacters + row.Size;
+        var limit = Math.Min(MaximumTextCharacters, Math.Max(Truncation.Length, available));
+        // Crossing either bound takes the replacement path so truncation and retention stay identical.
+        if (appendedLength > limit) return false;
+        var baseRevision = row.Entry.ContentRevision;
+        var contentRevision = Revision(++_revision);
+        row.TextBuilder.Append(delta);
+        row.Size = appendedLength;
+        _retainedCharacters += delta.Length;
+        row.Entry = row.Entry with
+        {
+            ContentRevision = contentRevision,
+            Preview = row.TextBuilder.ToString(0, Math.Min(appendedLength, 240))
+        };
+        operations.Add(FrontendViewOperation.Append(row.Entry.Id, baseRevision, contentRevision, delta));
+        return true;
+    }
+
     private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null)
     {
         var row = _byId.GetValueOrDefault(id);
@@ -378,8 +402,8 @@ internal sealed class FrontendConversationView(string sessionId)
             kind == "input" ? branch : null);
         _retainedCharacters += text.Length + presentationSize - (row?.Size ?? 0);
         if (row is null) { row = new Row(entry, text, truncated, presentation, text.Length + presentationSize); _rows.Add(row); _byId.Add(id, row); }
-        else { row.Entry = entry; row.Text = text; row.Truncated = truncated; row.Presentation = presentation; row.Size = text.Length + presentationSize; }
-        operations.Add(new FrontendViewOperation("upsert", entry));
+        else { row.Entry = entry; row.TextBuilder = new StringBuilder(text); row.Truncated = truncated; row.Presentation = presentation; row.Size = text.Length + presentationSize; }
+        operations.Add(FrontendViewOperation.Upsert(entry));
     }
 
     private static string ToolStatus(JsonElement? result) =>
@@ -398,7 +422,7 @@ internal sealed class FrontendConversationView(string sessionId)
             if (tool.Status != "running" && row.Entry.State == "open")
             {
                 row.Entry = row.Entry with { State = "sealed" };
-                operations.Add(new FrontendViewOperation("upsert", row.Entry));
+                operations.Add(FrontendViewOperation.Upsert(row.Entry));
             }
             return;
         }
@@ -451,7 +475,7 @@ internal sealed class FrontendConversationView(string sessionId)
     private sealed class Row(FrontendViewEntry entry, string text, bool truncated, FrontendViewPresentation? presentation, int size)
     {
         internal FrontendViewEntry Entry = entry;
-        internal string Text = text;
+        internal StringBuilder TextBuilder = new(text);
         internal bool Truncated = truncated;
         internal FrontendViewPresentation? Presentation = presentation;
         internal int Size = size;

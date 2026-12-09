@@ -323,6 +323,5 @@
   "sendTerminalInput": "发送",
   "interruptTerminal": "中断",
   "closeTerminal": "关闭查看器",
-  "terminalScreen": "终端屏幕",
-  "terminalUnavailable": "此服务器不支持终端界面。"
+  "terminalScreen": "终端屏幕"
 }

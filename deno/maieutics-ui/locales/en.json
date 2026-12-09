@@ -71,6 +71,5 @@
   "cancelTask": "Cancel task",
   "taskDetail": "Task detail",
   "closeTaskDetail": "Close detail",
-  "taskUnavailable": "The task plane is unavailable.",
   "tasksLoading": "Loading tasks…"
 }

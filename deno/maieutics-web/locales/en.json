@@ -323,6 +323,5 @@
   "sendTerminalInput": "Send",
   "interruptTerminal": "Interrupt",
   "closeTerminal": "Close viewer",
-  "terminalScreen": "Terminal screen",
-  "terminalUnavailable": "The terminal surface is unavailable on this server."
+  "terminalScreen": "Terminal screen"
 }

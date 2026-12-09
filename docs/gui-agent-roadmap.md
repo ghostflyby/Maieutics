@@ -15,14 +15,14 @@ Before expanding higher-level features, five concrete baseline issues must be fi
 ## 2. Core GUI Agent Capabilities
 
 ### 2.1 Context Compaction & Window Visibility
-- **Current state**: `AgentSession.CommitTurn` and `GetCommittedChatMessages` silently drop oldest turns past `MaxRetainedTurns` (50) or `MaxHistoryBytes` (400 KB) with no notification or summarization.
+- **Current state**: `AgentSession.CommitTurn` and `GetCommittedChatMessages` drop oldest turns past `MaxRetainedTurns` (50) or `MaxHistoryBytes` (400 KB), emitting typed `history.trimmed` notifications. Profiles may declare a `ContextWindow`; the session reports estimated usage, and automatic or `/compact` summarization keeps the raw turns in SQLite behind one durable summary turn. See `docs/context-compaction-and-memory.md`.
 - **Target**:
   - Track context window capacity per model profile and surface current usage ratio in both Web UI and VS Code conversation headers.
   - Emit a typed `history.compacted` / `history.trimmed` event when history is summarized or truncated.
   - Provide automatic threshold-triggered summarization and an explicit `/compact` (`%session compact`) action that replaces older turns with a durable summary turn while preserving full raw history in SQLite for audit/export.
 
 ### 2.2 Persistent Memory & Automatic `AGENTS.md` Loading
-- **Current state**: `InstructionSurface` protects `AGENTS.md` and `.agents/` against unauthorized writes, but Maieutics never reads workspace `AGENTS.md` into the model's system instructions. No cross-session user or project memory exists.
+- **Current state**: Workspace-root and mounted-project `AGENTS.md` files are discovered and injected through the system-prompt pipeline; nested files are readable on demand through `read_instructions`. `MemoryStore` provides user- and project-scoped persistent notes through prompt injection, dedicated tools, and the `memory://` resource plane, with a Web inspector surface. The write side of `InstructionSurface` is unchanged. See `docs/context-compaction-and-memory.md`.
 - **Target**:
   - Automatically discover and inject bounded workspace `AGENTS.md` (and nested directory instructions on demand) through the system prompt pipeline, closing the loop with `InstructionSurface`.
   - Introduce a structured, user-inspectable memory layer (project-scoped and user-scoped notes) exposed via dedicated tools or a virtual resource plane (`memory://`), editable from the GUI inspector.

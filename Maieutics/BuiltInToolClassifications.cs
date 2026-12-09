@@ -34,11 +34,12 @@ internal static class BuiltInToolClassifications
             ["search_text"] = ReadOnly,
             ["read_image"] = ReadOnly,
 
-            // Workspace write surface. apply_patch can delete files, so it is destructive as a
-            // tool even though an individual patch may only add or update.
+            // Workspace write surface. apply_patch is mutating at the tool level; its
+            // per-invocation resolver escalates a patch carrying a file deletion to
+            // destructive so the default posture prompts only for the risky call.
             ["write_text"] = Mutating,
             ["edit_text"] = Mutating,
-            ["apply_patch"] = Destructive,
+            ["apply_patch"] = Mutating,
 
             // Workspace instruction reads and durable memory notes.
             ["read_instructions"] = ReadOnly,
@@ -128,14 +129,18 @@ internal static class BuiltInToolClassifications
     internal static AIFunctionFactoryOptions Options(
         string name,
         string description,
-        JsonSerializerOptions? serializerOptions = null)
+        JsonSerializerOptions? serializerOptions = null,
+        AgentToolClassificationResolver? resolver = null)
     {
+        var properties = Properties(For(name));
+        if (resolver is not null)
+            properties[AgentToolClassification.ResolverPropertiesKey] = resolver;
         return new AIFunctionFactoryOptions
         {
             Name = name,
             Description = description,
             SerializerOptions = serializerOptions,
-            AdditionalProperties = Properties(For(name))
+            AdditionalProperties = properties
         };
     }
 

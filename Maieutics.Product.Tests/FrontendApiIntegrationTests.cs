@@ -1983,12 +1983,7 @@ public sealed class FrontendApiIntegrationTests
         var workspace = Path.Combine(Path.GetTempPath(), $"maieutics-applypatch-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workspace);
         var harness = await FrontendHarness.StartAsync(
-            TestContext.Current.CancellationToken, provider, hanging: false,
-            // apply_patch is classified destructive; this test exercises the provider's
-            // built-in apply_patch surface, so it disables the approval prompt rather than
-            // blocking on a human decision.
-            configureBuilder: builder =>
-                builder.Configuration["Maieutics:Agent:ToolApproval:RequireForDestructive"] = "false",
+            TestContext.Current.CancellationToken, provider, hanging: false, configureBuilder: null,
             transformConfiguration: body => DeclareEndpointCapability(
                 body
                     .Replace("ChatCompletions", "Responses")

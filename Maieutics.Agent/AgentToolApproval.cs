@@ -7,7 +7,10 @@ namespace Maieutics.Agent;
 ///     The classification hints an approval gate consults for one tool. Producers attach it
 ///     to <see cref="AIFunction.AdditionalProperties" /> under
 ///     <see cref="AgentToolClassification.PropertiesKey" />; the Agent runtime never
-///     interprets the hints itself, it forwards them to the gate, which owns the policy.
+///     interprets the hints itself, it forwards them to the gate, which owns the policy. A
+///     producer whose tool's risk depends on the invocation can also attach an
+///     <see cref="AgentToolClassificationResolver" />, so the gate sees the effective
+///     classification for the call it is about to authorize.
 /// </summary>
 /// <param name="ReadOnly">The tool changes no state.</param>
 /// <param name="Destructive">The tool may destroy data or resources.</param>
@@ -17,6 +20,10 @@ public sealed record AgentToolClassification(bool ReadOnly, bool Destructive)
     /// Provider adapters never read additional properties, so forwarding hints here cannot
     /// widen the provider wire.</summary>
     public const string PropertiesKey = "maieutics.toolClassification";
+
+    /// <summary>The additional-properties key a producer uses to publish a per-invocation
+    /// classification resolver. The resolver runs only inside the approval decision.</summary>
+    public const string ResolverPropertiesKey = "maieutics.toolClassificationResolver";
 
     /// <summary>Reads the classification a function's producer attached, or null when it
     /// declared none.</summary>
@@ -29,7 +36,34 @@ public sealed record AgentToolClassification(bool ReadOnly, bool Destructive)
             ? classification
             : null;
     }
+
+    /// <summary>Resolves the classification for one invocation: the producer's per-call
+    /// resolver when it attached one, otherwise the tool-level declaration. A resolver that
+    /// cannot describe the call returns null to keep the declaration; a resolver that throws
+    /// is a broken producer and fails closed as destructive.</summary>
+    public static AgentToolClassification? Resolve(AIFunction function, JsonElement arguments)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        var declared = From(function);
+        if (function.AdditionalProperties is not { } properties ||
+            !properties.TryGetValue(ResolverPropertiesKey, out var value) ||
+            value is not AgentToolClassificationResolver resolver)
+            return declared;
+
+        try
+        {
+            return resolver(arguments) ?? declared;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return new AgentToolClassification(ReadOnly: false, Destructive: true);
+        }
+    }
 }
+
+/// <summary>Derives the classification of one invocation from its detached model arguments.
+/// Returning null keeps the tool-level declaration.</summary>
+public delegate AgentToolClassification? AgentToolClassificationResolver(JsonElement arguments);
 
 /// <summary>
 ///     Tracks which owning session presents a spawned child run's approval requests. A child

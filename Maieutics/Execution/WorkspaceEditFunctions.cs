@@ -84,17 +84,49 @@ internal sealed class WorkspaceEditFunctions
                 "Applies an OpenAI apply_patch V4A patch document to one or more workspace files: " +
                 "'*** Add File:', '*** Update File:' (with @@ change sections), and '*** Delete File:'. " +
                 "Operations run in order and the patch stops at the first failure. Paths are " +
-                "workspace-relative and must not escape the workspace root.")
+                "workspace-relative and must not escape the workspace root.",
+                ClassifyApplyPatchCall)
         ];
     }
 
     internal IReadOnlyList<AIFunction> Functions { get; }
 
-    private static AIFunction CreateFunction(Delegate method, string name, string description)
+    private static AIFunction CreateFunction(
+        Delegate method,
+        string name,
+        string description,
+        AgentToolClassificationResolver? resolver = null)
     {
         return AIFunctionFactory.Create(
             method,
-            BuiltInToolClassifications.Options(name, description, SerializerOptions));
+            BuiltInToolClassifications.Options(name, description, SerializerOptions, resolver));
+    }
+
+    /// <summary>Per-invocation risk for <c>apply_patch</c>: only a parsed document carrying a
+    /// file deletion is destructive; an ordinary add/update stays the tool's mutating
+    /// classification. An absent, unreadable, or unparsable patch is treated as destructive so
+    /// a malformed document can never slip past the approval gate; the tool's own containment
+    /// checks still refuse outside-workspace targets.</summary>
+    internal static AgentToolClassification? ClassifyApplyPatchCall(JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object ||
+            !arguments.TryGetProperty("patch", out var patch) ||
+            patch.ValueKind != JsonValueKind.String ||
+            patch.GetString() is not { Length: > 0 } text)
+            return BuiltInToolClassifications.Destructive;
+
+        try
+        {
+            var document = ApplyPatchParser.Parse(text);
+            return document.Files.Any(
+                static file => string.Equals(file.Kind, "delete_file", StringComparison.Ordinal))
+                ? BuiltInToolClassifications.Destructive
+                : null;
+        }
+        catch (WorkspaceException)
+        {
+            return BuiltInToolClassifications.Destructive;
+        }
     }
 
     /// <summary>Gates model-initiated writes to instruction surfaces (ADR 0032 decision 1) in

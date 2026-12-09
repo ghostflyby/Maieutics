@@ -89,16 +89,6 @@ internal sealed class MaieuticsCommandExecutor(
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Session, StringComparison.OrdinalIgnoreCase))
             {
-                if (sessionManager is null)
-                    throw new MaieuticsCommandException(
-                        MaieuticsCommandException.Unavailable, "Session commands are not available in this host.");
-
-                if (arguments.Length == 3 &&
-                    string.Equals(arguments[2], MaieuticsCommandLanguage.Compact, StringComparison.OrdinalIgnoreCase))
-                    return new MaieuticsCommandAnswer(
-                        await CompactSessionAsync(sessionManager, session, cancellationToken).ConfigureAwait(false),
-                        MovedForeground: false);
-
                 var titleTokenCount = originalArguments[0].Equals(
                     MaieuticsCommandLanguage.LegacyRoot,
                     StringComparison.OrdinalIgnoreCase)
@@ -537,29 +527,6 @@ internal sealed class MaieuticsCommandExecutor(
         }
 
         return builder.ToString().TrimEnd();
-    }
-
-    private static async Task<string> CompactSessionAsync(
-        MaieuticsAgentSessionManager manager,
-        AgentSessionId? session,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var result = await manager
-                .CompactSessionHistoryAsync(session ?? manager.Id, "command", cancellationToken)
-                .ConfigureAwait(false);
-            if (result.SummarizedTurns == 0)
-                return $"**Context** — no older turns to compact; {result.RetainedTurns} turn(s) remain for replay.";
-
-            return $"**Context** — summarized {result.SummarizedTurns} older turn(s) into {result.SummaryCharacters} " +
-                   $"characters; {result.RetainedTurns} turn(s) remain for replay. " +
-                   "The raw turns stay in the transcript store for audit and export.";
-        }
-        catch (AgentException exception)
-        {
-            throw new MaieuticsCommandException(MaieuticsCommandException.CommandError, exception.Message);
-        }
     }
 
     private string ExecuteSessionCommand(
@@ -1017,13 +984,6 @@ internal sealed class MaieuticsCommandExecutor(
                 output.Append("- ").Append(MarkdownText.CodeSpan(model.Id));
                 if (model.ContextWindow.HasValue)
                     output.Append(" (").Append(model.ContextWindow.Value).Append(" context)");
-                else if (model.MaxOutputTokens.HasValue)
-                    output.Append(" (").Append(model.MaxOutputTokens.Value).Append(" max output)");
-
-                if (model.InputModalities.Count > 0)
-                    output.Append(" — input: ").Append(string.Join(", ", model.InputModalities));
-                if (model.GenerationMethods.Count > 0)
-                    output.Append("; ").Append(string.Join(", ", model.GenerationMethods));
 
                 var configured = configuredModelIds
                     .Contains((group.SourceId, model.Id));

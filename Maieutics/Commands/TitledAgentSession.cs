@@ -11,16 +11,6 @@ internal sealed class TitledAgentSession(IAgentSession inner, MaieuticsAgentSess
     public AgentSessionId Id => inner.Id;
     public bool IsRunInProgress => Volatile.Read(ref _reserved) != 0 || inner.IsRunInProgress;
     public AgentTranscript GetTranscriptSnapshot() => inner.GetTranscriptSnapshot();
-    public AgentContextUsage GetContextUsage(long? capacityTokens) => inner.GetContextUsage(capacityTokens);
-
-    public Task<AgentCompactionResult> CompactHistoryAsync(
-        string trigger,
-        CancellationToken cancellationToken = default)
-    {
-        return inner.CompactHistoryAsync(trigger, cancellationToken);
-    }
-
-    public IDisposable SubscribeHistory(IAgentHistoryObserver observer) => inner.SubscribeHistory(observer);
 
     public async Task<IAgentRun> StartTurnAsync(AgentTurn turn, CancellationToken cancellationToken = default)
     {

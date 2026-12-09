@@ -31,9 +31,7 @@ internal sealed record FrontendCapabilities(
     FrontendStructuredInputCapability? StructuredInput = null,
     FrontendSessionProfileCapability? SessionProfile = null,
     FrontendHistoryCapability? History = null,
-    FrontendManagementCapability? Management = null,
-    FrontendContextCapability? Context = null,
-    FrontendMemoryCapability? Memory = null);
+    FrontendManagementCapability? Management = null);
 
 internal sealed record FrontendManagementCapability(int Version);
 internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, string ReloadOutcome, long ReloadAttempt,
@@ -54,35 +52,6 @@ internal sealed record FrontendFileReview(FrontendFileChange File, string? Diff,
 internal sealed record FrontendFileRevertRequest([property: JsonRequired] string ExpectedRevision);
 
 internal sealed record FrontendHistoryCapability(int Version);
-
-/// <summary>Advertises context-window usage reporting and typed history lifecycle frames.</summary>
-internal sealed record FrontendContextCapability(int Version);
-
-/// <summary>Advertises the user- and project-scoped persistent memory inspector.</summary>
-internal sealed record FrontendMemoryCapability(int Version);
-
-/// <summary>One persistent memory note exposed to the inspector.</summary>
-internal sealed record FrontendMemoryNote(string Id, string Scope, string Text, DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
-
-/// <summary>The persistent memory snapshot: both scopes in one ordered list.</summary>
-internal sealed record FrontendMemoryList(FrontendMemoryNote[] Notes);
-
-/// <summary>Creates a note, or replaces one when <c>id</c> is supplied.</summary>
-internal sealed record FrontendMemoryWriteRequest(string Scope, string Text, string? Id = null);
-
-/// <summary>The stored note after a write.</summary>
-internal sealed record FrontendMemoryWriteResponse(FrontendMemoryNote Note);
-
-/// <summary>The deletion outcome of one note.</summary>
-internal sealed record FrontendMemoryDeleteResponse(bool Deleted);
-
-/// <summary>The estimated context-window usage of one session at the moment it was described.</summary>
-internal sealed record FrontendContextUsage(long UsedTokens, long? CapacityTokens, double? Ratio, int RetainedTurns);
-
-/// <summary>A session-level history lifecycle frame, delivered outside any run's sequence.</summary>
-internal sealed record FrontendHistoryEvent(long Version, int RemovedTurns, int RetainedTurns, string Trigger,
-    FrontendContextUsage? Context = null);
 
 internal sealed record FrontendSessionProfileCapability(int Version);
 
@@ -209,8 +178,7 @@ internal sealed record FrontendSessionInfo(
     [property: JsonPropertyName("titleSource")] string TitleSource = "preview",
     [property: JsonPropertyName("profileId")] string? ProfileId = null,
     string? OverrideProfileId = null,
-    string? EffectiveProfileId = null,
-    FrontendContextUsage? Context = null);
+    string? EffectiveProfileId = null);
 
 internal sealed record FrontendSessionProfileRequest([property: JsonRequired] string? ProfileId);
 internal sealed record FrontendSessionProfile(
@@ -399,46 +367,6 @@ internal sealed record FrontendModelProfile(
     [property: JsonPropertyName("selected")]
     bool Selected);
 
-/// <summary>One model returned by a source's explicit discovery refresh.</summary>
-internal sealed record FrontendDiscoveredModel(
-    [property: JsonPropertyName("id")] string Id,
-    [property: JsonPropertyName("ownedBy")] string? OwnedBy,
-    [property: JsonPropertyName("createdAt")] DateTime? CreatedAt,
-    [property: JsonPropertyName("contextWindow")] long? ContextWindow,
-    [property: JsonPropertyName("maxOutputTokens")] long? MaxOutputTokens,
-    [property: JsonPropertyName("inputModalities")] string[] InputModalities,
-    [property: JsonPropertyName("outputModalities")] string[] OutputModalities,
-    [property: JsonPropertyName("generationMethods")] string[] GenerationMethods);
-
-/// <summary>One source's discovery refresh result.</summary>
-internal sealed record FrontendModelDiscoveryResponse(
-    [property: JsonPropertyName("sourceId")] string SourceId,
-    [property: JsonPropertyName("provider")] string Provider,
-    [property: JsonPropertyName("failure")] string? Failure,
-    [property: JsonPropertyName("models")] FrontendDiscoveredModel[] Models);
-
-/// <summary>The optional model selector for a probe request.</summary>
-internal sealed record FrontendEndpointProbeRequest(
-    [property: JsonPropertyName("model")] string? Model);
-
-/// <summary>A persisted endpoint probe result.</summary>
-internal sealed record FrontendEndpointProbe(
-    [property: JsonPropertyName("endpoint")] string Endpoint,
-    [property: JsonPropertyName("model")] string Model,
-    [property: JsonPropertyName("probedAt")] DateTimeOffset ProbedAt,
-    [property: JsonPropertyName("responses")] bool Responses,
-    [property: JsonPropertyName("chatCompletions")]
-    bool ChatCompletions,
-    [property: JsonPropertyName("functionCalling")]
-    bool FunctionCalling,
-    [property: JsonPropertyName("strictSchema")] bool StrictSchema,
-    [property: JsonPropertyName("applyPatch")] bool ApplyPatch,
-    [property: JsonPropertyName("imageInput")] bool ImageInput,
-    [property: JsonPropertyName("reasoning")] bool Reasoning,
-    [property: JsonPropertyName("promptCaching")] bool PromptCaching,
-    [property: JsonPropertyName("negative")] string[] Negative,
-    [property: JsonPropertyName("detail")] string? Detail);
-
 /// <summary>A status answer.</summary>
 internal sealed record FrontendStatusResponse(
     [property: JsonPropertyName("markdown")]
@@ -542,8 +470,7 @@ internal sealed record FrontendTranscriptTurn(
     [property: JsonPropertyName("model")] FrontendModelIdentity? Model,
     [property: JsonPropertyName("messages")]
     IReadOnlyList<FrontendMessage> Messages,
-    FrontendStructuredInput? AuthoredInput = null,
-    bool Summary = false);
+    FrontendStructuredInput? AuthoredInput = null);
 
 /// <summary>The authoritative committed history of one session.</summary>
 internal sealed record FrontendTranscript(
@@ -616,8 +543,7 @@ internal sealed record FrontendEventFrame(
     [property: JsonPropertyName("runActive")] bool? RunActive = null,
     FrontendInputRequest[]? Requests = null,
     bool? Scoped = null,
-    FrontendImageAttachment[]? Images = null,
-    FrontendHistoryEvent? History = null)
+    FrontendImageAttachment[]? Images = null)
 {
     internal bool SupportsImageDelivery { get; init; }
     internal int? TranscriptIndex { get; init; }
@@ -687,12 +613,6 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendSkillList))]
 [JsonSerializable(typeof(FrontendPromptList))]
 [JsonSerializable(typeof(FrontendSessionInfo))]
-[JsonSerializable(typeof(FrontendContextUsage))]
-[JsonSerializable(typeof(FrontendHistoryEvent))]
-[JsonSerializable(typeof(FrontendMemoryList))]
-[JsonSerializable(typeof(FrontendMemoryWriteRequest))]
-[JsonSerializable(typeof(FrontendMemoryWriteResponse))]
-[JsonSerializable(typeof(FrontendMemoryDeleteResponse))]
 [JsonSerializable(typeof(FrontendSessionProfileRequest))]
 [JsonSerializable(typeof(FrontendSessionProfile))]
 [JsonSerializable(typeof(FrontendCommittedInput))]
@@ -732,14 +652,6 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendUsage))]
 [JsonSerializable(typeof(FrontendModelProfile))]
 [JsonSerializable(typeof(FrontendModelProfile[]))]
-[JsonSerializable(typeof(FrontendDiscoveredModel))]
-[JsonSerializable(typeof(FrontendDiscoveredModel[]))]
-[JsonSerializable(typeof(FrontendModelDiscoveryResponse))]
-[JsonSerializable(typeof(FrontendModelDiscoveryResponse[]))]
-[JsonSerializable(typeof(FrontendEndpointProbeRequest))]
-[JsonSerializable(typeof(FrontendEndpointProbe))]
-[JsonSerializable(typeof(FrontendEndpointProbe[]))]
-[JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(FrontendStatusResponse))]
 [JsonSerializable(typeof(FrontendInputAnswer))]
 [JsonSerializable(typeof(FrontendIdeAnswer))]

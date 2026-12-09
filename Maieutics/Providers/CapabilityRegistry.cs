@@ -29,7 +29,6 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         "ComputerUse",
         "ImageGeneration",
         "ImageInput",
-        "DocumentInput",
         "ApplyPatch",
         "Mcp"
     ];
@@ -54,7 +53,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
                 ]),
             // The Anthropic Messages API serves its server-executed web search tool; it has no
             // equivalent for the other hosted names.
-            ["api.anthropic.com"] = new("anthropic", ["WebSearch", "ImageInput", "DocumentInput"])
+            ["api.anthropic.com"] = new("anthropic", ["WebSearch", "ImageInput"])
         };
 
     /// <summary>The vendor host to assume for each provider when no endpoint is configured.</summary>

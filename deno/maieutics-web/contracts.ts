@@ -96,9 +96,6 @@ export interface HeaderModel extends RunControlsModel {
   readonly?: boolean;
   onRename(): void;
   onDetails(): void;
-  /** Estimated context-window usage, already formatted by the application model. */
-  contextText?: string;
-  contextTitle?: string;
 }
 export interface ConnectionModel {
   state: SessionView["connection"];
@@ -154,10 +151,6 @@ export interface SettingsModel {
   overrideProfileId?: string;
   typedProfile?: boolean;
   profiles: readonly { id: string; model: string; provider: string }[];
-  sources?: readonly string[];
-  discoveryNotice?: string;
   onChange(value: Partial<SessionView["interaction"]>): void;
   onProfile(id: string | null): void;
-  onDiscover?(sourceId: string): void;
-  onProbe?(sourceId: string): void;
 }

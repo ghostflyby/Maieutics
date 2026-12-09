@@ -13,7 +13,6 @@ import { QueueDraftRecovery } from "../maieutics-ui/core/draft.ts";
 interface SessionView {
   visible(): boolean;
   title(value: string): void;
-  contextChanged?(usage: import("../maieutics-frontend/frontendProtocol.ts").ContextUsage): void;
   profilesChanged?(client: FrontendClient): void;
 }
 
@@ -153,12 +152,7 @@ export class ConversationInteractions {
         if (signal.aborted) break;
         if (frame.type === "hello") {
           ready();
-          if (frame.session?.context) this.view?.contextChanged?.(frame.session.context);
           this.view?.profilesChanged?.(client);
-        }
-        if (frame.type === "history.compacted" || frame.type === "history.trimmed") {
-          const usage = frame.history?.context;
-          if (usage) this.view?.contextChanged?.(usage);
         }
         if (frame.type === "session.profile_changed") this.view?.profilesChanged?.(client);
         if (frame.type === "queue.updated" && frame.queue) {
@@ -170,7 +164,6 @@ export class ConversationInteractions {
         }
         if (frame.type === "session.updated" && frame.session?.id === this.sessionId) {
           this.view?.title(frame.session.title || "Maieutics");
-          if (frame.session.context) this.view?.contextChanged?.(frame.session.context);
         }
         this.handleRun(frame);
         // Older peers can replay input from an already settled run without marking its start active.

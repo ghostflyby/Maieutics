@@ -29,10 +29,6 @@ public sealed record AgentRunProfile
     ///     executed by the provider, so the runtime never invokes them and they carry no local
     ///     function schema.
     /// </param>
-    /// <param name="contextWindow">
-    ///     The configured context-window capacity in tokens, when the profile declares one. The
-    ///     runtime uses it to estimate context usage and to trigger automatic compaction.
-    /// </param>
     public AgentRunProfile(
         IChatClient chatClient,
         AgentSessionOptions options,
@@ -40,16 +36,11 @@ public sealed record AgentRunProfile
         AgentModelCapabilities capabilities = DefaultCapabilities,
         IEnumerable<string>? hostedCapabilities = null,
         IEnumerable<AIFunction>? tools = null,
-        IEnumerable<AITool>? hostedTools = null,
-        long? contextWindow = null)
+        IEnumerable<AITool>? hostedTools = null)
     {
         if ((capabilities & ~KnownCapabilities) != 0)
             throw new ArgumentOutOfRangeException(nameof(capabilities), capabilities,
                 "The Agent run profile contains unknown model capabilities.");
-
-        if (contextWindow is <= 0)
-            throw new ArgumentOutOfRangeException(nameof(contextWindow), contextWindow,
-                "A model profile context window must be positive when declared.");
 
         ChatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
         Options = options ?? throw new ArgumentNullException(nameof(options));
@@ -59,7 +50,6 @@ public sealed record AgentRunProfile
         HostedCapabilities = NormalizeHostedCapabilities(hostedCapabilities);
         Tools = tools?.ToImmutableArray() ?? [];
         HostedTools = NormalizeHostedTools(hostedTools, Tools);
-        ContextWindow = contextWindow;
     }
 
     private static IReadOnlyList<string> NormalizeHostedCapabilities(IEnumerable<string>? hostedCapabilities)
@@ -131,9 +121,6 @@ public sealed record AgentRunProfile
 
     /// <summary>Gets the provider-hosted tools declared on every request of the run.</summary>
     public IReadOnlyList<AITool> HostedTools { get; }
-
-    /// <summary>Gets the configured context-window capacity in tokens, when known.</summary>
-    public long? ContextWindow { get; }
 }
 
 /// <summary>Provides an immutable profile for each newly started Agent run.</summary>

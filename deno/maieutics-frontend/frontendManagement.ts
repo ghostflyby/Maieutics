@@ -63,7 +63,7 @@ export interface FileReview {
 export type ManagementRequest = <T>(
   path: string,
   signal: AbortSignal,
-  method?: "POST" | "DELETE",
+  method?: "POST",
   body?: unknown,
 ) => Promise<T>;
 

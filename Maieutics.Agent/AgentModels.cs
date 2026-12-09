@@ -238,14 +238,11 @@ public sealed record AgentTranscript
 public sealed record AgentTranscriptTurn
 {
     /// <summary>Initializes a transcript turn with its model identity.</summary>
-    /// <param name="summary">Whether this turn is a durable history summary that replaced older
-    /// turns. The raw replaced turns stay in the transcript store for audit and export.</param>
     public AgentTranscriptTurn(
         AgentRunId runId,
         IReadOnlyList<ChatMessage> messages,
         AgentModelIdentity? modelIdentity = null,
-        bool truncated = false,
-        bool summary = false)
+        bool truncated = false)
     {
         if (runId.Value == Guid.Empty)
             throw new ArgumentException("Agent run identifiers cannot be empty.", nameof(runId));
@@ -264,7 +261,6 @@ public sealed record AgentTranscriptTurn
         Messages = messages;
         ModelIdentity = modelIdentity;
         Truncated = truncated;
-        IsSummary = summary;
     }
 
     /// <summary>Gets the run that produced this turn.</summary>
@@ -278,10 +274,6 @@ public sealed record AgentTranscriptTurn
 
     /// <summary>Gets whether the turn was interrupted or exhausted its budget before a validated final answer.</summary>
     public bool Truncated { get; }
-
-    /// <summary>Gets whether the turn is a durable summary that replaced older turns in the
-    /// replayed history. The replaced turns remain in the transcript store.</summary>
-    public bool IsSummary { get; }
 
     internal AgentAuthoredInput? AuthoredInput { get; init; }
 }
@@ -408,25 +400,6 @@ public sealed record AgentReasoningSummaryDelta : AgentEvent
     public string Text { get; }
 }
 
-/// <summary>Represents a non-fatal provider capability diagnostic for the user, such as a
-/// deterministic rejection that triggered a safe fallback. It never changes the run outcome.</summary>
-public sealed record AgentProviderNotice : AgentEvent
-{
-    /// <summary>The update additional-property key a provider degradation guard uses to carry the
-    /// notice text.</summary>
-    public const string UpdatePropertyName = "maieutics.providerNotice";
-
-    /// <summary>Initializes a provider notice.</summary>
-    public AgentProviderNotice(AgentRunId runId, long sequence, string message) : base(runId, sequence)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(message);
-        Message = message;
-    }
-
-    /// <summary>Gets the concise diagnostic text.</summary>
-    public string Message { get; }
-}
-
 /// <summary>Represents a fully assembled assistant message.</summary>
 public sealed record AgentMessageCompleted : AgentEvent
 {
@@ -472,11 +445,7 @@ public sealed record AgentModelDescriptor
         string? ownedBy = null,
         DateTime? createdAt = null,
         long? contextWindow = null,
-        string? family = null,
-        long? maxOutputTokens = null,
-        IEnumerable<string>? inputModalities = null,
-        IEnumerable<string>? outputModalities = null,
-        IEnumerable<string>? generationMethods = null)
+        string? family = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(provider);
@@ -486,36 +455,6 @@ public sealed record AgentModelDescriptor
         CreatedAt = createdAt;
         ContextWindow = contextWindow;
         Family = family;
-        MaxOutputTokens = maxOutputTokens;
-        InputModalities = NormalizeModalities(inputModalities, nameof(inputModalities));
-        OutputModalities = NormalizeModalities(outputModalities, nameof(outputModalities));
-        GenerationMethods = NormalizeGenerationMethods(generationMethods);
-    }
-
-    private static IReadOnlyList<string> NormalizeModalities(
-        IEnumerable<string>? modalities,
-        string parameterName)
-    {
-        if (modalities is null) return [];
-        var result = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var modality in modalities)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(modality, parameterName);
-            result.Add(modality.Trim());
-        }
-
-        return [.. result];
-    }
-
-    private static IReadOnlyList<string> NormalizeGenerationMethods(IEnumerable<string>? methods)
-    {
-        if (methods is null) return [];
-        var result = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var method in methods)
-            if (!string.IsNullOrWhiteSpace(method))
-                result.Add(method.Trim());
-
-        return [.. result];
     }
 
     /// <summary>Gets the provider-specific model identifier.</summary>
@@ -524,34 +463,20 @@ public sealed record AgentModelDescriptor
     /// <summary>Gets the provider family name.</summary>
     public string Provider { get; }
 
-    /// <summary>Gets the organization that owns the model, when known.</summary>
-    public string? OwnedBy { get; }
+/// <summary>Gets the organization that owns the model, when known.</summary>
+public string? OwnedBy { get; }
 
-    // CreatedAt and Family are part of the public model-metadata surface: they mirror what
-    // the provider reports even where this repository's consumers do not read them yet.
+// CreatedAt and Family are part of the public model-metadata surface: they mirror what
+// the provider reports even where this repository's consumers do not read them yet.
 
-    /// <summary>Gets the model creation timestamp, when known.</summary>
-    // ReSharper disable once UnusedAutoPropertyAccessor.Global
-    public DateTime? CreatedAt { get; }
+/// <summary>Gets the model creation timestamp, when known.</summary>
+// ReSharper disable once UnusedAutoPropertyAccessor.Global
+public DateTime? CreatedAt { get; }
 
-    /// <summary>Gets the maximum context window size, when known.</summary>
-    public long? ContextWindow { get; }
+/// <summary>Gets the maximum context window size, when known.</summary>
+public long? ContextWindow { get; }
 
-    /// <summary>Gets the maximum output token count the model accepts, when known.</summary>
-    public long? MaxOutputTokens { get; }
-
-    /// <summary>Gets the input modalities the model accepts (for example <c>text</c>,
-    /// <c>image</c>, <c>pdf</c>), when the source reports them.</summary>
-    public IReadOnlyList<string> InputModalities { get; }
-
-    /// <summary>Gets the output modalities the model produces, when the source reports them.</summary>
-    public IReadOnlyList<string> OutputModalities { get; }
-
-    /// <summary>Gets the generation methods the endpoint supports for this model (for example
-    /// <c>generateContent</c>), when the source reports them.</summary>
-    public IReadOnlyList<string> GenerationMethods { get; }
-
-    /// <summary>Gets the model family or architecture group, when known.</summary>
-    // ReSharper disable once UnusedAutoPropertyAccessor.Global
-    public string? Family { get; }
+/// <summary>Gets the model family or architecture group, when known.</summary>
+// ReSharper disable once UnusedAutoPropertyAccessor.Global
+public string? Family { get; }
 }

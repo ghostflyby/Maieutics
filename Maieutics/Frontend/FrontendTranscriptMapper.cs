@@ -58,8 +58,7 @@ internal static class FrontendTranscriptMapper
             ? new FrontendModelIdentity(identity.ProfileId.Value, identity.Provider, identity.Model)
             : null,
         (sanitize ? AgentTranscriptCodec.CreatePublicMessages(turn.Messages) : turn.Messages).Select(ToMessage).ToArray(),
-        turn.AuthoredInput is { } input ? ToInput(input) : null,
-        turn.IsSummary);
+        turn.AuthoredInput is { } input ? ToInput(input) : null);
 
     internal static FrontendStructuredInput ToInput(AgentAuthoredInput input) =>
         new(input.Text, input.Context.Select<AgentAuthoredContext, FrontendInputContext>(item => item switch

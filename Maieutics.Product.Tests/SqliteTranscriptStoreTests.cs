@@ -85,29 +85,6 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
     }
 
     [Fact]
-    public void SummaryTurnsRoundTripAndStayDistinctFromRawTurns()
-    {
-        var sessionId = AgentSessionId.Create();
-        using (var store = new SqliteTranscriptStore(_databasePath))
-        {
-            store.AppendTurn(sessionId, new AgentTranscriptTurn(
-                AgentRunId.Create(),
-                [new ChatMessage(ChatRole.User, "old question"), new ChatMessage(ChatRole.Assistant, "old answer")]), []);
-            store.AppendTurn(sessionId, new AgentTranscriptTurn(
-                AgentRunId.Create(),
-                [new ChatMessage(ChatRole.User, "summary body"), new ChatMessage(ChatRole.Assistant, "ack")],
-                summary: true), []);
-        }
-
-        using var reopened = new SqliteTranscriptStore(_databasePath);
-        var transcript = Assert.IsType<AgentTranscript>(reopened.LoadTranscript(sessionId));
-        Assert.Equal(2, transcript.Turns.Length);
-        Assert.False(transcript.Turns[0].IsSummary);
-        Assert.True(transcript.Turns[1].IsSummary);
-        Assert.Equal("summary body", transcript.Turns[1].Messages[0].Text);
-    }
-
-    [Fact]
     public void AppendedObjectReferencesFeedGarbageCollection()
     {
         var sessionId = AgentSessionId.Create();
@@ -170,7 +147,7 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         check.Open();
         using var version = check.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(8, Convert.ToInt32(version.ExecuteScalar()));
+        Assert.Equal(7, Convert.ToInt32(version.ExecuteScalar()));
     }
 
     [Fact]

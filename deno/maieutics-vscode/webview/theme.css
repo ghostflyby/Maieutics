@@ -182,12 +182,6 @@ body.vscode-high-contrast #sessions-app {
   border-block-end: 0;
   background: transparent;
 }
-.conversation-context {
-  font-size: 11.5px;
-  color: var(--mui-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 .conversation-actions {
   display: flex;
   align-items: center;

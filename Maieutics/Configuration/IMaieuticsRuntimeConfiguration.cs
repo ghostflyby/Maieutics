@@ -1,5 +1,4 @@
 using Maieutics.Agent;
-using Maieutics.Providers.Probing;
 
 namespace Maieutics.Configuration;
 
@@ -29,21 +28,6 @@ internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IM
         string? sourceId = null,
         bool refresh = false,
         CancellationToken cancellationToken = default);
-
-    /// <summary>Runs the explicitly triggered endpoint probe for one source and model. When
-    /// <paramref name="model" /> is null the first configured profile for the source, or the
-    /// first discovered model, is probed. The result is persisted in the probe cache.</summary>
-    /// <exception cref="ArgumentException">The source or model cannot be resolved.</exception>
-    ValueTask<EndpointProbeEntry> ProbeEndpointAsync(
-        string sourceId,
-        string? model,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>Returns the unexpired endpoint probe entries.</summary>
-    IReadOnlyList<EndpointProbeEntry> GetEndpointProbes();
-
-    /// <summary>Clears every persisted endpoint probe entry.</summary>
-    void ClearEndpointProbes();
 }
 
 internal interface IMaieuticsModelProfileController
@@ -53,10 +37,6 @@ internal interface IMaieuticsModelProfileController
     IReadOnlyList<MaieuticsModelProfileInfo> GetCachedAutomaticModelProfiles();
 
     IReadOnlyList<string> GetModelSourceIds();
-
-    /// <summary>Gets the configured context-window capacity of one effective profile id, or
-    /// <see langword="null" /> when the profile is unknown or declares none.</summary>
-    long? GetContextWindow(string? profileId);
 
     /// <summary>
     ///     Resolves one profile-selection value exactly like <see cref="SelectModelProfileAsync" /> — a
@@ -129,8 +109,7 @@ internal sealed record MaieuticsModelProfileInfo(
     string Model,
     bool IsDefault,
     bool IsSelected,
-    bool IsAutomatic = false,
-    long? ContextWindow = null);
+    bool IsAutomatic = false);
 
 internal static class MaieuticsAutomaticProfileSelector
 {

@@ -67,9 +67,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         string titleMode = "manual",
         ISystemPromptSource? systemPrompts = null,
         AgentInteractionTools? interactionTools = null,
-        AIFunction? readTextTool = null,
-        Execution.WorkspaceInstructions? instructions = null,
-        Memory.MemoryStore? memory = null)
+        AIFunction? readTextTool = null)
     {
         _profileProvider = profileProvider ?? throw new ArgumentNullException(nameof(profileProvider));
         _runtimeConfiguration = runtimeConfiguration;
@@ -82,8 +80,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _subagents = subagents;
         _interactionTools = interactionTools;
-        _promptComposer = skillCatalog is null && systemPrompts is null && instructions is null && memory is null
-            ? null : new SystemPromptComposer(systemPrompts, skillCatalog, readTextTool, instructions, memory);
+        _promptComposer = skillCatalog is null && systemPrompts is null
+            ? null : new SystemPromptComposer(systemPrompts, skillCatalog, readTextTool);
         Titles = new SessionTitleService(this, titleMode, logger);
         _foreground = CreateLive(AgentSessionId.Create());
     }
@@ -120,33 +118,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     public AgentTranscript GetTranscriptSnapshot()
     {
         return Foreground.GetTranscriptSnapshot();
-    }
-
-    public AgentContextUsage GetContextUsage(long? capacityTokens)
-    {
-        return Foreground.GetContextUsage(capacityTokens);
-    }
-
-    public Task<AgentCompactionResult> CompactHistoryAsync(
-        string trigger,
-        CancellationToken cancellationToken = default)
-    {
-        return Foreground.CompactHistoryAsync(trigger, cancellationToken);
-    }
-
-    public IDisposable SubscribeHistory(IAgentHistoryObserver observer)
-    {
-        return Foreground.SubscribeHistory(observer);
-    }
-
-    /// <summary>Compacts one addressed session's older history, resolving a stored session
-    /// lazily. The addressing session never moves the foreground.</summary>
-    internal Task<AgentCompactionResult> CompactSessionHistoryAsync(
-        AgentSessionId sessionId,
-        string trigger,
-        CancellationToken cancellationToken)
-    {
-        return Resolve(sessionId).CompactHistoryAsync(trigger, cancellationToken);
     }
 
     /// <summary>Whether the session currently has a live instance, without creating one.</summary>

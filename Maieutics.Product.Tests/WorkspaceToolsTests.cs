@@ -395,10 +395,10 @@ public sealed class WorkspaceToolsTests
         using var workspace = TemporaryWorkspace.Create();
         var fifo = Path.Combine(workspace.Path, "input.fifo");
         using (var process = Process.Start(new ProcessStartInfo("mkfifo")
-        {
-            UseShellExecute = false,
-            ArgumentList = { fifo }
-        }) ?? throw new InvalidOperationException("mkfifo did not start."))
+               {
+                   UseShellExecute = false,
+                   ArgumentList = { fifo }
+               }) ?? throw new InvalidOperationException("mkfifo did not start."))
         {
             await process.WaitForExitAsync(TestContext.Current.CancellationToken);
             Assert.Equal(0, process.ExitCode);
@@ -529,11 +529,11 @@ public sealed class WorkspaceToolsTests
         WriteWorkspaceConfiguration(configurationFile, jsonRoot);
 
         using (new EnvironmentVariableScope(new Dictionary<string, string?>
-        {
-            ["MAIEUTICS_CONFIG"] = null,
-            ["MAIEUTICS_WORKSPACE"] = aliasRoot,
-            ["Maieutics__Workspace__Root"] = standardRoot
-        }))
+               {
+                   ["MAIEUTICS_CONFIG"] = null,
+                   ["MAIEUTICS_WORKSPACE"] = aliasRoot,
+                   ["Maieutics__Workspace__Root"] = standardRoot
+               }))
         {
             var standardBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile, "--ephemeral"]);
             using var standardHost = standardBuilder.Build();
@@ -544,20 +544,17 @@ public sealed class WorkspaceToolsTests
             using var commandHost = commandBuilder.Build();
             Assert.Equal(commandRoot, commandHost.Services.GetRequiredService<Workspace>().Capture().RootPath);
             Assert.Equal([
-                "list_directory", "read_text", "search_text", "read_instructions", "memory_list",
-                "memory_write", "memory_delete", "write_text", "edit_text", "apply_patch", "list_resources",
-                "repl_execute", "repl_create", "repl_list", "repl_restart", "repl_close", "agent_spawn",
-                "task_wait", "task_cancel",
+                "list_directory", "read_text", "search_text", "write_text", "edit_text", "apply_patch", "list_resources", "repl_execute", "repl_create", "repl_list", "repl_restart", "repl_close", "agent_spawn", "task_wait", "task_cancel",
             ], commandHost.Services.GetRequiredService<IReadOnlyList<AIFunction>>()
                 .Select(static function => function.Name));
         }
 
         using (new EnvironmentVariableScope(new Dictionary<string, string?>
-        {
-            ["MAIEUTICS_CONFIG"] = null,
-            ["MAIEUTICS_WORKSPACE"] = aliasRoot,
-            ["Maieutics__Workspace__Root"] = null
-        }))
+               {
+                   ["MAIEUTICS_CONFIG"] = null,
+                   ["MAIEUTICS_WORKSPACE"] = aliasRoot,
+                   ["Maieutics__Workspace__Root"] = null
+               }))
         {
             var aliasBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile, "--ephemeral"]);
             using var aliasHost = aliasBuilder.Build();
@@ -565,11 +562,11 @@ public sealed class WorkspaceToolsTests
         }
 
         using (new EnvironmentVariableScope(new Dictionary<string, string?>
-        {
-            ["MAIEUTICS_CONFIG"] = null,
-            ["MAIEUTICS_WORKSPACE"] = null,
-            ["Maieutics__Workspace__Root"] = null
-        }))
+               {
+                   ["MAIEUTICS_CONFIG"] = null,
+                   ["MAIEUTICS_WORKSPACE"] = null,
+                   ["Maieutics__Workspace__Root"] = null
+               }))
         {
             var frozenBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile, "--ephemeral"]);
             WriteWorkspaceConfiguration(configurationFile, reloadRoot);

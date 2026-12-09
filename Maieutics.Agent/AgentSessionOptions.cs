@@ -25,21 +25,6 @@ public sealed record AgentSessionOptions
     /// <summary>Gets the maximum number of UTF-8 JSON bytes retained in committed history.</summary>
     public int MaxHistoryBytes { get; init; } = 400_000;
 
-    /// <summary>Gets the estimated context-window fraction at which a run compacts older
-    /// history before its first model request. Zero disables automatic compaction.</summary>
-    public double AutoCompactionThreshold { get; init; } = 0.8;
-
-    /// <summary>Gets how many of the most recent complete turns automatic and explicit
-    /// compaction keep verbatim after the durable summary turn.</summary>
-    public int CompactionRetainTurns { get; init; } = 4;
-
-    /// <summary>Gets the maximum UTF-16 character length of one generated history summary.</summary>
-    public int CompactionMaxSummaryCharacters { get; init; } = 8_000;
-
-    /// <summary>Gets the maximum UTF-16 character length of the rendered older-turn transcript
-    /// sent to the model for summarization.</summary>
-    public int CompactionInputCharacters { get; init; } = 48_000;
-
     /// <summary>Gets the maximum number of UTF-16 characters accepted in one input.</summary>
     public int MaxInputCharacters { get; init; } = 32_000;
 
@@ -96,12 +81,6 @@ public sealed record AgentSessionOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxInstructionCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxRetainedTurns, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxHistoryBytes, 1);
-        if (AutoCompactionThreshold is < 0 or > 1)
-            throw new ArgumentOutOfRangeException(nameof(AutoCompactionThreshold), AutoCompactionThreshold,
-                "The automatic compaction threshold must be between zero and one.");
-        ArgumentOutOfRangeException.ThrowIfLessThan(CompactionRetainTurns, 0);
-        ArgumentOutOfRangeException.ThrowIfLessThan(CompactionMaxSummaryCharacters, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(CompactionInputCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxInputCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxResponseCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxModelIterationsPerTurn, 1);
@@ -144,19 +123,6 @@ internal static class AgentChatOptionKeys
     /// <summary>The per-request ceiling on provider-side built-in tool calls
     /// (<see cref="AgentSessionOptions.MaxBuiltinToolCalls" />).</summary>
     internal const string MaxBuiltinToolCalls = "maieutics.maxBuiltinToolCalls";
-
-    /// <summary>Set by a provider's degradation guard on its one safe retry, so the adapter
-    /// omits the rejected reasoning parameters.</summary>
-    internal const string DisableReasoning = "maieutics.disableReasoning";
-
-    /// <summary>Set by a provider's degradation guard on its one safe retry, so the Responses
-    /// adapter stops declaring the native apply_patch tool and tool visibility falls back to the
-    /// standard edit functions.</summary>
-    internal const string DisableApplyPatch = "maieutics.disableApplyPatch";
-
-    /// <summary>Set by a provider's degradation guard on its one safe retry, so the adapter omits
-    /// prompt-cache breakpoints.</summary>
-    internal const string DisablePromptCaching = "maieutics.disablePromptCaching";
 }
 
 internal sealed record AgentInteractionTools(

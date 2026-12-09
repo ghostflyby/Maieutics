@@ -776,12 +776,8 @@ export class FrontendClient {
 
   management(sessionId: string, signal: AbortSignal) {
     return managementClient(
-      <T>(path: string, owner: AbortSignal, method?: "POST" | "DELETE", body?: unknown) =>
-        method === "POST"
-          ? this.post<T>(path, body, owner)
-          : method === "DELETE"
-          ? this.delete<T>(path, owner)
-          : this.get<T>(path, owner),
+      <T>(path: string, owner: AbortSignal, method?: "POST", body?: unknown) =>
+        method === "POST" ? this.post<T>(path, body, owner) : this.get<T>(path, owner),
       sessionId,
       signal,
     );
@@ -802,12 +798,6 @@ export class FrontendClient {
 
   private async post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
     const response = await this.fetchJson("POST", path, body, signal);
-    if (!response.ok) throw await this.errorOf(response);
-    return await response.json() as T;
-  }
-
-  private async delete<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const response = await this.fetchJson("DELETE", path, undefined, signal);
     if (!response.ok) throw await this.errorOf(response);
     return await response.json() as T;
   }

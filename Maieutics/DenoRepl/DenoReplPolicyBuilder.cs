@@ -133,7 +133,9 @@ internal static class DenoReplPolicyBuilder
     /// follows into the target. Files created after acquisition under a yet-unwalked tree are
     /// the documented residual — a <c>.agents</c> directory that exists at acquisition is denied
     /// as a directory, which keeps children created inside it covered by the path-boundary
-    /// match; the frontend-attached path is fully gated by the kernel tools.</summary>
+    /// match, unless an <c>instructions</c> allow lies inside it: the directory then stays
+    /// writable and the walk denies the existing unallowed siblings individually. The
+    /// frontend-attached path is fully gated by the kernel tools.</summary>
     internal static EffectivePolicy DeriveInstructionDenyOverlay(
         EffectivePolicy composed,
         string workingDirectory,
@@ -154,7 +156,13 @@ internal static class DenoReplPolicyBuilder
         {
             // The instruction domain speaks physical addresses: an explicit allow written with
             // the real target path admits both spellings, exactly like the kernel-tool gate.
-            if (rules.Allow.Any(pattern => PermissionMatching.MatchesPath(pattern, surface.PhysicalPath)))
+            // Denying a .agents directory keeps files created inside it after acquisition
+            // covered, but that deny would win over an allowed child through the broker's
+            // path-boundary match; with an allow inside the directory, the walk's per-file
+            // entries deny the unallowed siblings instead and the directory stays writable.
+            if (rules.Allow.Any(pattern =>
+                    PermissionMatching.MatchesPath(pattern, surface.PhysicalPath) ||
+                    surface.IsDirectory && PermissionMatching.MatchesPath(surface.PhysicalPath, pattern)))
                 continue;
             if (denySet.Add(surface.PhysicalPath)) denied.Add(surface.PhysicalPath);
             if (surface.LogicalPath is { } logical && denySet.Add(logical)) denied.Add(logical);
@@ -180,16 +188,21 @@ internal static class DenoReplPolicyBuilder
         return new EffectivePolicy(kinds, composed.Variables);
     }
 
-    private readonly record struct InstructionSurfaceEntry(string PhysicalPath, string? LogicalPath);
+    private readonly record struct InstructionSurfaceEntry(
+        string PhysicalPath,
+        string? LogicalPath,
+        bool IsDirectory);
 
     /// <summary>Yields the instruction surfaces that exist under the workspace roots: every file
     /// beneath a <c>.agents</c> directory, the <c>.agents</c> directory itself, and every
-    /// <c>AGENTS.md</c> at any depth. The roots are the working directory, the snapshot's
-    /// workspace root, and every healthy mounted link target, deduplicated by physical path; one
-    /// bounded entry budget is shared across all roots (a surface set beyond the cap is the
-    /// documented residual). A healthy mount also yields each surface under the logical
-    /// <c>projects/&lt;name&gt;</c> prefix, so a lexical broker match cannot route the write
-    /// around the deny through the link. The walk never descends through reparse points (an
+    /// <c>AGENTS.md</c> at any depth. A directory entry carries
+    /// <see cref="InstructionSurfaceEntry.IsDirectory" /> so the overlay can keep an allowed
+    /// subtree writable while still denying its siblings. The roots are the working directory,
+    /// the snapshot's workspace root, and every healthy mounted link target, deduplicated by
+    /// physical path; one bounded entry budget is shared across all roots (a surface set beyond
+    /// the cap is the documented residual). A healthy mount also yields each surface under the
+    /// logical <c>projects/&lt;name&gt;</c> prefix, so a lexical broker match cannot route the
+    /// write around the deny through the link. The walk never descends through reparse points (an
     /// aliased subtree stays residual), tolerates unreadable or vanished subtrees as residual,
     /// and yields link-named surfaces themselves — denying the path is the point, following the
     /// link is not. Writing through a link created <em>after</em> acquisition under a different
@@ -254,7 +267,8 @@ internal static class DenoReplPolicyBuilder
                         var isAgentsDirectory = entry.Name.Equals(".agents", StringComparison.Ordinal);
                         if (isAgentsDirectory)
                         {
-                            foreach (var surface in Surfaces(physicalRoot, logicalRoots, entry.FullName))
+                            foreach (var surface in Surfaces(
+                                         physicalRoot, logicalRoots, entry.FullName, isDirectory: true))
                                 yield return surface;
                         }
                         // Never descend through a reparse point.
@@ -265,7 +279,8 @@ internal static class DenoReplPolicyBuilder
 
                     if (entry.Name.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase) || underAgents)
                     {
-                        foreach (var surface in Surfaces(physicalRoot, logicalRoots, entry.FullName))
+                        foreach (var surface in Surfaces(
+                                     physicalRoot, logicalRoots, entry.FullName, isDirectory: false))
                             yield return surface;
                     }
                 }
@@ -289,16 +304,17 @@ internal static class DenoReplPolicyBuilder
         IEnumerable<InstructionSurfaceEntry> Surfaces(
             string physicalRoot,
             List<string?> logicalRoots,
-            string physicalPath)
+            string physicalPath,
+            bool isDirectory)
         {
             if (yieldedSurfaces.Add(physicalPath))
-                yield return new InstructionSurfaceEntry(physicalPath, null);
+                yield return new InstructionSurfaceEntry(physicalPath, null, isDirectory);
             foreach (var logicalRoot in logicalRoots)
             {
                 if (logicalRoot is null) continue;
                 var logical = Path.Combine(logicalRoot, Path.GetRelativePath(physicalRoot, physicalPath));
                 if (yieldedSurfaces.Add(logical))
-                    yield return new InstructionSurfaceEntry(physicalPath, logical);
+                    yield return new InstructionSurfaceEntry(physicalPath, logical, isDirectory);
             }
         }
     }

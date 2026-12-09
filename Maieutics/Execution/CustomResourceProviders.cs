@@ -43,7 +43,6 @@ internal sealed class CustomResourceProviderOptions
             "mcp",
             "file",
             "skill",
-            "memory",
             "mcp-prompt",
         };
 

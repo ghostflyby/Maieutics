@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -461,8 +460,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 selection.Capabilities,
                 selection.HostedCapabilities,
                 tools,
-                HostedToolCatalog.Create(selection.HostedCapabilities),
-                selection.ContextWindow));
+                HostedToolCatalog.Create(selection.HostedCapabilities)));
     }
 
     public MaieuticsModelProfileSelection GetModelProfileSelection()
@@ -511,20 +509,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 .Select(candidate => candidate.ToProfileInfo(
                     selected is not null && selected.Matches(candidate)))
                 .ToArray();
-        }
-    }
-
-    public long? GetContextWindow(string? profileId)
-    {
-        if (string.IsNullOrEmpty(profileId)) return null;
-        lock (_gate)
-        {
-            var snapshot = GetCurrent();
-            foreach (var key in snapshot.Profiles.Keys)
-                if (string.Equals(key, profileId, StringComparison.OrdinalIgnoreCase))
-                    return snapshot.Profiles[key].ContextWindow;
-
-            return null;
         }
     }
 
@@ -764,8 +748,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 automatic.Identity,
                 automatic.Capabilities,
                 automatic.HostedCapabilities,
-                automatic.MaxBuiltinToolCalls,
-                ContextWindow: null)
+                automatic.MaxBuiltinToolCalls)
             : null;
     }
 
@@ -1440,7 +1423,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     capabilities,
                     hostedCapabilities,
                     maxBuiltinToolCalls,
-                    profile.ContextWindow,
                     generation));
             }
 
@@ -1541,9 +1523,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 throw new InvalidOperationException(
                     $"A model profile named '{profileId}' is configured more than once.");
 
-            ValidateKeys(profileSection, "Source", "Model", "MaxOutputTokens", "ReasoningEffort",
-                "ContextWindow");
-            var contextWindow = ParseContextWindow(profileSection["ContextWindow"]);
+            ValidateKeys(profileSection, "Source", "Model", "MaxOutputTokens", "ReasoningEffort");
             var sourceId = ValidateIdentifier(profileSection["Source"], "source");
             var model = profileSection["Model"];
             ArgumentException.ThrowIfNullOrWhiteSpace(model);
@@ -1568,8 +1548,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     source.Source.ProviderName,
                     source.Source.ClientGenerationKey,
                     model,
-                    settings),
-                contextWindow));
+                    settings)));
         }
 
         if (profiles.Count == 0)
@@ -1634,8 +1613,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 source.ProviderName,
                 source.ClientGenerationKey,
                 options.Model.Name,
-                ChatClientProfileSettings.Default),
-            ContextWindow: null);
+                ChatClientProfileSettings.Default));
         return CreateCandidate(
             options,
             profileId,
@@ -1660,10 +1638,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
             options.SystemPrompt,
             options.Agent.MaxRetainedTurns,
             options.Agent.MaxHistoryBytes,
-            options.Agent.AutoCompactionThreshold,
-            options.Agent.CompactionRetainTurns,
-            options.Agent.CompactionMaxSummaryCharacters,
-            options.Agent.CompactionInputCharacters,
             options.Agent.MaxInputCharacters,
             options.Agent.MaxResponseCharacters,
             options.Agent.MaxModelIterationsPerTurn,
@@ -1727,8 +1701,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
         foreach (var profile in candidate.Profiles)
             if (!snapshot.Profiles.TryGetValue(profile.Id, out var currentProfile) ||
-                currentProfile.Key != profile.Key ||
-                currentProfile.ContextWindow != profile.ContextWindow)
+                currentProfile.Key != profile.Key)
                 return false;
 
         foreach (var source in candidate.Sources)
@@ -1776,15 +1749,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
     private static string NormalizeIdentifier(string value)
     {
         return value.ToUpperInvariant();
-    }
-
-    private static long? ParseContextWindow(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return null;
-        if (!long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value <= 0)
-            throw new InvalidOperationException(
-                "A model profile ContextWindow must be a positive integer token count.");
-        return value;
     }
 
     private static void ValidateKeys(IConfigurationSection section, params string[] allowed)
@@ -1866,8 +1830,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 profile.Identity.Provider,
                 profile.Identity.Model,
                 string.Equals(profile.Id, snapshot.DefaultProfileId, StringComparison.OrdinalIgnoreCase),
-                string.Equals(profile.Id, selectedConfiguredProfileId, StringComparison.OrdinalIgnoreCase),
-                ContextWindow: profile.ContextWindow))
+                string.Equals(profile.Id, selectedConfiguredProfileId, StringComparison.OrdinalIgnoreCase)))
             .ToList();
         if (automaticOverride is not null) profiles.Add(automaticOverride.ToProfileInfo(true));
 
@@ -1894,8 +1857,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 entry.Identity,
                 entry.Capabilities,
                 entry.HostedCapabilities,
-                entry.MaxBuiltinToolCalls,
-                entry.ContextWindow);
+                entry.MaxBuiltinToolCalls);
         }
 
         return null;
@@ -1910,8 +1872,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 automatic.Identity,
                 automatic.Capabilities,
                 automatic.HostedCapabilities,
-                automatic.MaxBuiltinToolCalls,
-                ContextWindow: null);
+                automatic.MaxBuiltinToolCalls);
 
         var profileId = _sessionOverride is ConfiguredProfileOverride configured
             ? configured.ProfileId
@@ -1925,8 +1886,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             entry.Identity,
             entry.Capabilities,
             entry.HostedCapabilities,
-            entry.MaxBuiltinToolCalls,
-            entry.ContextWindow);
+            entry.MaxBuiltinToolCalls);
     }
 
     private async Task RollbackRuntimeProfileAcquisitionAsync(
@@ -1973,10 +1933,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
             SystemPrompt = options.SystemPrompt,
             MaxRetainedTurns = options.Agent.MaxRetainedTurns,
             MaxHistoryBytes = options.Agent.MaxHistoryBytes,
-            AutoCompactionThreshold = options.Agent.AutoCompactionThreshold,
-            CompactionRetainTurns = options.Agent.CompactionRetainTurns,
-            CompactionMaxSummaryCharacters = options.Agent.CompactionMaxSummaryCharacters,
-            CompactionInputCharacters = options.Agent.CompactionInputCharacters,
             MaxInputCharacters = options.Agent.MaxInputCharacters,
             MaxResponseCharacters = options.Agent.MaxResponseCharacters,
             MaxModelIterationsPerTurn = options.Agent.MaxModelIterationsPerTurn,
@@ -2164,8 +2120,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         string Model,
         IConfiguredChatClientSource Source,
         ChatClientProfileSettings Settings,
-        ProfileKey Key,
-        long? ContextWindow);
+        ProfileKey Key);
 
     private sealed record BoundSource(string Id, IConfiguredChatClientSource Source);
 
@@ -2182,10 +2137,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
         string? SystemPrompt,
         int MaxRetainedTurns,
         int MaxHistoryBytes,
-        double AutoCompactionThreshold,
-        int CompactionRetainTurns,
-        int CompactionMaxSummaryCharacters,
-        int CompactionInputCharacters,
         int MaxInputCharacters,
         int MaxResponseCharacters,
         int MaxModelIterationsPerTurn,
@@ -2218,7 +2169,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
         AgentModelCapabilities Capabilities,
         IReadOnlyList<string> HostedCapabilities,
         int? MaxBuiltinToolCalls,
-        long? ContextWindow,
         ProfileGeneration Generation);
 
     private abstract class ProfileOverride;
@@ -2310,8 +2260,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         AgentModelIdentity Identity,
         AgentModelCapabilities Capabilities,
         IReadOnlyList<string> HostedCapabilities,
-        int? MaxBuiltinToolCalls,
-        long? ContextWindow);
+        int? MaxBuiltinToolCalls);
 
     private sealed class RuntimeProfileLease(
         ProfileGenerationLease generationLease,

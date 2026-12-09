@@ -96,9 +96,6 @@ export interface HeaderModel extends RunControlsModel {
   readonly?: boolean;
   onRename(): void;
   onDetails(): void;
-  /** Estimated context-window usage, already formatted by the application model. */
-  contextText?: string;
-  contextTitle?: string;
 }
 export interface ConnectionModel {
   state: SessionView["connection"];

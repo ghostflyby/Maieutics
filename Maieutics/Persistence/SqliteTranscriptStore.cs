@@ -19,7 +19,7 @@ namespace Maieutics.Persistence;
 /// </summary>
 internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
 {
-    private const int CurrentSchemaVersion = 8;
+    private const int CurrentSchemaVersion = 7;
 
     /// <summary>Bounded display metadata: the preview (first user text) and the title cap at
     /// this many characters.</summary>
@@ -112,7 +112,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             append.Transaction = transaction;
             append.CommandText = """
                 INSERT INTO turns(session_id, seq, run_id, truncated, profile_id, model_provider,
-                                  model_name, messages, byte_count, created_at, authored_input, summary)
+                                  model_name, messages, byte_count, created_at, authored_input)
                 VALUES(
                     $id,
                     (SELECT COALESCE(MAX(seq), -1) + 1 FROM turns WHERE session_id = $id),
@@ -124,8 +124,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     $messages,
                     $byteCount,
                     $now,
-                    $authoredInput,
-                    $summary);
+                    $authoredInput);
                 UPDATE sessions
                 SET last_activity_at = $now, turn_count = turn_count + 1
                 WHERE id = $id;
@@ -140,7 +139,6 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             append.Parameters.AddWithValue("$byteCount", messages.LongLength);
             append.Parameters.AddWithValue("$now", now);
             append.Parameters.AddWithValue("$authoredInput", (object?)authoredInput ?? DBNull.Value);
-            append.Parameters.AddWithValue("$summary", turn.IsSummary ? 1L : 0L);
             append.ExecuteNonQuery();
 
             if (objectReferences.Count > 0)
@@ -493,7 +491,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     {
         using var turns = _connection.CreateCommand();
         turns.CommandText = """
-            SELECT seq, run_id, truncated, profile_id, model_provider, model_name, messages, authored_input, summary
+            SELECT seq, run_id, truncated, profile_id, model_provider, model_name, messages, authored_input
             FROM turns
             WHERE session_id = $id AND seq >= $start AND seq < $end
             ORDER BY seq;
@@ -514,11 +512,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     reader.GetString(4),
                     reader.GetString(5));
             var authoredInput = ReadAuthoredInput(reader, 7);
-            var summary = reader.GetInt64(8) != 0;
-            builder.Add(new AgentTranscriptTurn(runId, messages, identity, truncated, summary)
-            {
-                AuthoredInput = authoredInput
-            });
+            builder.Add(new AgentTranscriptTurn(runId, messages, identity, truncated) { AuthoredInput = authoredInput });
         }
     }
 
@@ -711,17 +705,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     WHERE title IS NOT NULL;
                 """;
 
-            if (current < 7)
-            {
-                script += """
-                    ALTER TABLE turns ADD COLUMN authored_input BLOB;
-                    CREATE INDEX turns_by_run ON turns(session_id, run_id);
-                    """;
-            }
-
-            // Always runs for versions < 8 since current >= 8 returned or threw above.
+            // Always runs for versions < 7 since current >= 7 returned or threw above.
             script += """
-                ALTER TABLE turns ADD COLUMN summary INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE turns ADD COLUMN authored_input BLOB;
+                CREATE INDEX turns_by_run ON turns(session_id, run_id);
                 """;
 
             script += $"PRAGMA user_version={CurrentSchemaVersion};";
@@ -743,7 +730,6 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// later turns never change it.</summary>
     private static string? ComputePreview(AgentTranscriptTurn turn)
     {
-        if (turn.IsSummary) return null;
         var text = turn.Messages.FirstOrDefault(message => message.Role == ChatRole.User)?.Text;
         if (string.IsNullOrWhiteSpace(text)) return null;
 

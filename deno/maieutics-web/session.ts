@@ -273,14 +273,6 @@ export class BrowserSession {
         if (!this.typedProfile) {
           this.state.profileId = frame.session.profileId ?? this.state.profileId;
         }
-      } else if (
-        (frame.type === "history.compacted" || frame.type === "history.trimmed") &&
-        frame.history?.context
-      ) {
-        // Compaction can happen between runs, so the header follows the event's refreshed
-        // usage instead of waiting for an unrelated title update.
-        this.state.info = { ...this.state.info, context: frame.history.context };
-        this.changed();
       } else if (frame.type === "input.pending") {
         const pending = frame.requests ?? [];
         if (pending.length > 64 || pending.some((r) => typeof r.requestId !== "string")) {

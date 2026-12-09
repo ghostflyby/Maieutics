@@ -1231,8 +1231,6 @@ internal sealed class WorkspaceFunctions
 [JsonSerializable(typeof(DirectoryCursor))]
 [JsonSerializable(typeof(ReadTextResult))]
 [JsonSerializable(typeof(SearchTextResult))]
-[JsonSerializable(typeof(WorkspaceInstructionsResult))]
-[JsonSerializable(typeof(InstructionFile))]
 [JsonSerializable(typeof(JsonElement))]
 internal sealed partial class WorkspaceJsonSerializerContext : JsonSerializerContext;
 

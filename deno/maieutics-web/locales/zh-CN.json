@@ -239,16 +239,5 @@
   "sessionActions": "会话操作",
   "openConversation": "打开对话",
   "copySessionId": "复制会话 ID",
-  "sessionIdCopied": "已复制会话 ID。",
-  "contextUsage": "{0} / {1} tokens（{2}%）",
-  "contextUsageNoCapacity": "{0} tokens",
-  "contextUsageTitle": "估算的上下文窗口用量",
-  "memory": "持久记忆",
-  "memoryScope": "范围",
-  "memoryProject": "当前项目",
-  "memoryUser": "当前用户",
-  "memoryPlaceholder": "为后续对话保存一条持久笔记",
-  "memoryAdd": "添加笔记",
-  "memoryDelete": "删除",
-  "confirmDeleteMemory": "删除这条记忆笔记？"
+  "sessionIdCopied": "已复制会话 ID。"
 }

@@ -308,9 +308,6 @@ export class ConversationPanel {
       this.native.attach({
         visible: () => panel.visible,
         title: (value) => panel.title = value,
-        contextChanged: (usage) => {
-          void this.post({ ...this.address, event: "context", value: usage }).catch(() => {});
-        },
         profilesChanged: (client) => {
           if (this.typedProfile && !this.owner.signal.aborted) {
             this.track(this.refreshProfile(client, this.address, this.owner.signal), this.address);
@@ -512,7 +509,6 @@ export class ConversationPanel {
         admissionUnknown: this.admissionUnknown,
         history: capabilities.history?.version === 1,
         management: this.typedManagement && this.showFileDiff !== undefined,
-        context: session.context,
       };
     }
     if (!this.epoch) {

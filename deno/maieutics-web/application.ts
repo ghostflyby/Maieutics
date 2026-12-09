@@ -894,7 +894,6 @@ export class BrowserApplication {
           : state?.info.title ?? this.localize("newConversation"),
         run: state?.run ?? { state: "idle", tools: [] },
         disabled,
-        ...this.contextHeader(state?.info.context),
         onStop: () => current && this.act(() => current.stop()),
         onDetails: () => this.openDetails(),
         onRename: () => {
@@ -980,7 +979,6 @@ export class BrowserApplication {
         ? {
           sessionId: current.state.info.id,
           request: this.managementRequest,
-          memoryEnabled: this.capabilities?.memory?.version === 1,
         }
         : undefined,
       onReturnToConversation: this.selected
@@ -1170,27 +1168,6 @@ export class BrowserApplication {
         : undefined,
     };
   }
-  private contextHeader(
-    context?: import("../maieutics-frontend/frontendProtocol.ts").ContextUsage,
-  ): { contextText?: string; contextTitle?: string } {
-    if (!context) return {};
-    const compact = (value: number) =>
-      value >= 1_000_000
-        ? `${Math.round(value / 100_000) / 10}m`
-        : value >= 1_000
-        ? `${Math.round(value / 100) / 10}k`
-        : String(value);
-    const text = context.capacityTokens
-      ? this.localize(
-        "contextUsage",
-        compact(context.usedTokens),
-        compact(context.capacityTokens),
-        Math.round((context.ratio ?? 0) * 100),
-      )
-      : this.localize("contextUsageNoCapacity", compact(context.usedTokens));
-    return { contextText: text, contextTitle: this.localize("contextUsageTitle") };
-  }
-
   private buildBranchDialog(
     selection: NonNullable<BrowserApplication["branchAction"]>,
   ): BrowserBranchDialogModel {

@@ -24,6 +24,7 @@
     "onCommand:maieutics.showStatus",
     "onCommand:maieutics.listSessions",
     "onCommand:maieutics.listTasks",
+    "onCommand:maieutics.openTerminal",
     "onCommand:maieutics.listPlugins",
     "onCommand:maieutics.renameSession",
     "onCommand:maieutics.copySessionId",
@@ -76,6 +77,12 @@
         "title": "List Active Tasks",
         "category": "Maieutics",
         "icon": "$(checklist)"
+      },
+      {
+        "command": "maieutics.openTerminal",
+        "title": "Attach to Session Terminal",
+        "category": "Maieutics",
+        "icon": "$(terminal)"
       },
       {
         "command": "maieutics.listPlugins",

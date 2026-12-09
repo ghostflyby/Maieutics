@@ -22,6 +22,7 @@ import {
   sandboxSummary,
   trustedPermissionUpdate,
 } from "./managementViews.ts";
+import { TerminalViews } from "./terminalView.ts";
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
@@ -35,6 +36,7 @@ let connectionStartup: AbortController | undefined;
 let conversations: ConversationPanels | undefined;
 let pendingPluginsBadge: vscode.StatusBarItem | undefined;
 let fsProvider: MaieuticsFileSystemProvider | undefined;
+let terminalViews: TerminalViews | undefined;
 let treeRefresh: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
   caseInsensitive: false,
@@ -54,6 +56,8 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => {
     void handleWorkspaceTrustGranted();
   }));
+  terminalViews = new TerminalViews(clientOf);
+  context.subscriptions.push(terminalViews);
   conversations = new ConversationPanels(
     context.extensionUri,
     clientOf,
@@ -412,6 +416,28 @@ export function activate(context: vscode.ExtensionContext): void {
         treeProvider.refresh();
         conversations?.open(picked.id);
       }
+    }),
+    vscode.commands.registerCommand("maieutics.openTerminal", async () => {
+      const client = await clientOf();
+      const sessionId = conversations?.activeSessionId ?? (await client.session()).id;
+      const terminals = await client.listTerminals(sessionId);
+      if (terminals.length === 0) {
+        await vscode.window.showInformationMessage(
+          "Maieutics: no live terminals. Agent terminal commands appear here while they run.",
+        );
+        return;
+      }
+      const picked = await quickInputs.pick(
+        terminals.map((terminal) => ({
+          label: `$(terminal) ${terminal.kind} ${terminal.sessionId.slice(-8)}`,
+          description: terminal.exitCode === undefined
+            ? terminal.state
+            : `${terminal.state} · exit ${terminal.exitCode}`,
+          terminal,
+        })),
+        { placeHolder: "Attach to a live session terminal" },
+      );
+      if (picked) await terminalViews?.show(sessionId, picked.terminal);
     }),
     vscode.commands.registerCommand("maieutics.listTasks", async () => {
       const client = await clientOf();

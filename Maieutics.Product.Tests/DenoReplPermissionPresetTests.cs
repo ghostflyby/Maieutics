@@ -209,6 +209,68 @@ public sealed class DenoReplPermissionPresetTests
             path => string.Equals(path, projectAgents, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASingleSkillInstructionAllowSurvivesTheDerivedOverlay(bool allowDirectory)
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var project = Directory.CreateDirectory(Path.Combine(workspace.ParentPath, "project")).FullName;
+        var sourceDirectory = Directory.CreateDirectory(Path.Combine(project, "src")).FullName;
+        var skillDirectory = Directory.CreateDirectory(
+            Path.Combine(project, ".agents", "skills", "my-skill")).FullName;
+        var otherSkillDirectory = Directory.CreateDirectory(
+            Path.Combine(project, ".agents", "skills", "other")).FullName;
+        var allowedSkill = Path.Combine(skillDirectory, "SKILL.md");
+        var unallowedSkill = Path.Combine(otherSkillDirectory, "SKILL.md");
+        var ordinaryFile = Path.Combine(sourceDirectory, "main.ts");
+        File.WriteAllText(allowedSkill, "skill\n");
+        File.WriteAllText(unallowedSkill, "other\n");
+        File.WriteAllText(ordinaryFile, "export const value = 1;\n");
+        var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var context = Workspace.Create(home);
+        context.OpenLink(project, "linked");
+        var snapshot = context.Capture();
+        var physicalAgents = Path.Combine(project, ".agents");
+        var logicalAgents = Path.Combine(context.RootPath, "projects", "linked", ".agents");
+        var logicalSkill = Path.Combine(logicalAgents, "skills", "my-skill", "SKILL.md");
+        var logicalUnallowedSkill = Path.Combine(logicalAgents, "skills", "other", "SKILL.md");
+        var allow = allowDirectory ? skillDirectory : allowedSkill;
+
+        var policy = DenoReplPolicyBuilder.Build(
+            Path.Combine(workspace.Path, "modules"),
+            context.RootPath,
+            Path.Combine(workspace.Path, "deno.json"),
+            Path.Combine(workspace.Path, "deno.lock"),
+            ControlAddressForTests(),
+            Path.Combine(workspace.Path, "esbuild.wasm"),
+            WindowsPipeNameForTests(),
+            new PermissionPolicyAcquirer(
+                () => new FixedLayerSource(new PermissionLayer
+                {
+                    Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+                    {
+                        [PermissionKind.Instructions] = new() { Allow = [allow] }
+                    }
+                }),
+                new NullVariableSource()),
+            ownerSessionId: null,
+            workspaceSnapshot: snapshot);
+
+        // Denying .agents to cover future files must not win over an allow for a skill inside
+        // it: the broker's path-boundary match would refuse the allowed child under both its
+        // physical and its logical projects/<name> spelling.
+        Assert.True(DenoPermissionResolver.Resolve(policy, "write", physicalAgents).IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(policy, "write", logicalAgents).IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(policy, "write", allowedSkill).IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(policy, "write", logicalSkill).IsAllowed);
+        Assert.True(DenoPermissionResolver.Resolve(policy, "write", ordinaryFile).IsAllowed);
+
+        // The walk still denies the unallowed sibling under both spellings.
+        Assert.False(DenoPermissionResolver.Resolve(policy, "write", unallowedSkill).IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(policy, "write", logicalUnallowedSkill).IsAllowed);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task TheReplPolicyExcludesWithheldMountedProjectTargets()
     {
@@ -228,7 +290,9 @@ public sealed class DenoReplPermissionPresetTests
         await TempArea.DeleteAsync(project, cancellationToken);
         Directory.Move(replacement, project);
         var withheld = Workspace.Create(WorkspaceHome.Ensure(workspace.Path, workspace.Path)).Capture();
-        Assert.Equal(WorkspaceLinkState.IdentityChanged, withheld.Links!.HealthByName["linked"].State);
+        var withheldLinks = withheld.Links ??
+                            throw new InvalidOperationException("the captured workspace has no managed links");
+        Assert.Equal(WorkspaceLinkState.IdentityChanged, withheldLinks.HealthByName["linked"].State);
 
         var withheldPolicy = DenoReplPolicyBuilder.Build(
             Path.Combine(workspace.Path, "modules"),
@@ -250,7 +314,9 @@ public sealed class DenoReplPermissionPresetTests
 
         await TempArea.DeleteAsync(project, cancellationToken);
         var missing = Workspace.Create(WorkspaceHome.Ensure(workspace.Path, workspace.Path)).Capture();
-        Assert.Equal(WorkspaceLinkState.TargetMissing, missing.Links!.HealthByName["linked"].State);
+        var missingLinks = missing.Links ??
+                           throw new InvalidOperationException("the captured workspace has no managed links");
+        Assert.Equal(WorkspaceLinkState.TargetMissing, missingLinks.HealthByName["linked"].State);
         var missingPolicy = DenoReplPolicyBuilder.Build(
             Path.Combine(workspace.Path, "modules"),
             context.RootPath,
@@ -411,6 +477,20 @@ public sealed class DenoReplPermissionPresetTests
         }
 
         return path;
+    }
+
+    private sealed class FixedLayerSource(PermissionLayer appDefaults) : IPermissionLayerSource
+    {
+        public PermissionLayer? AppDefaults => appDefaults;
+
+        public PermissionLayer? WorkspaceProfile => null;
+
+        public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => null;
+    }
+
+    private sealed class NullVariableSource : IPermissionVariableSource
+    {
+        public string? GetVariable(string name) => null;
     }
 
     private sealed class RecordingReplPolicyRegistrar : IReplPolicyRegistrar

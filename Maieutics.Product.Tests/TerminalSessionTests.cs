@@ -65,6 +65,42 @@ public sealed class TerminalSessionTests
     }
 
     [Fact(Timeout = 10_000)]
+    public async Task ViewFramesDoNotConsumeTheModelSnapshotBaseline()
+    {
+        var process = new FakeTerminalProcess();
+        await using var session = CreateSession(process);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        var version = session.ScreenVersion;
+        process.Emit("hello");
+        await session.WaitForScreenVersionAsync(version + 1, token);
+
+        var view = session.CaptureViewFrame();
+        Assert.True(view.Full, "a viewer frame is always a complete bounded redraw");
+        Assert.Contains(view.Lines, row => row.Text.Contains("hello", StringComparison.Ordinal));
+
+        var model = session.Snapshot(new TerminalSnapshotRequest());
+        Assert.True(model.Frame.Full, "the viewer frame must not consume the model's first diff baseline");
+        Assert.Contains(model.Frame.Lines, row => row.Text.Contains("hello", StringComparison.Ordinal));
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task ViewWaitWakesOnOutputWithoutPolling()
+    {
+        var process = new FakeTerminalProcess();
+        await using var session = CreateSession(process);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+
+        var wait = session.WaitForViewChangeAsync(session.ScreenVersion, session.StateVersion, token);
+        process.Emit("ready");
+        await wait;
+        Assert.Contains(
+            session.CaptureViewFrame().Lines,
+            row => row.Text.Contains("ready", StringComparison.Ordinal));
+    }
+
+    [Fact(Timeout = 10_000)]
     public async Task RestrictedRunPolicyRejectsTheConfiguredExecutable()
     {
         var fake = new FakeTerminalProcess();

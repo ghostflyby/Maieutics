@@ -314,4 +314,15 @@
   "gitUnchanged": "unchanged",
   "gitNoRepository": "No Git repository contains this workspace.",
   "gitUnavailable": "Git status is unavailable: {0}"
+  "terminals": "Terminals",
+  "terminalViewer": "Terminal viewer",
+  "refreshTerminals": "Refresh terminals",
+  "noTerminals": "No live terminals. Agent terminal commands appear here while they run.",
+  "terminalInputPlaceholder": "Type a command and press Enter",
+  "terminalInput": "Terminal input",
+  "sendTerminalInput": "Send",
+  "interruptTerminal": "Interrupt",
+  "closeTerminal": "Close viewer",
+  "terminalScreen": "Terminal screen",
+  "terminalUnavailable": "The terminal surface is unavailable on this server."
 }

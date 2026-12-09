@@ -9,7 +9,12 @@ import {
   snapshotFromInput,
 } from "../maieutics-ui/mod.ts";
 import type { ViewFrame } from "../maieutics-frontend/frontendConversation.ts";
-import type { EventFrame, SessionInfo } from "../maieutics-frontend/frontendProtocol.ts";
+import type {
+  EventFrame,
+  SessionInfo,
+  TaskListEntry,
+  TaskSnapshot,
+} from "../maieutics-frontend/frontendProtocol.ts";
 import { BrowserConnection, BrowserError } from "./transport.ts";
 import { type Artifact, type QueueState, type RequestItem, type SessionView } from "./contracts.ts";
 import { BrowserPresentation } from "./presentation.ts";
@@ -30,6 +35,10 @@ export class BrowserSession {
   private readyEvents = false;
   private readonly seen = new Map<string, number>();
   private readonly terminal = new Set<string>();
+  private terminalOwner: AbortController | undefined;
+  private tasksRead = 0;
+  private terminalsRead = 0;
+  private taskRefreshQueued = false;
   private connectionAttempt: Promise<void> | undefined;
   private closed = false;
   private disposal: Promise<void> | undefined;
@@ -72,6 +81,9 @@ export class BrowserSession {
       uploading: 0,
       interaction: { humanRequests: true, imageOutput: false },
       profileId: info.profileId,
+      tasks: [],
+      tasksBusy: false,
+      terminals: [],
     };
   }
   connect(): Promise<void> {
@@ -259,6 +271,7 @@ export class BrowserSession {
         signal.throwIfAborted();
         this.state.interaction = interaction;
         if (this.typedProfile) await this.refreshProfile(signal);
+        this.queueTaskRefresh();
         this.readyEvents = true;
         this.ready();
       } else if (frame.type === "session.profile_changed") {
@@ -350,6 +363,9 @@ export class BrowserSession {
       } else if (frame.type === "run.missing") {
         this.state.notice = { key: "runReplayIncomplete" };
       } else if (frame.type.startsWith("tool.") && frame.callId) {
+        if (frame.tool?.startsWith("terminal_") || frame.tool === "agent_spawn") {
+          this.queueTaskRefresh();
+        }
         const previous = this.state.run.tools.find((t) => t.id === frame.callId);
         const tools = this.state.run.tools.filter((t) => t.id !== frame.callId);
         const detail = JSON.stringify(
@@ -376,6 +392,177 @@ export class BrowserSession {
       this.changed();
     }
   }
+  /** Re-reads the session task plane; the plane has no push, so run and tool
+   * lifecycle frames are the refresh edges and the list view also refreshes on
+   * demand. */
+  async refreshTasks(signal = this.owner.signal) {
+    const read = ++this.tasksRead;
+    this.state.tasksBusy = true;
+    this.changed();
+    try {
+      const entries = await this.connection.request<TaskListEntry[]>(
+        `/v1/agent/sessions/${this.state.info.id}/tasks`,
+        signal,
+      );
+      if (signal.aborted || read !== this.tasksRead) return;
+      this.state.tasks = Array.isArray(entries) ? entries.slice(0, 256) : [];
+      this.state.tasksError = undefined;
+    } catch (error) {
+      if (signal.aborted || read !== this.tasksRead) return;
+      this.state.tasksError = safeError(error);
+    } finally {
+      if (read === this.tasksRead) {
+        this.state.tasksBusy = false;
+        this.changed();
+      }
+    }
+  }
+  async selectTask(entry: TaskListEntry) {
+    this.state.taskSelectedUri = entry.uri;
+    this.state.taskDetail = undefined;
+    this.changed();
+    const id = entry.terminal?.sessionId ?? entry.agent?.runId ?? lastPathSegment(entry.uri);
+    try {
+      const detail = await this.connection.request<TaskSnapshot>(
+        `/v1/agent/sessions/${this.state.info.id}/tasks/${encodeURIComponent(entry.kind)}/${
+          encodeURIComponent(id)
+        }`,
+        this.owner.signal,
+      );
+      if (this.state.taskSelectedUri !== entry.uri) return;
+      this.state.taskDetail = detail;
+    } catch (error) {
+      if (this.state.taskSelectedUri !== entry.uri) return;
+      this.state.tasksError = safeError(error);
+    }
+    this.changed();
+  }
+  async cancelTask(entry: TaskListEntry) {
+    this.state.tasksBusy = true;
+    this.changed();
+    try {
+      const detail = await this.connection.request<TaskSnapshot>(
+        `/v1/agent/sessions/${this.state.info.id}/tasks/cancel`,
+        this.owner.signal,
+        "POST",
+        { uri: entry.uri },
+      );
+      if (this.state.taskSelectedUri === entry.uri) this.state.taskDetail = detail;
+      await this.refreshTasks();
+    } catch (error) {
+      this.state.tasksError = safeError(error);
+    } finally {
+      this.state.tasksBusy = false;
+      this.changed();
+    }
+  }
+  closeTaskDetail() {
+    this.state.taskSelectedUri = undefined;
+    this.state.taskDetail = undefined;
+    this.changed();
+  }
+
+  /** Re-reads the session-owned terminal list; persistent and timed-out one-shot
+   * terminals are both listed while they live. */
+  async refreshTerminals(signal = this.owner.signal) {
+    const read = ++this.terminalsRead;
+    try {
+      const terminals = await this.connection.terminals(this.state.info.id, signal);
+      if (signal.aborted || read !== this.terminalsRead) return;
+      this.state.terminals = terminals;
+      if (
+        this.state.terminal && !terminals.some((item) => item.sessionId === this.state.terminal?.id)
+      ) {
+        this.closeTerminal();
+      }
+    } catch (error) {
+      if (signal.aborted || read !== this.terminalsRead) return;
+      this.state.notice = safeError(error);
+    }
+    this.changed();
+  }
+  openTerminal(id: string) {
+    this.terminalOwner?.abort();
+    const owner = new AbortController();
+    this.terminalOwner = owner;
+    this.state.terminal = { id, busy: true };
+    this.changed();
+    void this.pumpTerminal(id, owner);
+  }
+  closeTerminal() {
+    this.terminalOwner?.abort();
+    this.terminalOwner = undefined;
+    this.state.terminal = undefined;
+    this.changed();
+  }
+  private async pumpTerminal(id: string, owner: AbortController) {
+    const signal = AbortSignal.any([this.owner.signal, this.lifetime.signal, owner.signal]);
+    try {
+      for await (const frame of this.connection.terminalFrames(this.state.info.id, id, signal)) {
+        signal.throwIfAborted();
+        if (!frame || typeof frame.type !== "string") {
+          throw new BrowserError("protocol_error", { key: "invalidKernelJson" });
+        }
+        if (
+          frame.type !== "terminal.snapshot" && frame.type !== "terminal.frame" &&
+          frame.type !== "terminal.closed"
+        ) continue;
+        this.state.terminal = { id, frame, busy: false };
+        this.changed();
+        if (frame.type === "terminal.closed") return;
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      this.state.terminal = {
+        id,
+        frame: this.state.terminal?.frame,
+        error: safeError(error),
+        busy: false,
+      };
+      this.changed();
+    } finally {
+      if (this.terminalOwner === owner) this.terminalOwner = undefined;
+    }
+  }
+  async sendTerminalInput(text: string) {
+    const current = this.state.terminal;
+    if (!current) return;
+    const frame = await this.connection.terminalInput(
+      this.state.info.id,
+      current.id,
+      text,
+      this.owner.signal,
+    );
+    if (this.state.terminal?.id === current.id) {
+      this.state.terminal = { id: current.id, frame, busy: false };
+      this.changed();
+    }
+  }
+  async interruptTerminal() {
+    const current = this.state.terminal;
+    if (!current) return;
+    const frame = await this.connection.terminalInterrupt(
+      this.state.info.id,
+      current.id,
+      this.owner.signal,
+    );
+    if (this.state.terminal?.id === current.id) {
+      this.state.terminal = { id: current.id, frame, busy: false };
+      this.changed();
+    }
+  }
+  /** Coalesces lifecycle-triggered task/terminal refreshes into one read per turn. */
+  private queueTaskRefresh() {
+    if (this.taskRefreshQueued) return;
+    this.taskRefreshQueued = true;
+    queueMicrotask(() => {
+      this.taskRefreshQueued = false;
+      if (this.closed) return;
+      void this.refreshTasks().catch(() => {});
+      void this.refreshTerminals().catch(() => {});
+    });
+  }
+
   async submit(submission: ConversationSubmission) {
     this.requireConnected();
     if (this.state.pendingAdmission || this.state.admissionUnknown) return;
@@ -680,11 +867,16 @@ export class BrowserSession {
     this.closed = true;
     this.lifetime.abort();
     this.owner.abort();
+    this.terminalOwner?.abort();
     await Promise.allSettled([this.connectionAttempt]);
     await this.pumps;
     await this.runtime?.dispose();
     await this.presentation.dispose();
   }
+}
+function lastPathSegment(uri: string): string {
+  const withoutQuery = uri.split("?", 1)[0];
+  return withoutQuery.split("/").at(-1) ?? withoutQuery;
 }
 export function safeError(error: unknown): BrowserMessage {
   return error instanceof BrowserError

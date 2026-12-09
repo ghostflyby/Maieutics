@@ -19,6 +19,8 @@ export interface Capabilities {
   management?: { version: number };
   memory?: { version: number };
   context?: { version: number };
+  /** Session-owned terminal list, streaming screen frames, input, and interrupt. */
+  terminal?: { version: number };
   structuredInput?: { version: number; maxContextItems: number };
   protocolVersion: number;
   serverVersion: string;
@@ -262,6 +264,55 @@ export interface TaskListEntry {
   description?: string;
   terminal?: TerminalTaskDetail;
   agent?: AgentSubagentDetail;
+}
+
+/** One live terminal session owned by the addressed Agent session. */
+export interface TerminalInfo {
+  sessionId: string;
+  /** The terminal session's wire state ("idle", "busy", "running", "closed", …). */
+  state: string;
+  /** "persistent" or "oneshot". */
+  kind: string;
+  /** The child's exit code once a one-shot settled. */
+  exitCode?: number;
+}
+
+/** The cursor address and content window of one terminal frame. */
+export interface TerminalCursor {
+  row: number;
+  column: number;
+  visible: boolean;
+  style: string;
+  blink: boolean;
+  left: string;
+  right: string;
+  unambiguous: boolean;
+}
+
+/** One screen row carried by a terminal frame. */
+export interface TerminalRow {
+  row: number;
+  text: string;
+}
+
+/** A bounded terminal screen frame. `terminal.snapshot` opens a connection,
+ * `terminal.frame` redraws it, and `terminal.closed` ends the session. Frames
+ * are full bounded redraws; a reconnect starts from a new snapshot rather than
+ * a frame log. */
+export interface TerminalFrame {
+  type: "terminal.snapshot" | "terminal.frame" | "terminal.closed";
+  sessionId: string;
+  state: string;
+  exitCode?: number;
+  version: number;
+  columns: number;
+  rows: number;
+  cursor: TerminalCursor;
+  alternateBuffer: boolean;
+  lines: TerminalRow[];
+  full: boolean;
+  truncated: boolean;
+  omittedCharacters: number;
 }
 
 /** Typed protocol error carried by non-2xx REST responses. */

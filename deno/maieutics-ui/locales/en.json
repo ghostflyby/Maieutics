@@ -63,5 +63,14 @@
   "previewEmpty": "Nothing to preview yet.",
   "dropFilesHint": "Drop files to attach",
   "skillKind": "skill",
-  "promptKind": "prompt"
+  "promptKind": "prompt",
+  "tasks": "Tasks",
+  "taskActivity": "Task activity",
+  "refreshTasks": "Refresh tasks",
+  "emptyTasks": "No active tasks.",
+  "cancelTask": "Cancel task",
+  "taskDetail": "Task detail",
+  "closeTaskDetail": "Close detail",
+  "taskUnavailable": "The task plane is unavailable.",
+  "tasksLoading": "Loading tasks…"
 }

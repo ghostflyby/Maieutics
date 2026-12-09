@@ -314,4 +314,15 @@
   "gitUnchanged": "未更改",
   "gitNoRepository": "此工作区不在任何 Git 仓库中。",
   "gitUnavailable": "Git 状态不可用：{0}"
+  "terminals": "终端",
+  "terminalViewer": "终端查看器",
+  "refreshTerminals": "刷新终端",
+  "noTerminals": "没有活动终端。代理运行终端命令时会显示在这里。",
+  "terminalInputPlaceholder": "输入命令后按回车",
+  "terminalInput": "终端输入",
+  "sendTerminalInput": "发送",
+  "interruptTerminal": "中断",
+  "closeTerminal": "关闭查看器",
+  "terminalScreen": "终端屏幕",
+  "terminalUnavailable": "此服务器不支持终端界面。"
 }

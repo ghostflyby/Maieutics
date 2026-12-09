@@ -49,6 +49,8 @@ import {
   readSearch,
 } from "../maieutics-frontend/frontendHistory.ts";
 
+type InspectorTab = "run" | "queue" | "artifacts" | "tasks" | "terminals";
+
 /** The application owns adapters and routes; independent view components receive plain bindings. */
 export class BrowserApplication {
   private readonly owner = new AbortController();
@@ -97,7 +99,7 @@ export class BrowserApplication {
   private app: App | undefined;
   private page: "conversation" | "settings" | "snapshot" = "conversation";
   private inspector = false;
-  private tab: "run" | "queue" | "artifacts" = "run";
+  private tab: InspectorTab = "run";
   private theme = "light";
   private readonly locale = ref("zh-CN");
   private motion = "auto";
@@ -633,15 +635,22 @@ export class BrowserApplication {
     this.changed();
     queueMicrotask(() => this.lastFocus?.focus());
   };
-  private openDetails = (tab: "run" | "queue" | "artifacts" = "run") => {
+  private openDetails = (tab: InspectorTab = "run") => {
     this.lastFocus = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : undefined;
     this.navigation = false;
     this.inspector = true;
     this.tab = tab;
+    this.refreshDetails(tab);
     this.changed();
   };
+  private refreshDetails(tab: InspectorTab) {
+    const session = this.current();
+    if (!session) return;
+    if (tab === "tasks") this.act(() => session.refreshTasks());
+    if (tab === "terminals") this.act(() => session.refreshTerminals());
+  }
   private closeNavigation = () => {
     this.navigation = false;
     this.changed();
@@ -1246,8 +1255,33 @@ export class BrowserApplication {
             onSelect: (artifact: Artifact) => this.act(() => this.previewArtifact(artifact)),
           },
           artifactPreview: this.preview,
-          onSelectTab: (tab: "run" | "queue" | "artifacts") => {
+          tasks: {
+            entries: state.tasks,
+            busy: state.tasksBusy,
+            error: state.tasksError ? formatMessage(this.localize, state.tasksError) : undefined,
+            detail: state.taskDetail,
+            selectedUri: state.taskSelectedUri,
+            disabled,
+            onRefresh: () => this.act(() => current.refreshTasks()),
+            onSelect: (entry) => this.act(() => current.selectTask(entry)),
+            onCancel: (entry) => this.act(() => current.cancelTask(entry)),
+            onCloseDetail: () => current.closeTaskDetail(),
+          },
+          terminalPlane: {
+            terminals: state.terminals,
+            selectedId: state.terminal?.id,
+            terminal: state.terminal,
+            disabled,
+            onRefresh: () => this.act(() => current.refreshTerminals()),
+            onOpen: (id: string) => current.openTerminal(id),
+            onInput: (text: string) => this.act(() => current.sendTerminalInput(text)),
+            onInterrupt: () => this.act(() => current.interruptTerminal()),
+            onClose: () => current.closeTerminal(),
+          },
+          terminalAvailable: this.capabilities?.terminal?.version === 1,
+          onSelectTab: (tab: InspectorTab) => {
             this.tab = tab;
+            this.refreshDetails(tab);
             this.changed();
           },
           onClose: this.closeDetails,

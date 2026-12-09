@@ -33,6 +33,7 @@ internal sealed class TerminalSession : IAsyncDisposable
     private readonly ProcessExecution _execution;
     private ProcessLaunchPlan.LaunchPlan? _launch;
     private readonly Lock _signalGate = new();
+    private readonly Lock _viewGate = new();
     private readonly Lock _stateGate = new();
     private readonly Lock _terminalGate = new();
     private readonly Terminal _terminal;
@@ -45,7 +46,9 @@ internal sealed class TerminalSession : IAsyncDisposable
     private int? _exitCode;
     private string[]? _lastRowTexts;
     private TaskCompletionSource _screenChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _viewChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _screenVersion;
+    private long _stateVersion;
     private ITerminalProcess? _process;
     private ProcessLaunchThread<ITerminalProcess>? _processStart;
 
@@ -116,6 +119,45 @@ internal sealed class TerminalSession : IAsyncDisposable
     /// <summary>The number of terminal screen writes the pump has applied; tests wait on it to observe
     /// emitted output without consuming frame state.</summary>
     internal long ScreenVersion => Volatile.Read(ref _screenVersion);
+
+    /// <summary>The number of state transitions this session has published to view subscribers.
+    /// Together with <see cref="ScreenVersion" /> it addresses the latest observable state of the
+    /// session without sharing the model snapshot baseline.</summary>
+    internal long StateVersion => Volatile.Read(ref _stateVersion);
+
+    /// <summary>Captures a complete, bounded screen frame without touching the snapshot baseline
+    /// the model tools diff against. A viewer redraws from this frame, so concurrent model
+    /// snapshots and viewer frames never consume each other's changed rows.</summary>
+    internal TerminalFrame CaptureViewFrame()
+    {
+        return CaptureFrame(new TerminalSnapshotRequest(Full: true), trackBaseline: false);
+    }
+
+    /// <summary>Waits until either the screen or the session state changes past the supplied
+    /// versions. Signal-driven: the wait is re-armed under the same lock that publishes the
+    /// change, so no update can be lost between the version check and the wait.</summary>
+    internal async Task WaitForViewChangeAsync(
+        long screenVersion,
+        long stateVersion,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            Task signal;
+            lock (_viewGate)
+            {
+                if (Volatile.Read(ref _screenVersion) != screenVersion ||
+                    Volatile.Read(ref _stateVersion) != stateVersion)
+                    return;
+
+                signal = _viewChanged.Task;
+            }
+
+            await signal.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -379,14 +421,18 @@ internal sealed class TerminalSession : IAsyncDisposable
             finally
             {
                 // Only busy executions return to idle; a fault observed mid-execution stays faulted.
+                var changed = false;
                 lock (_stateGate)
                 {
                     if (_state == TerminalSessionState.Busy)
                     {
                         _state = TerminalSessionState.Idle;
-                        _stateChanged.TrySetResult();
+                        PublishStateLocked();
+                        changed = true;
                     }
                 }
+
+                if (changed) NotifyViewChanged();
             }
 
             var settled = await WaitForSettleAsync(cancellationToken).ConfigureAwait(false);
@@ -444,14 +490,18 @@ internal sealed class TerminalSession : IAsyncDisposable
             finally
             {
                 // Only busy executions return to idle; a fault observed mid-execution stays faulted.
+                var changed = false;
                 lock (_stateGate)
                 {
                     if (_state == TerminalSessionState.Busy)
                     {
                         _state = TerminalSessionState.Idle;
-                        _stateChanged.TrySetResult();
+                        PublishStateLocked();
+                        changed = true;
                     }
                 }
+
+                if (changed) NotifyViewChanged();
             }
 
             var settled = await WaitForSettleAsync(cancellationToken).ConfigureAwait(false);
@@ -691,7 +741,7 @@ internal sealed class TerminalSession : IAsyncDisposable
                 _state = TerminalSessionState.Faulted;
             }
 
-            _stateChanged.TrySetResult();
+            PublishStateLocked();
         }
 
         if (exited.TerminationSignal is { } signal)
@@ -814,9 +864,23 @@ internal sealed class TerminalSession : IAsyncDisposable
             _screenChanged.TrySetResult();
             _screenChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
+
+        NotifyViewChanged();
     }
 
-    private TerminalFrame CaptureFrame(TerminalSnapshotRequest request)
+    /// <summary>Publishes one observable view change (screen or state) to subscribers. The
+    /// signal source is replaced under its lock so a waiter that raced the publication either
+    /// observed the new version or holds the fresh signal.</summary>
+    private void NotifyViewChanged()
+    {
+        lock (_viewGate)
+        {
+            _viewChanged.TrySetResult();
+            _viewChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    private TerminalFrame CaptureFrame(TerminalSnapshotRequest request, bool trackBaseline = true)
     {
         var maximumCharacters = request.MaxCharacters ?? _options.MaxSnapshotCharacters;
         lock (_terminalGate)
@@ -824,8 +888,10 @@ internal sealed class TerminalSession : IAsyncDisposable
             var buffer = _terminal.Buffer;
             var columns = _terminal.Cols;
             var rows = _terminal.Rows;
-            var baseline = _lastRowTexts ?? new string[rows];
-            var full = request.Full is true || _lastRowTexts is null;
+            // A viewer frame is a complete redraw and owns no baseline: sharing the model
+            // snapshot baseline would make the two consumers advance each other's diffs.
+            var baseline = trackBaseline ? _lastRowTexts ?? new string[rows] : new string[rows];
+            var full = request.Full is true || !trackBaseline || _lastRowTexts is null;
             var cursorVisible = buffer.Y >= buffer.YDisp && _terminal.CursorVisible;
             var cursorRow = cursorVisible ? buffer.Y - buffer.YDisp : (int?)null;
             var rowsChanged = new List<TerminalScreenRow>();
@@ -865,7 +931,7 @@ internal sealed class TerminalSession : IAsyncDisposable
                     rowsChanged.Add(new TerminalScreenRow(row, text));
             }
 
-            _lastRowTexts = currentRows;
+            _lastRowTexts = trackBaseline ? currentRows : _lastRowTexts;
 
             var version = Volatile.Read(ref _screenVersion);
             return new TerminalFrame(
@@ -1036,8 +1102,18 @@ internal sealed class TerminalSession : IAsyncDisposable
         lock (_stateGate)
         {
             _state = value;
-            _stateChanged.TrySetResult();
+            PublishStateLocked();
         }
+
+        NotifyViewChanged();
+    }
+
+    /// <summary>Advances the state version and wakes the test observation signal. The caller
+    /// holds <see cref="_stateGate" /> and publishes the view change after releasing it.</summary>
+    private void PublishStateLocked()
+    {
+        _stateVersion++;
+        _stateChanged.TrySetResult();
     }
 
     /// <summary>Moves a starting session to idle without regressing a terminal state the
@@ -1045,22 +1121,30 @@ internal sealed class TerminalSession : IAsyncDisposable
     /// that completed, or a persistent child that faulted, during startup).</summary>
     private void SetStateIdleIfStarting()
     {
+        var changed = false;
         lock (_stateGate)
         {
             if (_state != TerminalSessionState.Starting) return;
             _state = TerminalSessionState.Idle;
-            _stateChanged.TrySetResult();
+            PublishStateLocked();
+            changed = true;
         }
+
+        if (changed) NotifyViewChanged();
     }
 
     private void MarkFaulted()
     {
+        var changed = false;
         lock (_stateGate)
         {
             if (_state is TerminalSessionState.Closing or TerminalSessionState.Closed) return;
             _state = TerminalSessionState.Faulted;
-            _stateChanged.TrySetResult();
+            PublishStateLocked();
+            changed = true;
         }
+
+        if (changed) NotifyViewChanged();
     }
 
     private AgentToolException CreateFaultedException()

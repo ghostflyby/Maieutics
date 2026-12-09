@@ -55,6 +55,7 @@ internal sealed class FrontendHost : IAsyncDisposable
     private readonly AgentRequestRegistry? _inputRequests;
     private readonly FrontendManagement? _management;
     private readonly TaskResourceProvider? _taskResources;
+    private readonly TerminalRegistry? _terminals;
     private readonly ILogger<FrontendHost> _logger;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly byte[] _expectedToken;
@@ -77,7 +78,8 @@ internal sealed class FrontendHost : IAsyncDisposable
         FrontendOutputRenderer? outputRenderer = null,
         AgentRequestRegistry? inputRequests = null,
         FrontendManagement? management = null,
-        TaskResourceProvider? taskResources = null)
+        TaskResourceProvider? taskResources = null,
+        TerminalRegistry? terminals = null)
     {
         _service = service;
         _turnQueue = turnQueue;
@@ -88,6 +90,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         _inputRequests = inputRequests;
         _management = management;
         _taskResources = taskResources;
+        _terminals = terminals;
         _elicitationPresenter = elicitationPresenter
                                      ?? new FrontendElicitationPresenter(
                                          NoFramesPublisher.Instance,
@@ -236,6 +239,11 @@ internal sealed class FrontendHost : IAsyncDisposable
         frontend.MapGet("/v1/agent/sessions/{sessionId}/tasks", HandleListTasks);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/tasks/{kind}/{id}", HandleReadTask);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/tasks/cancel", HandleCancelTask);
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/terminals", HandleListTerminals);
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/stream", HandleTerminalStream)
+            .WithMetadata(FrontendQueryTokenMetadata.Instance);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/input", HandleTerminalInput);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/interrupt", HandleTerminalInterrupt);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/view/entries",
             (HttpContext context, string sessionId, int? offset, int? limit, string? epoch) => GuardAsync(context, () =>
             {
@@ -526,7 +534,8 @@ internal sealed class FrontendHost : IAsyncDisposable
             History: new FrontendHistoryCapability(1),
             Management: _management is null ? null : new FrontendManagementCapability(1),
             Context: new FrontendContextCapability(1),
-            Memory: _service.HasMemory ? new FrontendMemoryCapability(1) : null),
+            Memory: _service.HasMemory ? new FrontendMemoryCapability(1) : null,
+            Terminal: _terminals is null ? null : new FrontendTerminalCapability(1)),
             FrontendJsonContext.Default.FrontendCapabilities);
     }
 
@@ -912,6 +921,274 @@ internal sealed class FrontendHost : IAsyncDisposable
     private TaskResourceProvider RequireTaskResources() =>
         _taskResources ?? throw new FrontendFailureException(
             "task_plane_unavailable", "The task plane is not available in this host.");
+
+    private TerminalRegistry RequireTerminals() =>
+        _terminals ?? throw new FrontendFailureException(
+            "terminal_plane_unavailable", "The terminal plane is not available in this host.");
+
+    /// <summary>Lists the addressed session's live terminal sessions. One-shot terminals stay
+    /// listed while their child runs; a settled one-shot leaves the registry and the list.</summary>
+    private Task HandleListTerminals(HttpContext context, string sessionId) => GuardAsync(context, () =>
+    {
+        var owner = _service.ResolveSessionId(sessionId);
+        var terminals = RequireTerminals().List(owner)
+            .Select(static terminal => new FrontendTerminalInfo(
+                terminal.SessionId, terminal.State, terminal.Kind, terminal.ExitCode))
+            .ToArray();
+        return Task.FromResult(Results.Json(
+            new FrontendTerminalList(terminals),
+            FrontendJsonContext.Default.FrontendTerminalList));
+    });
+
+    /// <summary>Serves one session-owned terminal as a half-duplex view socket: the server
+    /// publishes bounded full-screen frames and never reads application input. Input and
+    /// interrupt travel the REST routes, so the run-event half-duplex contract is unchanged.
+    /// A reconnect receives a fresh bounded snapshot; there is no unbounded frame log.</summary>
+    private async Task HandleTerminalStream(HttpContext context, string sessionId, string terminalId)
+    {
+        if (!context.WebSockets.IsWebSocketRequest)
+        {
+            await WriteErrorAsync(context, FrontendErrors.InvalidRequest,
+                "A WebSocket upgrade is required.").ConfigureAwait(false);
+            return;
+        }
+
+        AgentSessionId owner;
+        try
+        {
+            owner = _service.ResolveSessionId(sessionId);
+            _ = RequireTerminals().Find(owner, terminalId) ?? throw TerminalMissing(terminalId);
+        }
+        catch (FrontendFailureException exception)
+        {
+            await WriteErrorAsync(context, exception.Code, exception.Message).ConfigureAwait(false);
+            return;
+        }
+
+        using var socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+        using var peer = CancellationTokenSource.CreateLinkedTokenSource(
+            context.RequestAborted,
+            _lifetime.Token);
+        var drain = DrainReceiveAsync(socket, peer.Token);
+        var first = true;
+        TerminalInfo? last = null;
+        try
+        {
+            while (!peer.IsCancellationRequested && !drain.IsCompleted)
+            {
+                TerminalSession current;
+                try
+                {
+                    current = RequireTerminals().Find(owner, terminalId) ?? throw TerminalMissing(terminalId);
+                }
+                catch (FrontendFailureException)
+                {
+                    await SendTerminalFrameAsync(socket, ClosedTerminalFrame(terminalId, last), peer.Token)
+                        .ConfigureAwait(false);
+                    break;
+                }
+
+                TerminalInfo info;
+                Maieutics.Execution.TerminalFrame frame;
+                long stateVersion;
+                try
+                {
+                    // Read the state version before the snapshot: a transition that lands
+                    // between the read and the wait still differs from the captured version
+                    // and wakes the loop instead of being treated as already observed.
+                    stateVersion = current.StateVersion;
+                    info = current.GetSnapshot();
+                    frame = current.CaptureViewFrame();
+                }
+                catch (ObjectDisposedException)
+                {
+                    await SendTerminalFrameAsync(socket, ClosedTerminalFrame(terminalId, last), peer.Token)
+                        .ConfigureAwait(false);
+                    break;
+                }
+
+                last = info;
+                await SendTerminalFrameAsync(
+                    socket,
+                    ProjectTerminalFrame(first ? "terminal.snapshot" : "terminal.frame", info, frame),
+                    peer.Token).ConfigureAwait(false);
+                first = false;
+
+                // A closed session has no further transitions: publish the terminal closed
+                // frame now instead of waiting for a registry removal that races this loop.
+                if (info.State == "closed")
+                {
+                    await SendTerminalFrameAsync(socket, ClosedTerminalFrame(terminalId, last), peer.Token)
+                        .ConfigureAwait(false);
+                    break;
+                }
+
+                var change = current.WaitForViewChangeAsync(
+                    frame.Version, stateVersion, peer.Token);
+                var settled = await Task.WhenAny(change, drain).ConfigureAwait(false);
+                if (ReferenceEquals(settled, drain)) break;
+                await change.ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (peer.IsCancellationRequested)
+        {
+        }
+        catch (WebSocketException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+            // A concurrent close won the race for the socket's single outstanding operation.
+        }
+        finally
+        {
+            await peer.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await drain.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (peer.IsCancellationRequested)
+            {
+            }
+        }
+    }
+
+    /// <summary>Writes viewer text into one terminal and answers the resulting bounded
+    /// snapshot. Input is authorization-checked by the addressed session and the session's
+    /// own terminal policy.</summary>
+    private async Task HandleTerminalInput(HttpContext context, string sessionId, string terminalId)
+    {
+        var request = await ReadJsonAsync(
+            context, FrontendJsonContext.Default.FrontendTerminalInputRequest).ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, async () =>
+        {
+            if (string.IsNullOrEmpty(request.Text))
+                throw new FrontendFailureException(
+                    FrontendErrors.InvalidRequest, "Terminal input requires non-empty text.");
+            if (request.Text.Length > FrontendTerminalInputRequest.MaximumTextCharacters)
+                throw new FrontendFailureException(
+                    FrontendErrors.InvalidRequest, "Terminal input exceeds the bounded text budget.");
+
+            var owner = _service.ResolveSessionId(sessionId);
+            var terminals = RequireTerminals();
+            try
+            {
+                var result = await terminals.WriteAsync(
+                    owner,
+                    terminalId,
+                    request.Text,
+                    new TerminalSnapshotRequest(Full: true),
+                    context.RequestAborted).ConfigureAwait(false);
+                var info = terminals.Find(owner, terminalId)?.GetSnapshot() ?? throw TerminalMissing(terminalId);
+                return Results.Json(
+                    ProjectTerminalFrame("terminal.frame", info, result.Frame),
+                    FrontendJsonContext.Default.FrontendTerminalFrame);
+            }
+            catch (AgentToolException exception)
+            {
+                throw new FrontendFailureException(exception.Code, exception.Message);
+            }
+            catch (ArgumentException)
+            {
+                throw TerminalMissing(terminalId);
+            }
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>Interrupts the addressed terminal through the same key path the model's
+    /// terminal tools use and answers the resulting bounded snapshot.</summary>
+    private Task HandleTerminalInterrupt(HttpContext context, string sessionId, string terminalId) =>
+        GuardAsync(context, async () =>
+        {
+            var owner = _service.ResolveSessionId(sessionId);
+            var terminals = RequireTerminals();
+            try
+            {
+                var result = await terminals.InterruptAsync(
+                    owner,
+                    new TerminalSnapshotRequest(Full: true),
+                    terminalId,
+                    context.RequestAborted).ConfigureAwait(false);
+                var info = terminals.Find(owner, terminalId)?.GetSnapshot() ??
+                           new TerminalInfo(terminalId, result.Settled ? "completed" : "idle", "persistent", null);
+                return Results.Json(
+                    ProjectTerminalFrame("terminal.frame", info, result.Frame),
+                    FrontendJsonContext.Default.FrontendTerminalFrame);
+            }
+            catch (AgentToolException exception)
+            {
+                throw new FrontendFailureException(exception.Code, exception.Message);
+            }
+            catch (ArgumentException)
+            {
+                throw TerminalMissing(terminalId);
+            }
+        });
+
+    private static FrontendFailureException TerminalMissing(string terminalId) =>
+        new("terminal_session_not_found",
+            $"The terminal session '{terminalId}' does not exist in the addressed Agent session.");
+
+    private static FrontendTerminalFrame ProjectTerminalFrame(
+        string type,
+        TerminalInfo info,
+        Maieutics.Execution.TerminalFrame frame)
+    {
+        return new FrontendTerminalFrame(
+            type,
+            info.SessionId,
+            info.State,
+            info.ExitCode,
+            frame.Version,
+            frame.Columns,
+            frame.Rows,
+            new FrontendTerminalCursor(
+                frame.Cursor.Row,
+                frame.Cursor.Column,
+                frame.Cursor.Visible,
+                frame.Cursor.Style,
+                frame.Cursor.Blink,
+                frame.Cursor.Left,
+                frame.Cursor.Right,
+                frame.Cursor.Unambiguous),
+            frame.AlternateBuffer,
+            frame.Lines.Select(static row => new FrontendTerminalRow(row.Row, row.Text)).ToArray(),
+            frame.Full,
+            frame.Truncated,
+            frame.OmittedCharacters);
+    }
+
+    private static FrontendTerminalFrame ClosedTerminalFrame(string terminalId, TerminalInfo? last)
+    {
+        return new FrontendTerminalFrame(
+            "terminal.closed",
+            terminalId,
+            "closed",
+            last?.ExitCode,
+            0,
+            0,
+            0,
+            new FrontendTerminalCursor(0, 0, false, "block", false, "", "", false),
+            false,
+            [],
+            true,
+            false,
+            0);
+    }
+
+    private static async Task SendTerminalFrameAsync(
+        WebSocket socket,
+        FrontendTerminalFrame frame,
+        CancellationToken cancellationToken)
+    {
+        var payload = JsonSerializer.SerializeToUtf8Bytes(
+            frame, FrontendJsonContext.Default.FrontendTerminalFrame);
+        await socket
+            .SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Text, true, cancellationToken)
+            .ConfigureAwait(false);
+    }
 
     private Task HandleConversationEvents(HttpContext context, string sessionId) => GuardAsync(context, async () =>
     {
@@ -2185,6 +2462,9 @@ internal sealed class FrontendHost : IAsyncDisposable
             "resource_invalid_uri" => StatusCodes.Status400BadRequest,
             "task_cancel_failed" => StatusCodes.Status502BadGateway,
             "task_plane_unavailable" => StatusCodes.Status503ServiceUnavailable,
+            "terminal_session_not_found" => StatusCodes.Status404NotFound,
+            "terminal_plane_unavailable" => StatusCodes.Status503ServiceUnavailable,
+            "terminal_input_denied" => StatusCodes.Status403Forbidden,
             FrontendErrors.SkillUnknown => StatusCodes.Status404NotFound,
             FrontendErrors.McpPromptUnknown => StatusCodes.Status404NotFound,
             FrontendErrors.McpPromptUnavailable => StatusCodes.Status409Conflict,

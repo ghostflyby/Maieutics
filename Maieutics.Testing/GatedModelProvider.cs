@@ -64,6 +64,8 @@ public sealed class GatedModelProvider : IAsyncDisposable
     private readonly bool _webSearchFlow;
     private readonly bool _thinkingFlow;
     private readonly int _webSearchCalls;
+    private readonly long _cachedInputTokens;
+    private readonly long _reasoningTokens;
     private readonly string _toolName;
     private readonly string _toolArgumentsJson;
     private readonly string? _expectedToolResultText;
@@ -93,6 +95,12 @@ public sealed class GatedModelProvider : IAsyncDisposable
     /// <param name="applyPatchOperationJson">Apply-patch flow: the operation JSON.</param>
     /// <param name="webSearchFlow">Serve a server-executed web-search answer.</param>
     /// <param name="webSearchCalls">Web-search flow: how many search items to emit.</param>
+    /// <param name="thinkingFlow">Anthropic only: serve a thinking block and a redacted
+    /// thinking block before the answer.</param>
+    /// <param name="cachedInputTokens">OpenAI flavors: cached input tokens reported in the
+    /// answer stream's usage; zero omits the usage chunk on Chat Completions.</param>
+    /// <param name="reasoningTokens">OpenAI flavors: reasoning tokens reported in the answer
+    /// stream's usage; zero omits the usage chunk on Chat Completions.</param>
     public GatedModelProvider(
         ModelApiFlavor flavor = ModelApiFlavor.ChatCompletions,
         ProviderGateMode mode = ProviderGateMode.Gated,
@@ -108,7 +116,9 @@ public sealed class GatedModelProvider : IAsyncDisposable
         string? applyPatchOperationJson = null,
         bool webSearchFlow = false,
         int webSearchCalls = 1,
-        bool thinkingFlow = false)
+        bool thinkingFlow = false,
+        long cachedInputTokens = 0,
+        long reasoningTokens = 0)
     {
         if (applyPatchFlow && applyPatchOperationJson is null)
             throw new ArgumentException("The apply-patch flow requires an operation JSON.", nameof(applyPatchOperationJson));
@@ -127,6 +137,8 @@ public sealed class GatedModelProvider : IAsyncDisposable
         _webSearchFlow = webSearchFlow;
         _thinkingFlow = thinkingFlow;
         _webSearchCalls = webSearchCalls;
+        _cachedInputTokens = cachedInputTokens;
+        _reasoningTokens = reasoningTokens;
         _requestCount = requestCount ?? (toolFlow || applyPatchFlow || webSearchFlow && flavor == ModelApiFlavor.Anthropic || thinkingFlow
             ? 2
             : 1);
@@ -562,11 +574,19 @@ public sealed class GatedModelProvider : IAsyncDisposable
         (ModelApiFlavor.Responses, 0) when _applyPatchFlow && _applyPatchOperationJson is { } operation =>
             ModelStreams.CreateResponsesApplyPatchStream(operation),
         (ModelApiFlavor.Responses, _) =>
-            ModelStreams.CreateResponsesStream(_toolFlow ? "tool-backed answer" : _answer, _reasoning),
+            ModelStreams.CreateResponsesStream(
+                _toolFlow ? "tool-backed answer" : _answer,
+                _reasoning,
+                _cachedInputTokens,
+                _reasoningTokens),
         (ModelApiFlavor.ChatCompletions, 0) when _toolFlow =>
             ModelStreams.CreateChatCompletionsToolStream(_toolName, _toolArgumentsJson),
         (ModelApiFlavor.ChatCompletions, _) =>
-            ModelStreams.CreateChatCompletionsStream(_toolFlow ? "tool-backed answer" : _answer, _reasoning),
+            ModelStreams.CreateChatCompletionsStream(
+                _toolFlow ? "tool-backed answer" : _answer,
+                _reasoning,
+                _cachedInputTokens,
+                _reasoningTokens),
         (ModelApiFlavor.Anthropic, 0) when _toolFlow => ModelStreams.CreateToolStream(),
         (ModelApiFlavor.Anthropic, 0) when _thinkingFlow => ModelStreams.CreateThinkingStream(),
         (ModelApiFlavor.Anthropic, 0) when _webSearchFlow => ModelStreams.CreateWebSearchStream(),

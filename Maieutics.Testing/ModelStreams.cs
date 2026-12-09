@@ -9,8 +9,20 @@ namespace Maieutics.Testing;
 public static class ModelStreams
 {
     /// <summary>Serves the raw SSE answer stream for the CreateChatCompletionsStream scenario; see the shape below.</summary>
-    public static string CreateChatCompletionsStream(string text, string? reasoning = null)
+    public static string CreateChatCompletionsStream(
+        string text,
+        string? reasoning = null,
+        long cachedTokens = 0,
+        long reasoningTokens = 0)
     {
+        var usage = cachedTokens == 0 && reasoningTokens == 0
+            ? string.Empty
+            : "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"created\":0," +
+              "\"model\":\"test-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":1," +
+              "\"completion_tokens\":1,\"total_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":" +
+              cachedTokens.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+              "},\"completion_tokens_details\":{\"reasoning_tokens\":" +
+              reasoningTokens.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}}}\n\n";
         return (reasoning is null
                    ? string.Empty
                    : "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"created\":0," +
@@ -23,6 +35,7 @@ public static class ModelStreams
                "},\"finish_reason\":null}]}\n\n" +
                "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"created\":0," +
                "\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+               usage +
                "data: [DONE]\n\n";
     }
 
@@ -41,9 +54,15 @@ public static class ModelStreams
     }
 
     /// <summary>Serves the raw SSE answer stream for the CreateResponsesStream scenario; see the shape below.</summary>
-    public static string CreateResponsesStream(string text, string? reasoning = null)
+    public static string CreateResponsesStream(
+        string text,
+        string? reasoning = null,
+        long cachedTokens = 0,
+        long reasoningTokens = 0)
     {
-        if (reasoning is not null) return AddReasoningSummary(CreateResponsesStream(text), reasoning);
+        if (reasoning is not null)
+            return AddReasoningSummary(
+                CreateResponsesStream(text, reasoning: null, cachedTokens, reasoningTokens), reasoning);
 
         const string inProgressResponse =
             "{\"id\":\"resp-test\",\"object\":\"response\",\"created_at\":0," +
@@ -68,8 +87,12 @@ public static class ModelStreams
             "\"temperature\":null,\"text\":{\"format\":{\"type\":\"text\"}}," +
             "\"tool_choice\":\"auto\",\"tools\":[],\"top_p\":null," +
             "\"truncation\":\"disabled\",\"usage\":{\"input_tokens\":1," +
-            "\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":1," +
-            "\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":2}," +
+            "\"input_tokens_details\":{\"cached_tokens\":" +
+            cachedTokens.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+            "},\"output_tokens\":1," +
+            "\"output_tokens_details\":{\"reasoning_tokens\":" +
+            reasoningTokens.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+            "},\"total_tokens\":2}," +
             "\"metadata\":{}}";
 
         return

@@ -681,6 +681,38 @@ public sealed class FrontendWorkspaceBridgeTests
         Assert.False(File.Exists(Path.Combine(denied, "notes.md")));
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task BridgedWritesToNewMountedAgentsChildrenMeetTheInstructionGate()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+            TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = BridgeHarness.Create();
+        using var homeArea = TemporaryWorkspace.Create();
+        using var projectArea = TemporaryWorkspace.Create();
+        var workspace = Workspace.Create(WorkspaceHome.Ensure(homeArea.Path, homeArea.Path));
+        var project = Directory.CreateDirectory(Path.Combine(projectArea.Path, "mounted-project")).FullName;
+        Directory.CreateDirectory(Path.Combine(project, ".agents", "skills"));
+        workspace.OpenLink(project, "linked");
+        var functions = new WorkspaceBridgeFunctions(
+            workspace,
+            harness.Bridge,
+            acquirer: TestPermissionPolicies.Unconfigured());
+        var write = functions.Functions.Single(static function => function.Name == "workspace_fs_write");
+        var target = Path.Combine(project, ".agents", "skills", "new", "SKILL.md");
+
+        // The .agents directory exists but the child does not: the bridged IDE path judges
+        // the logical spelling lexically and resolves it to the physical target, so a newly
+        // created child meets the same instruction gate as the local tool.
+        var failure = await Record.ExceptionAsync(async () => await write.InvokeAsync(
+            harness.ScriptArguments(
+                """{"uri":"workspace://local/projects/linked/.agents/skills/new/SKILL.md","content":"skill"}"""),
+            deadline.Token));
+
+        Assert.Equal("instructions_write_forbidden", Assert.IsType<AgentToolException>(failure).Code);
+        Assert.False(File.Exists(target));
+    }
+
     private sealed class NullVariableSource : IPermissionVariableSource
     {
         public string? GetVariable(string name)

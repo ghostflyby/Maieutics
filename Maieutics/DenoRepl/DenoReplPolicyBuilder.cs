@@ -44,7 +44,7 @@ internal static class DenoReplPolicyBuilder
         CancellationToken cancellationToken = default,
         bool restrictNativeRun = false,
         WorkspaceSnapshot? workspaceSnapshot = null,
-        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
+        PermissionPreset? preset = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         ArgumentException.ThrowIfNullOrWhiteSpace(moduleDirectory);
@@ -88,8 +88,11 @@ internal static class DenoReplPolicyBuilder
         PermissionPolicyAcquirer acquirer,
         AgentSessionId? ownerSessionId,
         WorkspaceSnapshot? workspaceSnapshot = null,
-        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
+        PermissionPreset? preset = null)
     {
+        // A caller that omits the tier must not silently pin workspace-write: the acquisition
+        // path's own preset resolver is authoritative, and this capture matches it.
+        var effectivePreset = preset ?? acquirer.Preset;
         var baseline = PermissionBaseline.ForDenoReplLayer(
             moduleDirectory,
             workingDirectory,
@@ -99,7 +102,7 @@ internal static class DenoReplPolicyBuilder
             esbuildWasm,
             windowsPipeName,
             workspaceSnapshot,
-            preset);
+            effectivePreset);
         // The full acquisition path (ADR 0018 Phase 5): the launch-time baseline overlaid with
         // the configuration-owned layers; the override lookup scopes by the owning Agent session.
         var composed = acquirer.Acquire(baseline, ownerSessionId);
@@ -115,17 +118,22 @@ internal static class DenoReplPolicyBuilder
     /// <summary>Composes the derived write-deny overlay for instruction surfaces onto an already
     /// composed policy. The surfaces are enumerated from the working directory at acquisition
     /// time (bounded, reparse points skipped): every existing AGENTS.md at any depth and every
-    /// file under <c>.agents/</c>.</summary>
+    /// file under <c>.agents/</c>, including the <c>.agents</c> directory itself.</summary>
     internal static EffectivePolicy DeriveInstructionDenyOverlay(EffectivePolicy composed, string workingDirectory)
     {
         return DeriveInstructionDenyOverlay(composed, workingDirectory, workspaceSnapshot: null);
     }
 
     /// <summary>Composes the derived write-deny overlay with the mounted project targets included.
-    /// Roots are the working directory, the snapshot's workspace root, and every mounted link
-    /// target (deduplicated); all roots share one bounded entry budget so a large mounted tree
-    /// cannot extend REPL startup. Files created after acquisition under a yet-unwalked tree are
-    /// the documented residual — the frontend-attached path is fully gated by the kernel tools.</summary>
+    /// Roots are the working directory, the snapshot's workspace root, and every healthy mounted
+    /// link target (deduplicated); all roots share one bounded entry budget so a large mounted
+    /// tree cannot extend REPL startup. A mounted surface is denied under both its physical
+    /// target spelling and the logical <c>projects/&lt;name&gt;</c> spelling: the broker matches
+    /// lexically, and the workspace root grant would otherwise admit a write that the link then
+    /// follows into the target. Files created after acquisition under a yet-unwalked tree are
+    /// the documented residual — a <c>.agents</c> directory that exists at acquisition is denied
+    /// as a directory, which keeps children created inside it covered by the path-boundary
+    /// match; the frontend-attached path is fully gated by the kernel tools.</summary>
     internal static EffectivePolicy DeriveInstructionDenyOverlay(
         EffectivePolicy composed,
         string workingDirectory,
@@ -137,11 +145,19 @@ internal static class DenoReplPolicyBuilder
         var rules = composed.For(PermissionKind.Instructions);
         if (rules.AllowAll) return composed;
 
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
         var denied = new List<string>();
+        var denySet = new HashSet<string>(comparison);
         foreach (var surface in EnumerateInstructionSurfaces(workingDirectory, workspaceSnapshot))
         {
-            var allowed = rules.Allow.Any(pattern => PermissionMatching.MatchesPath(pattern, surface));
-            if (!allowed) denied.Add(surface);
+            // The instruction domain speaks physical addresses: an explicit allow written with
+            // the real target path admits both spellings, exactly like the kernel-tool gate.
+            if (rules.Allow.Any(pattern => PermissionMatching.MatchesPath(pattern, surface.PhysicalPath)))
+                continue;
+            if (denySet.Add(surface.PhysicalPath)) denied.Add(surface.PhysicalPath);
+            if (surface.LogicalPath is { } logical && denySet.Add(logical)) denied.Add(logical);
         }
 
         if (denied.Count == 0) return composed;
@@ -164,17 +180,22 @@ internal static class DenoReplPolicyBuilder
         return new EffectivePolicy(kinds, composed.Variables);
     }
 
-    /// <summary>Yields the physical paths of the instruction surfaces that exist under the
-    /// workspace roots: every file beneath a <c>.agents</c> directory and every
+    private readonly record struct InstructionSurfaceEntry(string PhysicalPath, string? LogicalPath);
+
+    /// <summary>Yields the instruction surfaces that exist under the workspace roots: every file
+    /// beneath a <c>.agents</c> directory, the <c>.agents</c> directory itself, and every
     /// <c>AGENTS.md</c> at any depth. The roots are the working directory, the snapshot's
-    /// workspace root, and every mounted link target, deduplicated by physical path; one bounded
-    /// entry budget is shared across all roots (a surface set beyond the cap is the documented
-    /// residual). The walk never descends through reparse points (an aliased subtree stays
-    /// residual), tolerates unreadable or vanished subtrees as residual, and yields link-named
-    /// surfaces themselves — denying the path is the point, following the link is not. Writing
-    /// through a link created <em>after</em> acquisition under a different name is the remaining
-    /// documented residual; the kernel-tool gates refuse symlink traversal outright.</summary>
-    private static IEnumerable<string> EnumerateInstructionSurfaces(
+    /// workspace root, and every healthy mounted link target, deduplicated by physical path; one
+    /// bounded entry budget is shared across all roots (a surface set beyond the cap is the
+    /// documented residual). A healthy mount also yields each surface under the logical
+    /// <c>projects/&lt;name&gt;</c> prefix, so a lexical broker match cannot route the write
+    /// around the deny through the link. The walk never descends through reparse points (an
+    /// aliased subtree stays residual), tolerates unreadable or vanished subtrees as residual,
+    /// and yields link-named surfaces themselves — denying the path is the point, following the
+    /// link is not. Writing through a link created <em>after</em> acquisition under a different
+    /// name is the remaining documented residual; the kernel-tool gates refuse symlink traversal
+    /// outright.</summary>
+    private static IEnumerable<InstructionSurfaceEntry> EnumerateInstructionSurfaces(
         string workingDirectory,
         WorkspaceSnapshot? workspaceSnapshot)
     {
@@ -184,21 +205,27 @@ internal static class DenoReplPolicyBuilder
         var comparison = OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
-        var walkedRoots = new HashSet<string>(comparison);
         var yieldedSurfaces = new HashSet<string>(comparison);
 
-        var roots = new List<string> { workingDirectory };
+        // One physical walk per root; the logical aliases all reuse it, so the same project
+        // mounted under two names still denies both spellings without walking it twice.
+        var roots = new List<(string PhysicalRoot, List<string?> LogicalRoots)>();
+        var rootIndex = new Dictionary<string, int>(comparison);
+        AddRoot(workingDirectory, logicalRoot: null);
         if (workspaceSnapshot is not null)
         {
-            roots.Add(workspaceSnapshot.RootPath);
-            if (workspaceSnapshot.Links is { } links)
-                roots.AddRange(links.TargetsByName.Values);
+            AddRoot(workspaceSnapshot.RootPath, logicalRoot: null);
+            foreach (var (name, target) in WorkspacePermissionSurface.MountedProjectLinks(workspaceSnapshot))
+            {
+                AddRoot(target, Path.Combine(
+                    workspaceSnapshot.RootPath,
+                    WorkspaceHome.ProjectsDirectoryName,
+                    name));
+            }
         }
 
-        foreach (var root in roots)
+        foreach (var (physicalRoot, logicalRoots) in roots)
         {
-            var physicalRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-            if (!walkedRoots.Add(physicalRoot)) continue;
             pending.Push((physicalRoot, UnderAgents: false));
             while (pending.Count > 0)
             {
@@ -224,17 +251,54 @@ internal static class DenoReplPolicyBuilder
                     if ((attributes & FileAttributes.Directory) != 0)
                     {
                         if (entry.Name.Equals(".git", StringComparison.OrdinalIgnoreCase)) continue;
-                        var childUnderAgents = underAgents || entry.Name.Equals(".agents", StringComparison.Ordinal);
+                        var isAgentsDirectory = entry.Name.Equals(".agents", StringComparison.Ordinal);
+                        if (isAgentsDirectory)
+                        {
+                            foreach (var surface in Surfaces(physicalRoot, logicalRoots, entry.FullName))
+                                yield return surface;
+                        }
                         // Never descend through a reparse point.
                         if ((attributes & FileAttributes.ReparsePoint) == 0 && entry.LinkTarget is null)
-                            pending.Push((entry.FullName, childUnderAgents));
+                            pending.Push((entry.FullName, underAgents || isAgentsDirectory));
                         continue;
                     }
 
-                    if ((entry.Name.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase) || underAgents) &&
-                        yieldedSurfaces.Add(entry.FullName))
-                        yield return entry.FullName;
+                    if (entry.Name.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase) || underAgents)
+                    {
+                        foreach (var surface in Surfaces(physicalRoot, logicalRoots, entry.FullName))
+                            yield return surface;
+                    }
                 }
+            }
+        }
+
+        void AddRoot(string root, string? logicalRoot)
+        {
+            var physicalRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+            if (!rootIndex.TryGetValue(physicalRoot, out var index))
+            {
+                index = roots.Count;
+                rootIndex[physicalRoot] = index;
+                roots.Add((physicalRoot, []));
+            }
+
+            var aliases = roots[index].LogicalRoots;
+            if (!aliases.Contains(logicalRoot)) aliases.Add(logicalRoot);
+        }
+
+        IEnumerable<InstructionSurfaceEntry> Surfaces(
+            string physicalRoot,
+            List<string?> logicalRoots,
+            string physicalPath)
+        {
+            if (yieldedSurfaces.Add(physicalPath))
+                yield return new InstructionSurfaceEntry(physicalPath, null);
+            foreach (var logicalRoot in logicalRoots)
+            {
+                if (logicalRoot is null) continue;
+                var logical = Path.Combine(logicalRoot, Path.GetRelativePath(physicalRoot, physicalPath));
+                if (yieldedSurfaces.Add(logical))
+                    yield return new InstructionSurfaceEntry(physicalPath, logical);
             }
         }
     }

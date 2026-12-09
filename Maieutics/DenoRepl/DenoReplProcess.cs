@@ -25,7 +25,7 @@ internal sealed record DenoReplProcessOptions(
     bool RestrictNativeRun = false,
     string? ProcessSandboxMode = null,
     WorkspaceSnapshot? WorkspaceSnapshot = null,
-    PermissionPreset Preset = PermissionPreset.WorkspaceWrite);
+    PermissionPreset? Preset = null);
 
 /// <summary>Thin adapter over <see cref="DenoRunProcess"/> for the Deno REPL child. Owns the
 /// REPL-specific concerns — esbuild-wasm resolution, module-graph install, and the launch-time

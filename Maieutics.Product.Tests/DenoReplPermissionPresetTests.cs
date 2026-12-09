@@ -156,8 +156,6 @@ public sealed class DenoReplPermissionPresetTests
     [Fact]
     public void TheDerivedOverlayDeniesInstructionSurfacesInsideMountedProjects()
     {
-        if (OperatingSystem.IsWindows()) Assert.Skip("Creating a mounted project link needs a privilege on Windows.");
-
         using var workspace = TemporaryWorkspace.Create();
         var project = Directory.CreateDirectory(Path.Combine(workspace.ParentPath, "project")).FullName;
         var sourceDirectory = Directory.CreateDirectory(Path.Combine(project, "src")).FullName;
@@ -171,6 +169,9 @@ public sealed class DenoReplPermissionPresetTests
         var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
         var context = Workspace.Create(home);
         context.OpenLink(project, "linked");
+        var logicalAgents = Path.Combine(context.RootPath, "projects", "linked", "AGENTS.md");
+        var logicalSkill = Path.Combine(context.RootPath, "projects", "linked", ".agents", "skills", "x", "SKILL.md");
+        var logicalAgentsDirectory = Path.Combine(context.RootPath, "projects", "linked", ".agents");
 
         var policy = DenoReplPolicyBuilder.Build(
             Path.Combine(workspace.Path, "modules"),
@@ -186,6 +187,18 @@ public sealed class DenoReplPermissionPresetTests
 
         Assert.False(DenoPermissionResolver.Resolve(policy, "write", projectAgents).IsAllowed);
         Assert.False(DenoPermissionResolver.Resolve(policy, "write", projectSkill).IsAllowed);
+        // The broker matches lexically: the logical projects/<name> spelling hits the root
+        // allow, so the overlay must deny it as well as the physical target spelling.
+        Assert.False(DenoPermissionResolver.Resolve(policy, "write", logicalAgents).IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(policy, "write", logicalSkill).IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(policy, "write", logicalAgentsDirectory).IsAllowed);
+        Assert.False(DenoPermissionResolver.Resolve(
+            policy, "write", Path.Combine(project, ".agents")).IsAllowed);
+        // A .agents directory denied as a directory still covers children created after
+        // acquisition within the documented residual.
+        var newLogicalSkill = Path.Combine(logicalAgentsDirectory, "skills", "new", "SKILL.md");
+        Assert.False(DenoPermissionResolver.Resolve(policy, "write", newLogicalSkill).IsAllowed);
+
         // The deny overlay is surface-specific: the rest of the mounted project stays writable.
         Assert.True(DenoPermissionResolver.Resolve(policy, "write", ordinaryFile).IsAllowed);
         Assert.Contains(project, policy.For(PermissionKind.Write).Allow);
@@ -194,6 +207,96 @@ public sealed class DenoReplPermissionPresetTests
         Assert.Single(
             policy.For(PermissionKind.Write).Deny,
             path => string.Equals(path, projectAgents, StringComparison.Ordinal));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TheReplPolicyExcludesWithheldMountedProjectTargets()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+            TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var cancellationToken = deadline.Token;
+        using var workspace = TemporaryWorkspace.Create();
+        var project = Directory.CreateDirectory(Path.Combine(workspace.ParentPath, "project")).FullName;
+        File.WriteAllText(Path.Combine(project, "AGENTS.md"), "instructions\n");
+        var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var context = Workspace.Create(home);
+        context.OpenLink(project, "linked");
+
+        var replacement = Directory.CreateDirectory(Path.Combine(workspace.ParentPath, "replacement")).FullName;
+        File.WriteAllText(Path.Combine(replacement, "AGENTS.md"), "replacement\n");
+        await TempArea.DeleteAsync(project, cancellationToken);
+        Directory.Move(replacement, project);
+        var withheld = Workspace.Create(WorkspaceHome.Ensure(workspace.Path, workspace.Path)).Capture();
+        Assert.Equal(WorkspaceLinkState.IdentityChanged, withheld.Links!.HealthByName["linked"].State);
+
+        var withheldPolicy = DenoReplPolicyBuilder.Build(
+            Path.Combine(workspace.Path, "modules"),
+            context.RootPath,
+            Path.Combine(workspace.Path, "deno.json"),
+            Path.Combine(workspace.Path, "deno.lock"),
+            ControlAddressForTests(),
+            Path.Combine(workspace.Path, "esbuild.wasm"),
+            WindowsPipeNameForTests(),
+            TestPermissionPolicies.Unconfigured(),
+            ownerSessionId: null,
+            workspaceSnapshot: withheld);
+
+        Assert.DoesNotContain(project, withheldPolicy.For(PermissionKind.Read).Allow);
+        Assert.DoesNotContain(project, withheldPolicy.For(PermissionKind.Write).Allow);
+        Assert.DoesNotContain(
+            Path.Combine(project, "AGENTS.md"),
+            withheldPolicy.For(PermissionKind.Write).Deny);
+
+        await TempArea.DeleteAsync(project, cancellationToken);
+        var missing = Workspace.Create(WorkspaceHome.Ensure(workspace.Path, workspace.Path)).Capture();
+        Assert.Equal(WorkspaceLinkState.TargetMissing, missing.Links!.HealthByName["linked"].State);
+        var missingPolicy = DenoReplPolicyBuilder.Build(
+            Path.Combine(workspace.Path, "modules"),
+            context.RootPath,
+            Path.Combine(workspace.Path, "deno.json"),
+            Path.Combine(workspace.Path, "deno.lock"),
+            ControlAddressForTests(),
+            Path.Combine(workspace.Path, "esbuild.wasm"),
+            WindowsPipeNameForTests(),
+            TestPermissionPolicies.Unconfigured(),
+            ownerSessionId: null,
+            workspaceSnapshot: missing);
+        Assert.DoesNotContain(project, missingPolicy.For(PermissionKind.Read).Allow);
+        Assert.DoesNotContain(project, missingPolicy.For(PermissionKind.Write).Allow);
+    }
+
+    [Theory]
+    [InlineData("read-only", false)]
+    [InlineData("workspace-write", true)]
+    public void AnOmittedPresetFallsBackToTheAcquirer(string presetName, bool writesAllowed)
+    {
+        var preset = PermissionPresets.Parse(presetName);
+        using var workspace = TemporaryWorkspace.Create();
+        var project = Directory.CreateDirectory(Path.Combine(workspace.ParentPath, "project")).FullName;
+        var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var context = Workspace.Create(home);
+        context.OpenLink(project, "linked");
+        var snapshot = context.Capture();
+
+        // The builder must not pin workspace-write for a caller that omits the tier: the
+        // acquirer's per-acquisition preset is authoritative.
+        var policy = DenoReplPolicyBuilder.Build(
+            Path.Combine(workspace.Path, "modules"),
+            context.RootPath,
+            Path.Combine(workspace.Path, "deno.json"),
+            Path.Combine(workspace.Path, "deno.lock"),
+            ControlAddressForTests(),
+            Path.Combine(workspace.Path, "esbuild.wasm"),
+            WindowsPipeNameForTests(),
+            TestPermissionPolicies.Unconfigured(preset),
+            ownerSessionId: null,
+            workspaceSnapshot: snapshot);
+
+        Assert.Equal(writesAllowed, policy.For(PermissionKind.Write).Allow.Contains(context.RootPath));
+        Assert.Equal(writesAllowed, policy.For(PermissionKind.Write).Allow.Contains(project));
+        Assert.Contains(context.RootPath, policy.For(PermissionKind.Read).Allow);
+        Assert.Contains(project, policy.For(PermissionKind.Read).Allow);
     }
 
     [Fact(Timeout = 30_000)]

@@ -59,7 +59,7 @@ internal static class DenoReplPolicyCache
         CancellationToken cancellationToken = default,
         bool restrictNativeRun = false,
         WorkspaceSnapshot? workspaceSnapshot = null,
-        PermissionPreset preset = PermissionPreset.WorkspaceWrite)
+        PermissionPreset? preset = null)
     {
         EffectivePolicy? policy;
         try

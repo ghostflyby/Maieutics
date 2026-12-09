@@ -44,23 +44,38 @@ internal static class WorkspacePermissionSurface
         return new PermissionLayer { Kinds = kinds };
     }
 
-    /// <summary>The physical link targets the surface may grant: registered links whose last
-    /// health state is <see cref="WorkspaceLinkState.Verified" /> or
-    /// <see cref="WorkspaceLinkState.Relocated" />, and whose path a permission pattern can carry
-    /// literally. A withheld or missing target never receives a grant. A target carrying the
-    /// Deno list separator or a variable token is skipped for that project instead of failing the
-    /// whole policy or expanding the directory name — the surface fails closed there.</summary>
-    internal static IReadOnlyList<string> MountedProjectRoots(WorkspaceSnapshot workspace)
+    /// <summary>The registered mounts whose last health state is
+    /// <see cref="WorkspaceLinkState.Verified" /> or <see cref="WorkspaceLinkState.Relocated" />.
+    /// A withheld or missing target is never exposed to a caller: it carries no grant, and the
+    /// derived instruction-deny overlay must not walk it either.</summary>
+    internal static IReadOnlyList<(string Name, string Target)> MountedProjectLinks(WorkspaceSnapshot workspace)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         if (workspace.Links is not { } links) return [];
 
-        var roots = new List<string>(links.TargetsByName.Count);
+        var mounts = new List<(string Name, string Target)>(links.TargetsByName.Count);
         foreach (var (name, target) in links.TargetsByName)
         {
             if (!links.HealthByName.TryGetValue(name, out var health) ||
                 health.State is not (WorkspaceLinkState.Verified or WorkspaceLinkState.Relocated))
                 continue;
+
+            mounts.Add((name, target));
+        }
+
+        return mounts;
+    }
+
+    /// <summary>The physical link targets the surface may grant: the healthy mounts whose path a
+    /// permission pattern can carry literally. A target carrying the Deno list separator or a
+    /// variable token is skipped for that project instead of failing the whole policy or
+    /// expanding the directory name — the surface fails closed there.</summary>
+    internal static IReadOnlyList<string> MountedProjectRoots(WorkspaceSnapshot workspace)
+    {
+        var mounts = MountedProjectLinks(workspace);
+        var roots = new List<string>(mounts.Count);
+        foreach (var (_, target) in mounts)
+        {
             if (target.Contains(',') || target.Contains("${", StringComparison.Ordinal)) continue;
 
             roots.Add(target);

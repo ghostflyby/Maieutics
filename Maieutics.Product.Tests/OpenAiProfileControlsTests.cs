@@ -1,6 +1,6 @@
+using Maieutics.Agent;
 using Maieutics.Providers;
 using Maieutics.Providers.OpenAI;
-using Maieutics.Testing;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 
@@ -52,7 +52,7 @@ public sealed class OpenAiProfileControlsTests
         {
             AdditionalProperties = new AdditionalPropertiesDictionary
             {
-                [Maieutics.Agent.AgentChatOptionKeys.DisableReasoning] = true
+                [AgentChatOptionKeys.DisableReasoning] = true
             }
         };
 

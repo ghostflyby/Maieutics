@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using Maieutics.Agent;
 using Maieutics.Providers;
 using Maieutics.Providers.Probing;
-using Maieutics.Testing;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics.Product.Tests;
@@ -132,14 +131,14 @@ public sealed class CapabilityDegradationChatClientTests
     {
         await Task.Yield();
         cancellationToken.ThrowIfCancellationRequested();
-        throw new AgentProviderException(
+        // The faulted task keeps the iterator's terminal yield reachable to the compiler
+        // while still failing the first MoveNext with the typed provider error.
+        await Task.FromException(new AgentProviderException(
             AgentProviderFailureKind.InvalidRequest,
             new InvalidOperationException("rejected"),
             status,
-            "invalid_request_error");
-#pragma warning disable CS0162
+            "invalid_request_error")).ConfigureAwait(false);
         yield break;
-#pragma warning restore CS0162
     }
 
     private static async IAsyncEnumerable<ChatResponseUpdate> YieldAsync(

@@ -1,5 +1,4 @@
 using Maieutics.Providers.Probing;
-using Maieutics.Testing;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Maieutics.Product.Tests;

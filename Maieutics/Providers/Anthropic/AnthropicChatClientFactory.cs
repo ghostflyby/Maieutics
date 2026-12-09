@@ -170,19 +170,19 @@ internal sealed class AnthropicChatClientFactory : IConfiguredChatClientFactory
             var endpoint = new Uri(EnsureTrailingSlash(ProbeEndpointUri), "v1/messages");
             try
             {
-                var baseProbe = await ProbeAsync(MessagesBody(model), cancellationToken).ConfigureAwait(false);
+                var baseProbe = await ProbeWireAsync(MessagesBody(model), cancellationToken).ConfigureAwait(false);
                 if (baseProbe == EndpointProbeOutcome.AuthenticationFailed)
                     return Failed("The endpoint rejected the probe credentials.");
                 if (baseProbe != EndpointProbeOutcome.Accepted)
                     return Failed("The endpoint did not accept the Messages wire.");
 
-                var functionCalling = await ProbeAsync(FunctionBody(model), cancellationToken)
+                var functionCalling = await ProbeWireAsync(FunctionBody(model), cancellationToken)
                     .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
-                var image = await ProbeAsync(ImageBody(model), cancellationToken)
+                var image = await ProbeWireAsync(ImageBody(model), cancellationToken)
                     .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
-                var reasoning = await ProbeAsync(ReasoningBody(model), cancellationToken)
+                var reasoning = await ProbeWireAsync(ReasoningBody(model), cancellationToken)
                     .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
-                var caching = await ProbeAsync(CachingBody(model), cancellationToken)
+                var caching = await ProbeWireAsync(CachingBody(model), cancellationToken)
                     .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
                 return new EndpointProbeReport(
                     new EndpointProbeCapabilities(
@@ -203,7 +203,7 @@ internal sealed class AnthropicChatClientFactory : IConfiguredChatClientFactory
 
             EndpointProbeReport Failed(string detail) => new(EndpointProbeCapabilities.None, detail);
 
-            async Task<EndpointProbeOutcome> ProbeAsync(string body, CancellationToken token)
+            async Task<EndpointProbeOutcome> ProbeWireAsync(string body, CancellationToken token)
             {
                 return await EndpointProbeHttp.PostAsync(
                         endpoint,

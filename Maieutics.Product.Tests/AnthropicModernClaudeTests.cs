@@ -1,8 +1,5 @@
-using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Providers.Anthropic;
-using Maieutics.Providers.Probing;
-using Maieutics.Testing;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics.Product.Tests;

@@ -314,37 +314,48 @@ public sealed class SubagentFrontendFramesTests
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         var token = deadline.Token;
 
-        await using var harness = CreateHarness(postToolParentResponse: "done", useTaskWait: true);
-        var accepted = await harness.Service.StartTurnAsync(
-            harness.Manager.Id.ToString(), "Spawn", token);
-        harness.ParentReady.TrySetResult();
-        await harness.HandleSource.Task.WaitAsync(token);
-        var stream = RetainedStream(harness.Service, accepted.RunId);
-        using var reservation = harness.Service.OpenConversation(harness.Manager.Id.ToString());
-        var view = reservation.View;
+        var parentReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = CreateHarness(
+            postToolParentResponse: "done", parentRelease: parentReleased.Task);
+        try
+        {
+            var accepted = await harness.Service.StartTurnAsync(
+                harness.Manager.Id.ToString(), "Spawn", token);
+            harness.ParentReady.TrySetResult();
+            await harness.HandleSource.Task.WaitAsync(token);
+            var stream = RetainedStream(harness.Service, accepted.RunId);
+            using var reservation = harness.Service.OpenConversation(harness.Manager.Id.ToString());
+            var view = reservation.View;
 
-        // A detached child outlives the run that displayed it: nothing joins it at the parent
-        // turn's boundary, so its terminal frame can only arrive after this stream settled.
-        var detachedRun = AgentRunId.Create();
-        var detachedSession = AgentSessionId.Create();
-        await harness.Buffer.OnSubagentStartedAsync(
-            harness.Manager.Id, ownerRunId: null, detachedSession, detachedRun, token);
-        Assert.Equal("open", Assert.Single(view.Page(null, 80, null).Entries,
-            entry => entry.Id == $"{detachedRun.Value:N}:child-run").State);
+            // A detached child outlives the run that displayed it: nothing joins it at the
+            // parent turn's boundary, so its terminal frame can only arrive after the stream
+            // settled. The parent model is gated so the injection happens while it is in flight.
+            var detachedRun = AgentRunId.Create();
+            var detachedSession = AgentSessionId.Create();
+            await harness.Buffer.OnSubagentStartedAsync(
+                harness.Manager.Id, ownerRunId: null, detachedSession, detachedRun, token);
+            Assert.Equal("open", Assert.Single(view.Page(null, 80, null).Entries,
+                entry => entry.Id == $"{detachedRun.Value:N}:child-run").State);
 
-        await stream.Settled.WaitAsync(token);
+            parentReleased.TrySetResult();
+            await stream.Settled.WaitAsync(token);
 
-        var page = view.Page(null, 80, null);
-        var row = Assert.Single(page.Entries, entry => entry.Id == $"{detachedRun.Value:N}:child-run");
-        Assert.Equal("child-run", row.Kind);
-        Assert.Equal("sealed", row.State);
-        var summary = view.Content(row.Id, row.ContentRevision, page.Epoch).Text;
-        Assert.StartsWith("Subagent run interrupted", summary);
-        Assert.Equal(0, view.PendingChildRunCount);
-        Assert.Equal(0, harness.Buffer.AttachedStreamCount);
-        await harness.Buffer.OnSubagentSettledAsync(
-            harness.Manager.Id, ownerRunId: null, detachedSession, detachedRun,
-            AgentSubagentStatus.Cancelled, CancellationToken.None);
+            var page = view.Page(null, 80, null);
+            var row = Assert.Single(page.Entries, entry => entry.Id == $"{detachedRun.Value:N}:child-run");
+            Assert.Equal("child-run", row.Kind);
+            Assert.Equal("sealed", row.State);
+            var summary = view.Content(row.Id, row.ContentRevision, page.Epoch).Text;
+            Assert.StartsWith("Subagent run interrupted", summary);
+            Assert.Equal(0, view.PendingChildRunCount);
+            Assert.Equal(0, harness.Buffer.AttachedStreamCount);
+            await harness.Buffer.OnSubagentSettledAsync(
+                harness.Manager.Id, ownerRunId: null, detachedSession, detachedRun,
+                AgentSubagentStatus.Cancelled, CancellationToken.None);
+        }
+        finally
+        {
+            parentReleased.TrySetResult();
+        }
     }
 
     [Fact(Timeout = 30_000)]

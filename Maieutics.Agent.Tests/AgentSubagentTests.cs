@@ -161,11 +161,11 @@ public sealed class AgentSubagentTests
 
         // Every frame of the spawn tree rolls up to the top-level display owner, so a nested
         // child never addresses an intermediate session that has no frontend stream.
-        Assert.All(sink.Notifications, item =>
+        foreach (var item in sink.Notifications)
         {
             Assert.Equal(session.Id, item.OwnerSessionId);
             Assert.Equal(run.Id, item.OwnerRunId);
-        });
+        }
         Assert.Contains(sink.Notifications,
             item => item.Kind == "started" && item.ChildSessionId == grandchildHandle.SessionId);
         Assert.Contains(sink.Notifications,
@@ -193,13 +193,13 @@ public sealed class AgentSubagentTests
         await sink.Settled.Task.WaitAsync(TestContext.Current.CancellationToken);
 
         Assert.NotEmpty(sink.Notifications);
-        Assert.All(sink.Notifications, item =>
+        foreach (var item in sink.Notifications)
         {
             Assert.Equal(session.Id, item.OwnerSessionId);
             Assert.Null(item.OwnerRunId);
             Assert.Equal(handle.SessionId, item.ChildSessionId);
             Assert.Equal(handle.RunId, item.ChildRunId);
-        });
+        }
     }
 
     [Fact(Timeout = 30_000)]

@@ -117,7 +117,7 @@ internal sealed class AgentTurnDurationBudget : IDisposable
             {
                 try
                 {
-                    ((CancellationTokenSource)state!).Cancel();
+                    if (state is CancellationTokenSource source) source.Cancel();
                 }
                 catch (ObjectDisposedException)
                 {

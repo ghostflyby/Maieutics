@@ -1682,7 +1682,7 @@ public sealed class MaieuticsConfigurationTests
             maieutics["Agent"] = agent;
             agent["ToolApproval"] = new JsonObject
             {
-                ["Require"] = new JsonArray(require.Select(static name => (JsonNode)JsonValue.Create(name)!).ToArray()),
+                ["Require"] = new JsonArray(require.Select(static name => (JsonNode?)JsonValue.Create(name)).ToArray()),
                 ["RequireForMutating"] = requireForMutating,
                 ["WaitTimeout"] = waitTimeout
             };

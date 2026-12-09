@@ -473,9 +473,9 @@ public sealed class ProcessSandboxTests : IDisposable
         Directory.CreateDirectory(inside);
         var marker = Path.Combine(inside, "cwd-marker.txt");
         var functions = CreateFunctions(mode: ProcessSandboxMode.Off);
-        var result = (JsonElement)(await InvokeAsync(functions, "process_spawn", $$"""
+        var result = Assert.IsType<JsonElement>(await InvokeAsync(functions, "process_spawn", $$"""
             {"executable":"/bin/sh","arguments":["-c","touch cwd-marker.txt"],"cwd":{{JsonSerializer.Serialize(inside)}}}
-            """, cancellationToken: TestContext.Current.CancellationToken))!;
+            """, cancellationToken: TestContext.Current.CancellationToken));
 
         Assert.Equal(0, result.GetProperty("exitCode").GetInt32());
         Assert.True(File.Exists(marker), "the child ran in the requested workspace directory");

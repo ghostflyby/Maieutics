@@ -459,14 +459,14 @@ public static class MaieuticsHost
         // the approval registry (portable setups and test isolation); the defaults stay under
         // the roaming application-data Maieutics directory.
         var pluginsRoot = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGINS_ROOT") is
-            { } configuredPluginsRoot and not { Length: 0 }
+        { } configuredPluginsRoot and not { Length: 0 }
             ? Path.GetFullPath(configuredPluginsRoot)
             : Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "Maieutics",
                 "plugins");
         var pluginApprovalsPath = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGIN_APPROVALS") is
-            { } configuredApprovals and not { Length: 0 }
+        { } configuredApprovals and not { Length: 0 }
             ? Path.GetFullPath(configuredApprovals)
             : applicationPaths.PluginApprovalsPath;
         builder.Services.AddSingleton(services => new PluginHostManager(
@@ -831,31 +831,39 @@ public static class MaieuticsHost
             configuration.GetValue<bool?>("Maieutics:Agent:Interaction:HumanRequests") ?? true).Tools;
         var titleMode = SessionTitleService.ValidateMode(configuration["Maieutics:Agent:Title:Mode"] ??
             (configuration.GetValue<bool?>("Maieutics:Agent:AutoTitle") == false ? "manual" : "auto"));
-        if (paths is null || !persistence.Enabled)
-        {
-            return new MaieuticsAgentSessionManager(
-                profileProvider,
-                familiesRoot: null,
-                storeFactory: null,
-                logger,
-                subagents: subagents, titleMode: titleMode,
-                systemPrompts: services.GetRequiredService<ISystemPromptSource>(), interactionTools: interactionTools);
-        }
-
+        // Only the stores follow the persistence decision: the profile, prompt, and tool
+        // wiring is identical for an ephemeral process, and dropping any of it breaks the
+        // frontend session surface and silently removes skill injection.
+        string? familiesRoot = null;
+        string? viewSessionsRoot = null;
+        string? objectsRoot = null;
+        Func<AgentSessionId, SqliteTranscriptStore>? storeFactory = null;
+        IAgentObjectStore? objectStore = null;
+        IObjectReclaimer? reclaimer = null;
         // Session rows stamp the workspace root current at row creation; a %workspace switch
         // stamps later sessions with the then-current root.
         var workspace = services.GetService<Workspace>();
+        if (paths is not null && persistence.Enabled)
+        {
+            familiesRoot = paths.AgentFamiliesRoot;
+            viewSessionsRoot = paths.AgentViewSessionsRoot;
+            objectsRoot = paths.AgentObjectsRoot;
+            storeFactory = familyId => new SqliteTranscriptStore(
+                SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, familyId),
+                workspace is null ? null : () => workspace.RootPath);
+            objectStore = services.GetService<IAgentObjectStore>();
+            reclaimer = services.GetService<IObjectReclaimer>();
+        }
+
         return new MaieuticsAgentSessionManager(
             profileProvider,
-            paths.AgentFamiliesRoot,
-            familyId => new SqliteTranscriptStore(
-                SqliteTranscriptStore.FamilyDatabasePath(paths.AgentFamiliesRoot, familyId),
-                workspace is null ? null : () => workspace.RootPath),
+            familiesRoot,
+            storeFactory,
             logger,
-            services.GetService<IAgentObjectStore>(),
-            services.GetService<IObjectReclaimer>(),
-            paths.AgentViewSessionsRoot,
-            paths.AgentObjectsRoot,
+            objectStore,
+            reclaimer,
+            viewSessionsRoot,
+            objectsRoot,
             services.GetService<IMaieuticsRuntimeConfiguration>(),
             subagents,
             services.GetService<Skills.SkillCatalog>(), titleMode,

@@ -204,11 +204,9 @@ internal sealed class ProcessSpawnFunctions
                 $"The working directory '{cwd}' does not exist.");
 
         var physical = ProcessExecutable.ResolvePhysicalPath(requested) ?? requested;
-        var roots = new List<string>(1 + WorkspacePermissionSurface.MountedProjectRoots(snapshot).Count)
-        {
-            snapshot.RootPath
-        };
-        roots.AddRange(WorkspacePermissionSurface.MountedProjectRoots(snapshot));
+        var mounted = WorkspacePermissionSurface.MountedProjectRoots(snapshot);
+        var roots = new List<string>(1 + mounted.Count) { snapshot.RootPath };
+        roots.AddRange(mounted);
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { defaultLocalizer, type Localizer } from "../localize.ts";
-import type { SettingsModel } from "../contracts.ts";
+import type { EndpointProbeView, SettingsModel } from "../contracts.ts";
 import ModelProfileSelect from "./ModelProfileSelect.vue";
 
 const props = defineProps<{
@@ -12,6 +12,23 @@ const props = defineProps<{
 const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key, ...args);
 const selectedSource = ref("");
 const sourceName = () => selectedSource.value || props.model.sources?.[0] || "";
+const probeSummary = (probe: EndpointProbeView) => {
+  const supported = [
+    probe.responses ? "Responses" : "",
+    probe.chatCompletions ? "ChatCompletions" : "",
+    probe.functionCalling ? "tools" : "",
+    probe.strictSchema ? "strict schema" : "",
+    probe.applyPatch ? "apply_patch" : "",
+    probe.imageInput ? "images" : "",
+    probe.reasoning ? "reasoning" : "",
+    probe.promptCaching ? "prompt caching" : "",
+  ].filter((name) => name.length > 0);
+  const rejected = probe.negative.length > 0
+    ? t("rejectedCapabilities", probe.negative.join(", "))
+    : "";
+  return [supported.join(", "), rejected].filter((part) => part.length > 0).join(" · ") ||
+    probe.detail || "—";
+};
 </script>
 
 <template>
@@ -64,6 +81,32 @@ const sourceName = () => selectedSource.value || props.model.sources?.[0] || "";
       <p v-if="model.discoveryNotice" role="status" class="mweb-muted">
         {{ model.discoveryNotice }}
       </p>
+    </div>
+    <div v-if="model.probes" class="mweb-endpoint-probes">
+      <div class="mweb-model-source-actions">
+        <button
+          type="button"
+          :disabled="model.disabled || !model.onRefreshProbes"
+          @click="model.onRefreshProbes?.()"
+        >
+          {{ t("refreshProbes") }}
+        </button>
+        <button
+          type="button"
+          :disabled="model.disabled || !model.onClearProbes"
+          @click="model.onClearProbes?.()"
+        >
+          {{ t("clearProbes") }}
+        </button>
+      </div>
+      <ul v-if="model.probes.length">
+        <li v-for="probe in model.probes" :key="`${probe.endpoint}|${probe.model}`">
+          <code>{{ probe.model }}</code>
+          <span class="mweb-muted">{{ probe.endpoint }}</span>
+          <span>{{ probeSummary(probe) }}</span>
+        </li>
+      </ul>
+      <p v-else class="mweb-muted">{{ t("noProbes") }}</p>
     </div>
   </section>
 </template>

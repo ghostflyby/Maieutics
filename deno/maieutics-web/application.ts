@@ -32,7 +32,7 @@ import type {
   BrowserBranchDialogModel,
   BrowserHistoryDialogModel,
 } from "./appModel.ts";
-import type { Artifact, ArtifactPreviewModel } from "./contracts.ts";
+import type { Artifact, ArtifactPreviewModel, EndpointProbeView } from "./contracts.ts";
 import type { ManagementRequest } from "../maieutics-frontend/frontendManagement.ts";
 import type { BranchTarget, CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
 import type { HistoryHit, HistorySearchPage } from "../maieutics-frontend/frontendConversation.ts";
@@ -84,6 +84,7 @@ export class BrowserApplication {
   private capabilities: Capabilities | undefined;
   private profiles: { id: string; provider: string; model: string }[] = [];
   private modelSources: string[] = [];
+  private endpointProbes: EndpointProbeView[] = [];
   private discoveryNotice = "";
   private viewModel: ShallowRef<BrowserAppModel> | undefined;
   private app: App | undefined;
@@ -262,7 +263,12 @@ export class BrowserApplication {
     document.title = `${session.state.info.title ?? this.localize("newConversation")} · Maieutics`;
     this.changed();
     if (settings) {
-      await Promise.all([session.refreshSettings(), this.refreshProfiles(), this.refreshSources()]);
+      await Promise.all([
+        session.refreshSettings(),
+        this.refreshProfiles(),
+        this.refreshSources(),
+        this.refreshProbes(),
+      ]);
       if (generation !== this.navGeneration) return;
       this.changed();
     }
@@ -342,6 +348,33 @@ export class BrowserApplication {
         : probe.detail ?? this.localize("probeUnsupported");
     } catch {
       this.discoveryNotice = this.localize("probeFailed");
+    }
+    this.changed();
+  }
+  private async refreshProbes() {
+    if (!this.connection) return;
+    try {
+      const probes = await this.connection.request<EndpointProbeView[]>(
+        "/v1/model/probes",
+        this.owner.signal,
+      );
+      if (Array.isArray(probes)) {
+        this.endpointProbes = probes.slice(0, 32);
+        this.changed();
+      }
+    } catch {
+      // A transient probe-cache read keeps the last displayed entries.
+    }
+  }
+  /** Clears the persisted probe cache after the user asks for it. */
+  private async clearProbes() {
+    if (!this.connection) return;
+    try {
+      await this.connection.request<void>("/v1/model/probes", this.owner.signal, "DELETE");
+      this.endpointProbes = [];
+      this.discoveryNotice = this.localize("probesCleared");
+    } catch {
+      this.discoveryNotice = this.localize("probeClearFailed");
     }
     this.changed();
   }
@@ -960,6 +993,7 @@ export class BrowserApplication {
           profiles: this.profiles,
           sources: this.modelSources,
           discoveryNotice: this.discoveryNotice,
+          probes: this.endpointProbes,
           onChange: (value: Partial<typeof state.interaction>) =>
             this.act(() => current?.settings(value) ?? Promise.resolve()),
           onProfile: (id: string | null) =>
@@ -969,6 +1003,8 @@ export class BrowserApplication {
             }),
           onDiscover: (sourceId: string) => this.act(() => this.discoverModels(sourceId)),
           onProbe: (sourceId: string) => this.act(() => this.probeEndpoint(sourceId)),
+          onRefreshProbes: () => this.act(() => this.refreshProbes()),
+          onClearProbes: () => this.act(() => this.clearProbes()),
         }
         : undefined,
       connectionInfo: {

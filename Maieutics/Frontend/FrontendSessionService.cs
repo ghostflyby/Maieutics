@@ -7,6 +7,7 @@ using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.Mcp;
+using Maieutics.Memory;
 using Maieutics.Providers.Probing;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
@@ -45,6 +46,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private readonly SubagentEventBuffer? _subagentEvents;
     private readonly SkillCatalog? _skillCatalog;
     private readonly Func<IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
+    private readonly MemoryStore? _memory;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<string, SessionRunHub> _hubs = new(StringComparer.Ordinal);
     private readonly Lock _viewsGate = new();
@@ -139,7 +141,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         Func<string?>? workspaceRootAccessor = null,
         SubagentEventBuffer? subagentEvents = null,
         SkillCatalog? skillCatalog = null,
-        Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null)
+        Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null,
+        MemoryStore? memory = null)
     {
         History = new FrontendCommittedHistory(sessionManager);
         _sessionManager = sessionManager;
@@ -152,6 +155,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         _subagentEvents = subagentEvents;
         _skillCatalog = skillCatalog;
         _promptServersAccessor = promptServersAccessor;
+        _memory = memory;
     }
 
     /// <summary>Executes a Maieutics command cell and returns its markdown answer plus
@@ -212,7 +216,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             turns,
             _sessionManager.PersistenceEnabled,
             title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
-            profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId);
+            profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId,
+            DescribeContextUsage(_sessionManager, profile));
     }
 
     /// <summary>Whether one session has a stored row, without mutating the live set
@@ -236,7 +241,89 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             session.GetTranscriptSnapshot().Turns.Length,
             _sessionManager.PersistenceEnabled,
             title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
-            profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId);
+            profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId,
+            DescribeContextUsage(session, profile));
+    }
+
+    /// <summary>Subscribes one socket to the session's typed history notifications. The session
+    /// must exist (live or stored); the observer runs on the committing thread and must only
+    /// hand the notification to its own transport.</summary>
+    internal IDisposable SubscribeHistory(string sessionId, IAgentHistoryObserver observer)
+    {
+        return ResolveSession(sessionId).SubscribeHistory(observer);
+    }
+
+    private FrontendContextUsage DescribeContextUsage(IAgentSession session, FrontendSessionProfile profile)
+    {
+        var capacity = _runtimeConfiguration?.GetContextWindow(profile.EffectiveProfileId);
+        var usage = session.GetContextUsage(capacity);
+        return new FrontendContextUsage(
+            usage.UsedTokens,
+            usage.CapacityTokens,
+            usage.Ratio,
+            usage.RetainedTurns);
+    }
+
+    /// <summary>Gets the memory capability for the capabilities payload, or null when the host
+    /// has no memory store.</summary>
+    internal bool HasMemory => _memory is not null;
+
+    /// <summary>Lists both memory scopes after resolving the addressed session, so the route
+    /// keeps the same typed 404 as every other session-addressed endpoint.</summary>
+    internal FrontendMemoryList ListMemory(string sessionId)
+    {
+        _ = ResolveSession(sessionId);
+        var store = RequireMemory();
+        var notes = new List<FrontendMemoryNote>();
+        foreach (var scope in new[] { MemoryScope.User, MemoryScope.Project })
+            notes.AddRange(store.List(scope).Select(note => ToMemoryNote(scope, note)));
+        return new FrontendMemoryList([.. notes]);
+    }
+
+    internal FrontendMemoryWriteResponse WriteMemory(string sessionId, FrontendMemoryWriteRequest request)
+    {
+        _ = ResolveSession(sessionId);
+        var scope = MemoryStore.ParseScope(request.Scope) ??
+                    throw new FrontendFailureException(
+                        FrontendErrors.InvalidRequest, "Memory scope must be 'user' or 'project'.");
+        try
+        {
+            var note = RequireMemory().Write(scope, request.Id, request.Text);
+            return new FrontendMemoryWriteResponse(ToMemoryNote(scope, note));
+        }
+        catch (ArgumentException exception)
+        {
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+        }
+    }
+
+    internal FrontendMemoryDeleteResponse DeleteMemory(string sessionId, string id, string? scopeText)
+    {
+        _ = ResolveSession(sessionId);
+        var scope = MemoryStore.ParseScope(scopeText) ??
+                    throw new FrontendFailureException(
+                        FrontendErrors.InvalidRequest, "Memory scope must be 'user' or 'project'.");
+        return new FrontendMemoryDeleteResponse(RequireMemory().Delete(scope, id));
+    }
+
+    private MemoryStore RequireMemory()
+    {
+        return _memory ?? throw new FrontendFailureException(
+            "memory_unavailable", "This host does not expose persistent memory.");
+    }
+
+    private static FrontendMemoryNote ToMemoryNote(MemoryScope scope, MemoryNote note)
+    {
+        return new FrontendMemoryNote(
+            note.Id,
+            MemoryStore.ScopeName(scope),
+            note.Text,
+            note.CreatedAt,
+            note.UpdatedAt);
     }
 
     internal bool HasProfileSelection => _runtimeConfiguration is not null;

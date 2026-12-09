@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using Maieutics.Execution;
 using Maieutics.Mcp;
+using Maieutics.Memory;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
@@ -8,7 +10,12 @@ using Microsoft.Extensions.AI;
 namespace Maieutics.Commands;
 
 /// <summary>Composes product instructions against the tools admitted to this run.</summary>
-internal sealed class SystemPromptComposer(ISystemPromptSource? source, SkillCatalog? skills, AIFunction? readText)
+internal sealed class SystemPromptComposer(
+    ISystemPromptSource? source,
+    SkillCatalog? skills,
+    AIFunction? readText,
+    WorkspaceInstructions? instructions = null,
+    MemoryStore? memory = null)
 {
     internal async Task<ImmutableArray<string>> ComposeAsync(
         IReadOnlyList<AIFunction> tools, CancellationToken cancellationToken)
@@ -33,6 +40,12 @@ internal sealed class SystemPromptComposer(ISystemPromptSource? source, SkillCat
         if (skills is not null && readText is not null && tools.Any(tool => ReferenceEquals(tool, readText)) &&
             SkillPromptComposer.Compose(null, skills.Current) is { } skillSection)
             sections.Add(skillSection);
+
+        if (instructions is not null)
+            sections.AddRange(await instructions.ComposeAsync(cancellationToken).ConfigureAwait(false));
+
+        if (memory?.ComposePromptSection() is { Length: > 0 } memorySection)
+            sections.Add(memorySection);
 
         return sections.ToImmutable();
     }

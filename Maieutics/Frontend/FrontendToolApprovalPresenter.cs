@@ -238,7 +238,8 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         return prefix.Length <= 2_048 ? AgentToolApprovalScope.CommandPrefix(prefix) : null;
     }
 
-    private static string BuildPrompt(AgentToolApprovalRequest request)    {
+    private static string BuildPrompt(AgentToolApprovalRequest request)
+    {
         var title = request.Classification is { Destructive: true }
             ? $"Allow '{request.ToolName}' to run? It may destroy data."
             : $"Allow '{request.ToolName}' to run?";

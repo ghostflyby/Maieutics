@@ -34,6 +34,19 @@ internal sealed class FrontendConversationView(string sessionId)
         get { lock (_gate) return _reservations == 0 && _activeRunId is null && _subscribers.Count == 0; }
     }
 
+    /// <summary>Diagnostic count of child runs whose rows are still open; zero after the
+    /// owning run settles, so a nonzero count means a leaked summary entry.</summary>
+    internal int PendingChildRunCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _childRuns.Count;
+            }
+        }
+    }
+
     internal void Reserve() { lock (_gate) _reservations++; }
     internal void Release() { lock (_gate) _reservations--; }
 
@@ -162,7 +175,12 @@ internal sealed class FrontendConversationView(string sessionId)
                         row.Entry = row.Entry with { State = "sealed" };
                         operations.Add(new FrontendViewOperation("upsert", row.Entry));
                     }
-                    if (run == _activeRunId) _activeRunId = null;
+                    var owned = run == _activeRunId;
+                    if (owned) _activeRunId = null;
+                    // The run that owned the display just stopped: a detached child still
+                    // running will not deliver its terminal frame to this view, so its row must
+                    // not stay open forever. Seal it as interrupted, never as completed.
+                    if (owned) SealChildRunsLocked(operations);
                     break;
                 case "repl.display":
                 case "repl.updateDisplay":
@@ -219,7 +237,24 @@ internal sealed class FrontendConversationView(string sessionId)
             terminal ? "sealed" : "open", operations);
         if (terminal) _childRuns.Remove(childRunId);
         else _childRuns[childRunId] = summary;
-        PublishLocked(operations);
+        if (operations.Count > 0) PublishLocked(operations);
+    }
+
+    /// <summary>Seals every child-run row still open when the run that owned the display
+    /// publishes its terminal frame. A detached child may outlive that run and its terminal
+    /// frame never reaches this view, so the row closes as interrupted instead of completed;
+    /// the per-child summary state is released so the table cannot grow across runs.</summary>
+    private void SealChildRunsLocked(List<FrontendViewOperation> operations)
+    {
+        if (_childRuns.Count == 0) return;
+        foreach (var (childRunId, summary) in _childRuns)
+        {
+            summary.Outcome = "interrupted";
+            PutLocked($"{childRunId}:child-run", childRunId, "child-run", DescribeChildRun(summary),
+                "sealed", operations);
+        }
+
+        _childRuns.Clear();
     }
 
     private static string DescribeChildRun(ChildRunSummary summary)
@@ -229,6 +264,7 @@ internal sealed class FrontendConversationView(string sessionId)
             null => "Subagent run in progress",
             "completed" => "Subagent run completed",
             "cancelled" => "Subagent run cancelled",
+            "interrupted" => "Subagent run interrupted",
             _ => "Subagent run failed"
         });
         List<string> counts = [];

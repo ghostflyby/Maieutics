@@ -24,10 +24,9 @@ export interface TaskPick {
   action: TaskPickAction;
 }
 
-/** Why the task list is empty, so the surface explains itself: subagents are
- * off by default, and one-shot terminals only surface on timeout. */
-export const TasksEmptyHint =
-  "Subagent runs appear here while they execute (subagents are off by default); " +
+/** Why the task list is empty, so the surface explains itself: a fresh install has
+ * no subagent activity yet, and one-shot terminals only surface on timeout. */
+export const TasksEmptyHint = "Subagent runs appear here while they execute; " +
   "timed-out one-shot terminal commands appear until closed.";
 
 /** A task whose lifecycle already ended: cancelling is idempotent, so there

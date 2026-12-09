@@ -80,6 +80,44 @@ public sealed class FrontendConversationViewTests
         Assert.Equal(tail.Revision, page.Revision);
     }
 
+    [Theory]
+    [InlineData("run.completed", null)]
+    [InlineData("run.failed", "run_cancelled")]
+    public void ParentTerminalSealsAStillRunningChildRowAsInterrupted(string terminal, string? code)
+    {
+        var view = new FrontendConversationView("session");
+        view.Start("parent", "question");
+        view.Publish(new FrontendEventFrame("run.started", RunId: "detached"));
+        view.Publish(new FrontendEventFrame("text.delta", RunId: "detached", MessageId: "answer", Text: "working"));
+        Assert.Equal(1, view.PendingChildRunCount);
+
+        view.Publish(new FrontendEventFrame(terminal, RunId: "parent", Code: code, Message: "parent stopped"));
+
+        var page = view.Page(null, 80, null);
+        var row = Assert.Single(page.Entries, entry => entry.Id == "detached:child-run");
+        Assert.Equal("child-run", row.Kind);
+        Assert.Equal("sealed", row.State);
+        var summary = view.Content(row.Id, row.ContentRevision, page.Epoch).Text;
+        Assert.StartsWith("Subagent run interrupted", summary);
+        Assert.DoesNotContain("completed", summary);
+        Assert.Equal(0, view.PendingChildRunCount);
+    }
+
+    [Fact]
+    public void ChildActivityAtEntryCapacityDoesNotPublishAnEmptyChange()
+    {
+        var view = new FrontendConversationView("session");
+        view.Seed(new FrontendTranscript("session", 1,
+            [new FrontendTranscriptTurn("stored", false, null, Enumerable.Range(0, 99_999)
+                .Select(_ => new FrontendMessage("assistant", [new FrontendMessagePart("text", "x")]))
+                .ToArray())]));
+        // The next row is the capacity marker, so no child-run row can be created afterwards.
+        view.Start("parent", "question");
+        var before = view.Page(null, 1, null).Revision;
+        view.Publish(new FrontendEventFrame("run.started", RunId: "child"));
+        Assert.Equal(before, view.Page(null, 1, null).Revision);
+    }
+
     [Fact(Timeout = 10_000)]
     public async Task SnapshotSubscriptionFenceAndPageWatermarksRemainContiguous()
     {

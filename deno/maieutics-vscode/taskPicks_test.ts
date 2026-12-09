@@ -185,6 +185,6 @@ Deno.test("detail text carries identity, state, report preview, and usage — ne
 });
 
 Deno.test("the empty-state hint explains why a fresh install lists nothing", () => {
-  assert(TasksEmptyHint.includes("off by default"));
+  assert(TasksEmptyHint.includes("Subagent runs"));
   assert(TasksEmptyHint.includes("one-shot"));
 });

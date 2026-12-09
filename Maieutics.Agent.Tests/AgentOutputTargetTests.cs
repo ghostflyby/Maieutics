@@ -128,8 +128,8 @@ public sealed class AgentOutputTargetTests
     private sealed class Sink : IAgentSubagentEventSink
     {
         public ValueTask OnSubagentEventAsync(
-            AgentSessionId parentSessionId,
-            AgentRunId? parentRunId,
+            AgentSessionId ownerSessionId,
+            AgentRunId? ownerRunId,
             AgentSessionId childSessionId,
             AgentEvent agentEvent,
             CancellationToken cancellationToken) => ValueTask.CompletedTask;

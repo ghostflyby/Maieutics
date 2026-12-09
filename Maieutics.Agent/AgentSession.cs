@@ -70,7 +70,7 @@ public sealed class AgentSession : IAgentSession
 
         Id = sessionId ?? AgentSessionId.Create();
         _canonicalState = AgentTranscriptCodec.CreateInitialState(Id);
-        _subagentHost = new AgentSubagentHost(Id, profileProvider, objectStore);
+        _subagentHost = new AgentSubagentHost(Id, profileProvider, objectStore, () => RootOwner);
     }
 
     /// <summary>Creates a session whose canonical history is restored from a stored transcript.</summary>
@@ -182,6 +182,12 @@ public sealed class AgentSession : IAgentSession
     internal AgentSubagentHost SubagentHost => _subagentHost;
 
     internal AgentParentRun? ParentRun { get; init; }
+
+    /// <summary>Gets the outermost display owner of this session's spawn chain, or null when
+    /// this session is a top-level session. A spawned session inherits its spawner's owner, so
+    /// children of a child still route to the stream of the run that started the whole chain.</summary>
+    internal AgentSubagentOwner? RootOwner { get; init; }
+
     internal bool IsDetachedChild { get; init; }
 
     private IEnumerable<AIFunction> InteractionTools(AgentSessionOptions options)
@@ -1378,7 +1384,9 @@ public sealed class AgentSession : IAgentSession
             (!owner.IsDetachedChild && Profile.Options.InteractionTools?.HumanRequests != false);
 
         internal AgentSubagentHost.Spawner CreateSpawner() => owner.SubagentHost.CreateSpawner(
-            Id, Tools, Profile.Options, () => _profileOwnership.Retain(Profile), () => IsClosing, HumanApprovalAllowed);
+            Id,
+            owner.RootOwner ?? new AgentSubagentOwner(owner.Id, Id),
+            Tools, Profile.Options, () => _profileOwnership.Retain(Profile), () => IsClosing, HumanApprovalAllowed);
 
         // Serializes every event write: sequence allocation and enqueue happen as one atomic
         // step, so concurrent producers (a tool reporting progress from several threads) cannot

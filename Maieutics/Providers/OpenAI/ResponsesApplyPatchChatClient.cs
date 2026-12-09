@@ -1,6 +1,7 @@
 using System.ClientModel.Primitives;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Maieutics.Agent;
 using Microsoft.Extensions.AI;
 using OpenAI;
 using OpenAI.Responses;
@@ -103,6 +104,10 @@ internal sealed class ResponsesApplyPatchChatClient : DelegatingChatClient
     private ChatOptions PrepareOptions(ChatOptions? options)
     {
         var prepared = options?.Clone() ?? new ChatOptions();
+        var useApplyPatch = prepared.AdditionalProperties?
+            .ContainsKey(AgentChatOptionKeys.DisableApplyPatch) != true;
+        if (!useApplyPatch) return prepared;
+
         var tools = new List<AITool>();
         foreach (var tool in prepared.Tools ?? [])
         {

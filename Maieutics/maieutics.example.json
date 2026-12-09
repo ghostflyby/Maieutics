@@ -18,22 +18,32 @@
         "Provider": "OpenAI",
         "ApiFlavor": "Responses",
         "ApiKey": "",
-        "Endpoint": null
+        "Endpoint": null,
+        "MaxOutputTokens": null,
+        "ReasoningEffort": null
       },
       "anthropic": {
         "Provider": "Anthropic",
         "ApiKey": "",
-        "Endpoint": null
+        "Endpoint": null,
+        "MaxOutputTokens": null,
+        "ThinkingBudgetTokens": null,
+        "ThinkingEffort": null,
+        "PromptCaching": true
       }
     },
     "Profiles": {
       "gpt": {
         "Source": "openai",
-        "Model": "openai-model-id"
+        "Model": "openai-model-id",
+        "MaxOutputTokens": null,
+        "ReasoningEffort": null
       },
       "claude": {
         "Source": "anthropic",
-        "Model": "anthropic-model-id"
+        "Model": "anthropic-model-id",
+        "MaxOutputTokens": null,
+        "ReasoningEffort": null
       }
     },
     "Endpoints": [],

@@ -631,7 +631,16 @@ public sealed class AgentSession : IAgentSession
         if (budget is not null) budget.CancelAfter(options.MaxTurnDuration);
 
         var loopToken = budget?.Token ?? cancellationToken;
-        await TryAutoCompactAsync(profile, loopToken).ConfigureAwait(false);
+        try
+        {
+            await TryAutoCompactAsync(profile, loopToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (
+            budget?.IsCancellationRequested == true && !cancellationToken.IsCancellationRequested)
+        {
+            throw new AgentTurnDurationExceededException(options.MaxTurnDuration);
+        }
+
         var history = GetCommittedChatMessages(options, out var skippedTurns);
         if (skippedTurns > 0)
             PublishHistoryEvent(new AgentHistoryTrimmed(

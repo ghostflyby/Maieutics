@@ -122,7 +122,7 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
             if (flavor == OpenAiApiFlavor.Responses)
             {
                 var chatFallback = CreateCore(
-                    openAiClient, model, OpenAiApiFlavor.ChatCompletions, applyPatch: false);
+                    openAiClient, model, OpenAiApiFlavor.ChatCompletions, useApplyPatch: false);
                 flavorFallback = new ToolVisibilityChatClient(
                     new FunctionToolOnlyChatClient(new ProviderErrorChatClient(chatFallback)),
                     ApplyPatchFunctions.NonResponsesHiddenToolNames);
@@ -157,7 +157,7 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                 OpenAIClient sdk,
                 string requestedModel,
                 OpenAiApiFlavor requestedFlavor,
-                bool applyPatch)
+                bool useApplyPatch)
             {
                 var core = requestedFlavor switch
                 {
@@ -176,7 +176,7 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                 // The Responses flavor declares OpenAI's built-in apply_patch tool and keeps the
                 // same-named local function off the wire; the adapter projects the built-in call
                 // onto the function contract so the runtime's apply_patch function executes it.
-                core = applyPatch
+                core = useApplyPatch
                     ? new ResponsesApplyPatchChatClient(core, ApplyPatchFunctions.ToolName)
                     : core;
 
@@ -253,14 +253,14 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
             var baseUri = EnsureTrailingSlash(ProbeEndpointUri);
             try
             {
-                var responses = await ProbeAsync("responses", ResponsesBody(model, maxOutputTokens: 1), cancellationToken)
+                var responses = await ProbeWireAsync("responses", ResponsesBody(model, maxOutputTokens: 1), cancellationToken)
                     .ConfigureAwait(false);
                 if (responses == EndpointProbeOutcome.AuthenticationFailed)
                     return Failed("The endpoint rejected the probe credentials.");
                 if (responses == EndpointProbeOutcome.Unavailable)
                     return Failed("The Responses probe did not complete.");
 
-                var chat = await ProbeAsync("chat/completions", ChatBody(model), cancellationToken)
+                var chat = await ProbeWireAsync("chat/completions", ChatBody(model), cancellationToken)
                     .ConfigureAwait(false);
                 if (chat == EndpointProbeOutcome.AuthenticationFailed)
                     return Failed("The endpoint rejected the probe credentials.");
@@ -271,40 +271,40 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                 var strictSchema = false;
                 if (responsesAccepted)
                 {
-                    functionCalling = await ProbeAsync(
+                    functionCalling = await ProbeWireAsync(
                             "responses", ResponsesFunctionBody(model, strict: false), cancellationToken)
                         .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
                     if (functionCalling)
-                        strictSchema = await ProbeAsync(
+                        strictSchema = await ProbeWireAsync(
                                 "responses", ResponsesFunctionBody(model, strict: true), cancellationToken)
                             .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
                 }
 
                 if (chatAccepted && !functionCalling)
                 {
-                    functionCalling = await ProbeAsync(
+                    functionCalling = await ProbeWireAsync(
                             "chat/completions", ChatFunctionBody(model, strict: false), cancellationToken)
                         .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
                     if (functionCalling)
-                        strictSchema = await ProbeAsync(
+                        strictSchema = await ProbeWireAsync(
                                 "chat/completions", ChatFunctionBody(model, strict: true), cancellationToken)
                             .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
                 }
 
                 var applyPatch = responsesAccepted &&
-                                 await ProbeAsync("responses", ResponsesApplyPatchBody(model), cancellationToken)
+                                 await ProbeWireAsync("responses", ResponsesApplyPatchBody(model), cancellationToken)
                                      .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
                 var image = responsesAccepted
-                    ? await ProbeAsync("responses", ResponsesImageBody(model), cancellationToken)
+                    ? await ProbeWireAsync("responses", ResponsesImageBody(model), cancellationToken)
                         .ConfigureAwait(false) == EndpointProbeOutcome.Accepted
                     : chatAccepted &&
-                      await ProbeAsync("chat/completions", ChatImageBody(model), cancellationToken)
+                      await ProbeWireAsync("chat/completions", ChatImageBody(model), cancellationToken)
                           .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
                 var reasoning = responsesAccepted
-                    ? await ProbeAsync("responses", ResponsesReasoningBody(model), cancellationToken)
+                    ? await ProbeWireAsync("responses", ResponsesReasoningBody(model), cancellationToken)
                         .ConfigureAwait(false) == EndpointProbeOutcome.Accepted
                     : chatAccepted &&
-                      await ProbeAsync("chat/completions", ChatReasoningBody(model), cancellationToken)
+                      await ProbeWireAsync("chat/completions", ChatReasoningBody(model), cancellationToken)
                           .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
 
                 return new EndpointProbeReport(
@@ -330,7 +330,7 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
             EndpointProbeReport Failed(string detail) =>
                 new(EndpointProbeCapabilities.None, detail);
 
-            async Task<EndpointProbeOutcome> ProbeAsync(string path, string body, CancellationToken token)
+            async Task<EndpointProbeOutcome> ProbeWireAsync(string path, string body, CancellationToken token)
             {
                 return await EndpointProbeHttp.PostAsync(
                         new Uri(baseUri, path),

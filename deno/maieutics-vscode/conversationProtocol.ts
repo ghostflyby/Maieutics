@@ -47,7 +47,7 @@ export interface ViewResponse extends ViewAddress {
   error?: { code: string; message: string; status?: number };
 }
 export interface ViewEvent extends ViewAddress {
-  event: "frame" | "draft" | "failure" | "presentation" | "profile";
+  event: "frame" | "draft" | "failure" | "presentation" | "profile" | "context";
   value: unknown;
 }
 

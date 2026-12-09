@@ -91,6 +91,7 @@ const state = reactive<ConversationAppState>({
   managementEnabled: false,
   profileVisible: false,
   profileText: "Model",
+  contextText: "",
   view: undefined,
   host: undefined,
   composerActions: undefined,
@@ -104,6 +105,18 @@ let frameQueue = Promise.resolve();
 let queuedFrames = 0;
 
 const MaximumUploadBytes = 24 * 1024 * 1024;
+const contextNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+/** Compact token counts keep the header stable regardless of the model's window size. */
+function formatContext(usage: { usedTokens: number; capacityTokens?: number; ratio?: number }): string {
+  const compact = (value: number) =>
+    value >= 1_000 ? `${contextNumber.format(Math.round(value / 100) / 10)}k` : String(value);
+  return usage.capacityTokens
+    ? `${compact(usage.usedTokens)} / ${compact(usage.capacityTokens)} (${
+      Math.round((usage.ratio ?? 0) * 100)
+    }%)`
+    : `${compact(usage.usedTokens)} tokens`;
+}
 
 function createComposerActions(localView: ConversationViewState): ComposerActions {
   return {
@@ -354,6 +367,10 @@ globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewE
     requests.receive(message);
   } else if (message.event === "presentation") {
     void surfaces.receive(message.value).catch(fail);
+  } else if (message.event === "context") {
+    state.contextText = formatContext(
+      message.value as import("../../maieutics-frontend/frontendProtocol.ts").ContextUsage,
+    );
   } else if (message.event === "profile") {
     const profile = message
       .value as import("../../maieutics-frontend/frontendProtocol.ts").SessionProfile;
@@ -389,12 +406,16 @@ globalThis.addEventListener("pagehide", () => {
   owner.abort();
 }, { once: true });
 
-void request<{ admissionUnknown?: boolean; history?: boolean; management?: boolean } | null>(
-  "ready",
-).then((readyState) => {
+void request<{
+  admissionUnknown?: boolean;
+  history?: boolean;
+  management?: boolean;
+  context?: import("../../maieutics-frontend/frontendProtocol.ts").ContextUsage;
+} | null>("ready").then((readyState) => {
   state.admissionUnknown = readyState?.admissionUnknown === true;
   state.historyEnabled = readyState?.history === true;
   state.managementEnabled = readyState?.management === true;
+  if (readyState?.context) state.contextText = formatContext(readyState.context);
 }).catch((error) => {
   if (owner.signal.aborted) return;
   state.status = localize(messages.interrupted);

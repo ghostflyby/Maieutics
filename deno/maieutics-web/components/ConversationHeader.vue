@@ -24,6 +24,11 @@ const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key,
       <slot name="leading" />
     </template>
     <h1 class="mweb-title">{{ model.title }}</h1>
+    <span
+      v-if="model.contextText"
+      class="mweb-context"
+      :title="model.contextTitle"
+    >{{ model.contextText }}</span>
     <UiButton
       v-if="!model.readonly"
       variant="ghost"

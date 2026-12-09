@@ -400,6 +400,51 @@ public static class ModelStreams
                """;
     }
 
+    /// <summary>A modern Claude turn: signed extended thinking, a redacted thinking block, the
+    /// answer text, and usage carrying cache creation/read counts. The signature is a fixed
+    /// opaque value the replay assertions can look for.</summary>
+    public static string CreateThinkingStream()
+    {
+        return """
+               event: message_start
+               data: {"type":"message_start","message":{"id":"msg_think","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0,"cache_creation_input_tokens":7,"cache_read_input_tokens":3}}}
+
+               event: content_block_start
+               data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+               event: content_block_delta
+               data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me reason."}}
+
+               event: content_block_delta
+               data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIGNATURE-OPAQUE"}}
+
+               event: content_block_stop
+               data: {"type":"content_block_stop","index":0}
+
+               event: content_block_start
+               data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"REDACTED-OPAQUE"}}
+
+               event: content_block_stop
+               data: {"type":"content_block_stop","index":1}
+
+               event: content_block_start
+               data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}
+
+               event: content_block_delta
+               data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Modern answer."}}
+
+               event: content_block_stop
+               data: {"type":"content_block_stop","index":2}
+
+               event: message_delta
+               data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}
+
+               event: message_stop
+               data: {"type":"message_stop"}
+
+               """;
+    }
+
     /// <summary>Serves the raw SSE answer stream for the CreateToolStream scenario; see the shape below.</summary>
     public static string CreateToolStream()
     {

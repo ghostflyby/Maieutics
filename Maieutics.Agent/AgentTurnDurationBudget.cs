@@ -113,7 +113,17 @@ internal sealed class AgentTurnDurationBudget : IDisposable
         }
 
         _timer = _clock.CreateTimer(
-            static state => ((CancellationTokenSource)state!).Cancel(),
+            static state =>
+            {
+                try
+                {
+                    ((CancellationTokenSource)state!).Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The owner disposed the budget after the timer fired; expiry is moot.
+                }
+            },
             _duration,
             remaining,
             Timeout.InfiniteTimeSpan);

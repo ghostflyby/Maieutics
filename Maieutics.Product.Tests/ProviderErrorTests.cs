@@ -135,9 +135,12 @@ public sealed class ProviderErrorTests
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(45));
-        var response = JsonSerializer.Serialize(new { id = "resp-failed", @object = "response", created_at = 0,
+        var response = JsonSerializer.Serialize(new
+        {
+            id = "resp-failed", @object = "response", created_at = 0,
             status = "failed", model = "test-model", output = Array.Empty<object>(),
-            error = new { code = "context_length_exceeded", message = SensitiveText } });
+            error = new { code = "context_length_exceeded", message = SensitiveText }
+        });
         var body = streaming ? $"event: response.failed\ndata: {{\"type\":\"response.failed\",\"sequence_number\":1,\"response\":{response}}}\n\n" : response;
         await using var server = new ErrorServer(200, body, streaming);
         using var client = CreateClient(ModelApiFlavor.Responses, server.Endpoint);
@@ -199,8 +202,11 @@ public sealed class ProviderErrorTests
 
     private static string ErrorEvent(ModelApiFlavor flavor)
     {
-        var data = JsonSerializer.Serialize(new { type = "error", code = "rate_limit_exceeded", message = SensitiveText,
-            error = new { type = "rate_limit_error", code = "rate_limit_exceeded", message = SensitiveText } });
+        var data = JsonSerializer.Serialize(new
+        {
+            type = "error", code = "rate_limit_exceeded", message = SensitiveText,
+            error = new { type = "rate_limit_error", code = "rate_limit_exceeded", message = SensitiveText }
+        });
         return (flavor == ModelApiFlavor.ChatCompletions ? "" : "event: error\n") + $"data: {data}\n\n";
     }
 
@@ -225,7 +231,7 @@ public sealed class ProviderErrorTests
             ["Source:ApiKey"] = "sk-test-secret", ["Source:Endpoint"] = new Uri(endpoint, "v1/").AbsoluteUri,
             ["Source:ApiFlavor"] = flavor.ToString(),
         }).Build();
-        return new OpenAiChatClientFactory().BindSource("test", config.GetSection("Source")).Create("test-model");
+        return new OpenAiChatClientFactory().BindSource("test", config.GetSection("Source")).Create("test-model", []);
     }
 
     internal sealed class ErrorServer : IAsyncDisposable

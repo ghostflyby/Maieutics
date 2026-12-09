@@ -1,7 +1,9 @@
 using System.ClientModel.Primitives;
 using System.Text.Json;
+using Maieutics.Providers;
 using Maieutics.Providers.OpenAI;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Configuration;
 using OpenAI;
 using OpenAI.Responses;
 
@@ -16,6 +18,7 @@ namespace Maieutics.Product.Tests;
 /// <summary>Covers the provider-neutral bridging the Responses apply_patch adapter performs: the
 /// SDK supplies the structured operation, the runtime needs a function call, and the original
 /// structured form has to survive a transcript round-trip for replay.</summary>
+[Collection(ProductIntegrationCollection.Name)]
 public sealed class ResponsesApplyPatchAdapterTests
 {
     private const string CreateFileOperation =
@@ -109,6 +112,63 @@ public sealed class ResponsesApplyPatchAdapterTests
         Assert.Equal(["write_text", "edit_text"], ApplyPatchFunctions.ResponsesHiddenToolNames);
         Assert.DoesNotContain(ApplyPatchFunctions.ToolName, ApplyPatchFunctions.ResponsesHiddenToolNames);
         Assert.Equal([ApplyPatchFunctions.ToolName], ApplyPatchFunctions.NonResponsesHiddenToolNames);
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResponsesAdapterAndVisibilityFollowResolvedApplyPatchCapability(bool applyPatch)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        await using var provider = new GatedModelProvider(
+            ModelApiFlavor.Responses,
+            ProviderGateMode.Scripted,
+            answer: "ok");
+        var source = CreateResponsesSource(provider.Endpoint);
+        string[] resolvedCapabilities = applyPatch ? ["ApplyPatch"] : [];
+        using var client = source.Create("test-model", resolvedCapabilities);
+        var options = new ChatOptions
+        {
+            Tools =
+            [
+                AIFunctionFactory.Create((string value) => value, new AIFunctionFactoryOptions { Name = "write_text" }),
+                AIFunctionFactory.Create((string value) => value, new AIFunctionFactoryOptions { Name = "edit_text" })
+            ]
+        };
+
+        await foreach (var unused in client.GetStreamingResponseAsync("apply", options, budget.Token)) { }
+        await provider.Completion.WaitAsync(budget.Token);
+
+        var request = Assert.Single(provider.RequestBodies);
+        var tools = request.GetProperty("tools").EnumerateArray().ToArray();
+        var functionNames = tools
+            .Where(tool => tool.TryGetProperty("type", out var type) && type.GetString() == "function")
+            .Select(tool => tool.GetProperty("name").GetString())
+            .ToArray();
+        if (applyPatch)
+        {
+            Assert.Contains(tools, tool => tool.TryGetProperty("type", out var type) && type.GetString() == "apply_patch");
+            Assert.DoesNotContain("write_text", functionNames);
+            Assert.DoesNotContain("edit_text", functionNames);
+        }
+        else
+        {
+            Assert.DoesNotContain(tools, tool => tool.TryGetProperty("type", out var type) && type.GetString() == "apply_patch");
+            Assert.Contains("write_text", functionNames);
+            Assert.Contains("edit_text", functionNames);
+        }
+    }
+
+    private static IConfiguredChatClientSource CreateResponsesSource(Uri endpoint)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Source:ApiKey"] = "test-key",
+            ["Source:ApiFlavor"] = "Responses",
+            ["Source:Endpoint"] = endpoint.AbsoluteUri
+        }).Build();
+        return new OpenAiChatClientFactory().BindSource("source", configuration.GetSection("Source"));
     }
 
     private static ApplyPatchOperation Read(string json)

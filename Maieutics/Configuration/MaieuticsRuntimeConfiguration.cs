@@ -292,14 +292,15 @@ internal sealed class MaieuticsRuntimeConfiguration :
         IConfiguredChatClientSource source,
         CapabilityResolution resolution)
     {
+        var (capabilities, hostedCapabilities, _) = ResolveSourceCapabilities(source, resolution);
         return new MaieuticsCapabilityInfo(
             sourceId,
             model,
             resolution.Matched,
             resolution.KnownVendor,
-            source.Capabilities,
+            capabilities,
             resolution.Potential,
-            resolution.Effective);
+            hostedCapabilities);
     }
 
     public async Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)
@@ -546,7 +547,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         ProfileGeneration generation;
         try
         {
-            generation = new ProfileGeneration(candidate.Source.Create(candidate.Model), _logger);
+            generation = new ProfileGeneration(
+                candidate.Source.Create(candidate.Model, candidate.ResolvedCapabilities), _logger);
         }
         catch (Exception exception)
         {
@@ -651,7 +653,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         ProfileGeneration generation;
         try
         {
-            generation = new ProfileGeneration(candidate.Source.Create(candidate.Model), _logger);
+            generation = new ProfileGeneration(
+                candidate.Source.Create(candidate.Model, candidate.ResolvedCapabilities), _logger);
         }
         catch (Exception exception)
         {
@@ -960,8 +963,9 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 if (string.IsNullOrWhiteSpace(model.Id)) continue;
 
                 var selector = MaieuticsAutomaticProfileSelector.Format(cached.Result.SourceId, model.Id);
+                var resolution = snapshot.CapabilityRegistry.Resolve(source, model.Id);
                 var (capabilities, hostedCapabilities, maxBuiltinToolCalls) =
-                    ResolveSourceCapabilities(source, model.Id, snapshot.CapabilityRegistry);
+                    ResolveSourceCapabilities(source, resolution);
                 candidates.TryAdd(selector, new AutomaticProfileCandidate(
                     selector,
                     cached.Result.SourceId,
@@ -971,6 +975,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     capabilities,
                     hostedCapabilities,
                     maxBuiltinToolCalls,
+                    resolution.Effective,
                     source));
             }
         }
@@ -1316,16 +1321,23 @@ internal sealed class MaieuticsRuntimeConfiguration :
             foreach (var profile in candidate.Profiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var resolution = candidate.CapabilityRegistry.Resolve(profile.Source, profile.Model);
+                var (capabilities, hostedCapabilities, maxBuiltinToolCalls) =
+                    ResolveSourceCapabilities(profile.Source, resolution);
                 ProfileGeneration generation;
                 if (previous is not null &&
                     previous.Profiles.TryGetValue(profile.Id, out var previousProfile) &&
-                    previousProfile.Key == profile.Key)
+                    previousProfile.Key == profile.Key &&
+                    previousProfile.Capabilities == capabilities &&
+                    HostedCapabilitiesEqual(previousProfile.HostedCapabilities, hostedCapabilities) &&
+                    previousProfile.MaxBuiltinToolCalls == maxBuiltinToolCalls)
                 {
                     generation = previousProfile.Generation;
                 }
                 else
                 {
-                    generation = new ProfileGeneration(profile.Source.Create(profile.Model), _logger);
+                    generation = new ProfileGeneration(
+                        profile.Source.Create(profile.Model, resolution.Effective), _logger);
                     createdProfiles.Add(generation);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
@@ -1334,8 +1346,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     new AgentModelProfileId(profile.Id),
                     profile.Source.ProviderName,
                     profile.Model);
-                var (capabilities, hostedCapabilities, maxBuiltinToolCalls) =
-                    ResolveSourceCapabilities(profile.Source, profile.Model, candidate.CapabilityRegistry);
                 entries.Add(profile.Id, new ProfileEntry(
                     profile.Id,
                     profile.SourceId,
@@ -1868,7 +1878,14 @@ internal sealed class MaieuticsRuntimeConfiguration :
             string model,
             CapabilityRegistry capabilityRegistry)
     {
-        var resolution = capabilityRegistry.Resolve(source, model);
+        return ResolveSourceCapabilities(source, capabilityRegistry.Resolve(source, model));
+    }
+
+    private static (AgentModelCapabilities Capabilities, IReadOnlyList<string> HostedCapabilities, int? MaxBuiltinToolCalls)
+        ResolveSourceCapabilities(
+            IConfiguredChatClientSource source,
+            CapabilityResolution resolution)
+    {
         var capabilities = source.Capabilities;
         if (source.FormatCapabilities.Contains("ImageInput", StringComparer.Ordinal) &&
             resolution.Effective.Contains("ImageInput", StringComparer.Ordinal))
@@ -2125,6 +2142,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         AgentModelCapabilities Capabilities,
         IReadOnlyList<string> HostedCapabilities,
         int? MaxBuiltinToolCalls,
+        IReadOnlyList<string> ResolvedCapabilities,
         IConfiguredChatClientSource Source)
     {
         internal MaieuticsModelProfileInfo ToProfileInfo(bool isSelected)

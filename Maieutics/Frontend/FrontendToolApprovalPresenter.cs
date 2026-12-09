@@ -26,6 +26,7 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     private readonly IFrontendSessionFramePublisher _publisher;
     private readonly ILogger<FrontendToolApprovalPresenter> _logger;
     private readonly TimeSpan _waitTimeout;
+    private readonly AgentToolApprovalMemory? _memory;
     private readonly Lock _gate = new();
 
     private readonly AgentRequestRegistry _requests;
@@ -43,12 +44,14 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     internal FrontendToolApprovalPresenter(
         IFrontendSessionFramePublisher publisher,
         ILogger<FrontendToolApprovalPresenter> logger,
-        TimeSpan? waitTimeout = null, AgentRequestRegistry? requests = null)
+        TimeSpan? waitTimeout = null, AgentRequestRegistry? requests = null,
+        AgentToolApprovalMemory? memory = null)
     {
         _publisher = publisher;
         _logger = logger;
         _waitTimeout = waitTimeout ?? DefaultWaitTimeout;
         _requests = requests ?? new AgentRequestRegistry();
+        _memory = memory;
     }
 
     /// <summary>Registers a spawned child run's session under its owning session, so an
@@ -103,12 +106,26 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     }
 
     public ValueTask<AgentToolApprovalDecision> RequestAsync(
-        ProcessExecutionApprovalRequest request, CancellationToken cancellationToken) =>
-        request.HumanApprovalAllowed
-            ? RequestAsync(request.SessionId, request.RunId, request.Tool, request.Reason,
-                "Allow this command to run once outside the process sandbox?",
-                request.Command, allowAlways: false, cancellationToken)
-            : ValueTask.FromResult(AgentToolApprovalDecision.Deny("This run has no human approval route."));
+        ProcessExecutionApprovalRequest request, CancellationToken cancellationToken)
+    {
+        if (!request.HumanApprovalAllowed)
+            return ValueTask.FromResult(AgentToolApprovalDecision.Deny("This run has no human approval route."));
+
+        // A command-prefix allowance remembered earlier in the session covers this launch
+        // without another prompt. The scope is derived from the resolved argv the user was
+        // shown, so a different executable or subcommand still asks.
+        var scope = CommandScope(request.Command);
+        if (scope is not null && _memory is { } memory &&
+            memory.IsAllowed(request.SessionId, request.Tool, classification: null, scope))
+        {
+            return ValueTask.FromResult(AgentToolApprovalDecision.Allow(
+                "A command-prefix allowance remembered for this session covers this command."));
+        }
+
+        return RequestAsync(request.SessionId, request.RunId, request.Tool, request.Reason,
+            "Allow this command to run once outside the process sandbox?",
+            request.Command, allowAlways: _memory is not null, cancellationToken, scope);
+    }
 
     private async ValueTask<AgentToolApprovalDecision> RequestAsync(
         AgentSessionId sessionId,
@@ -118,7 +135,8 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         string prompt,
         JsonElement arguments,
         bool allowAlways,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AgentToolApprovalScope? scope = null)
     {
         var recipient = PresentationSession(sessionId);
         var input = new AgentSchemaRequest(RequestIdPrefix + Guid.NewGuid().ToString("N"), prompt,
@@ -139,7 +157,15 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
                 return AgentToolApprovalDecision.Deny(presented
                     ? "The approval request timed out or was cancelled."
                     : "No frontend answered the approval request.");
-            return MapDecision(answer.Outcome, answer.RawValue ?? "", allowAlways);
+            var decision = MapDecision(answer.Outcome, answer.RawValue ?? "", allowAlways);
+            if (decision is { Approved: true, AlwaysAllow: true } && scope is not null)
+            {
+                if (_memory is not { } memory)
+                    return AgentToolApprovalDecision.Deny(ProcessExecution.SingleUseApprovalReason);
+                memory.AllowAlways(sessionId, tool, classification: null, scope);
+            }
+
+            return decision;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -182,8 +208,31 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         };
     }
 
-    private static string BuildPrompt(AgentToolApprovalRequest request)
+    /// <summary>Derives the remembered command scope from the resolved argv the approval
+    /// prompt shows: the executable and its first argument, so approving <c>git status</c>
+    /// does not approve <c>git push</c> or another program. Returns null when the payload is
+    /// not the expected bounded command object, in which case the approval cannot be
+    /// remembered and every call asks again.</summary>
+    private static AgentToolApprovalScope? CommandScope(JsonElement command)
     {
+        if (command.ValueKind != JsonValueKind.Object ||
+            !command.TryGetProperty("argv", out var argv) ||
+            argv.ValueKind != JsonValueKind.Array ||
+            argv.GetArrayLength() == 0 ||
+            argv[0].ValueKind != JsonValueKind.String ||
+            argv[0].GetString() is not { Length: > 0 and <= 2_048 } executable)
+            return null;
+
+        var prefix = executable;
+        if (argv.GetArrayLength() > 1 &&
+            argv[1].ValueKind == JsonValueKind.String &&
+            argv[1].GetString() is { Length: > 0 and <= 1_024 } firstArgument)
+            prefix = $"{executable} {firstArgument}";
+
+        return prefix.Length <= 2_048 ? AgentToolApprovalScope.CommandPrefix(prefix) : null;
+    }
+
+    private static string BuildPrompt(AgentToolApprovalRequest request)    {
         var title = request.Classification is { Destructive: true }
             ? $"Allow '{request.ToolName}' to run? It may destroy data."
             : $"Allow '{request.ToolName}' to run?";

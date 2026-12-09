@@ -18,6 +18,7 @@ public sealed class AgentSession : IAgentSession
     private readonly IAgentObjectStore? _objectStore;
     private readonly AgentSubagentHost _subagentHost;
     private readonly Lock _transcriptGate = new();
+    private readonly List<IAgentHistoryObserver> _historyObservers = [];
     private AgentTranscriptState _canonicalState;
     private int _runInProgress;
     private AgentRun? _activeRun;
@@ -102,12 +103,8 @@ public sealed class AgentSession : IAgentSession
             transcriptStore: transcriptStore,
             objectStore: objectStore,
             sessionId);
-        var turns = ImmutableArray.CreateBuilder<AgentTranscriptStateTurn>(transcript.Turns.Length);
-        foreach (var turn in transcript.Turns)
-            turns.Add(AgentTranscriptCodec.DetachPrivateTurn(turn.RunId, turn.ModelIdentity, turn.Messages,
-                turn.Truncated, turn.AuthoredInput));
-
-        restored.InitializeRestoredState(new AgentTranscriptState(sessionId, turns.Count, turns.ToImmutable()));
+        var turns = RestoreTurns(transcript.Turns);
+        restored.InitializeRestoredState(new AgentTranscriptState(sessionId, turns.Length, turns));
         return restored;
     }
 
@@ -150,15 +147,8 @@ public sealed class AgentSession : IAgentSession
             transcriptStore: transcriptStore,
             objectStore: objectStore,
             forkId);
-        var turns = ImmutableArray.CreateBuilder<AgentTranscriptStateTurn>(forkPointSeq);
-        for (var index = 0; index < forkPointSeq; index++)
-        {
-            var turn = transcript.Turns[index];
-            turns.Add(AgentTranscriptCodec.DetachPrivateTurn(turn.RunId, turn.ModelIdentity, turn.Messages,
-                turn.Truncated, turn.AuthoredInput));
-        }
-
-        forked.InitializeRestoredState(new AgentTranscriptState(forkId, turns.Count, turns.ToImmutable()));
+        var turns = RestoreTurns(transcript.Turns.Take(forkPointSeq).ToArray());
+        forked.InitializeRestoredState(new AgentTranscriptState(forkId, turns.Length, turns));
         return forked;
     }
 
@@ -169,6 +159,36 @@ public sealed class AgentSession : IAgentSession
         {
             _canonicalState = restoredState;
         }
+    }
+
+    /// <summary>Projects stored turns onto the replayed canonical state. A stored summary turn
+    /// is the boundary: the raw turns before it were replaced by that summary and stay in the
+    /// store for audit and export, not in the model-visible history.</summary>
+    private static ImmutableArray<AgentTranscriptStateTurn> RestoreTurns(
+        IReadOnlyList<AgentTranscriptTurn> turns)
+    {
+        var start = 0;
+        for (var index = turns.Count - 1; index >= 0; index--)
+            if (turns[index].IsSummary)
+            {
+                start = index;
+                break;
+            }
+
+        var builder = ImmutableArray.CreateBuilder<AgentTranscriptStateTurn>(turns.Count - start);
+        for (var index = start; index < turns.Count; index++)
+        {
+            var turn = turns[index];
+            builder.Add(AgentTranscriptCodec.DetachPrivateTurn(
+                turn.RunId,
+                turn.ModelIdentity,
+                turn.Messages,
+                turn.Truncated,
+                turn.AuthoredInput,
+                turn.IsSummary));
+        }
+
+        return builder.ToImmutable();
     }
 
     /// <inheritdoc />
@@ -245,7 +265,8 @@ public sealed class AgentSession : IAgentSession
                 options.SystemInstructions.Sum(static section => (long)section.Length) > options.MaxInstructionCharacters)
                 throw new InvalidOperationException("System instructions exceed the run's character budget.");
             profile = new AgentRunProfile(profile.ChatClient, options, profile.ModelIdentity,
-                profile.Capabilities, profile.HostedCapabilities, tools.Values, profile.HostedTools);
+                profile.Capabilities, profile.HostedCapabilities, tools.Values, profile.HostedTools,
+                profile.ContextWindow);
 
             var userMessage = AgentTranscriptCodec.DetachPrivateMessage(
                 new ChatMessage(ChatRole.User, turn.Contents.ToList()));
@@ -283,6 +304,308 @@ public sealed class AgentSession : IAgentSession
         return AgentTranscriptCodec.CreatePublicTranscript(snapshot);
     }
 
+    /// <inheritdoc />
+    public AgentContextUsage GetContextUsage(long? capacityTokens)
+    {
+        if (capacityTokens is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(capacityTokens), capacityTokens,
+                "A context-window capacity must be positive when declared.");
+
+        AgentTranscriptState snapshot;
+        lock (_transcriptGate)
+        {
+            snapshot = _canonicalState;
+        }
+
+        long bytes = 0;
+        foreach (var turn in snapshot.Turns) bytes += turn.RetainedByteCount;
+        return new AgentContextUsage(EstimateTokens(bytes), capacityTokens, snapshot.Turns.Length);
+    }
+
+    /// <inheritdoc />
+    public async Task<AgentCompactionResult> CompactHistoryAsync(
+        string trigger,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(trigger);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Interlocked.CompareExchange(ref _runInProgress, 1, 0) != 0) throw new AgentTurnInProgressException();
+
+        IAgentRunProfileLease? lease = null;
+        try
+        {
+            lease = await _profileProvider.AcquireAsync(cancellationToken).ConfigureAwait(false) ??
+                    throw new InvalidOperationException("The Agent run profile provider returned a null lease.");
+            var profile = lease.Profile ??
+                          throw new InvalidOperationException("The Agent run profile lease returned a null profile.");
+            profile.Options.Validate();
+            return await CompactCoreAsync(profile, trigger, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                if (lease is not null) await lease.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                Volatile.Write(ref _runInProgress, 0);
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public IDisposable SubscribeHistory(IAgentHistoryObserver observer)
+    {
+        ArgumentNullException.ThrowIfNull(observer);
+        lock (_transcriptGate)
+        {
+            _historyObservers.Add(observer);
+        }
+
+        return new HistorySubscription(this, observer);
+    }
+
+    private void UnsubscribeHistory(IAgentHistoryObserver observer)
+    {
+        lock (_transcriptGate)
+        {
+            _historyObservers.Remove(observer);
+        }
+    }
+
+    /// <summary>Delivers one typed notification to the current observers. Observers are a
+    /// best-effort UI seam: a throwing observer must not roll back a committed turn or abort a
+    /// running one, so its failure is ignored after the delivery attempt.</summary>
+    private void PublishHistoryEvent(AgentHistoryEvent historyEvent)
+    {
+        IAgentHistoryObserver[] observers;
+        lock (_transcriptGate)
+        {
+            observers = _historyObservers.ToArray();
+        }
+
+        foreach (var observer in observers)
+            try
+            {
+                observer.OnHistoryEvent(historyEvent);
+            }
+            catch (Exception)
+            {
+                // The committed history is authoritative; a notification consumer's failure
+                // cannot change it.
+            }
+    }
+
+    private sealed class HistorySubscription(AgentSession owner, IAgentHistoryObserver observer) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0) owner.UnsubscribeHistory(observer);
+        }
+    }
+
+    /// <summary>Rough token estimate for one canonical history: one token per four UTF-8
+    /// bytes, rounded up. The estimate is deliberately provider-independent; exact tokenizers
+    /// are model-specific and would require shipping one per provider.</summary>
+    private static long EstimateTokens(long bytes)
+    {
+        return bytes <= 0 ? 0 : (bytes + 3) / 4;
+    }
+
+    /// <summary>Instructions for the maintenance summarization call. They are product-neutral:
+    /// the model compresses the transcript, and the durable summary replaces the replayed older
+    /// turns; the raw turns stay in the transcript store.</summary>
+    private const string CompactionInstructions =
+        "You compress an ongoing coding-assistant conversation so it can continue with less context. " +
+        "Write a factual summary of the turns below. Preserve the user's goals, constraints, and " +
+        "decisions; file paths and identifiers that matter; completed tool outcomes; unresolved " +
+        "problems; and the immediate next steps. Do not invent facts, do not add commentary, and " +
+        "output only the summary.";
+
+    /// <summary>Compacts history before the first model request of a run once the estimated
+    /// usage reaches the configured fraction of the profile's context window. A failed summary
+    /// is not a turn failure: the retained history is still bounded by the byte limits, and the
+    /// turn proceeds uncompacted.</summary>
+    private async Task TryAutoCompactAsync(AgentRunProfile profile, CancellationToken cancellationToken)
+    {
+        var options = profile.Options;
+        if (options.AutoCompactionThreshold <= 0) return;
+
+        AgentTranscriptState snapshot;
+        lock (_transcriptGate)
+        {
+            snapshot = _canonicalState;
+        }
+
+        if (snapshot.Turns.Length <= options.CompactionRetainTurns) return;
+        long bytes = 0;
+        foreach (var turn in snapshot.Turns) bytes += turn.RetainedByteCount;
+        // Without a declared context window the configured history byte budget is the bound;
+        // the same threshold then compacts before the hard limit evicts older turns.
+        var overThreshold = profile.ContextWindow is { } capacity
+            ? EstimateTokens(bytes) >= capacity * options.AutoCompactionThreshold
+            : bytes >= options.MaxHistoryBytes * options.AutoCompactionThreshold;
+        if (!overThreshold) return;
+
+        try
+        {
+            await CompactCoreAsync(profile, "auto", cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // History stays bounded by MaxRetainedTurns/MaxHistoryBytes, so an unavailable
+            // summarizer degrades to the pre-compaction behavior instead of failing the turn.
+        }
+    }
+
+    /// <summary>Replaces older complete turns with one durable summary turn under the session's
+    /// run reservation. The summary call is a maintenance model request: it is not recorded in
+    /// the canonical transcript and its private reasoning never enters the summary.</summary>
+    private async Task<AgentCompactionResult> CompactCoreAsync(
+        AgentRunProfile profile,
+        string trigger,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentException.ThrowIfNullOrWhiteSpace(trigger);
+        var options = profile.Options;
+        AgentTranscriptState snapshot;
+        lock (_transcriptGate)
+        {
+            snapshot = _canonicalState;
+        }
+
+        var cutoff = Math.Max(0, snapshot.Turns.Length - Math.Min(options.CompactionRetainTurns,
+            snapshot.Turns.Length));
+        if (cutoff <= 0) return new AgentCompactionResult(0, snapshot.Turns.Length, 0, trigger);
+
+        var input = RenderSummaryInput(snapshot.Turns, cutoff, options.CompactionInputCharacters);
+        if (input.Length == 0) return new AgentCompactionResult(0, snapshot.Turns.Length, 0, trigger);
+
+        var response = await profile.ChatClient.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "Conversation turns to summarize:\n\n" + input)],
+            new ChatOptions { Instructions = CompactionInstructions },
+            cancellationToken).ConfigureAwait(false);
+        var summary = string.Concat(response.Messages
+                .SelectMany(static message => message.Contents)
+                .OfType<TextContent>()
+                .Select(static content => content.Text))
+            .Trim();
+        if (summary.Length == 0)
+            throw new AgentUnsupportedResponseException("The model returned an empty history summary.");
+        if (summary.Length > options.CompactionMaxSummaryCharacters)
+            summary = string.Concat(
+                summary.AsSpan(0, options.CompactionMaxSummaryCharacters - 1), "…");
+
+        var summaryMessages = new ChatMessage[]
+        {
+            new(ChatRole.User, "[Conversation summary of earlier turns]\n\n" + summary),
+            new(ChatRole.Assistant, "I will continue from the summary and the retained turns.")
+        };
+        var summaryTurn = AgentTranscriptCodec.DetachPrivateTurn(
+            AgentRunId.Create(),
+            profile.ModelIdentity,
+            summaryMessages,
+            summary: true);
+        AgentTranscriptState committed;
+        lock (_transcriptGate)
+        {
+            // The run reservation excludes concurrent mutation; this guard protects an
+            // implementation change that would break that invariant.
+            if (_canonicalState.Version != snapshot.Version)
+                throw new InvalidOperationException("The Agent history changed during compaction.");
+
+            if (_transcriptStore is not null)
+                _transcriptStore.AppendTurn(
+                    Id,
+                    new AgentTranscriptTurn(
+                        summaryTurn.RunId,
+                        summaryTurn.Messages,
+                        profile.ModelIdentity,
+                        summary: true),
+                    AgentTranscriptCodec.CollectObjectReferences(summaryTurn.Messages));
+
+            var builder = ImmutableArray.CreateBuilder<AgentTranscriptStateTurn>(
+                snapshot.Turns.Length - cutoff + 1);
+            builder.Add(summaryTurn);
+            for (var index = cutoff; index < snapshot.Turns.Length; index++)
+                builder.Add(snapshot.Turns[index]);
+
+            committed = new AgentTranscriptState(
+                Id,
+                checked(snapshot.Version + 1),
+                builder.ToImmutable());
+            _canonicalState = committed;
+        }
+
+        PublishHistoryEvent(new AgentHistoryCompacted(
+            Id,
+            committed.Version,
+            cutoff,
+            committed.Turns.Length,
+            summary.Length,
+            trigger));
+        return new AgentCompactionResult(cutoff, committed.Turns.Length, summary.Length, trigger);
+    }
+
+    /// <summary>Renders the text of the older turns for the summarization request, bounded to
+    /// the configured character budget. Only public conversation content is rendered: private
+    /// reasoning never reaches the summary.</summary>
+    private static string RenderSummaryInput(
+        ImmutableArray<AgentTranscriptStateTurn> turns,
+        int cutoff,
+        int maximumCharacters)
+    {
+        var builder = new StringBuilder(Math.Min(maximumCharacters, 16_384));
+        for (var index = 0; index < cutoff; index++)
+        {
+            foreach (var message in turns[index].Messages)
+            {
+                var role = message.Role == ChatRole.User
+                    ? "User"
+                    : message.Role == ChatRole.Assistant
+                        ? "Assistant"
+                        : message.Role.Value;
+                foreach (var content in message.Contents)
+                {
+                    var text = content switch
+                    {
+                        TextContent textContent when textContent.Text.Length > 0 => textContent.Text,
+                        FunctionCallContent call => $"[tool call] {call.Name ?? "tool"}",
+                        FunctionResultContent result => $"[tool result] {result.Result}",
+                        _ => null
+                    };
+                    if (text is null) continue;
+                    if (builder.Length > 0) builder.Append('\n');
+                    builder.Append(role).Append(": ");
+                    var remaining = maximumCharacters - builder.Length;
+                    if (remaining <= 0)
+                    {
+                        builder.Append('…');
+                        return builder.ToString();
+                    }
+
+                    if (text.Length > remaining)
+                    {
+                        builder.Append(text.AsSpan(0, Math.Max(0, remaining - 1))).Append('…');
+                        return builder.ToString();
+                    }
+
+                    builder.Append(text);
+                }
+            }
+        }
+
+        return builder.ToString();
+    }
+
     private async Task<PreparedRunResult> ExecuteRunAsync(AgentRun run, CancellationToken cancellationToken)
     {
         var profile = run.Profile;
@@ -308,9 +631,18 @@ public sealed class AgentSession : IAgentSession
         if (budget is not null) budget.CancelAfter(options.MaxTurnDuration);
 
         var loopToken = budget?.Token ?? cancellationToken;
+        await TryAutoCompactAsync(profile, loopToken).ConfigureAwait(false);
+        var history = GetCommittedChatMessages(options, out var skippedTurns);
+        if (skippedTurns > 0)
+            PublishHistoryEvent(new AgentHistoryTrimmed(
+                Id,
+                history.Version,
+                skippedTurns,
+                history.RetainedTurns,
+                "replay"));
         var requestMessages = options.SystemInstructions
             .Select(static instruction => new ChatMessage(ChatRole.System, instruction)).ToList();
-        requestMessages.AddRange(GetCommittedChatMessages(options));
+        requestMessages.AddRange(history.Messages);
         requestMessages.Add(run.UserMessage);
         // Hosted tools are declared alongside the local functions but executed by the provider;
         // they never enter the local registry and no call for them reaches the runtime.
@@ -380,7 +712,7 @@ public sealed class AgentSession : IAgentSession
         }
     }
 
-    private AgentTranscript CommitTurn(
+    private CommitOutcome CommitTurn(
         AgentRunId runId,
         IReadOnlyList<ChatMessage> turnMessages,
         AgentSessionOptions options,
@@ -391,6 +723,7 @@ public sealed class AgentSession : IAgentSession
         var detachedTurn = AgentTranscriptCodec.DetachPrivateTurn(runId, modelIdentity, turnMessages, truncated,
             authoredInput);
         AgentTranscriptState committed;
+        int evictedTurns;
         lock (_transcriptGate)
         {
             // The durable store commits before the in-memory state changes, so a store failure
@@ -408,7 +741,7 @@ public sealed class AgentSession : IAgentSession
             builder.Add(detachedTurn);
             long historyBytes = 0;
             foreach (var turn in builder) historyBytes += turn.RetainedByteCount;
-            var evictedTurns = 0;
+            evictedTurns = 0;
             while (builder.Count - evictedTurns > options.MaxRetainedTurns ||
                    historyBytes > options.MaxHistoryBytes)
             {
@@ -424,26 +757,44 @@ public sealed class AgentSession : IAgentSession
             _canonicalState = committed;
         }
 
-        return AgentTranscriptCodec.CreatePublicTranscript(committed);
+        return new CommitOutcome(
+            AgentTranscriptCodec.CreatePublicTranscript(committed),
+            evictedTurns,
+            committed.Turns.Length);
     }
+
+    private sealed record CommitOutcome(AgentTranscript Transcript, int EvictedTurns, int RetainedTurns);
+
+    private void PublishTrimEvent(CommitOutcome commit)
+    {
+        if (commit.EvictedTurns == 0) return;
+        PublishHistoryEvent(new AgentHistoryTrimmed(
+            Id,
+            commit.Transcript.Version,
+            commit.EvictedTurns,
+            commit.RetainedTurns,
+            "evicted"));
+    }
+
 
     private AgentRunResult CommitRun(AgentRun run, PreparedRunResult prepared)
     {
         var modelIdentity = run.Profile.ModelIdentity;
         var userMessage = AgentTranscriptCodec.CreatePublicMessage(run.UserMessage);
         var assistantMessage = AgentTranscriptCodec.CreatePublicMessage(prepared.AssistantMessage);
-        var transcript = CommitTurn(
+        var commit = CommitTurn(
             run.Id,
             prepared.TurnMessages,
             run.Profile.Options,
             modelIdentity,
             prepared.Truncated,
             run.AuthoredInput);
+        PublishTrimEvent(commit);
         return new AgentRunResult(
             run.Id,
             userMessage,
             assistantMessage,
-            transcript,
+            commit.Transcript,
             modelIdentity,
             prepared.Truncated,
             prepared.Usage)
@@ -453,7 +804,7 @@ public sealed class AgentSession : IAgentSession
         };
     }
 
-    private IReadOnlyList<ChatMessage> GetCommittedChatMessages(AgentSessionOptions options)
+    private ReplayedHistory GetCommittedChatMessages(AgentSessionOptions options, out int skippedTurns)
     {
         AgentTranscriptState snapshot;
         lock (_transcriptGate)
@@ -488,8 +839,15 @@ public sealed class AgentSession : IAgentSession
             messages.AddRange(turnMessages);
         }
 
-        return messages;
+        skippedTurns = start;
+        return new ReplayedHistory(messages, snapshot.Turns.Length - start, snapshot.Version);
     }
+
+    private sealed record ReplayedHistory(
+        IReadOnlyList<ChatMessage> Messages,
+        int RetainedTurns,
+        long Version);
+
 
     // A truncated turn ends with assistant tool calls that were never answered. Replaying them
     // would push stale requests into the next provider turn, so replay trims the unanswered tail.
@@ -1588,8 +1946,9 @@ public sealed class AgentSession : IAgentSession
                 if (failure is null && canceled)
                     try
                     {
-                        owner.CommitTurn(Id, InterruptedTurnMessages, Profile.Options, Profile.ModelIdentity,
-                            truncated: true, AuthoredInput);
+                        var commit = owner.CommitTurn(Id, InterruptedTurnMessages, Profile.Options,
+                            Profile.ModelIdentity, truncated: true, AuthoredInput);
+                        owner.PublishTrimEvent(commit);
                     }
                     catch (Exception exception)
                     {

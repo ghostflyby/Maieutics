@@ -208,6 +208,20 @@ public sealed class MaieuticsAgentOptions
 
     public int EventBufferCapacity { get; set; } = 128;
 
+    /// <summary>Gets or sets the estimated context-window fraction at which a turn compacts
+    /// older history before its first model request. Zero disables automatic compaction.</summary>
+    public double AutoCompactionThreshold { get; set; } = 0.8;
+
+    /// <summary>Gets or sets how many recent complete turns compaction keeps verbatim.</summary>
+    public int CompactionRetainTurns { get; set; } = 4;
+
+    /// <summary>Gets or sets the maximum character length of one generated summary.</summary>
+    public int CompactionMaxSummaryCharacters { get; set; } = 8_000;
+
+    /// <summary>Gets or sets the maximum character length of the turn transcript sent for
+    /// summarization.</summary>
+    public int CompactionInputCharacters { get; set; } = 48_000;
+
     /// <summary>Legacy naming switch; an explicit Title.Mode takes precedence.</summary>
     public bool? AutoTitle { get; set; }
 
@@ -231,6 +245,12 @@ public sealed class MaieuticsAgentOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolResultBytes, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolProgressEventsPerCall, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(EventBufferCapacity, 1);
+        if (AutoCompactionThreshold is < 0 or > 1)
+            throw new ArgumentOutOfRangeException(nameof(AutoCompactionThreshold), AutoCompactionThreshold,
+                "The automatic compaction threshold must be between zero and one.");
+        ArgumentOutOfRangeException.ThrowIfLessThan(CompactionRetainTurns, 0);
+        ArgumentOutOfRangeException.ThrowIfLessThan(CompactionMaxSummaryCharacters, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(CompactionInputCharacters, 1);
     }
 }
 

@@ -241,11 +241,14 @@ public sealed record AgentTranscript
 public sealed record AgentTranscriptTurn
 {
     /// <summary>Initializes a transcript turn with its model identity.</summary>
+    /// <param name="summary">Whether this turn is a durable history summary that replaced older
+    /// turns. The raw replaced turns stay in the transcript store for audit and export.</param>
     public AgentTranscriptTurn(
         AgentRunId runId,
         IReadOnlyList<ChatMessage> messages,
         AgentModelIdentity? modelIdentity = null,
-        bool truncated = false)
+        bool truncated = false,
+        bool summary = false)
     {
         if (runId.Value == Guid.Empty)
             throw new ArgumentException("Agent run identifiers cannot be empty.", nameof(runId));
@@ -264,6 +267,7 @@ public sealed record AgentTranscriptTurn
         Messages = messages;
         ModelIdentity = modelIdentity;
         Truncated = truncated;
+        IsSummary = summary;
     }
 
     /// <summary>Gets the run that produced this turn.</summary>
@@ -277,6 +281,10 @@ public sealed record AgentTranscriptTurn
 
     /// <summary>Gets whether the turn was interrupted or exhausted its budget before a validated final answer.</summary>
     public bool Truncated { get; }
+
+    /// <summary>Gets whether the turn is a durable summary that replaced older turns in the
+    /// replayed history. The replaced turns remain in the transcript store.</summary>
+    public bool IsSummary { get; }
 
     internal AgentAuthoredInput? AuthoredInput { get; init; }
 }

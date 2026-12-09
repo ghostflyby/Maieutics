@@ -26,6 +26,7 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     private readonly IFrontendSessionFramePublisher _publisher;
     private readonly ILogger<FrontendToolApprovalPresenter> _logger;
     private readonly TimeSpan _waitTimeout;
+    private readonly ToolApprovalWaitTimeout? _waitTimeoutSource;
     private readonly AgentToolApprovalMemory? _memory;
     private readonly Lock _gate = new();
 
@@ -45,14 +46,19 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         IFrontendSessionFramePublisher publisher,
         ILogger<FrontendToolApprovalPresenter> logger,
         TimeSpan? waitTimeout = null, AgentRequestRegistry? requests = null,
-        AgentToolApprovalMemory? memory = null)
+        AgentToolApprovalMemory? memory = null, ToolApprovalWaitTimeout? waitTimeoutSource = null)
     {
         _publisher = publisher;
         _logger = logger;
         _waitTimeout = waitTimeout ?? DefaultWaitTimeout;
+        _waitTimeoutSource = waitTimeoutSource;
         _requests = requests ?? new AgentRequestRegistry();
         _memory = memory;
     }
+
+    /// <summary>The wait budget the next request uses: the hot-reloadable source when the host
+    /// supplied one, otherwise the value fixed at construction.</summary>
+    private TimeSpan WaitTimeout => _waitTimeoutSource?.Value ?? _waitTimeout;
 
     /// <summary>Registers a spawned child run's session under its owning session, so an
     /// approval the child raises is presented to the user watching the parent. Mirrors
@@ -145,7 +151,7 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         try
         {
             var presented = false;
-            var answer = await _requests.RequestHumanAsync(recipient, requester, input, _waitTimeout, cancellationToken,
+            var answer = await _requests.RequestHumanAsync(recipient, requester, input, WaitTimeout, cancellationToken,
                 _ =>
                 {
                     presented = _publisher.TryPublishPresentation(recipient, "input.request", JsonSerializer.SerializeToElement(

@@ -392,13 +392,18 @@ public static class MaieuticsHost
         // Tool approval (the gate the Agent runtime consults before a tool call executes).
         // Registered unconditionally: without a frontend the gate's publish finds no live
         // stream and denies, so a headless host never silently executes an unapproved call.
+        // The wait budget is a live holder so an accepted configuration reload applies to the
+        // next approval request without restarting the process.
+        builder.Services.AddSingleton(static services =>
+            new Frontend.ToolApprovalWaitTimeout(
+                Frontend.ToolApprovalWaitTimeout.Read(services.GetRequiredService<IConfiguration>())));
         builder.Services.AddSingleton<FrontendToolApprovalPresenter>(static services =>
             new FrontendToolApprovalPresenter(
                 services.GetRequiredService<IFrontendSessionFramePublisher>(),
                 services.GetRequiredService<ILogger<FrontendToolApprovalPresenter>>(),
-                ReadApprovalWaitTimeout(services.GetRequiredService<IConfiguration>()),
-                services.GetRequiredService<AgentRequestRegistry>(),
-                services.GetRequiredService<AgentToolApprovalMemory>()));
+                waitTimeoutSource: services.GetRequiredService<Frontend.ToolApprovalWaitTimeout>(),
+                requests: services.GetRequiredService<AgentRequestRegistry>(),
+                memory: services.GetRequiredService<AgentToolApprovalMemory>()));
         // The session-scoped "always allow" memory outlives individual runs.
         builder.Services.AddSingleton<AgentToolApprovalMemory>();
         // The same presenter is the child-scope registry the spawn paths register into, so an
@@ -721,17 +726,6 @@ public static class MaieuticsHost
         application.Services.GetRequiredService<ReplOutputWebSocketHost>().MapEndpoint(application);
         controlHost.MapEndpoints(application);
         return application;
-    }
-
-    /// <summary>Reads the approval wait budget from configuration, falling back to the
-    /// presenter's default. A non-positive or unparsable value keeps the default rather than
-    /// disabling the wait: a zero budget would deny every request before a user could see it.</summary>
-    private static TimeSpan ReadApprovalWaitTimeout(IConfiguration configuration)
-    {
-        var configured = configuration.GetValue<TimeSpan?>("Maieutics:Agent:ToolApproval:WaitTimeout");
-        return configured is { } value && value > TimeSpan.Zero
-            ? value
-            : FrontendToolApprovalPresenter.DefaultWaitTimeout;
     }
 
     /// <summary>Composes the manifest variable table (ADR 0018 §4) the plugin system

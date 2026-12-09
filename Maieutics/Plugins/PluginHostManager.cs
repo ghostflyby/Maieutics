@@ -409,6 +409,8 @@ internal sealed partial class PluginHostManager(
     private readonly ConcurrentDictionary<int, string> _hostReplSessions = new();
 
     private FileSystemWatcher? _pluginWatcher;
+    private FileSystemWatcher? _approvalWatcher;
+    private CancellationTokenSource? _approvalWatcherDebounce;
     private CancellationTokenSource? _watcherDebounce;
     private readonly Dictionary<string, string> _pendingPluginChanges = new(StringComparer.Ordinal);
 
@@ -1200,6 +1202,122 @@ internal sealed partial class PluginHostManager(
         watcher.EnableRaisingEvents = true;
         _pluginWatcher = watcher;
         _logger.LogInformation("Watching '{PluginsRoot}' for plugin changes.", pluginsRoot);
+        StartApprovalWatcher();
+    }
+
+    /// <summary>Watches the persisted approval registry so an external edit (a user or tool
+    /// changing <c>plugin-approvals.json</c> while the process runs) applies without a restart.
+    /// The file is our own atomic-write target too, so an observed event is reloaded and
+    /// recomputed; an identical rewrite produces no approval transitions.</summary>
+    private void StartApprovalWatcher()
+    {
+        var directory = Path.GetDirectoryName(_approvalsPath);
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return;
+        var watcher = new FileSystemWatcher(directory, Path.GetFileName(_approvalsPath))
+        {
+            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
+        };
+        watcher.Changed += OnApprovalFileChanged;
+        watcher.Created += OnApprovalFileChanged;
+        watcher.Deleted += OnApprovalFileChanged;
+        watcher.Renamed += OnApprovalFileChanged;
+        watcher.EnableRaisingEvents = true;
+        _approvalWatcher = watcher;
+        _logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", _approvalsPath);
+    }
+
+    /// <summary>Debounces one external approval-file edit and applies it. The reload is
+    /// tracked with the plugin watcher reloads so stop observes it instead of leaving an
+    /// unobserved task behind.</summary>
+    internal void OnApprovalFileChanged(object sender, FileSystemEventArgs args)
+    {
+        CancellationTokenSource debounce;
+        CancellationTokenSource generation;
+        lock (_gate)
+        {
+            generation = _lifetime;
+            if (generation.IsCancellationRequested) return;
+            try
+            {
+                _approvalWatcherDebounce?.Cancel();
+                _approvalWatcherDebounce =
+                    debounce = CancellationTokenSource.CreateLinkedTokenSource(generation.Token);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+        }
+
+        TrackWatcherReload(Task.Run(async () =>
+        {
+            try
+            {
+                Task debounceWait = Task.Delay(PluginReloadDebounce, _timeProvider, debounce.Token);
+                lock (_gate)
+                {
+                    _watcherDebounceRegistered.TrySetResult();
+                }
+
+                try
+                {
+                    await debounceWait.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                if (generation.IsCancellationRequested) return;
+                await ReloadApprovalFileAsync(generation.Token).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    _reloadApplied.TrySetResult();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // A superseding edit or shutdown owns the outcome.
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "The externally edited plugin approvals file '{ApprovalsPath}' was not applied.",
+                    _approvalsPath);
+            }
+        }));
+    }
+
+    private async Task ReloadApprovalFileAsync(CancellationToken cancellationToken)
+    {
+        // Load outside the gate: the reload's file I/O must not stall unrelated manager state.
+        var reloaded = PluginApprovalStore.Load(_approvalsPath, out var error);
+        if (error is { } loadError)
+            _logger.LogError("Plugin approvals are unavailable after an external edit: {Error}.", loadError);
+
+        await _reconcile.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            HashSet<string> previouslyBlocked;
+            lock (_gate)
+            {
+                if (cancellationToken.IsCancellationRequested) return;
+                previouslyBlocked = BlockedIdsLock();
+                _approvalStore = reloaded;
+                _approvalStoreLoaded = true;
+                RecomputeApprovalStatesLock(_descriptors);
+            }
+
+            await ApplyApprovalSnapshotAsync(previouslyBlocked).ConfigureAwait(false);
+            _logger.LogInformation(
+                "Applied the externally edited plugin approvals file '{ApprovalsPath}'.",
+                _approvalsPath);
+        }
+        finally
+        {
+            _reconcile.Release();
+        }
     }
 
     internal void StopPluginWatcher()
@@ -1212,6 +1330,11 @@ internal sealed partial class PluginHostManager(
             _pendingPluginChanges.Clear();
             _pluginWatcher?.Dispose();
             _pluginWatcher = null;
+            _approvalWatcherDebounce?.Cancel();
+            _approvalWatcherDebounce?.Dispose();
+            _approvalWatcherDebounce = null;
+            _approvalWatcher?.Dispose();
+            _approvalWatcher = null;
         }
     }
 

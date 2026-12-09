@@ -5,6 +5,7 @@ This directory holds the active architecture plans and development targets for t
 ## Active Architecture & Roadmap Documents
 
 - [GUI Agent Core Roadmap](gui-agent-roadmap.md) — baseline functional blockers and end-to-end GUI Agent capability goals (compaction, memory, checkpoints, usage, subagents, terminal UI, web fetch, UX parity).
+- [Frontend Task and Terminal Surfaces](frontend-task-and-terminal-surfaces.md) — task-plane and terminal-view routes, frame semantics, ownership, and host surfaces.
 - [Permissions & Sandbox Model](permissions-and-sandbox.md) — tiered workspace permission presets, default-on persistence, unified tool approval classification, cross-platform sandbox ergonomics, and GUI permission controls.
 - [Plugin Architecture & Frontend Isolation](plugin-architecture-and-frontend-isolation.md) — HTTP/WS frontend communication boundary, Kestrel-proxied plugin UI isolation, shared worker component sandboxing, and core extension points including Model Providers.
 - [Actor Runtime & Host Refactoring](actor-and-host-refactoring.md) — server-side-only actor boundary, retiring the VS Code Form Actor pipeline, preserving `actor-runtime` for future extraction, splitting `PluginHostManager`, and unifying duplicate IPC primitives.

@@ -23,6 +23,8 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
     private string PhysicalParent => PolicyProcessSandboxPolicy.ResolveRealPath(_workspace.ParentPath) ?? _workspace.ParentPath;
     private string PhysicalWorkspace => Path.Combine(PhysicalParent, "workspace");
 
+    private WorkspaceSnapshot PhysicalSnapshot() => Workspace.Create(PhysicalWorkspace, PhysicalWorkspace).Capture();
+
     public void Dispose() => _workspace.Dispose();
 
     [Fact(Timeout = 30_000)]
@@ -64,6 +66,94 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         Assert.Equal("confined", await File.ReadAllTextAsync(inside, budget.Token));
     }
 
+    [Fact]
+    public void ClassifyExposesMountedProjectRootsAsReadableAndWritable()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var physicalParent = PolicyProcessSandboxPolicy.ResolveRealPath(workspace.ParentPath) ?? workspace.ParentPath;
+        var project = Directory.CreateDirectory(Path.Combine(physicalParent, "project")).FullName;
+        var home = WorkspaceHome.Ensure(workspace.Path, workspace.Path);
+        var context = Workspace.Create(home);
+        context.OpenLink(project, "linked");
+        var temporary = Directory.CreateDirectory(Path.Combine(physicalParent, "sandbox-temp")).FullName;
+
+        var policy = TestPermissionPolicies.Unconfigured().Acquire(
+            WorkspacePermissionSurface.ModelToolBaseline(context.Capture()));
+        var profile = PolicyProcessSandboxPolicy.Classify(
+            policy, "/bin/echo", [], temporary, context.RootPath,
+            trustedProjectRoots: WorkspacePermissionSurface.MountedProjectRoots(context.Capture()));
+
+        Assert.Contains(project, profile.WritablePaths);
+        Assert.Contains(project, profile.ReadOnlyPaths);
+        Assert.Contains(project, profile.TrustedPaths);
+        Assert.Contains(context.RootPath, profile.WritablePaths);
+        // Seatbelt is macOS-only and its SBPL literals escape Windows separators, so the
+        // rendered grant is only meaningful on the Unix hosts that can launch it.
+        if (!OperatingSystem.IsWindows())
+            Assert.Contains(
+                $"(allow file-write* (subpath \"{project}\")",
+                PolicyProcessSandboxPolicy.BuildSeatbeltProfile(profile));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TerminalRunWritesInsideAMountedProjectWithASymlinkedAncestor()
+    {
+        RequireUnix();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var actualParent = Directory.CreateDirectory(Path.Combine(PhysicalParent, "actual-parent")).FullName;
+        var aliasParent = Path.Combine(PhysicalParent, "alias-parent");
+        Directory.CreateSymbolicLink(aliasParent, actualParent);
+        // Deliberately keep the caller's spelling: no ResolveRealPath here, so the registered
+        // target reaches the sandbox with a symlinked ancestor.
+        var project = Directory.CreateDirectory(Path.Combine(aliasParent, "project")).FullName;
+        var physicalProject = PolicyProcessSandboxPolicy.ResolveRealPath(project);
+        Assert.NotNull(physicalProject);
+        Assert.NotEqual(project, physicalProject);
+        var home = WorkspaceHome.Ensure(
+            Directory.CreateDirectory(Path.Combine(PhysicalParent, "symlink-home")).FullName, PhysicalParent);
+        var context = Workspace.Create(home);
+        context.OpenLink(project, "mounted");
+        var output = Path.Combine(project, "written.txt");
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
+            trustedProjectRoots: () => WorkspacePermissionSurface.MountedProjectRoots(context.Capture()));
+        await using var registry = new TerminalRegistry(
+            context, new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
+            TestPermissionPolicies.Unconfigured(), new ProcessExecution(sandbox));
+
+        var result = await registry.RunOnceAsync(AgentSessionId.Create(), "/bin/sh",
+            ["-c", "printf mounted >\"$1\"", "sandbox-test", output],
+            TimeSpan.FromSeconds(15), new TerminalSnapshotRequest(), budget.Token);
+
+        Assert.True(result.Settled);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("mounted", await File.ReadAllTextAsync(output, budget.Token));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TerminalRunWritesInsideARegisteredProjectRoot()
+    {
+        RequireUnix();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var home = WorkspaceHome.Ensure(
+            Directory.CreateDirectory(Path.Combine(PhysicalParent, "mounted-home")).FullName, PhysicalParent);
+        var project = Directory.CreateDirectory(Path.Combine(PhysicalParent, "mounted-project")).FullName;
+        var context = Workspace.Create(home);
+        context.OpenLink(project, "mounted");
+        var output = Path.Combine(project, "written.txt");
+        var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require);
+        await using var registry = new TerminalRegistry(
+            context, new TerminalOptions(), new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
+            TestPermissionPolicies.Unconfigured(), new ProcessExecution(sandbox));
+
+        var result = await registry.RunOnceAsync(AgentSessionId.Create(), "/bin/sh",
+            ["-c", "printf mounted >\"$1\"", "sandbox-test", output],
+            TimeSpan.FromSeconds(15), new TerminalSnapshotRequest(), budget.Token);
+
+        Assert.True(result.Settled);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("mounted", await File.ReadAllTextAsync(output, budget.Token));
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task LinuxTerminalCanUseHomeAsWorkspaceWhenOptionalCredentialsAreAbsent()
     {
@@ -99,7 +189,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
                     [PermissionKind.Read] = new() { Deny = [absent] }
                 }
             }), new VariableSource());
-        var policy = explicitDeny.Acquire(WorkspacePermissionSurface.ModelToolBaseline(PhysicalWorkspace));
+        var policy = explicitDeny.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspace.Capture()));
         Assert.IsType<ProcessLaunchPlan.DeniedPlan>(
             sandbox.Plan(policy, "/bin/sh", [], workingDirectory: PhysicalWorkspace));
     }
@@ -139,7 +229,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         using var budget = Budget(TestContext.Current.CancellationToken);
         var options = new TerminalOptions { GracefulExitTimeout = TimeSpan.FromSeconds(2) };
         var policy = TestPermissionPolicies.Unconfigured().Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(PhysicalWorkspace));
+            WorkspacePermissionSurface.ModelToolBaseline(PhysicalSnapshot()));
         await using var session = new TerminalSession("sandbox", false, PhysicalWorkspace,
             TerminalSessionKind.Persistent, shell, shell == "/bin/zsh" ? ["-f", "-i"] : ["-i"],
             policy, options, new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
@@ -315,7 +405,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
             printf 'hidden\n'
             """;
         var policy = TestPermissionPolicies.Unconfigured().Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(PhysicalWorkspace));
+            WorkspacePermissionSurface.ModelToolBaseline(PhysicalSnapshot()));
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
             readMode: MaieuticsProcessSandboxReadMode.HostRead, protectedPaths: [protectedFile]);
         var plan = Assert.IsType<ProcessLaunchPlan.LaunchPlan>(
@@ -557,7 +647,8 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
             listener.Stop();
             try { await server; }
             catch (Exception exception) when (serving.IsCancellationRequested &&
-                                               exception is OperationCanceledException or SocketException or ObjectDisposedException) { }
+                                               exception is OperationCanceledException or SocketException or ObjectDisposedException)
+            { }
         }
     }
 

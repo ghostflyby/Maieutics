@@ -332,7 +332,7 @@ public static class MaieuticsHost
             frontendOptions.DiscoveryFile,
             OperatingSystem.IsWindows() ? null : controlSocketPath
         }.OfType<string>().Select(Path.GetFullPath).ToArray();
-        builder.Services.AddSingleton<Processes.IProcessSandboxPolicy>(
+        builder.Services.AddSingleton<Processes.IProcessSandboxPolicy>(services =>
             new Processes.PolicyProcessSandboxPolicy(processSandboxMode,
                 bubblewrapPath: processSandboxOptions.BubblewrapPath,
                 readMode: processSandboxOptions.ReadMode,
@@ -343,7 +343,11 @@ public static class MaieuticsHost
                         configurationFile.Required ? null : configurationFile.Path],
                     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                     Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"),
-                    Environment.GetEnvironmentVariable("SSH_AUTH_SOCK"))));
+                    Environment.GetEnvironmentVariable("SSH_AUTH_SOCK")),
+                // The registered project roots are kernel-owned mount targets; the sandbox
+                // trusts their spelling so a symlinked ancestor cannot drop their grant.
+                trustedProjectRoots: () => WorkspacePermissionSurface.MountedProjectRoots(
+                    services.GetRequiredService<Workspace>().Capture())));
         builder.Services.AddSingleton(frontendOptions);
         builder.Services.AddSingleton<BrowserFrontend>();
         if (frontendOptions.Enabled)

@@ -74,8 +74,9 @@ internal sealed class TerminalRegistry(
         // sessions get a Guid id so they never occupy the lazy default slot; persistent sessions from
         // terminal_run also get a Guid id and are listed like any explicitly created session.
         var kind = timeout.HasValue ? TerminalSessionKind.OneShot : TerminalSessionKind.Persistent;
-        var workingDirectory = workspace.Capture().RootPath;
-        var policy = acquirer.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workingDirectory), ownerSessionId);
+        var workspaceSnapshot = workspace.Capture();
+        var workingDirectory = workspaceSnapshot.RootPath;
+        var policy = acquirer.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspaceSnapshot), ownerSessionId);
         // Authorization may suspend for user input. Resolve it before reserving a live PTY.
         var launch = await execution.PrepareAsync(policy, executable, arguments, workingDirectory,
             "terminal_run", "terminal_start_failed", ownerSessionId, outsideSandbox,
@@ -369,8 +370,9 @@ internal sealed class TerminalRegistry(
                 throw NotFound(resolvedSessionId);
         }
 
-        var workingDirectory = workspace.Capture().RootPath;
-        var policy = acquirer.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workingDirectory), ownerSessionId);
+        var snapshot = workspace.Capture();
+        var workingDirectory = snapshot.RootPath;
+        var policy = acquirer.Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot), ownerSessionId);
         return Reserve(ownerSessionId, DefaultSessionId, true, TerminalSessionKind.Persistent, options.Shell,
             options.Arguments, workingDirectory, policy);
     }

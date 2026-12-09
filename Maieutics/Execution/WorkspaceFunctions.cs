@@ -202,8 +202,9 @@ internal sealed class WorkspaceFunctions
     }
 
     /// <summary>Enforces the session's read policy on one workspace-plane path: the
-    /// model-tool surface baseline (the workspace root) minus configuration denials, so a
-    /// denial bites the same whichever path — bridge or disk — serves the call.</summary>
+    /// model-tool surface baseline (the workspace root and every mounted project root) minus
+    /// configuration denials, so a denial bites the same whichever path — bridge or disk —
+    /// serves the call.</summary>
     private void EnforceRead(
         WorkspaceSnapshot snapshot,
         IReadOnlyList<string> segments,
@@ -230,7 +231,8 @@ internal sealed class WorkspaceFunctions
     /// <summary>The physical path a bridged match refers to.
     /// <see cref="M:System.IO.Path.GetFullPath(System.String)" />
     /// collapses any traversal the frontend sent, and the judge then denies a path outside
-    /// the workspace root, so a hostile relative path cannot pass as covered.</summary>
+    /// the session's readable workspace plane, so a hostile relative path cannot pass as
+    /// covered.</summary>
     private static string BridgedMatchPhysicalPath(string rootPhysical, string relativePath)
     {
         return Path.GetFullPath(Path.Combine(

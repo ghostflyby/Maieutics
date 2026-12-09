@@ -54,8 +54,11 @@ internal sealed class WorkspaceInstructions
 
     internal IReadOnlyList<AIFunction> Functions { get; }
 
-    /// <summary>Composes bounded instruction sections for the workspace root and every mounted
-    /// project root. Empty when no instruction file exists or every read fails.</summary>
+    /// <summary>Composes bounded instruction sections for the workspace root and every healthy
+    /// mounted project root. Only links whose health is <see cref="WorkspaceLinkState.Verified" />
+    /// or <see cref="WorkspaceLinkState.Relocated" /> are considered, using the same filter as
+    /// the permission surface; a withheld or missing target is never read. Empty when no
+    /// instruction file exists or every read fails.</summary>
     internal async Task<ImmutableArray<string>> ComposeAsync(CancellationToken cancellationToken)
     {
         var snapshot = _workspace.Capture();
@@ -65,15 +68,14 @@ internal sealed class WorkspaceInstructions
             .ConfigureAwait(false);
         if (root is not null) AddSection(sections, "workspace root", root, ref total);
 
-        if (snapshot.Links is { } links)
-            foreach (var record in links.Records)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (total >= MaximumComposedCharacters) break;
-                var uri = $"workspace://local/projects/{Uri.EscapeDataString(record.Name)}/AGENTS.md";
-                var content = await ReadFileAsync(snapshot, uri, null, cancellationToken).ConfigureAwait(false);
-                if (content is not null) AddSection(sections, $"project {record.Name}", content, ref total);
-            }
+        foreach (var (name, _) in WorkspacePermissionSurface.MountedProjectLinks(snapshot))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (total >= MaximumComposedCharacters) break;
+            var uri = $"workspace://local/projects/{Uri.EscapeDataString(name)}/AGENTS.md";
+            var content = await ReadFileAsync(snapshot, uri, null, cancellationToken).ConfigureAwait(false);
+            if (content is not null) AddSection(sections, $"project {name}", content, ref total);
+        }
 
         return sections.ToImmutable();
     }
@@ -173,8 +175,10 @@ internal sealed class WorkspaceInstructions
         return "workspace://local/" + string.Join('/', segments.Select(Uri.EscapeDataString));
     }
 
-    /// <summary>Reads one instruction file, or null when it does not exist or is not a
-    /// regular UTF-8 text file. Bounded by <see cref="MaximumReadBytes" />.</summary>
+    /// <summary>Reads one instruction file, or null when it does not exist, cannot be read, or
+    /// is not a regular UTF-8 text file. Instruction injection is best-effort: a withheld link,
+    /// changed identity, or unreadable path is treated as absent so it can never fail a turn.
+    /// Bounded by <see cref="MaximumReadBytes" />.</summary>
     private async Task<string?> ReadFileAsync(
         WorkspaceSnapshot snapshot,
         string uri,
@@ -186,7 +190,7 @@ internal sealed class WorkspaceInstructions
         {
             path = snapshot.Resolve(uri, allowRoot: false);
         }
-        catch (WorkspaceException exception) when (exception.Code == "workspace_path_not_found")
+        catch (WorkspaceException)
         {
             return null;
         }
@@ -207,13 +211,25 @@ internal sealed class WorkspaceInstructions
                 sessionId);
         }
 
-        var content = await snapshot
-            .ReadAsync(path.FullPath, path.Segments, MaximumReadBytes, cancellationToken)
-            .ConfigureAwait(false);
-        if (content.ExceededLimit) return null;
         try
         {
+            var content = await snapshot
+                .ReadAsync(path.FullPath, path.Segments, MaximumReadBytes, cancellationToken)
+                .ConfigureAwait(false);
+            if (content.ExceededLimit) return null;
             return StrictUtf8.GetString(content.Bytes);
+        }
+        catch (WorkspaceException)
+        {
+            return null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
         }
         catch (DecoderFallbackException)
         {

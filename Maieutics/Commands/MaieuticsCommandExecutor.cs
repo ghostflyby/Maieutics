@@ -707,7 +707,7 @@ internal sealed class MaieuticsCommandExecutor(
     private static string RenderStoredSessions(MaieuticsAgentSessionManager manager)
     {
         if (!manager.PersistenceEnabled)
-            return "Transcript persistence is disabled (`Maieutics:Agent:Persistence:Enabled`).";
+            return "Transcript persistence is disabled (`--ephemeral` sets `Maieutics:Agent:Persistence:Enabled=false`).";
 
         var sessions = manager.ListStoredSessions();
         if (sessions.Count == 0) return "No stored sessions yet.";

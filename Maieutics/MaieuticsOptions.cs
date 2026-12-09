@@ -240,9 +240,12 @@ public sealed class MaieuticsTitleOptions
     };
 }
 
-// Persisted transcript storage is opt in while its recovery semantics stabilize; the flag is a
-// startup-only setting and is not hot reloaded.
+/// <summary>Selects whether the process has transcript, fork, and object storage. The value is
+/// read at startup and is not hot reloaded.</summary>
 public sealed class MaieuticsAgentPersistenceOptions
 {
-    public bool Enabled { get; set; }
+    /// <summary>Gets or sets whether stored sessions, forks, and the object store are
+    /// available; enabled by default and set to <see langword="false" /> for an ephemeral
+    /// process.</summary>
+    public bool Enabled { get; set; } = true;
 }

@@ -36,8 +36,12 @@ public static class MaieuticsHost
     public static WebApplicationBuilder CreateApplicationBuilder(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        args = args.Select(argument => argument == "--web"
-            ? "--Maieutics:Frontend:Browser=true" : argument).ToArray();
+        args = args.Select(argument => argument switch
+        {
+            "--web" => "--Maieutics:Frontend:Browser=true",
+            "--ephemeral" => "--Maieutics:Agent:Persistence:Enabled=false",
+            _ => argument
+        }).ToArray();
         // The default JSON configuration sources use FSEvents-backed file watching, which can block
         // in constrained sandboxes. Polling is deterministic and matches the executable's config provider.
         Environment.SetEnvironmentVariable("DOTNET_USE_POLLING_FILE_WATCHER", "1");
@@ -173,7 +177,8 @@ public static class MaieuticsHost
             .GetSection($"{MaieuticsOptions.SectionName}:ProcessSandbox")
             .Bind(processSandboxOptions);
         processSandboxOptions.Validate();
-        // Transcript persistence is opt in and startup only: flipping the flag requires a restart.
+        // Transcript persistence is startup only: the stores either exist for the process's
+        // lifetime or the process is ephemeral, and a reload cannot add them.
         var applicationPaths = ApplicationPaths.Resolve();
         if (builder.Configuration["Maieutics:DataRoot"] is { } dataRoot &&
             !string.IsNullOrWhiteSpace(dataRoot))
@@ -189,6 +194,7 @@ public static class MaieuticsHost
         builder.Configuration
             .GetSection($"{MaieuticsOptions.SectionName}:Agent:Persistence")
             .Bind(agentPersistenceOptions);
+        builder.Services.AddSingleton(agentPersistenceOptions);
         if (agentPersistenceOptions.Enabled)
         {
             applicationPaths.EnsureAgentRoot();
@@ -818,13 +824,14 @@ public static class MaieuticsHost
         var profileProvider = services.GetRequiredService<IAgentRunProfileProvider>();
         var logger = services.GetRequiredService<ILogger<MaieuticsAgentSessionManager>>();
         var paths = services.GetService<ApplicationPaths>();
+        var persistence = services.GetRequiredService<MaieuticsAgentPersistenceOptions>();
         var subagents = CreateSubagentOptions(services);
         var configuration = services.GetRequiredService<IConfiguration>();
         var interactionTools = new AgentRequestFunctions(services.GetRequiredService<AgentRequestRegistry>(),
             configuration.GetValue<bool?>("Maieutics:Agent:Interaction:HumanRequests") ?? true).Tools;
         var titleMode = SessionTitleService.ValidateMode(configuration["Maieutics:Agent:Title:Mode"] ??
             (configuration.GetValue<bool?>("Maieutics:Agent:AutoTitle") == false ? "manual" : "auto"));
-        if (paths is null)
+        if (paths is null || !persistence.Enabled)
         {
             return new MaieuticsAgentSessionManager(
                 profileProvider,

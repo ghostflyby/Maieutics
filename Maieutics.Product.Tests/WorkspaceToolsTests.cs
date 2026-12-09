@@ -517,6 +517,8 @@ public sealed class WorkspaceToolsTests
     [Fact]
     public void HostFreezesWorkspaceStartupConfigurationAndRegistersProductionTools()
     {
+        // The tool list below is the workspace-only surface: an ephemeral host keeps object
+        // persistence (read_image and object_fetch) out of this snapshot.
         using var workspace = TemporaryWorkspace.Create();
         var jsonRoot = Directory.CreateDirectory(Path.Combine(workspace.Path, "json")).FullName;
         var aliasRoot = Directory.CreateDirectory(Path.Combine(workspace.Path, "alias")).FullName;
@@ -533,12 +535,12 @@ public sealed class WorkspaceToolsTests
                    ["Maieutics__Workspace__Root"] = standardRoot
                }))
         {
-            var standardBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+            var standardBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile, "--ephemeral"]);
             using var standardHost = standardBuilder.Build();
             Assert.Equal(standardRoot, standardHost.Services.GetRequiredService<Workspace>().Capture().RootPath);
 
             var commandBuilder = TestMaieuticsHost.CreateApplicationBuilder(
-                ["--config", configurationFile, "--workspace", commandRoot]);
+                ["--config", configurationFile, "--workspace", commandRoot, "--ephemeral"]);
             using var commandHost = commandBuilder.Build();
             Assert.Equal(commandRoot, commandHost.Services.GetRequiredService<Workspace>().Capture().RootPath);
             Assert.Equal([
@@ -554,7 +556,7 @@ public sealed class WorkspaceToolsTests
                    ["Maieutics__Workspace__Root"] = null
                }))
         {
-            var aliasBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+            var aliasBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile, "--ephemeral"]);
             using var aliasHost = aliasBuilder.Build();
             Assert.Equal(aliasRoot, aliasHost.Services.GetRequiredService<Workspace>().Capture().RootPath);
         }
@@ -566,7 +568,7 @@ public sealed class WorkspaceToolsTests
                    ["Maieutics__Workspace__Root"] = null
                }))
         {
-            var frozenBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+            var frozenBuilder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile, "--ephemeral"]);
             WriteWorkspaceConfiguration(configurationFile, reloadRoot);
             ((IConfigurationRoot)frozenBuilder.Configuration).Reload();
             using var frozenHost = frozenBuilder.Build();

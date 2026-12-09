@@ -396,13 +396,13 @@ public static class MaieuticsHost
         // The wait budget is a live holder so an accepted configuration reload applies to the
         // next approval request without restarting the process.
         builder.Services.AddSingleton(static services =>
-            new Frontend.ToolApprovalWaitTimeout(
-                Frontend.ToolApprovalWaitTimeout.Read(services.GetRequiredService<IConfiguration>())));
+            new ToolApprovalWaitTimeout(
+                ToolApprovalWaitTimeout.Read(services.GetRequiredService<IConfiguration>())));
         builder.Services.AddSingleton<FrontendToolApprovalPresenter>(static services =>
             new FrontendToolApprovalPresenter(
                 services.GetRequiredService<IFrontendSessionFramePublisher>(),
                 services.GetRequiredService<ILogger<FrontendToolApprovalPresenter>>(),
-                waitTimeoutSource: services.GetRequiredService<Frontend.ToolApprovalWaitTimeout>(),
+                waitTimeoutSource: services.GetRequiredService<ToolApprovalWaitTimeout>(),
                 requests: services.GetRequiredService<AgentRequestRegistry>(),
                 memory: services.GetRequiredService<AgentToolApprovalMemory>()));
         // The session-scoped "always allow" memory outlives individual runs.

@@ -1,4 +1,5 @@
 using Maieutics.Agent;
+using Maieutics.Providers.Probing;
 
 namespace Maieutics.Configuration;
 
@@ -28,6 +29,21 @@ internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IM
         string? sourceId = null,
         bool refresh = false,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Runs the explicitly triggered endpoint probe for one source and model. When
+    /// <paramref name="model" /> is null the first configured profile for the source, or the
+    /// first discovered model, is probed. The result is persisted in the probe cache.</summary>
+    /// <exception cref="ArgumentException">The source or model cannot be resolved.</exception>
+    ValueTask<EndpointProbeEntry> ProbeEndpointAsync(
+        string sourceId,
+        string? model,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Returns the unexpired endpoint probe entries.</summary>
+    IReadOnlyList<EndpointProbeEntry> GetEndpointProbes();
+
+    /// <summary>Clears every persisted endpoint probe entry.</summary>
+    void ClearEndpointProbes();
 }
 
 internal interface IMaieuticsModelProfileController

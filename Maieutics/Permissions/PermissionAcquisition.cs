@@ -27,6 +27,11 @@ internal interface IPermissionLayerSource
 
     PermissionLayer? WorkspaceProfile { get; }
 
+    /// <summary>The workspace access tier accepted for the current configuration generation.
+    /// Sources without a preset notion keep <see cref="PermissionPreset.WorkspaceWrite"/>, so the
+    /// tier stays opt-in for consumers that build a workspace baseline.</summary>
+    PermissionPreset Preset => PermissionPreset.WorkspaceWrite;
+
     PermissionLayer? GetSessionOverride(AgentSessionId sessionId);
 }
 

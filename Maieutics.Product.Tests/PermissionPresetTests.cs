@@ -1,7 +1,6 @@
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Permissions;
-using Microsoft.Extensions.Configuration;
 
 namespace Maieutics.Product.Tests;
 
@@ -38,7 +37,7 @@ public sealed class PermissionPresetTests
         Assert.Equal(PermissionPreset.WorkspaceWrite, PermissionPresets.Parse(null));
         Assert.Equal(
             PermissionPreset.WorkspaceWrite,
-            new PermissionPresetSource(new ConfigurationBuilder().Build()).Current);
+            new PermissionPresetSource(new UnconfiguredLayerSource()).Current);
         Assert.Equal(PermissionPreset.WorkspaceWrite, TestPermissionPolicies.Unconfigured().Preset);
     }
 
@@ -59,15 +58,10 @@ public sealed class PermissionPresetTests
     }
 
     [Fact]
-    public void TheSourceReadsTheLiveConfigurationValueOnEveryAccess()
+    public void TheSourceReadsTheAcceptedSnapshotValueOnEveryAccess()
     {
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                [PermissionPresetSource.ConfigurationKey] = "read-only"
-            })
-            .Build();
-        var source = new PermissionPresetSource(configuration);
+        var layers = new MutablePresetLayerSource(PermissionPreset.ReadOnly);
+        var source = new PermissionPresetSource(layers);
         var acquirer = new PermissionPolicyAcquirer(
             static () => new UnconfiguredLayerSource(),
             new NullVariableSource(),
@@ -75,26 +69,32 @@ public sealed class PermissionPresetTests
 
         Assert.Equal(PermissionPreset.ReadOnly, acquirer.Preset);
 
-        configuration[PermissionPresetSource.ConfigurationKey] = "FULL-ACCESS";
+        layers.Preset = PermissionPreset.FullAccess;
         Assert.Equal(PermissionPreset.FullAccess, acquirer.Preset);
 
-        configuration[PermissionPresetSource.ConfigurationKey] = "workspace-write";
+        layers.Preset = PermissionPreset.WorkspaceWrite;
         Assert.Equal(PermissionPreset.WorkspaceWrite, acquirer.Preset);
     }
 
-    [Fact]
-    public void AnInvalidLiveConfigurationValueThrowsOnTheNextAccess()
+    [Theory]
+    [InlineData("read-only")]
+    [InlineData("READ-ONLY")]
+    [InlineData("workspace-write")]
+    [InlineData("full-access")]
+    public void TheConfigurationOptionsAcceptTheDocumentedSpellings(string spelling)
     {
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                [PermissionPresetSource.ConfigurationKey] = "read-only"
-            })
-            .Build();
-        var source = new PermissionPresetSource(configuration);
-        configuration[PermissionPresetSource.ConfigurationKey] = "readonly";
+        var options = new MaieuticsPermissionsOptions { Preset = spelling };
+        options.Validate();
+        Assert.Equal(
+            PermissionPresets.GetName(PermissionPresets.Parse(spelling)),
+            PermissionPresets.GetName(PermissionPresets.Parse(options.Preset)));
+    }
 
-        var failure = Assert.Throws<PermissionException>(() => _ = source.Current);
+    [Fact]
+    public void TheConfigurationOptionsRejectAnInvalidPreset()
+    {
+        var failure = Assert.Throws<PermissionException>(
+            () => new MaieuticsPermissionsOptions { Preset = "readonly" }.Validate());
         Assert.Equal("permission_preset_invalid", failure.Code);
     }
 
@@ -103,6 +103,19 @@ public sealed class PermissionPresetTests
         public PermissionLayer? AppDefaults => null;
 
         public PermissionLayer? WorkspaceProfile => null;
+
+        public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => null;
+    }
+
+    private sealed class MutablePresetLayerSource(PermissionPreset preset) : IPermissionLayerSource
+    {
+        internal PermissionPreset Preset { get; set; } = preset;
+
+        public PermissionLayer? AppDefaults => null;
+
+        public PermissionLayer? WorkspaceProfile => null;
+
+        PermissionPreset IPermissionLayerSource.Preset => Preset;
 
         public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => null;
     }

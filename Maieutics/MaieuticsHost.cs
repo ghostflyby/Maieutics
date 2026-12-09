@@ -222,12 +222,6 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<IConfiguredChatClientFactory, OpenAiChatClientFactory>();
         builder.Services.AddSingleton<IConfiguredChatClientFactory, AnthropicChatClientFactory>();
         builder.Services.AddSingleton<PermissionOverrideRegistry>();
-        // The active workspace preset is read from configuration on every acquisition so a
-        // reload applies at the next owning scope. An invalid value fails startup here instead of
-        // silently selecting a tier.
-        var permissionPresetSource = new PermissionPresetSource(builder.Configuration);
-        _ = permissionPresetSource.Current;
-        builder.Services.AddSingleton(permissionPresetSource);
         builder.Services.AddSingleton<MaieuticsRuntimeConfiguration>();
         // The configuration object owns the two configuration-derived layers of the overlay, so
         // it is the layer source the acquirer resolves. Without this registration the acquirer's
@@ -235,6 +229,11 @@ public static class MaieuticsHost
         // write path (AGENTS.md invariant 20).
         builder.Services.AddSingleton<IPermissionLayerSource>(static services =>
             services.GetRequiredService<MaieuticsRuntimeConfiguration>());
+        // The accepted preset comes from the same runtime snapshot as the permission layers, so
+        // an invalid reload is rejected by the last-known-good pipeline before any acquirer reads
+        // it, and the next acquisition after a valid reload observes the new tier.
+        builder.Services.AddSingleton<PermissionPresetSource>(static services =>
+            new PermissionPresetSource(services.GetRequiredService<IPermissionLayerSource>()));
         builder.Services.AddSingleton<IPermissionVariableSource>(static services =>
             services.GetRequiredService<Workspace>());
         builder.Services.AddSingleton(static services =>

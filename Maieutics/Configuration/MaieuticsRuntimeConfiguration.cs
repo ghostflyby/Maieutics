@@ -1570,7 +1570,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
             options.Agent.MaxToolResultBytes,
             options.Agent.MaxToolProgressEventsPerCall,
             options.Agent.EventBufferCapacity,
-            ComputePermissionsFingerprint(appPermissionsDefaults, workspacePermissionsProfile));
+            ComputePermissionsFingerprint(appPermissionsDefaults, workspacePermissionsProfile),
+            PermissionPresets.Parse(options.Permissions.Preset));
         return new Candidate(
             options,
             defaultProfileId,
@@ -1905,6 +1906,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     PermissionLayer? IPermissionLayerSource.WorkspaceProfile => GetCurrent().WorkspacePermissionsProfile;
 
+    PermissionPreset IPermissionLayerSource.Preset => GetCurrent().Key.Preset;
+
     PermissionLayer? IPermissionLayerSource.GetSessionOverride(AgentSessionId sessionId)
     {
         return _permissionOverrides?.TryGet(sessionId);
@@ -2052,7 +2055,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         int MaxToolResultBytes,
         int MaxToolProgressEventsPerCall,
         int EventBufferCapacity,
-        string PermissionsFingerprint);
+        string PermissionsFingerprint,
+        PermissionPreset Preset);
 
     private sealed record RuntimeSnapshot(
         long Version,

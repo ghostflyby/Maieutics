@@ -118,12 +118,7 @@ internal sealed class IdeDebugTools
     {
         return AIFunctionFactory.Create(
             method,
-            new AIFunctionFactoryOptions
-            {
-                Name = name,
-                Description = description,
-                SerializerOptions = SerializerOptions
-            });
+            BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
     private async ValueTask<JsonElement> SendAsync(

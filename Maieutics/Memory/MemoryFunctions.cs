@@ -49,12 +49,7 @@ internal sealed class MemoryFunctions
     {
         return AIFunctionFactory.Create(
             method,
-            new AIFunctionFactoryOptions
-            {
-                Name = name,
-                Description = description,
-                SerializerOptions = SerializerOptions
-            });
+            BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
     [Description("Lists durable memory notes.")]

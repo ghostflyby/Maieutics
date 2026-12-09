@@ -493,6 +493,52 @@ public sealed class PluginApprovalTests
         }
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task ExternalApprovalFileEditsApplyWithoutRestart()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The fake deno executable is a shell script.");
+
+        var root = CreateProbePluginsRoot("approval-external");
+        var approvalsPath = PluginApprovalSeeds.SeedLocalPlugins(root);
+        var seeded = await File.ReadAllTextAsync(approvalsPath, TestContext.Current.CancellationToken);
+        var clock = new FakeTimeProvider();
+        var manager = CreateManager(root, approvalsPath, clock);
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+                TestContext.Current.CancellationToken);
+            deadline.CancelAfter(Deadline);
+            await manager.StartAsync(deadline.Token);
+            await manager.WaitUntilReadyAsync(deadline.Token);
+            Assert.Single(manager.GetRegistrations(McpDiscoverContributionKind.ExtensionKind));
+
+            // An external revoke (another tool emptying the registry) is observed and
+            // applied: the plugin returns to pending without a process restart.
+            var revoked = manager.ReloadApplied;
+            await File.WriteAllTextAsync(
+                approvalsPath, """{"version":1,"approvals":{}}""", deadline.Token);
+            await PluginWatcherTestWaits.AwaitReloadAppliedByAdvancingAsync(
+                manager, clock, revoked, deadline.Token);
+            Assert.Equal(PluginApprovalState.PendingApproval, Assert.Single(manager.ListPluginApprovals()).State);
+            Assert.Empty(manager.GetRegistrations(McpDiscoverContributionKind.ExtensionKind));
+
+            // Restoring the approved registry reactivates the plugin the same way.
+            var restored = manager.ReloadApplied;
+            await File.WriteAllTextAsync(approvalsPath, seeded, deadline.Token);
+            await PluginWatcherTestWaits.AwaitReloadAppliedByAdvancingAsync(
+                manager, clock, restored, deadline.Token);
+            Assert.Equal(0, manager.GetStatus().PendingApprovals);
+            Assert.Single(manager.GetRegistrations(McpDiscoverContributionKind.ExtensionKind));
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+            if (File.Exists(approvalsPath)) File.Delete(approvalsPath);
+        }
+    }
+
     [Theory(Timeout = 60_000)]
     [InlineData("process")]
     [InlineData("run")]

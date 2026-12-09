@@ -465,6 +465,51 @@ public sealed class ProcessSandboxTests : IDisposable
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task AWorkingDirectoryInsideTheWorkspaceRunsTheChildThere()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The shell stand-in is unix sh.");
+
+        var inside = Path.Combine(_workspace.Path, "project");
+        Directory.CreateDirectory(inside);
+        var marker = Path.Combine(inside, "cwd-marker.txt");
+        var functions = CreateFunctions(mode: ProcessSandboxMode.Off);
+        var result = Assert.IsType<JsonElement>(await InvokeAsync(functions, "process_spawn", $$"""
+            {"executable":"/bin/sh","arguments":["-c","touch cwd-marker.txt"],"cwd":{{JsonSerializer.Serialize(inside)}}}
+            """, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal(0, result.GetProperty("exitCode").GetInt32());
+        Assert.True(File.Exists(marker), "the child ran in the requested workspace directory");
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AWorkingDirectoryOutsideTheWorkspaceIsRejected()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The shell stand-in is unix sh.");
+
+        var outside = Path.GetTempPath();
+        var functions = CreateFunctions(mode: ProcessSandboxMode.Off);
+        var failure = await Assert.ThrowsAnyAsync<AgentToolException>(() => InvokeAsync(
+            functions, "process_spawn", $$"""
+            {"executable":"/bin/sh","arguments":["-c","true"],"cwd":{{JsonSerializer.Serialize(outside)}}}
+            """, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal("process_spawn_cwd_forbidden", failure.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AMissingWorkingDirectoryIsRejected()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The shell stand-in is unix sh.");
+
+        var missing = Path.Combine(_workspace.Path, $"missing-{Guid.NewGuid():N}");
+        var functions = CreateFunctions(mode: ProcessSandboxMode.Off);
+        var failure = await Assert.ThrowsAnyAsync<AgentToolException>(() => InvokeAsync(
+            functions, "process_spawn", $$"""
+            {"executable":"/bin/sh","arguments":["-c","true"],"cwd":{{JsonSerializer.Serialize(missing)}}}
+            """, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal("process_spawn_cwd_unavailable", failure.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task OutputPastTheCapIsTruncatedWithoutKillingTheChild()
     {
         TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
@@ -585,12 +630,77 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.False(Directory.Exists(temporary), "A launcher start failure must release the plan's owned filesystem resources.");
     }
 
+    [Fact]
+    public void ExistingBuildCachePathsJoinTheWritableSandboxMounts()
+    {
+        var cache = Directory.CreateTempSubdirectory("maieutics-cache-test-").FullName;
+        var missing = Path.Combine(cache, "missing");
+        try
+        {
+            var profile = PolicyProcessSandboxPolicy.Classify(
+                EffectivePolicy.Default,
+                "/bin/echo",
+                [],
+                sandboxedTemporaryDirectory: Path.Combine(Path.GetTempPath(), $"sandbox-{Guid.NewGuid():N}"),
+                buildCachePaths: [cache, missing]);
+
+            Assert.Contains(cache, profile.WritablePaths);
+            Assert.Contains(cache, profile.TrustedPaths);
+            Assert.DoesNotContain(missing, profile.WritablePaths);
+        }
+        finally
+        {
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task APlatformWithoutALauncherReviewsPersistentShellsAndKeepsInput()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The test uses a unix shell path; the launcher-absence seam is platform-neutral.");
+        var sandbox = new PolicyProcessSandboxPolicy(
+            ProcessSandboxMode.Prefer,
+            locateSeatbelt: () => null,
+            locateBubblewrap: () => null);
+        var approval = new AlwaysApprovingProcessApproval();
+        var execution = new ProcessExecution(sandbox, approval);
+        var session = AgentSessionId.Create();
+
+        var persistent = await execution.PrepareAsync(
+            EffectivePolicy.Default, "/bin/sh", ["-i"], "/", "terminal_run", "terminal_start_failed",
+            session, outsideSandbox: false, reviewable: true, TestContext.Current.CancellationToken,
+            hasTerminal: true, allowTerminalInputAfterApproval: true);
+        Assert.False(persistent.Sandboxed, "no launcher means the approved launch runs unwrapped");
+        Assert.True(persistent.AllowsTerminalInput, "a persistent shell remains interactive after approval");
+
+        var oneShot = await execution.PrepareAsync(
+            EffectivePolicy.Default, "/bin/sh", ["-c", "true"], "/", "process_spawn", "process_spawn_failed",
+            session, outsideSandbox: false, reviewable: true, TestContext.Current.CancellationToken,
+            allowTerminalInputAfterApproval: false);
+        Assert.False(oneShot.AllowsTerminalInput, "an approved one-shot still cannot receive terminal input");
+    }
+
+    private sealed class AlwaysApprovingProcessApproval : IProcessExecutionApproval
+    {
+        public ValueTask<AgentToolApprovalDecision> RequestAsync(
+            ProcessExecutionApprovalRequest request, CancellationToken cancellationToken)
+        {
+            _ = request;
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(new AgentToolApprovalDecision(true, "Approved by the test.", true));
+        }
+    }
+
     private sealed class MissingLauncherSandbox(string temporary) : IProcessSandboxPolicy
     {
         public ProcessLaunchPlan Plan(EffectivePolicy policy, string executable, IReadOnlyList<string> arguments,
             bool outsideSandbox = false, string? workingDirectory = null, bool hasTerminal = false) =>
             ProcessLaunchPlan.Launch([Path.Combine(temporary, "missing-launcher")],
                 new Dictionary<string, string?>(), sandboxed: true, temporary);
+
+        public ProcessSandboxStatus GetStatus() =>
+            new("Prefer", LauncherAvailable: false, Launcher: null, "No launcher.");
     }
 
     private static string JsonEncoded(string value)

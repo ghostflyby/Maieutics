@@ -60,6 +60,19 @@ internal abstract record ProcessLaunchPlan
     }
 }
 
+/// <summary>The live sandbox posture reported by management and status surfaces: the
+/// configured mode, whether this platform and installation have a native launcher, and a
+/// human-readable reason when they do not.</summary>
+/// <param name="Mode">The active enforcement mode.</param>
+/// <param name="LauncherAvailable">Whether a native OS sandbox launcher was found.</param>
+/// <param name="Launcher">The launcher path when one was found.</param>
+/// <param name="Detail">Why a launcher is missing, or the launcher that will be used.</param>
+internal sealed record ProcessSandboxStatus(
+    string Mode,
+    bool LauncherAvailable,
+    string? Launcher,
+    string Detail);
+
 /// <summary>Plans an Agent-controlled launch from the owning session's effective policy.</summary>
 internal interface IProcessSandboxPolicy
 {
@@ -70,4 +83,8 @@ internal interface IProcessSandboxPolicy
         bool outsideSandbox = false,
         string? workingDirectory = null,
         bool hasTerminal = false);
+
+    /// <summary>The launcher availability and mode this policy enforces; a management surface
+    /// reports it instead of leaving a launch failure opaque.</summary>
+    ProcessSandboxStatus GetStatus();
 }

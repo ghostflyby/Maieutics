@@ -198,6 +198,75 @@ public sealed class AgentToolApprovalTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task APerCallResolverEscalatesOnlyTheRiskyInvocation()
+    {
+        var gate = new RecordingGate(_ => AgentToolApprovalDecision.Allow("ok"));
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "editor", ("remove", true))),
+            (_, _) => StreamAsync("Done."));
+        var session = CreateSession(
+            client,
+            gate,
+            new AgentToolApprovalPolicy(),
+            CreateTool(
+                "editor",
+                classification: new AgentToolClassification(ReadOnly: false, Destructive: false),
+                resolver: RemoveEscalates));
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run it."), TestContext.Current.CancellationToken);
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+
+        var request = Assert.Single(gate.Requests);
+        Assert.Equal(new AgentToolClassification(ReadOnly: false, Destructive: true), request.Classification);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task APerCallResolverThatKeepsTheDeclarationDoesNotReachTheGate()
+    {
+        var gate = new RecordingGate(_ => throw new InvalidOperationException("the gate must not run"));
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "editor", ("remove", false))),
+            (_, _) => StreamAsync("Done."));
+        var session = CreateSession(
+            client,
+            gate,
+            new AgentToolApprovalPolicy(),
+            CreateTool(
+                "editor",
+                classification: new AgentToolClassification(ReadOnly: false, Destructive: false),
+                resolver: RemoveEscalates));
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run it."), TestContext.Current.CancellationToken);
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+
+        Assert.Empty(gate.Requests);
+    }
+
+    [Fact]
+    public void AThrowingResolverFailsClosedAsDestructive()
+    {
+        var tool = CreateTool(
+            "editor",
+            classification: new AgentToolClassification(ReadOnly: false, Destructive: false),
+            resolver: static _ => throw new InvalidOperationException("broken producer"));
+
+        Assert.Equal(
+            new AgentToolClassification(ReadOnly: false, Destructive: true),
+            AgentToolClassification.Resolve(tool, JsonSerializer.SerializeToElement(new { })));
+    }
+
+    private static AgentToolClassification? RemoveEscalates(JsonElement arguments)
+    {
+        return arguments.ValueKind == JsonValueKind.Object &&
+               arguments.TryGetProperty("remove", out var remove) &&
+               remove.ValueKind == JsonValueKind.True
+            ? new AgentToolClassification(ReadOnly: false, Destructive: true)
+            : null;
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task AReadOnlyClassificationIsExemptEvenWhenANameRuleMatches()
     {
         var gate = new RecordingGate(_ => throw new InvalidOperationException("the gate must not run"));
@@ -239,6 +308,16 @@ public sealed class AgentToolApprovalTests
         var policy = new AgentToolApprovalPolicy { Require = ["*"] };
         Assert.True(policy.RequiresApproval("anything", null, out _));
         Assert.True(policy.RequiresApproval("other_tool", null, out _));
+    }
+
+    [Fact]
+    public void AMutatingDeclarationRequiresApprovalOnlyWhenPolicyAsks()
+    {
+        var classification = new AgentToolClassification(ReadOnly: false, Destructive: false);
+        Assert.False(new AgentToolApprovalPolicy().RequiresApproval("writer", classification, out _));
+        Assert.True(new AgentToolApprovalPolicy { RequireForMutating = true }
+            .RequiresApproval("writer", classification, out var reason));
+        Assert.Contains("changes state", reason);
     }
 
     [Fact]
@@ -317,6 +396,59 @@ public sealed class AgentToolApprovalTests
     }
 
     [Fact]
+    public void AScopedAllowanceCoversOnlyItsOwnCommandPrefix()
+    {
+        var memory = new AgentToolApprovalMemory();
+        var session = AgentSessionId.Create();
+        var status = AgentToolApprovalScope.CommandPrefix("/usr/bin/git status");
+
+        memory.AllowAlways(session, "process_spawn", scope: status);
+
+        Assert.True(memory.IsAllowed(session, "process_spawn", scope: status));
+        Assert.True(memory.IsAllowed(
+            session,
+            "process_spawn",
+            scope: AgentToolApprovalScope.CommandPrefix("/usr/bin/git status")));
+        Assert.False(memory.IsAllowed(
+            session,
+            "process_spawn",
+            scope: AgentToolApprovalScope.CommandPrefix("/usr/bin/git push")),
+            "a different subcommand must ask again");
+        Assert.False(memory.IsAllowed(session, "process_spawn"),
+            "a bare request cannot claim a scoped allowance");
+    }
+
+    [Fact]
+    public void ABareAllowanceAlsoCoversScopedRequests()
+    {
+        var memory = new AgentToolApprovalMemory();
+        var session = AgentSessionId.Create();
+        memory.AllowAlways(session, "process_spawn");
+
+        Assert.True(memory.IsAllowed(
+            session,
+            "process_spawn",
+            scope: AgentToolApprovalScope.CommandPrefix("/usr/bin/git status")));
+    }
+
+    [Fact]
+    public void ScopedAllowancesCanBeInspectedAndRevoked()
+    {
+        var memory = new AgentToolApprovalMemory();
+        var session = AgentSessionId.Create();
+        var scope = AgentToolApprovalScope.PathPrefix("/workspace/project");
+
+        memory.AllowAlways(session, "write_text", scope: scope);
+
+        var allowance = Assert.Single(memory.Snapshot(session));
+        Assert.Equal("write_text", allowance.Tool);
+        Assert.Equal(scope, allowance.Scope);
+        Assert.True(memory.Revoke(session, "write_text", scope: scope));
+        Assert.Empty(memory.Snapshot(session));
+        Assert.False(memory.IsAllowed(session, "write_text", scope: scope));
+    }
+
+    [Fact]
     public void AChangedDeclarationIsAskedAgainRatherThanInheritingTheAllowance()
     {
         // A plugin reload can change what the same tool name declares. The user approved the
@@ -360,7 +492,8 @@ public sealed class AgentToolApprovalTests
     private static AIFunction CreateTool(
         string name,
         Action? onInvoke = null,
-        AgentToolClassification? classification = null)
+        AgentToolClassification? classification = null,
+        AgentToolClassificationResolver? resolver = null)
     {
         async ValueTask<JsonElement?> InvokeAsync(
             AIFunctionArguments arguments,
@@ -381,24 +514,28 @@ public sealed class AgentToolApprovalTests
                 Description = $"Test tool {name}.",
                 ExcludeResultSchema = true
             });
-        return classification is null
+        return classification is null && resolver is null
             ? function
-            : new ClassifiedTool(function, classification);
+            : new ClassifiedTool(function, classification, resolver);
     }
 
-    /// <summary>Attaches a classification the way a real producer does (the plugin bridge
+    /// <summary>Attaches classification hints the way a real producer does (the plugin bridge
     /// overrides <see cref="AIFunction.AdditionalProperties" /> the same way).</summary>
     private sealed class ClassifiedTool : DelegatingAIFunction
     {
         private readonly AdditionalPropertiesDictionary _properties;
 
-        internal ClassifiedTool(AIFunction inner, AgentToolClassification classification)
+        internal ClassifiedTool(
+            AIFunction inner,
+            AgentToolClassification? classification,
+            AgentToolClassificationResolver? resolver = null)
             : base(inner)
         {
-            _properties = new AdditionalPropertiesDictionary
-            {
-                [AgentToolClassification.PropertiesKey] = classification,
-            };
+            _properties = new AdditionalPropertiesDictionary();
+            if (classification is not null)
+                _properties[AgentToolClassification.PropertiesKey] = classification;
+            if (resolver is not null)
+                _properties[AgentToolClassification.ResolverPropertiesKey] = resolver;
         }
 
         public override IReadOnlyDictionary<string, object?> AdditionalProperties => _properties;
@@ -435,8 +572,17 @@ public sealed class AgentToolApprovalTests
         return events;
     }
 
-    private static ChatResponseUpdate ToolCallUpdate(string callId, string name) =>
-        new(ChatRole.Assistant, [new FunctionCallContent(callId, name, new Dictionary<string, object?>())]);
+    private static ChatResponseUpdate ToolCallUpdate(
+        string callId,
+        string name,
+        params (string Name, object? Value)[] arguments) =>
+        new(ChatRole.Assistant,
+        [
+            new FunctionCallContent(
+                callId,
+                name,
+                arguments.ToDictionary(static argument => argument.Name, static argument => argument.Value))
+        ]);
 
     private static async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(string text)
     {

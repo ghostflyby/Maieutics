@@ -7,7 +7,10 @@ namespace Maieutics.Agent;
 ///     The classification hints an approval gate consults for one tool. Producers attach it
 ///     to <see cref="AIFunction.AdditionalProperties" /> under
 ///     <see cref="AgentToolClassification.PropertiesKey" />; the Agent runtime never
-///     interprets the hints itself, it forwards them to the gate, which owns the policy.
+///     interprets the hints itself, it forwards them to the gate, which owns the policy. A
+///     producer whose tool's risk depends on the invocation can also attach an
+///     <see cref="AgentToolClassificationResolver" />, so the gate sees the effective
+///     classification for the call it is about to authorize.
 /// </summary>
 /// <param name="ReadOnly">The tool changes no state.</param>
 /// <param name="Destructive">The tool may destroy data or resources.</param>
@@ -17,6 +20,10 @@ public sealed record AgentToolClassification(bool ReadOnly, bool Destructive)
     /// Provider adapters never read additional properties, so forwarding hints here cannot
     /// widen the provider wire.</summary>
     public const string PropertiesKey = "maieutics.toolClassification";
+
+    /// <summary>The additional-properties key a producer uses to publish a per-invocation
+    /// classification resolver. The resolver runs only inside the approval decision.</summary>
+    public const string ResolverPropertiesKey = "maieutics.toolClassificationResolver";
 
     /// <summary>Reads the classification a function's producer attached, or null when it
     /// declared none.</summary>
@@ -29,7 +36,34 @@ public sealed record AgentToolClassification(bool ReadOnly, bool Destructive)
             ? classification
             : null;
     }
+
+    /// <summary>Resolves the classification for one invocation: the producer's per-call
+    /// resolver when it attached one, otherwise the tool-level declaration. A resolver that
+    /// cannot describe the call returns null to keep the declaration; a resolver that throws
+    /// is a broken producer and fails closed as destructive.</summary>
+    public static AgentToolClassification? Resolve(AIFunction function, JsonElement arguments)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        var declared = From(function);
+        if (function.AdditionalProperties is not { } properties ||
+            !properties.TryGetValue(ResolverPropertiesKey, out var value) ||
+            value is not AgentToolClassificationResolver resolver)
+            return declared;
+
+        try
+        {
+            return resolver(arguments) ?? declared;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return new AgentToolClassification(ReadOnly: false, Destructive: true);
+        }
+    }
 }
+
+/// <summary>Derives the classification of one invocation from its detached model arguments.
+/// Returning null keeps the tool-level declaration.</summary>
+public delegate AgentToolClassification? AgentToolClassificationResolver(JsonElement arguments);
 
 /// <summary>
 ///     Tracks which owning session presents a spawned child run's approval requests. A child
@@ -73,7 +107,8 @@ public sealed record AgentToolApprovalRequest(
 /// <param name="Approved">Whether the call may proceed.</param>
 /// <param name="Reason">A short explanation; always populated so the model and the UI can see why.</param>
 /// <param name="AlwaysAllow">Whether the gate should skip approval for this tool for the rest
-/// of the session. Ignored when <paramref name="Approved" /> is false.</param>
+/// of the session, or — when the gate remembered a scoped allowance — for the scope the
+/// approval source derived. Ignored when <paramref name="Approved" /> is false.</param>
 public sealed record AgentToolApprovalDecision(bool Approved, string Reason, bool AlwaysAllow)
 {
     /// <summary>A denial with the given explanation.</summary>
@@ -112,6 +147,39 @@ public interface IAgentToolApprovalGate
 }
 
 /// <summary>
+///     A safe narrowing of a remembered allowance. A bare allowance covers every call of one
+///     tool; a scoped allowance covers only calls the approval source can describe in the same
+///     terms — a command prefix for process approvals, or a path prefix for operations on one
+///     target. The value is produced and matched by the approval source, never by the model.
+/// </summary>
+/// <param name="Kind">The scope family, such as <see cref="CommandPrefixKind" />.</param>
+/// <param name="Value">The normalized prefix inside that family.</param>
+public sealed record AgentToolApprovalScope(string Kind, string Value)
+{
+    /// <summary>A command prefix, for example the executable and its first argument.</summary>
+    public const string CommandPrefixKind = "command";
+
+    /// <summary>A target path prefix, for example a workspace or project directory.</summary>
+    public const string PathPrefixKind = "path";
+
+    /// <summary>The scope kind.</summary>
+    public string Kind { get; } = !string.IsNullOrWhiteSpace(Kind)
+        ? Kind
+        : throw new ArgumentException("An approval scope kind is required.", nameof(Kind));
+
+    /// <summary>The normalized value inside the scope kind.</summary>
+    public string Value { get; } = !string.IsNullOrWhiteSpace(Value)
+        ? Value
+        : throw new ArgumentException("An approval scope value is required.", nameof(Value));
+
+    /// <summary>Builds a command-prefix scope.</summary>
+    public static AgentToolApprovalScope CommandPrefix(string prefix) => new(CommandPrefixKind, prefix);
+
+    /// <summary>Builds a path-prefix scope.</summary>
+    public static AgentToolApprovalScope PathPrefix(string prefix) => new(PathPrefixKind, prefix);
+}
+
+/// <summary>
 ///     Keeps the session-scoped "always allow" set an approval gate consults. Registered as a
 ///     singleton over the process's Agent session, the set outlives individual runs. It is
 ///     deliberately separate from the layered permission store: allowing a tool is tool-call
@@ -138,14 +206,17 @@ public sealed class AgentToolApprovalMemory
     /// <summary>Records that the session's user allowed the tool for the rest of the session.
     /// The classification is part of the key: a plugin reload can change what the same tool
     /// name declares (a read-only tool that becomes destructive), and the user approved the
-    /// declaration they were shown, not the name. A changed declaration therefore re-asks.</summary>
+    /// declaration they were shown, not the name. A changed declaration therefore re-asks. A
+    /// <paramref name="scope" /> narrows the allowance to calls the approval source described
+    /// with the same scope; omitting it keeps the existing whole-tool behavior.</summary>
     public void AllowAlways(
         AgentSessionId sessionId,
         string toolName,
-        AgentToolClassification? classification = null)
+        AgentToolClassification? classification = null,
+        AgentToolApprovalScope? scope = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
-        var key = new AllowanceKey(sessionId, toolName, classification);
+        var key = new AllowanceKey(sessionId, toolName, classification, scope);
         lock (_gate)
         {
             if (!_perSession.TryAdd(key, true)) return;
@@ -154,16 +225,23 @@ public sealed class AgentToolApprovalMemory
         }
     }
 
-    /// <summary>Whether the session's user already allowed this exact declaration.</summary>
+    /// <summary>Whether the session's user already allowed this exact declaration. A scoped
+    /// request is also satisfied by a bare allowance for the same tool; a bare request is never
+    /// satisfied by a scoped allowance, because the source could not prove it describes the
+    /// same command or path.</summary>
     public bool IsAllowed(
         AgentSessionId sessionId,
         string toolName,
-        AgentToolClassification? classification = null)
+        AgentToolClassification? classification = null,
+        AgentToolApprovalScope? scope = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
+        var bare = new AllowanceKey(sessionId, toolName, classification, null);
+        var scoped = new AllowanceKey(sessionId, toolName, classification, scope);
         lock (_gate)
         {
-            return _perSession.ContainsKey(new AllowanceKey(sessionId, toolName, classification));
+            return _perSession.ContainsKey(scoped) ||
+                   (scope is not null && _perSession.ContainsKey(bare));
         }
     }
 
@@ -180,6 +258,39 @@ public sealed class AgentToolApprovalMemory
         }
     }
 
+    /// <summary>Removes one remembered allowance, including one scoped allowance. Returns
+    /// whether the exact allowance was present.</summary>
+    public bool Revoke(
+        AgentSessionId sessionId,
+        string toolName,
+        AgentToolClassification? classification = null,
+        AgentToolApprovalScope? scope = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
+        lock (_gate)
+        {
+            return _perSession.Remove(new AllowanceKey(sessionId, toolName, classification, scope));
+        }
+    }
+
+    /// <summary>Returns the allowances remembered for one session, for inspection surfaces.
+    /// The FIFO is not compacted here: an evicted or revoked key may still sit in the order
+    /// queue until it reaches the head, which only wastes one capacity slot.</summary>
+    public IReadOnlyList<AgentToolApprovalAllowance> Snapshot(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            return _perSession.Keys
+                .Where(key => key.SessionId == sessionId)
+                .Select(static key => new AgentToolApprovalAllowance(
+                    key.SessionId,
+                    key.Tool,
+                    key.Classification,
+                    key.Scope))
+                .ToArray();
+        }
+    }
+
     /// <summary>Drops every remembered allowance.</summary>
     public void ClearAll()
     {
@@ -190,12 +301,13 @@ public sealed class AgentToolApprovalMemory
         }
     }
 
-    /// <summary>One remembered allowance: the session, the tool name, and the declaration the
-    /// user actually approved.</summary>
+    /// <summary>One remembered allowance: the session, the tool name, the declaration the
+    /// user actually approved, and the optional scope that narrows it.</summary>
     private readonly record struct AllowanceKey(
         AgentSessionId SessionId,
         string Tool,
-        AgentToolClassification? Classification);
+        AgentToolClassification? Classification,
+        AgentToolApprovalScope? Scope);
 
     private sealed class AllowanceKeyComparer : IEqualityComparer<AllowanceKey>
     {
@@ -204,15 +316,28 @@ public sealed class AgentToolApprovalMemory
         public bool Equals(AllowanceKey left, AllowanceKey right) =>
             left.SessionId == right.SessionId &&
             string.Equals(left.Tool, right.Tool, StringComparison.Ordinal) &&
-            left.Classification == right.Classification;
+            left.Classification == right.Classification &&
+            Equals(left.Scope, right.Scope);
 
         public int GetHashCode(AllowanceKey key) =>
             HashCode.Combine(
                 key.SessionId,
                 key.Tool.GetHashCode(StringComparison.Ordinal),
-                key.Classification);
+                key.Classification,
+                key.Scope);
     }
 }
+
+/// <summary>One remembered allowance as inspection surfaces see it.</summary>
+/// <param name="SessionId">The session the allowance belongs to.</param>
+/// <param name="Tool">The provider-visible tool name.</param>
+/// <param name="Classification">The declaration the user approved, or null when none was declared.</param>
+/// <param name="Scope">The narrow scope the allowance covers, or null for the whole tool.</param>
+public sealed record AgentToolApprovalAllowance(
+    AgentSessionId SessionId,
+    string Tool,
+    AgentToolClassification? Classification,
+    AgentToolApprovalScope? Scope);
 
 /// <summary>The approval policy: which tools need a decision, and from what evidence.</summary>
 public sealed record AgentToolApprovalPolicy
@@ -223,6 +348,12 @@ public sealed record AgentToolApprovalPolicy
     /// <summary>Gets whether a tool the producer declared destructive requires approval.
     /// Defaults to true: a destructive tool is exactly what the gate exists for.</summary>
     public bool RequireForDestructive { get; init; } = true;
+
+    /// <summary>Gets whether a tool the producer declared mutating (and not read-only)
+    /// requires approval. Defaults to false so the documented workspace-write posture asks
+    /// only for destructive or name-matched calls; a read-only preset or a stricter policy can
+    /// enable it.</summary>
+    public bool RequireForMutating { get; init; }
 
     /// <summary>Gets whether a tool the producer declared read-only is exempt even when its
     /// name matches <see cref="Require" />. Defaults to true — a hint in the widening direction.</summary>
@@ -248,6 +379,12 @@ public sealed record AgentToolApprovalPolicy
         if (classification is { Destructive: true } && RequireForDestructive)
         {
             reason = $"The tool '{toolName}' declares that it may destroy data or resources.";
+            return true;
+        }
+
+        if (classification is { ReadOnly: false, Destructive: false } && RequireForMutating)
+        {
+            reason = $"The tool '{toolName}' declares that it changes state.";
             return true;
         }
 

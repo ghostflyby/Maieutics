@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Time.Testing;
 using ScriptedChatClient = Maieutics.Testing.ScriptedChatClient;
 
 namespace Maieutics.Agent.Tests;
@@ -866,6 +867,82 @@ public sealed class AgentSessionTests
         Assert.Equal("next", (await next.Completion.WaitAsync(TestContext.Current.CancellationToken)).AssistantMessage.Text);
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task TurnDurationDoesNotExpireWhileTheApprovalGateWaits()
+    {
+        var clock = new FakeTimeProvider();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("approval-call", "guarded")),
+            (_, _) => StreamAsync("Done."));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                MaxTurnDuration = TimeSpan.FromSeconds(1),
+                Clock = clock,
+                ToolApproval = new AgentToolApprovalOptions
+                {
+                    Gate = new BlockingApprovalGate(entered, release.Task),
+                    Policy = new AgentToolApprovalPolicy { Require = ["guarded"] }
+                }
+            },
+            tools: [CreateTool("guarded", (_, _, _) => ValueTask.FromResult<JsonElement?>(ParseJson("{}")))]);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run it."), TestContext.Current.CancellationToken);
+        await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        // The budget timer would fire here if the approval wait were not suspended.
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.False(run.Completion.IsCompleted, "the turn is still waiting for the approver");
+
+        release.SetResult();
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        var result = await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("Done.", result.AssistantMessage.Text);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TurnDurationDoesNotExpireWhileRequestInputWaits()
+    {
+        var clock = new FakeTimeProvider();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requestInput = CreateTool("request_input", async (_, _, cancellationToken) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(cancellationToken);
+            return ParseJson("""{"outcome":"accept"}""");
+        });
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("request-call", "request_input")),
+            (_, _) => StreamAsync("Done."));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                MaxTurnDuration = TimeSpan.FromSeconds(1),
+                Clock = clock,
+                InteractionTools = new AgentInteractionTools(
+                    requestInput,
+                    CreateTool("list_requests", (_, _, _) => ValueTask.FromResult<JsonElement?>(ParseJson("{}"))),
+                    CreateTool("answer_request", (_, _, _) => ValueTask.FromResult<JsonElement?>(ParseJson("{}"))),
+                    HumanRequests: true)
+            });
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Ask."), TestContext.Current.CancellationToken);
+        await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.False(run.Completion.IsCompleted, "the turn is still waiting for the human");
+
+        release.SetResult();
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        var result = await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("Done.", result.AssistantMessage.Text);
+    }
+
     [Fact]
     public void OptionsRejectNegativeTurnDuration()
     {
@@ -1193,6 +1270,22 @@ public sealed class AgentSessionTests
         public override string Name { get; } = name;
 
         public override JsonElement JsonSchema { get; } = jsonSchema.Clone();
+    }
+
+    /// <summary>Signals when the approval gate is entered and blocks until the test releases it.</summary>
+    private sealed class BlockingApprovalGate(
+        TaskCompletionSource entered,
+        Task release) : IAgentToolApprovalGate
+    {
+        public async ValueTask<AgentToolApprovalDecision> RequestApprovalAsync(
+            AgentToolApprovalRequest request,
+            CancellationToken cancellationToken)
+        {
+            _ = request;
+            entered.TrySetResult();
+            await release.WaitAsync(cancellationToken);
+            return AgentToolApprovalDecision.Allow("Approved by the test.");
+        }
     }
 }
 

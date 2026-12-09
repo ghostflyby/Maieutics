@@ -88,8 +88,14 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     /// <summary>The approval gate and policy every run profile carries, or null when the
     /// composition root supplied none (tests, headless embeddings). Null preserves the
-    /// pre-gate behavior exactly: every tool call executes without asking.</summary>
-    private readonly AgentToolApprovalOptions? _toolApproval;
+    /// pre-gate behavior exactly: every tool call executes without asking. Replaced on an
+    /// accepted configuration reload; runs keep the policy they acquired.</summary>
+    private AgentToolApprovalOptions? _toolApproval;
+
+    private readonly IAgentToolApprovalGate? _toolApprovalGate;
+    private readonly AgentToolApprovalMemory? _toolApprovalMemory;
+    private readonly Frontend.ToolApprovalWaitTimeout? _toolApprovalWaitTimeout;
+    private readonly Processes.IProcessSandboxPolicy _processSandbox;
 
     public MaieuticsRuntimeConfiguration(
         IConfiguration configuration,
@@ -98,12 +104,14 @@ internal sealed class MaieuticsRuntimeConfiguration :
         IEnumerable<IConfiguredChatClientFactory> factories,
         IReadOnlyList<AIFunction> builtInTools,
         TerminalFunctions terminalFunctions,
+        Processes.IProcessSandboxPolicy processSandbox,
         ILogger<MaieuticsRuntimeConfiguration> logger,
         PermissionOverrideRegistry? permissionOverrides = null,
         IdeToolFamily? ideTools = null,
         IAgentToolApprovalGate? toolApprovalGate = null,
         AgentToolApprovalMemory? toolApprovalMemory = null,
-        EndpointProbeStore? endpointProbes = null)
+        EndpointProbeStore? endpointProbes = null,
+        Frontend.ToolApprovalWaitTimeout? toolApprovalWaitTimeout = null)
     {
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         _configurationFile = configurationFile ?? throw new ArgumentNullException(nameof(configurationFile));
@@ -114,15 +122,12 @@ internal sealed class MaieuticsRuntimeConfiguration :
         _factories = CreateFactoryRegistry(factories);
         _builtInTools = builtInTools ?? throw new ArgumentNullException(nameof(builtInTools));
         _terminalFunctions = terminalFunctions ?? throw new ArgumentNullException(nameof(terminalFunctions));
+        _processSandbox = processSandbox ?? throw new ArgumentNullException(nameof(processSandbox));
         _ideTools = ideTools;
-        _toolApproval = toolApprovalGate is null
-            ? null
-            : new AgentToolApprovalOptions
-            {
-                Gate = toolApprovalGate,
-                Policy = CreateApprovalPolicy(),
-                Memory = toolApprovalMemory,
-            };
+        _toolApprovalGate = toolApprovalGate;
+        _toolApprovalMemory = toolApprovalMemory;
+        _toolApprovalWaitTimeout = toolApprovalWaitTimeout;
+        _toolApproval = CreateApprovalOptions();
 
         CreateCandidate();
 
@@ -134,18 +139,48 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     internal long ReloadAttempt => Interlocked.Read(ref _reloadAttempt);
 
+    /// <summary>Builds the approval options one run profile carries, or null when the
+    /// composition root registered no gate.</summary>
+    private AgentToolApprovalOptions? CreateApprovalOptions()
+    {
+        return _toolApprovalGate is null
+            ? null
+            : new AgentToolApprovalOptions
+            {
+                Gate = _toolApprovalGate,
+                Policy = CreateApprovalPolicy(),
+                Memory = _toolApprovalMemory,
+            };
+    }
+
     /// <summary>Builds the approval policy from configuration. The default posture is the
     /// useful one: a tool its producer declared destructive asks, and the name list is empty
-    /// unless configured, so enabling the gate changes nothing for tools that declare nothing.</summary>
+    /// unless configured, so enabling the gate changes nothing for tools that declare nothing.
+    /// The section is read on every candidate build, which makes a policy edit an applied
+    /// reload rather than a silently equivalent one.</summary>
     private AgentToolApprovalPolicy CreateApprovalPolicy()
     {
-        var configured = _configuration.GetSection("Maieutics:Agent:ToolApproval:Require").Get<string[]>();
+        const string section = "Maieutics:Agent:ToolApproval";
+        var configured = _configuration.GetSection($"{section}:Require").Get<string[]>();
         return new AgentToolApprovalPolicy
         {
             Require = configured is { Length: > 0 } names
                 ? [.. names.Where(static name => !string.IsNullOrWhiteSpace(name))]
                 : [],
+            RequireForDestructive = _configuration.GetValue($"{section}:RequireForDestructive", true),
+            RequireForMutating = _configuration.GetValue($"{section}:RequireForMutating", false),
+            ExemptReadOnly = _configuration.GetValue($"{section}:ExemptReadOnly", true),
         };
+    }
+
+    /// <summary>The approval-relevant configuration in value form, so an edit to any of it
+    /// makes <c>HasSameConfiguration</c> false and the reload publishes the new policy.</summary>
+    private string ComputeToolApprovalFingerprint()
+    {
+        var policy = CreateApprovalPolicy();
+        return string.Join('\n', policy.Require) +
+               $"\n{policy.RequireForDestructive}|{policy.RequireForMutating}|{policy.ExemptReadOnly}|" +
+               Frontend.ToolApprovalWaitTimeout.Read(_configuration).Ticks;
     }
 
     /// <summary>Every built-in tool name plus the capability-gated terminal tool names and
@@ -259,6 +294,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     public MaieuticsRuntimeStatus GetStatus()
     {
+        // Launcher probing is filesystem I/O; keep it outside the configuration gate.
+        var sandbox = _processSandbox.GetStatus();
         lock (_gate)
         {
             var snapshot = GetCurrent();
@@ -287,7 +324,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     0,
                     MaieuticsConfigurationReloadOutcome.NotAttempted,
                     snapshot.Version),
-                capabilityInfos);
+                capabilityInfos)
+            {
+                Sandbox = sandbox
+            };
         }
     }
 
@@ -456,7 +496,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
             mcpLeases,
             new AgentRunProfile(
                 selection.Generation.Client,
-                CreateAgentOptions(selection.Snapshot.Options, selection.MaxBuiltinToolCalls, _toolApproval),
+                CreateAgentOptions(selection.Snapshot.Options, selection.MaxBuiltinToolCalls,
+                    Volatile.Read(ref _toolApproval)),
                 selection.Identity,
                 selection.Capabilities,
                 selection.HostedCapabilities,
@@ -1324,6 +1365,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 previous = GetCurrent();
                 _current = replacement;
                 committed = true;
+                Volatile.Write(ref _toolApproval, CreateApprovalOptions());
+                _toolApprovalWaitTimeout?.Update(Frontend.ToolApprovalWaitTimeout.Read(_configuration));
                 switch (_sessionOverride)
                 {
                     case ConfiguredProfileOverride configured
@@ -1646,7 +1689,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             workspacePermissionsProfile);
     }
 
-    private static Candidate CreateCandidate(
+    private Candidate CreateCandidate(
         MaieuticsOptions options,
         string defaultProfileId,
         IReadOnlyList<CandidateProfile> profiles,
@@ -1675,7 +1718,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
             options.Agent.MaxToolProgressEventsPerCall,
             options.Agent.EventBufferCapacity,
             ComputePermissionsFingerprint(appPermissionsDefaults, workspacePermissionsProfile),
-            PermissionPresets.Parse(options.Permissions.Preset));
+            PermissionPresets.Parse(options.Permissions.Preset),
+            ComputeToolApprovalFingerprint());
         return new Candidate(
             options,
             defaultProfileId,
@@ -2200,7 +2244,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         int MaxToolProgressEventsPerCall,
         int EventBufferCapacity,
         string PermissionsFingerprint,
-        PermissionPreset Preset);
+        PermissionPreset Preset,
+        string ToolApprovalFingerprint);
 
     private sealed record RuntimeSnapshot(
         long Version,

@@ -115,12 +115,7 @@ internal sealed class TerminalFunctions
     {
         return AIFunctionFactory.Create(
             method,
-            new AIFunctionFactoryOptions
-            {
-                Name = name,
-                Description = description,
-                SerializerOptions = SerializerOptions
-            });
+            BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
     [Description("Sends a batch of input lines to the interactive terminal.")]

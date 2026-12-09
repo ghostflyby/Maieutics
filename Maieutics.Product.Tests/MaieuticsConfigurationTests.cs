@@ -4,6 +4,7 @@ using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
+using Maieutics.Frontend;
 using Maieutics.Permissions;
 using Maieutics.Plugins;
 using Maieutics.Providers;
@@ -1602,6 +1603,89 @@ public sealed class MaieuticsConfigurationTests
             var maieutics = document["Maieutics"]?.AsObject()
                 ?? throw new InvalidOperationException("The test configuration has no Maieutics section.");
             maieutics["Permissions"] = new JsonObject { ["Preset"] = preset };
+            return document.ToJsonString();
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ToolApprovalPolicyAndWaitTimeoutFollowAcceptedReloads()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        var root = Path.Combine(Path.GetTempPath(), $"maieutics-approval-reload-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var configurationFile = Path.Combine(root, "maieutics.json");
+        await File.WriteAllTextAsync(
+            configurationFile,
+            WithToolApproval(CreateConfiguration("Fake", "one"),
+                ["guarded_tool"], requireForMutating: false, waitTimeout: "00:00:30"),
+            deadline.Token);
+
+        var factory = new TrackingChatClientFactory();
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+        builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory>(factory);
+        var host = builder.Build();
+
+        try
+        {
+            var configuration = host.Services.GetRequiredService<IConfiguration>();
+            var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
+            var waitTimeout = host.Services.GetRequiredService<ToolApprovalWaitTimeout>();
+            Assert.Equal(TimeSpan.FromSeconds(30), waitTimeout.Value);
+
+            var first = await runtime.AcquireAsync(deadline.Token);
+            var firstApproval = Assert.IsType<AgentToolApprovalOptions>(first.Profile.Options.ToolApproval);
+            Assert.Equal(["guarded_tool"], firstApproval.Policy.Require);
+            Assert.False(firstApproval.Policy.RequireForMutating);
+            await first.DisposeAsync();
+
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                WithToolApproval(CreateConfiguration("Fake", "one"),
+                    ["writer_*"], requireForMutating: true, waitTimeout: "00:00:45"),
+                deadline.Token);
+
+            Assert.Equal(MaieuticsConfigurationReloadOutcome.Applied, runtime.GetStatus().LastReload.Outcome);
+            Assert.Equal(TimeSpan.FromSeconds(45), waitTimeout.Value);
+
+            var second = await runtime.AcquireAsync(deadline.Token);
+            var secondPolicy = Assert.IsType<AgentToolApprovalOptions>(second.Profile.Options.ToolApproval).Policy;
+            Assert.Equal(["writer_*"], secondPolicy.Require);
+            Assert.True(secondPolicy.RequireForMutating);
+            Assert.True(secondPolicy.RequiresApproval(
+                "writer", new AgentToolClassification(ReadOnly: false, Destructive: false), out _));
+            Assert.False(secondPolicy.RequiresApproval(
+                "reader", new AgentToolClassification(ReadOnly: true, Destructive: false), out _));
+            await second.DisposeAsync();
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
+        }
+
+        static string WithToolApproval(
+            string configuration,
+            string[] require,
+            bool requireForMutating,
+            string waitTimeout)
+        {
+            var document = JsonNode.Parse(configuration)?.AsObject()
+                ?? throw new InvalidOperationException("The test configuration is not a JSON object.");
+            var maieutics = document["Maieutics"]?.AsObject()
+                ?? throw new InvalidOperationException("The test configuration has no Maieutics section.");
+            var agent = maieutics["Agent"] as JsonObject ?? new JsonObject();
+            maieutics["Agent"] = agent;
+            agent["ToolApproval"] = new JsonObject
+            {
+                ["Require"] = new JsonArray(require.Select(static name => (JsonNode?)JsonValue.Create(name)).ToArray()),
+                ["RequireForMutating"] = requireForMutating,
+                ["WaitTimeout"] = waitTimeout
+            };
             return document.ToJsonString();
         }
     }

@@ -10,10 +10,12 @@
  * launches may be the request verbatim or a sandbox wrapper carrying it.
  *
  * Declared scope: `output()` semantics — captured stdout/stderr, exit code,
- * a declarative timeout that kills the process tree. `spawn()` and
- * `outputSync()` have no kernel round trip: armed, they fail typed
- * (interactive processes belong to the terminal tools; a sync call cannot
- * await the kernel). If the kernel does not serve the tool, the launch fails.
+ * a declarative timeout that kills the process tree, and an optional `cwd`
+ * forwarded for kernel validation against the authorized workspace and mounted
+ * project roots. `spawn()` and `outputSync()` have no kernel round trip: armed,
+ * they fail typed (interactive processes belong to the terminal tools; a sync
+ * call cannot await the kernel). If the kernel does not serve the tool, the
+ * launch fails.
  */
 
 /** The env var the kernel sets at spawn when the sandbox mode is armed. */
@@ -72,12 +74,6 @@ export function installProcessBridge(
     }
 
     async output(): Promise<CommandOutput> {
-      if (this.#options.cwd !== undefined) {
-        throw new Error(
-          "process_spawn_cwd_unsupported: the kernel spawns processes in the workspace root; " +
-            "pass absolute paths instead of a cwd.",
-        );
-      }
       if (this.#options.uid !== undefined || this.#options.gid !== undefined) {
         throw new Error(
           "process_spawn_identity_unsupported: the kernel spawns processes with the session's " +
@@ -101,6 +97,9 @@ export function installProcessBridge(
         executable: this.#command,
         arguments: [...(this.#options.args ?? [])],
       };
+      // The kernel validates that the cwd is inside an authorized workspace or mounted
+      // project root; the bridge forwards the requested spelling unchanged.
+      if (this.#options.cwd !== undefined) request.cwd = this.#options.cwd;
       if (this.#options.timeout !== undefined) {
         request.timeoutMs = Math.max(1, Math.floor(this.#options.timeout));
       }

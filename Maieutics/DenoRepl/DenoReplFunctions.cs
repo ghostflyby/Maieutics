@@ -68,12 +68,7 @@ internal sealed class DenoReplFunctions
     {
         return AIFunctionFactory.Create(
             method,
-            new AIFunctionFactoryOptions
-            {
-                Name = name,
-                Description = description,
-                SerializerOptions = SerializerOptions
-            });
+            BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
     [Description("Executes TypeScript in one stateful Deno REPL (Jupyter-compatible display API).")]

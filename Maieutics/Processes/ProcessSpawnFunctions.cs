@@ -52,7 +52,7 @@ internal sealed class ProcessSpawnFunctions
         Functions =
         [
             CreateFunction(
-                (Func<string, AIFunctionArguments, string[]?, string?, int?, string[]?, bool, CancellationToken, ValueTask<ProcessSpawnResult>>)
+                (Func<string, AIFunctionArguments, string[]?, string?, int?, string?, string[]?, bool, CancellationToken, ValueTask<ProcessSpawnResult>>)
                     SpawnAsync,
                 "process_spawn",
                 "Runs one executable with arguments on behalf of the calling session's Deno child: " +
@@ -70,12 +70,7 @@ internal sealed class ProcessSpawnFunctions
     {
         return AIFunctionFactory.Create(
             method,
-            new AIFunctionFactoryOptions
-            {
-                Name = name,
-                Description = description,
-                SerializerOptions = SerializerOptions
-            });
+            BuiltInToolClassifications.Options(name, description, SerializerOptions));
     }
 
     [Description("Runs one sandboxed process and captures its output.")]
@@ -88,6 +83,8 @@ internal sealed class ProcessSpawnFunctions
         string? stdin = null,
         [Description("The timeout in milliseconds after which the process tree is killed, 1 through 600000. Defaults to 60000.")]
         int? timeoutMs = null,
+        [Description("A working directory inside the authorized workspace or a mounted project root. Omit to run in the workspace root.")]
+        string? cwd = null,
         [Description("Environment variable NAMES the child may receive; the values come from the policy's env allowlist, never from the caller. Omit for the full allowlisted environment.")]
         string[]? environmentNames = null,
         [Description("Request one-time approval to run outside the process sandbox. Only supported without stdin.")]
@@ -149,9 +146,10 @@ internal sealed class ProcessSpawnFunctions
         // useless — configuration denials subtract from the baseline as everywhere else.
         var snapshot = _workspace.Capture();
         var root = snapshot.RootPath;
+        var workingDirectory = cwd is null ? root : ResolveAuthorizedWorkingDirectory(cwd, snapshot);
         var policy = _acquirer.Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot, _acquirer.Preset), session);
         var launch = await _execution.PrepareAsync(
-            policy, executable, requestedArguments, root, "process_spawn", "process_spawn_denied",
+            policy, executable, requestedArguments, workingDirectory, "process_spawn", "process_spawn_denied",
             session, outsideSandbox, reviewable: stdinBytes.Length == 0, cancellationToken,
             run: ProcessExecution.RunContext(toolArguments)).ConfigureAwait(false);
         if (environmentNames is { Length: > 0 })
@@ -175,9 +173,61 @@ internal sealed class ProcessSpawnFunctions
                 launch,
                 stdinBytes,
                 TimeSpan.FromMilliseconds(requestedTimeout),
-                root,
+                workingDirectory,
                 cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>Resolves a caller-supplied working directory and requires it to be the
+    /// workspace root, a mounted project root, or a directory below one. Both spellings are
+    /// resolved physically, so a symlink cannot steer an authorized-looking cwd outside the
+    /// granted tree.</summary>
+    private static string ResolveAuthorizedWorkingDirectory(string cwd, WorkspaceSnapshot snapshot)
+    {
+        if (cwd.Length == 0 || cwd.Length > 4_096 || cwd.Contains('\0'))
+            throw new AgentToolException(
+                "process_spawn_invalid_arguments",
+                "cwd must be a non-empty path of at most 4096 characters.");
+        string requested;
+        try
+        {
+            requested = Path.GetFullPath(cwd);
+        }
+        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException("process_spawn_invalid_arguments", "cwd is not a valid path.");
+        }
+
+        if (!Directory.Exists(requested))
+            throw new AgentToolException(
+                "process_spawn_cwd_unavailable",
+                $"The working directory '{cwd}' does not exist.");
+
+        var physical = ProcessExecutable.ResolvePhysicalPath(requested) ?? requested;
+        var mounted = WorkspacePermissionSurface.MountedProjectRoots(snapshot);
+        var roots = new List<string>(1 + mounted.Count) { snapshot.RootPath };
+        roots.AddRange(mounted);
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        foreach (var root in roots)
+        {
+            var physicalRoot = ProcessExecutable.ResolvePhysicalPath(Path.GetFullPath(root)) ?? Path.GetFullPath(root);
+            if (IsWithin(physical, physicalRoot, comparison)) return requested;
+        }
+
+        throw new AgentToolException(
+            "process_spawn_cwd_forbidden",
+            $"The working directory '{cwd}' is outside the workspace and its mounted projects.");
+    }
+
+    private static bool IsWithin(string path, string root, StringComparison comparison)
+    {
+        var trimmedPath = Path.TrimEndingDirectorySeparator(path);
+        var trimmedRoot = Path.TrimEndingDirectorySeparator(root);
+        return string.Equals(trimmedPath, trimmedRoot, comparison) ||
+               trimmedPath.StartsWith(trimmedRoot + Path.DirectorySeparatorChar, comparison) ||
+               trimmedPath.StartsWith(trimmedRoot + Path.AltDirectorySeparatorChar, comparison);
     }
 
     /// <summary>Owns the child for one spawn: starts the planned vector with the planned

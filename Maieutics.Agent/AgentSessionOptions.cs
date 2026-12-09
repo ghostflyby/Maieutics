@@ -85,6 +85,11 @@ public sealed record AgentSessionOptions
     public AgentToolApprovalOptions? ToolApproval { get; init; }
 
     internal AgentInteractionTools? InteractionTools { get; init; }
+
+    /// <summary>The clock the turn-duration budget schedules against; tests substitute a fake
+    /// clock to advance a paused or active budget deterministically.</summary>
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
+
     // Hosts select their output consumer; child ownership derives its own target at admission.
     internal AgentOutputTarget? OutputTarget { get; init; }
 

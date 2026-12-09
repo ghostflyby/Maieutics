@@ -80,7 +80,11 @@ internal sealed class TerminalRegistry(
         // Authorization may suspend for user input. Resolve it before reserving a live PTY.
         var launch = await execution.PrepareAsync(policy, executable, arguments, workingDirectory,
             "terminal_run", "terminal_start_failed", ownerSessionId, outsideSandbox,
-            reviewable: kind == TerminalSessionKind.OneShot, cancellationToken, hasTerminal: true, run: run).ConfigureAwait(false);
+            // Every terminal launch is reviewable. A platform without a native sandbox
+            // launcher (Windows today) would otherwise hard-block persistent shells; the
+            // approval remembers the command prefix for the session instead.
+            reviewable: true, cancellationToken, hasTerminal: true, run: run,
+            allowTerminalInputAfterApproval: kind == TerminalSessionKind.Persistent).ConfigureAwait(false);
         TerminalSession session;
         try
         {
@@ -416,7 +420,8 @@ internal sealed class TerminalRegistry(
                 factory,
                 logger,
                 execution,
-                launch);
+                launch,
+                ownerSessionId);
             owned.Add(sessionId, created);
             return created;
         }

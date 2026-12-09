@@ -57,7 +57,8 @@ internal sealed class ProcessExecution(IProcessSandboxPolicy sandbox, IProcessEx
         bool reviewable,
         CancellationToken cancellationToken,
         bool hasTerminal = false,
-        AgentToolContext? run = null)
+        AgentToolContext? run = null,
+        bool allowTerminalInputAfterApproval = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var plan = sandbox.Plan(policy, executable, arguments, outsideSandbox, workingDirectory, hasTerminal);
@@ -79,12 +80,10 @@ internal sealed class ProcessExecution(IProcessSandboxPolicy sandbox, IProcessEx
                 run?.RunId, run?.HumanApprovalAllowed ?? true), cancellationToken)
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        if (decision.AlwaysAllow)
-            throw new AgentToolException("process_approval_denied", SingleUseApprovalReason);
         if (!decision.Approved)
             throw new AgentToolException("process_approval_denied", decision.Reason);
 
-        return pending.Candidate with { AllowsTerminalInput = false };
+        return pending.Candidate with { AllowsTerminalInput = allowTerminalInputAfterApproval };
     }
 
     private static JsonElement BuildCommand(string workingDirectory, IReadOnlyList<string> argv)

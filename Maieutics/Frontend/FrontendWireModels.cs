@@ -193,6 +193,10 @@ internal sealed record FrontendTitlePolicyRequest(
 internal sealed record FrontendInteractionRequest([property: JsonRequired] bool? HumanRequests, bool? ImageOutput = null);
 internal sealed record FrontendInteractionSettings(bool HumanRequests, bool ImageOutput);
 
+/// <summary>Accepts one task cancellation by URI.</summary>
+internal sealed record FrontendTaskCancelRequest(
+    [property: JsonPropertyName("uri")] string? Uri);
+
 /// <summary>A session rename body; an empty title clears.</summary>
 internal sealed record FrontendRenameRequest([property: JsonPropertyName("title")] string Title);
 
@@ -613,6 +617,7 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendQueueSnapshot))]
 [JsonSerializable(typeof(FrontendQueueEnqueueRequest))]
 [JsonSerializable(typeof(FrontendQueueEnqueueResponse))]
+[JsonSerializable(typeof(FrontendTaskCancelRequest))]
 [JsonSerializable(typeof(FrontendRenameRequest))]
 [JsonSerializable(typeof(FrontendTitlePolicyRequest))]
 [JsonSerializable(typeof(FrontendInteractionRequest))]

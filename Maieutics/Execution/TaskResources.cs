@@ -98,6 +98,9 @@ internal sealed class TaskResourceProvider : IResourceCatalogProvider
 {
     internal const string Scheme = "task";
 
+    /// <summary>The maximum number of task snapshots one session-scoped listing returns.</summary>
+    internal const int MaximumListedTasks = 256;
+
     private const string MimeType = "application/json";
 
     private readonly IReadOnlyDictionary<string, ITaskResourceSource> _sourcesByAuthority;
@@ -128,13 +131,10 @@ internal sealed class TaskResourceProvider : IResourceCatalogProvider
         ResourceReadRequest request,
         CancellationToken cancellationToken)
     {
-        var parsed = ParseUri(uri);
-        var source = ResolveSource(parsed);
-        var snapshot = await source.ReadTaskAsync(parsed, cancellationToken).ConfigureAwait(false);
-        if (snapshot is null)
-            throw new ResourceException(
-                "resource_not_found",
-                $"The task resource '{uri}' does not exist.");
+        var snapshot = await ReadSnapshotAsync(uri, cancellationToken).ConfigureAwait(false) ??
+                       throw new ResourceException(
+                           "resource_not_found",
+                           $"The task resource '{uri}' does not exist.");
 
         var body = JsonSerializer.SerializeToUtf8Bytes(snapshot, TaskResourceJsonContext.Default.TaskResourceSnapshot);
         if (body.Length > request.MaxBytes)
@@ -143,6 +143,73 @@ internal sealed class TaskResourceProvider : IResourceCatalogProvider
                 $"The task snapshot exceeds the {request.MaxBytes} byte read limit.");
 
         return new ResourceReadResult(new MemoryStream(body, writable: false), MimeType);
+    }
+
+    /// <summary>Reads one live task snapshot without materializing its resource body.</summary>
+    internal async ValueTask<TaskResourceSnapshot?> ReadSnapshotAsync(
+        string uri,
+        CancellationToken cancellationToken)
+    {
+        var parsed = ParseUri(uri);
+        var source = ResolveSource(parsed);
+        return await source.ReadTaskAsync(parsed, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Lists the snapshots of one Agent session's live tasks. Catalog entries owned
+    /// by other sessions are skipped, as are tasks that leave the plane between enumeration
+    /// and reading. The answer is bounded by <see cref="MaximumListedTasks"/>.</summary>
+    internal async ValueTask<ImmutableArray<TaskResourceSnapshot>> ListSnapshotsAsync(
+        AgentSessionId sessionId,
+        CancellationToken cancellationToken)
+    {
+        var entries = await ListAsync(cancellationToken).ConfigureAwait(false);
+        var snapshots = ImmutableArray.CreateBuilder<TaskResourceSnapshot>();
+        foreach (var entry in entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (snapshots.Count >= MaximumListedTasks) break;
+            if (!ResourceRegistry.TryParseUri(entry.Uri, out var parsed) ||
+                !TryGetOwnedSession(parsed, out var ownerSessionId) ||
+                ownerSessionId != sessionId)
+                continue;
+
+            var snapshot = await ReadSnapshotAsync(entry.Uri, cancellationToken).ConfigureAwait(false);
+            if (snapshot is not null) snapshots.Add(snapshot);
+        }
+
+        return snapshots.ToImmutable();
+    }
+
+    /// <summary>Reads one task addressed by its authority and path id inside a session's
+    /// namespace. The composed URI embeds <paramref name="sessionId"/>, so the read cannot
+    /// reach another session's task.</summary>
+    /// <exception cref="ResourceException">
+    ///     <c>resource_invalid_uri</c> when the kind or id is not a URI path segment;
+    ///     <c>resource_not_found</c> when the composed URI names no live task.
+    /// </exception>
+    internal async ValueTask<TaskResourceSnapshot> ReadSessionTaskAsync(
+        AgentSessionId sessionId,
+        string kind,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        if (!TryComposeSessionTaskUri(sessionId, kind, id, out var uri))
+            throw new ResourceException(
+                "resource_invalid_uri",
+                "The task kind and id must be non-empty URI path segments.");
+
+        return await ReadSnapshotAsync(uri, cancellationToken).ConfigureAwait(false) ??
+               throw new ResourceException(
+                   "resource_not_found",
+                   $"The task resource '{uri}' does not exist.");
+    }
+
+    /// <summary>Whether the value is an absolute URI in the reserved task scheme.</summary>
+    internal static bool IsTaskUri(string? uri)
+    {
+        return !string.IsNullOrWhiteSpace(uri) &&
+               ResourceRegistry.TryParseUri(uri, out var parsed) &&
+               string.Equals(parsed.Scheme, Scheme, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Waits for one task's terminal snapshot. Waiting keeps read-plane visibility:
@@ -226,6 +293,35 @@ internal sealed class TaskResourceProvider : IResourceCatalogProvider
         var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         return segments.Length >= 1 && AgentSessionId.TryParse(segments[0], out ownerSessionId);
     }
+
+    private static bool TryComposeSessionTaskUri(
+        AgentSessionId sessionId,
+        string kind,
+        string id,
+        out string uri)
+    {
+        uri = string.Empty;
+        if (!IsTaskSegment(kind) || !IsTaskSegment(id)) return false;
+
+        var candidate = $"{Scheme}://{kind}/{sessionId.Value:N}/{id}";
+        if (!ResourceRegistry.TryParseUri(candidate, out var parsed) ||
+            !string.Equals(parsed.Host, kind, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        uri = candidate;
+        return true;
+    }
+
+    private static bool IsTaskSegment(string value)
+    {
+        if (value.Length == 0 || value.AsSpan().IndexOfAny("/?#\\") >= 0) return false;
+        foreach (var character in value)
+        {
+            if (char.IsWhiteSpace(character)) return false;
+        }
+
+        return true;
+    }
 }
 
 /// <summary>Exposes the registry's timed-out one-shot sessions as task://terminal resources
@@ -289,6 +385,13 @@ internal sealed class TerminalTaskResourceSource(TerminalRegistry registry) : IT
             handle = await registry
                 .CancelOneShotAsync(target.ownerSessionId, target.sessionId, cancellationToken)
                 .ConfigureAwait(false);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new ResourceException(
+                "resource_not_found",
+                $"The task '{uri}' does not exist.",
+                exception);
         }
         catch (AgentToolException exception)
         {
@@ -525,6 +628,7 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(TaskResourceSnapshot))]
+[JsonSerializable(typeof(TaskResourceSnapshot[]))]
 [JsonSerializable(typeof(AgentSubagentDetail))]
 [JsonSerializable(typeof(SubagentTaskUsage))]
 internal sealed partial class TaskResourceJsonContext : JsonSerializerContext;

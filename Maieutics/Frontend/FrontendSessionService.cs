@@ -324,6 +324,10 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         }
     }
 
+    /// <summary>Resolves the addressed session to its identity for session-scoped surfaces
+    /// that outlive one request's view projection.</summary>
+    internal AgentSessionId ResolveSessionId(string sessionId) => ResolveSession(sessionId).Id;
+
     /// <summary>Lists stored sessions across family databases.</summary>
     public IReadOnlyList<FrontendStoredSession> ListStoredSessions()
     {

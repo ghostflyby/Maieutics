@@ -327,6 +327,59 @@ public sealed class AgentToolApprovalTests
     }
 
     [Fact]
+    public void AScopedAllowanceCoversOnlyItsOwnCommandPrefix()
+    {
+        var memory = new AgentToolApprovalMemory();
+        var session = AgentSessionId.Create();
+        var status = AgentToolApprovalScope.CommandPrefix("/usr/bin/git status");
+
+        memory.AllowAlways(session, "process_spawn", scope: status);
+
+        Assert.True(memory.IsAllowed(session, "process_spawn", scope: status));
+        Assert.True(memory.IsAllowed(
+            session,
+            "process_spawn",
+            scope: AgentToolApprovalScope.CommandPrefix("/usr/bin/git status")));
+        Assert.False(memory.IsAllowed(
+            session,
+            "process_spawn",
+            scope: AgentToolApprovalScope.CommandPrefix("/usr/bin/git push")),
+            "a different subcommand must ask again");
+        Assert.False(memory.IsAllowed(session, "process_spawn"),
+            "a bare request cannot claim a scoped allowance");
+    }
+
+    [Fact]
+    public void ABareAllowanceAlsoCoversScopedRequests()
+    {
+        var memory = new AgentToolApprovalMemory();
+        var session = AgentSessionId.Create();
+        memory.AllowAlways(session, "process_spawn");
+
+        Assert.True(memory.IsAllowed(
+            session,
+            "process_spawn",
+            scope: AgentToolApprovalScope.CommandPrefix("/usr/bin/git status")));
+    }
+
+    [Fact]
+    public void ScopedAllowancesCanBeInspectedAndRevoked()
+    {
+        var memory = new AgentToolApprovalMemory();
+        var session = AgentSessionId.Create();
+        var scope = AgentToolApprovalScope.PathPrefix("/workspace/project");
+
+        memory.AllowAlways(session, "write_text", scope: scope);
+
+        var allowance = Assert.Single(memory.Snapshot(session));
+        Assert.Equal("write_text", allowance.Tool);
+        Assert.Equal(scope, allowance.Scope);
+        Assert.True(memory.Revoke(session, "write_text", scope: scope));
+        Assert.Empty(memory.Snapshot(session));
+        Assert.False(memory.IsAllowed(session, "write_text", scope: scope));
+    }
+
+    [Fact]
     public void AChangedDeclarationIsAskedAgainRatherThanInheritingTheAllowance()
     {
         // A plugin reload can change what the same tool name declares. The user approved the

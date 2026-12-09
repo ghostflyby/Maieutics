@@ -79,8 +79,6 @@ internal sealed class ProcessExecution(IProcessSandboxPolicy sandbox, IProcessEx
                 run?.RunId, run?.HumanApprovalAllowed ?? true), cancellationToken)
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        if (decision.AlwaysAllow)
-            throw new AgentToolException("process_approval_denied", SingleUseApprovalReason);
         if (!decision.Approved)
             throw new AgentToolException("process_approval_denied", decision.Reason);
 

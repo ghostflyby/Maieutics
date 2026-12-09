@@ -41,6 +41,57 @@ public sealed class FrontendToolApprovalTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task AProcessAlwaysAllowRemembersTheCommandPrefixAndNotTheWholeTool()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var publisher = new RecordingFramePublisher();
+        var registry = new AgentRequestRegistry();
+        var memory = new AgentToolApprovalMemory();
+        var presenter = new FrontendToolApprovalPresenter(
+            publisher,
+            NullLogger<FrontendToolApprovalPresenter>.Instance,
+            requests: registry,
+            memory: memory);
+        var session = AgentSessionId.Create();
+        using var subscriber = registry.Subscribe(session);
+
+        using var status = JsonDocument.Parse(
+            """{"argv":["/usr/bin/git","status","--short"],"workingDirectory":"/work"}""");
+        var first = presenter.RequestAsync(
+            new ProcessExecutionApprovalRequest(session, "process_spawn", "Requires review", status.RootElement),
+            token);
+        var request = Assert.IsType<AgentSchemaRequest>((await subscriber.Changes.Reader.ReadAsync(token)).Request);
+        Assert.Null(registry.AnswerSession(session, request.RequestId, "always", ""));
+        var decision = await first;
+        Assert.True(decision.Approved);
+        Assert.True(decision.AlwaysAllow);
+        Assert.True(memory.IsAllowed(
+            session,
+            "process_spawn",
+            scope: AgentToolApprovalScope.CommandPrefix("/usr/bin/git status")));
+        _ = await subscriber.Changes.Reader.ReadAsync(token);
+
+        // The same executable and subcommand with other flags never reaches the frontend.
+        using var secondStatus = JsonDocument.Parse(
+            """{"argv":["/usr/bin/git","status","--long"],"workingDirectory":"/work"}""");
+        var second = await presenter.RequestAsync(
+            new ProcessExecutionApprovalRequest(session, "process_spawn", "Requires review", secondStatus.RootElement),
+            token);
+        Assert.True(second.Approved);
+        Assert.False(subscriber.Changes.Reader.TryRead(out _));
+
+        // A different subcommand still asks and can be declined.
+        using var push = JsonDocument.Parse(
+            """{"argv":["/usr/bin/git","push"],"workingDirectory":"/work"}""");
+        var third = presenter.RequestAsync(
+            new ProcessExecutionApprovalRequest(session, "process_spawn", "Requires review", push.RootElement),
+            token);
+        var pushRequest = Assert.IsType<AgentSchemaRequest>((await subscriber.Changes.Reader.ReadAsync(token)).Request);
+        Assert.Null(registry.AnswerSession(session, pushRequest.RequestId, "decline", "no"));
+        Assert.False((await third).Approved);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task AnApprovalRequestPublishesAnInputRequestFrame()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

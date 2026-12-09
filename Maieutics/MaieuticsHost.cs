@@ -397,7 +397,8 @@ public static class MaieuticsHost
                 services.GetRequiredService<IFrontendSessionFramePublisher>(),
                 services.GetRequiredService<ILogger<FrontendToolApprovalPresenter>>(),
                 ReadApprovalWaitTimeout(services.GetRequiredService<IConfiguration>()),
-                services.GetRequiredService<AgentRequestRegistry>()));
+                services.GetRequiredService<AgentRequestRegistry>(),
+                services.GetRequiredService<AgentToolApprovalMemory>()));
         // The session-scoped "always allow" memory outlives individual runs.
         builder.Services.AddSingleton<AgentToolApprovalMemory>();
         // The same presenter is the child-scope registry the spawn paths register into, so an

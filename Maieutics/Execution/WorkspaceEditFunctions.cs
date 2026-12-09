@@ -126,9 +126,10 @@ internal sealed class WorkspaceEditFunctions
     }
 
     /// <summary>Enforces the session's write policy on one workspace write target — the
-    /// model-tool surface baseline (the workspace root) minus configuration denials — so a
-    /// write denial bites the same whichever channel lands the change. The instruction-surface
-    /// gate runs first and stays stricter: instruction files are that gate's own domain.</summary>
+    /// model-tool surface baseline (the workspace root and every mounted project root) minus
+    /// configuration denials — so a write denial bites the same whichever channel lands the
+    /// change. The instruction-surface gate runs first and stays stricter: instruction files are
+    /// that gate's own domain.</summary>
     private void EnforceWritePolicy(string uri, AIFunctionArguments arguments)
     {
         if (_acquirer is null) return;

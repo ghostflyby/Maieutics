@@ -125,9 +125,85 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_workspace.Path, ".agents", "skills", "x", "SKILL.md")));
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task RegisteredProjectLinksAreReadableAndWritableThroughTheManagedHop()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var project = Path.Combine(_workspace.ParentPath, "project");
+        Directory.CreateDirectory(Path.Combine(project, "src"));
+        await File.WriteAllTextAsync(Path.Combine(project, "src", "main.cs"), "needle\n", cancellationToken);
+        var workspace = CreateLinkedWorkspace(project, "linked");
+        var functions = new WorkspaceFunctions(workspace, acquirer: TestPermissionPolicies.Unconfigured());
+        var edit = new WorkspaceEditFunctions(workspace, acquirer: TestPermissionPolicies.Unconfigured());
+
+        var read = Assert.IsType<JsonElement>(await InvokeAsync(
+            functions.Functions, "read_text", """{"uri":"workspace://local/projects/linked/src/main.cs"}"""));
+        Assert.Equal("needle", read.GetProperty("text").GetString());
+
+        var listed = Assert.IsType<JsonElement>(await InvokeAsync(
+            functions.Functions, "list_directory", """{"uri":"workspace://local/projects/linked"}"""));
+        Assert.Equal("src", Assert.Single(listed.GetProperty("entries").EnumerateArray()).GetProperty("name").GetString());
+
+        var search = Assert.IsType<JsonElement>(await InvokeAsync(
+            functions.Functions, "search_text",
+            """{"query":"needle","uri":"workspace://local/projects/linked"}"""));
+        Assert.Equal(
+            "workspace://local/projects/linked/src/main.cs",
+            Assert.Single(search.GetProperty("matches").EnumerateArray()).GetProperty("uri").GetString());
+
+        await InvokeAsync(edit.Functions, "write_text",
+            """{"uri":"workspace://local/projects/linked/written.md","content":"written"}""");
+        Assert.Equal("written", await File.ReadAllTextAsync(Path.Combine(project, "written.md"), cancellationToken));
+
+        await InvokeAsync(edit.Functions, "edit_text",
+            """{"uri":"workspace://local/projects/linked/src/main.cs","oldText":"needle","newText":"edited"}""");
+        Assert.Equal("edited\n", await File.ReadAllTextAsync(Path.Combine(project, "src", "main.cs"), cancellationToken));
+
+        await InvokeAsync(edit.Functions, "apply_patch",
+            """{"patch":"*** Begin Patch\n*** Add File: projects/linked/patched.md\n+patched\n*** End Patch\n"}""");
+        Assert.Equal("patched\n", await File.ReadAllTextAsync(Path.Combine(project, "patched.md"), cancellationToken));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ConfiguredDenialsBindLinkedProjectPaths()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var project = Path.Combine(_workspace.ParentPath, "project");
+        var denied = Path.Combine(project, "private");
+        Directory.CreateDirectory(denied);
+        await File.WriteAllTextAsync(Path.Combine(denied, "key.txt"), "needle\n", cancellationToken);
+        var workspace = CreateLinkedWorkspace(project, "linked");
+
+        var readFailure = await Record.ExceptionAsync(() => InvokeAsync(
+            new WorkspaceFunctions(workspace, acquirer: Denying(PermissionKind.Read, denied)).Functions,
+            "read_text",
+            """{"uri":"workspace://local/projects/linked/private/key.txt"}"""));
+        Assert.Equal("workspace_read_forbidden", Assert.IsType<AgentToolException>(readFailure).Code);
+
+        var edit = new WorkspaceEditFunctions(workspace, acquirer: Denying(PermissionKind.Write, denied));
+        var writeFailure = await Record.ExceptionAsync(() => InvokeAsync(
+            edit.Functions, "write_text",
+            """{"uri":"workspace://local/projects/linked/private/new.md","content":"x"}"""));
+        Assert.Equal("workspace_write_forbidden", Assert.IsType<AgentToolException>(writeFailure).Code);
+
+        var patchFailure = await Record.ExceptionAsync(() => InvokeAsync(
+            edit.Functions, "apply_patch",
+            """{"patch":"*** Begin Patch\n*** Update File: projects/linked/private/key.txt\n@@\n-needle\n+changed\n*** End Patch\n"}"""));
+        Assert.Equal("workspace_write_forbidden", Assert.IsType<AgentToolException>(patchFailure).Code);
+        Assert.Equal("needle\n", await File.ReadAllTextAsync(Path.Combine(denied, "key.txt"), cancellationToken));
+    }
+
     private Workspace CreateWorkspace()
     {
         return Workspace.Create(_workspace.Path, _workspace.Path);
+    }
+
+    private Workspace CreateLinkedWorkspace(string projectPath, string name)
+    {
+        var home = WorkspaceHome.Ensure(_workspace.Path, _workspace.Path);
+        var workspace = Workspace.Create(home);
+        workspace.OpenLink(projectPath, name);
+        return workspace;
     }
 
     [Fact]
@@ -167,18 +243,21 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
         {
             Kinds = new Dictionary<PermissionKind, PermissionKindRules>
             {
-                [PermissionKind.Instructions] = new() {Allow = [Path.Combine(_workspace.Path,"literal","AGENTS.md")]}
+                [PermissionKind.Instructions] = new() { Allow = [Path.Combine(_workspace.Path, "literal", "AGENTS.md")] }
             }
-        }),new NullVariableSource());
-        var edit = new WorkspaceEditFunctions(CreateWorkspace(),acquirer:acquirer);
-        var arguments = new AIFunctionArguments { Context = new Dictionary<object, object?>
+        }), new NullVariableSource());
+        var edit = new WorkspaceEditFunctions(CreateWorkspace(), acquirer: acquirer);
+        var arguments = new AIFunctionArguments
         {
-            [typeof(ScriptInvocationContext)] = new ScriptInvocationContext(AgentSessionId.Create().Value.ToString("N"))
-        }};
+            Context = new Dictionary<object, object?>
+            {
+                [typeof(ScriptInvocationContext)] = new ScriptInvocationContext(AgentSessionId.Create().Value.ToString("N"))
+            }
+        };
         // The physical parent is literally "literal%2f", not "literal/".
-        var failure = Assert.Throws<AgentToolException>(()=>edit.AuthorizeDocumentSave(
-            "workspace://local/literal%252f/AGENTS.md",arguments));
-        Assert.Equal("instructions_write_forbidden",failure.Code);
+        var failure = Assert.Throws<AgentToolException>(() => edit.AuthorizeDocumentSave(
+            "workspace://local/literal%252f/AGENTS.md", arguments));
+        Assert.Equal("instructions_write_forbidden", failure.Code);
     }
 
     private WorkspaceFunctions CreateFunctions(PermissionPolicyAcquirer acquirer)

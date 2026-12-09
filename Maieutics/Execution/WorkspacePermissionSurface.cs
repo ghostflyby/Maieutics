@@ -5,27 +5,42 @@ namespace Maieutics.Execution;
 
 /// <summary>
 ///     The model-tool surface's permission baseline and the shared judge for the kernel's
-///     workspace read/write gates. The baseline grants read and write of the workspace root —
-///     exactly what the kernel's own containment gave these tools before a policy existed — so an
-///     unconfigured host keeps its behavior while configuration denials subtract uniformly from
-///     local and bridged calls (AGENTS.md invariant 20): attaching an IDE frontend can never
-///     change what a session may read or write. Instruction surfaces keep their own stricter
-///     gate and are not loosened by this baseline.
+///     workspace read/write gates. The baseline grants read and write of the workspace root and
+///     of every registered managed project link's canonical target — exactly what the kernel's
+///     own containment gave these tools before a policy existed — so an unconfigured host keeps
+///     its behavior while configuration denials subtract uniformly from local and bridged calls
+///     (AGENTS.md invariant 20): attaching an IDE frontend can never change what a session may
+///     read or write. Instruction surfaces keep their own stricter gate and are not loosened by
+///     this baseline.
 /// </summary>
 internal static class WorkspacePermissionSurface
 {
     /// <summary>The calling-surface baseline for model-initiated workspace tools: read and write
-    /// of the workspace root, the containment the tools enforced before permissions
-    /// existed.</summary>
-    internal static PermissionLayer ModelToolBaseline(string workspaceRoot)
+    /// of the workspace root and of the targets the snapshot's managed links resolve to — the
+    /// containment the tools enforced before permissions existed, widened to the projects the
+    /// workspace home mounts under <c>projects/&lt;name&gt;</c>. The mounts are logical; the
+    /// verdicts are physical, so the grant must name the link target, not the root-relative
+    /// link path.</summary>
+    internal static PermissionLayer ModelToolBaseline(WorkspaceSnapshot workspace)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        ArgumentNullException.ThrowIfNull(workspace);
+        var read = new List<string> { workspace.RootPath };
+        var write = new List<string> { workspace.RootPath };
+        if (workspace.Links is { } links)
+        {
+            foreach (var target in links.TargetsByName.Values)
+            {
+                read.Add(target);
+                write.Add(target);
+            }
+        }
+
         return new PermissionLayer
         {
             Kinds = new Dictionary<PermissionKind, PermissionKindRules>
             {
-                [PermissionKind.Read] = new() { Allow = [workspaceRoot] },
-                [PermissionKind.Write] = new() { Allow = [workspaceRoot] }
+                [PermissionKind.Read] = new() { Allow = read },
+                [PermissionKind.Write] = new() { Allow = write }
             }
         };
     }
@@ -58,7 +73,7 @@ internal static class WorkspacePermissionSurface
         AgentSessionId? sessionId)
     {
         ArgumentNullException.ThrowIfNull(acquirer);
-        return acquirer.Acquire(ModelToolBaseline(workspace.Capture().RootPath), sessionId);
+        return acquirer.Acquire(ModelToolBaseline(workspace.Capture()), sessionId);
     }
 
     /// <summary>Whether one physical path is permitted under an already-acquired policy:

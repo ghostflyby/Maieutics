@@ -1259,7 +1259,7 @@ public sealed class AgentSession : IAgentSession
             ToolInvocationRecord record,
             CancellationToken cancellationToken)
         {
-            var classification = AgentToolClassification.From(function);
+            var classification = AgentToolClassification.Resolve(function, record.Arguments);
             var requiresApproval = approval.Policy.RequiresApproval(
                 function.Name,
                 classification,

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.Execution;
@@ -22,7 +23,7 @@ public sealed class BuiltInToolClassificationTests
     [InlineData("write_text", false, false)]
     [InlineData("repl_execute", false, false)]
     [InlineData("terminal_run", false, false)]
-    [InlineData("apply_patch", false, true)]
+    [InlineData("apply_patch", false, false)]
     [InlineData("ide_debug_control", false, true)]
     public void BuiltInToolsDeclareTheirClassification(string name, bool readOnly, bool destructive)
     {
@@ -78,4 +79,94 @@ public sealed class BuiltInToolClassificationTests
             Assert.Equal(BuiltInToolClassifications.For(tool.Name), AgentToolClassification.From(tool));
         }
     }
+
+    [Fact]
+    public void AnOrdinaryPatchStaysTheMutatingToolClassification()
+    {
+        using var arguments = PatchArguments(
+            """
+            *** Begin Patch
+            *** Add File: added.txt
+            +added body
+            *** Update File: existing.txt
+            @@
+             old
+            -old
+            +new
+            *** End Patch
+            """);
+
+        Assert.Null(WorkspaceEditFunctions.ClassifyApplyPatchCall(arguments.RootElement));
+    }
+
+    [Fact]
+    public void ADeletionPatchEscalatesToDestructive()
+    {
+        using var arguments = PatchArguments(
+            """
+            *** Begin Patch
+            *** Delete File: doomed.txt
+            *** End Patch
+            """);
+
+        Assert.Equal(
+            BuiltInToolClassifications.Destructive,
+            WorkspaceEditFunctions.ClassifyApplyPatchCall(arguments.RootElement));
+    }
+
+    [Theory]
+    [InlineData("""{"patch":"not a patch"}""")]
+    [InlineData("""{"patch":""}""")]
+    [InlineData("""{"patch":42}""")]
+    [InlineData("""{}""")]
+    public void AnUnreadableOrUnparsablePatchFailsClosed(string json)
+    {
+        using var arguments = JsonDocument.Parse(json);
+        Assert.Equal(
+            BuiltInToolClassifications.Destructive,
+            WorkspaceEditFunctions.ClassifyApplyPatchCall(arguments.RootElement));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TheDefaultPolicyPromptsOnlyForADeletePatch()
+    {
+        await using var area = TempArea.Create("apply-patch-classification");
+        var configurationFile = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(configurationFile, "{}", TestContext.Current.CancellationToken);
+        await using var host = TestMaieuticsHost
+            .CreateApplicationBuilder(["--config", configurationFile])
+            .Build();
+
+        var applyPatch = host.Services.GetRequiredService<WorkspaceEditFunctions>().Functions
+            .Single(static tool => tool.Name == "apply_patch");
+        Assert.Equal(BuiltInToolClassifications.Mutating, AgentToolClassification.From(applyPatch));
+        var policy = new AgentToolApprovalPolicy();
+
+        using var add = PatchArguments(
+            """
+            *** Begin Patch
+            *** Add File: added.txt
+            +added body
+            *** End Patch
+            """);
+        Assert.False(policy.RequiresApproval(
+            "apply_patch",
+            AgentToolClassification.Resolve(applyPatch, add.RootElement),
+            out _));
+
+        using var delete = PatchArguments(
+            """
+            *** Begin Patch
+            *** Delete File: doomed.txt
+            *** End Patch
+            """);
+        Assert.True(policy.RequiresApproval(
+            "apply_patch",
+            AgentToolClassification.Resolve(applyPatch, delete.RootElement),
+            out var reason));
+        Assert.Contains("destroy", reason);
+    }
+
+    private static JsonDocument PatchArguments(string patch) =>
+        JsonDocument.Parse(JsonSerializer.Serialize(new { patch }));
 }

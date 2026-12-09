@@ -4,41 +4,81 @@ namespace Maieutics.Frontend;
 
 /// <summary>The display-plane surface for spawned child runs (ADR 0030 decisions 7 and 8):
 /// renders every child event and lifecycle notification into frontend frames and forwards
-/// them live into the attached parent run's stream, so a child's activity flows on the
-/// session's events socket under the child's own runId. When no run stream is attached
-/// (headless turns), events fall back to a bounded per-child retained buffer — a diagnostic
-/// store, not a protocol surface; the child run's own event channel stays the semantic
-/// stream. The tap also maps each live child run to its owning session so the run cancel
-/// endpoint can address children.</summary>
+/// them live into the stream of the child's display owner — the outermost session and run of
+/// its spawn chain — so nested children ride the top-level stream under their own runIds and
+/// concurrent sessions never receive each other's children. When the owning session has no
+/// attached stream (headless turns, or a detached child between runs), events fall back to a
+/// bounded per-child retained buffer — a diagnostic store, not a protocol surface; the child
+/// run's own event channel stays the semantic stream. The tap also maps each live child run to
+/// its owning session so the run cancel endpoint can address children, including nested ones.</summary>
 internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubagentLifecycleSink
 {
     private const int EventsPerChildCapacity = 512;
     private const int RetainedChildCapacity = 32;
 
     private readonly Lock _gate = new();
+    private int _settledNotifications;
     private readonly Dictionary<AgentSessionId, Queue<AgentEvent>> _children = new();
-    private readonly Dictionary<AgentRunId, AgentSessionId> _parentByChildRun = new();
-    private FrontendRunStream? _stream;
+    private readonly Dictionary<AgentSessionId, FrontendRunStream> _streams = new();
+    private readonly Dictionary<AgentRunId, AgentSessionId> _ownerByChildRun = new();
 
     /// <summary>Diagnostic counter of settled notifications this tap accepted; incremented
     /// before the terminal frame is published so a missing frame with a count of one points
     /// at the stream, not at the Agent host.</summary>
-    internal int SettledNotifications { get; private set; }
+    internal int SettledNotifications
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _settledNotifications;
+            }
+        }
+    }
 
-    /// <summary>Attaches the parent run stream that child frames forward into, replacing any
-    /// previous attachment. Children never outlive their parent run (join-before-complete),
-    /// so a stale attachment publishes nothing; each new run re-attaches.</summary>
+    /// <summary>Diagnostic count of attached session streams; a settled run detaches its own
+    /// attachment, so a nonzero count after every run settled means a leaked routing entry.</summary>
+    internal int AttachedStreamCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _streams.Count;
+            }
+        }
+    }
+
+    /// <summary>Attaches a session's run stream as the destination of that session's child
+    /// frames, replacing any previous attachment for the same session. A run-spawned child
+    /// never outlives its owner run (join-before-complete), so a stale attachment publishes
+    /// nothing; a detached child may outlive the run and falls back to the retained buffer
+    /// until the next run of its session attaches. Each new run re-attaches under its session.</summary>
     internal void Attach(FrontendRunStream attachedStream)
     {
         ArgumentNullException.ThrowIfNull(attachedStream);
         lock (_gate)
         {
-            _stream = attachedStream;
+            _streams[attachedStream.SessionId] = attachedStream;
+        }
+    }
+
+    /// <summary>Removes one session's attachment when it is still the one the settling run
+    /// installed; a replacement attached in the meantime stays live.</summary>
+    internal void Detach(AgentSessionId sessionId, FrontendRunStream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        lock (_gate)
+        {
+            if (_streams.TryGetValue(sessionId, out var current) && ReferenceEquals(current, stream))
+                _streams.Remove(sessionId);
         }
     }
 
     /// <inheritdoc />
     public ValueTask OnSubagentStartedAsync(
+        AgentSessionId ownerSessionId,
+        AgentRunId? ownerRunId,
         AgentSessionId childSessionId,
         AgentRunId childRunId,
         CancellationToken cancellationToken)
@@ -46,9 +86,10 @@ internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubag
         FrontendRunStream? target;
         lock (_gate)
         {
-            target = _stream;
-            if (target is not null)
-                _parentByChildRun[childRunId] = target.SessionId;
+            target = ResolveStreamLocked(ownerSessionId, ownerRunId);
+            // Live children are addressable for the cancel endpoint even when no stream is
+            // attached: a detached child can be cancelled while its session runs nothing.
+            _ownerByChildRun[childRunId] = ownerSessionId;
         }
 
         target?.PublishChildFrame(new FrontendEventFrame(
@@ -59,6 +100,8 @@ internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubag
 
     /// <inheritdoc />
     public ValueTask OnSubagentEventAsync(
+        AgentSessionId ownerSessionId,
+        AgentRunId? ownerRunId,
         AgentSessionId childSessionId,
         AgentEvent agentEvent,
         CancellationToken cancellationToken)
@@ -67,7 +110,7 @@ internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubag
         FrontendRunStream? target;
         lock (_gate)
         {
-            target = _stream;
+            target = ResolveStreamLocked(ownerSessionId, ownerRunId);
             // Without a live stream the events fall back to the bounded per-child retained
             // buffer; with one, the stream's own replay retention takes over.
             if (target is null)
@@ -85,6 +128,8 @@ internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubag
 
     /// <inheritdoc />
     public ValueTask OnSubagentSettledAsync(
+        AgentSessionId ownerSessionId,
+        AgentRunId? ownerRunId,
         AgentSessionId childSessionId,
         AgentRunId childRunId,
         AgentSubagentStatus status,
@@ -93,9 +138,9 @@ internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubag
         FrontendRunStream? target;
         lock (_gate)
         {
-            target = _stream;
-            _parentByChildRun.Remove(childRunId);
-            SettledNotifications++;
+            target = ResolveStreamLocked(ownerSessionId, ownerRunId);
+            _ownerByChildRun.Remove(childRunId);
+            _settledNotifications++;
         }
 
         // A child's terminal frame carries no sequence, mirroring the parent stream's
@@ -111,13 +156,27 @@ internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubag
         return ValueTask.CompletedTask;
     }
 
+    /// <summary>Resolves the owning session's attached stream for one child, or null when the
+    /// session has no stream or its stream serves a different run than the child's owner run.</summary>
+    private FrontendRunStream? ResolveStreamLocked(AgentSessionId ownerSessionId, AgentRunId? ownerRunId)
+    {
+        if (!_streams.TryGetValue(ownerSessionId, out var stream))
+            return null;
+
+        // A run-spawned child cannot outlive its owner run, so a stream serving another run is
+        // a replacement that must not display this child's frames. A detached child has no
+        // owner run and rides whichever stream the owning session currently publishes.
+        return ownerRunId is { } runId && stream.RunId != runId ? null : stream;
+    }
+
     /// <summary>Resolves the owning session of one live child run, for the run cancel
-    /// endpoint; null when no live child run is attached to a frontend stream.</summary>
-    internal bool TryGetParentSession(AgentRunId childRunId, out AgentSessionId parentSessionId)
+    /// endpoint; null when no live child run is registered. The session is the root of the
+    /// spawn chain, so a nested child resolves to the same session as its top-level ancestor.</summary>
+    internal bool TryGetOwnerSession(AgentRunId childRunId, out AgentSessionId ownerSessionId)
     {
         lock (_gate)
         {
-            return _parentByChildRun.TryGetValue(childRunId, out parentSessionId);
+            return _ownerByChildRun.TryGetValue(childRunId, out ownerSessionId);
         }
     }
 

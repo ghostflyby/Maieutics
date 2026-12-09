@@ -630,12 +630,18 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 stream.AttachCommittedTarget(() => FindBranchTarget(id, runId), view.Publish);
             }
         }
+
+        if (_subagentEvents is { } subagentEvents)
+        {
+            // The tap routes each child to the root session that owns its spawn chain, so the
+            // attachment is per run stream and never global; settlement releases it
+            // deterministically.
+            subagentEvents.Attach(stream);
+            stream.AttachSettlementCallback(() => subagentEvents.Detach(stream.SessionId, stream));
+        }
+
         stream.Start(scope);
         _registry.Add(stream);
-        // Child runs spawned by this run forward their frames into the stream while it is
-        // current; children cannot outlive it (join-before-complete), so no detach is needed
-        // — the next run re-attaches the tap to its own stream.
-        _subagentEvents?.Attach(stream);
 
         HubFor(session.Id).Announce(stream);
         return new FrontendTurnAccepted(run.Id.Value.ToString("N"));
@@ -858,9 +864,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     }
 
     /// <summary>Cancels a run cooperatively and waits for its termination. A runId that does
-    /// not match a retained session run is then resolved against the addressed (or foreground)
-    /// session's live subagent children (ADR 0030 decision 6): cancelling a child is scoped to
-    /// its owning session's runs and waits for the child to settle.</summary>
+    /// not match a retained session run is then resolved against the owning session's live
+    /// subagent children (ADR 0030 decision 6): the display-plane tap maps each live child to
+    /// the root session that owns it, and the search descends the spawn chain so a nested child
+    /// is reachable from that root. A mapped session that is no longer live, or a run that no
+    /// live child matches, is the typed not-found answer — never an unhandled exception.</summary>
     public async Task CancelRunAsync(string runId, CancellationToken cancellationToken)
     {
         if (TryGetRun(runId, out var stream) && stream is not null)
@@ -880,12 +888,10 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         if (!Guid.TryParseExact(runId, "N", out var childRunValue))
             throw new FrontendFailureException(FrontendErrors.NotFound, $"No retained run matches '{runId}'.");
         var childRunId = new AgentRunId(childRunValue);
-        var childSessionId = _subagentEvents?.TryGetParentSession(childRunId, out var mapped)
-            is true
+        var ownerSessionId = _subagentEvents?.TryGetOwnerSession(childRunId, out var mapped) is true
             ? mapped
             : _sessionManager.Id;
-        if (_sessionManager.RuntimeSession(childSessionId) is not { } session ||
-            session.SubagentHost.FindChild(childRunId) is not { } child)
+        if (ResolveChildRun(ownerSessionId, childRunId) is not { } child)
             throw new FrontendFailureException(FrontendErrors.NotFound, $"No retained run matches '{runId}'.");
 
         try
@@ -896,6 +902,24 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         {
             // The caller stopped waiting; the child-side cancellation continues independently.
         }
+    }
+
+    /// <summary>Resolves one live child run from its root owning session, descending the spawn
+    /// chain so nested children are addressable. A session evicted between the tap's mapping and
+    /// this request reads as absent rather than faulting the endpoint.</summary>
+    private AgentSubagentHost.ChildRecord? ResolveChildRun(AgentSessionId ownerSessionId, AgentRunId childRunId)
+    {
+        AgentSession? session;
+        try
+        {
+            session = _sessionManager.RuntimeSession(ownerSessionId);
+        }
+        catch (AgentSessionNotFoundException)
+        {
+            return null;
+        }
+
+        return session?.SubagentHost.FindChildDeep(childRunId);
     }
 
     /// <summary>Requests cancellation of every retained run so process shutdown does not wait

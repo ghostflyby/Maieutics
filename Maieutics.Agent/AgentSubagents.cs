@@ -46,14 +46,28 @@ public sealed record AgentSubagentOptions
 
 /// <summary>Receives the ordered events of spawned child runs. The host is the single consumer
 /// of each child run's event stream and forwards every event here before the child can proceed;
-/// a failing sink therefore terminates the child run instead of stalling it at channel capacity.</summary>
+/// a failing sink therefore terminates the child run instead of stalling it at channel capacity.
+/// Every notification carries the display owner of the child: the outermost session and run of
+/// its spawn chain, so a nested child's frames ride the same top-level stream as its spawner's
+/// instead of whichever session attached last. A detached (session-scoped) child has no owning
+/// run.</summary>
 public interface IAgentSubagentEventSink
 {
     /// <summary>Receives one event of one spawned child run, in the child's run-local sequence order.</summary>
+    /// <param name="ownerSessionId">
+    ///     The session whose stream displays the child: its own session for a top-level spawn,
+    ///     the root ancestor session for a nested child.
+    /// </param>
+    /// <param name="ownerRunId">
+    ///     The outermost spawning run that owns the display stream, or null for a detached
+    ///     (session-scoped) child whose lifetime an orchestration surface outside any run owns.
+    /// </param>
     /// <param name="childSessionId">The session identity of the child run, distinct per spawned run.</param>
     /// <param name="agentEvent">The child run event.</param>
     /// <param name="cancellationToken">Cancels the forwarding; cancellation terminates the child run.</param>
     ValueTask OnSubagentEventAsync(
+        AgentSessionId ownerSessionId,
+        AgentRunId? ownerRunId,
         AgentSessionId childSessionId,
         AgentEvent agentEvent,
         CancellationToken cancellationToken);
@@ -67,21 +81,29 @@ public interface IAgentSubagentEventSink
 public interface IAgentSubagentLifecycleSink
 {
     /// <summary>Notifies that a child run started and its event stream is about to flow.</summary>
+    /// <param name="ownerSessionId">The session whose stream displays the child.</param>
+    /// <param name="ownerRunId">The outermost spawning run that owns the display stream, or null for a detached child.</param>
     /// <param name="childSessionId">The child run's session identity.</param>
     /// <param name="childRunId">The child run identifier.</param>
     /// <param name="cancellationToken">Cancels the notification; the child run is unaffected.</param>
     ValueTask OnSubagentStartedAsync(
+        AgentSessionId ownerSessionId,
+        AgentRunId? ownerRunId,
         AgentSessionId childSessionId,
         AgentRunId childRunId,
         CancellationToken cancellationToken);
 
     /// <summary>Notifies that a child run settled. Fired after the child's event stream has
     /// drained, so a rendering surface can close its view on the terminal notification.</summary>
+    /// <param name="ownerSessionId">The session whose stream displays the child.</param>
+    /// <param name="ownerRunId">The outermost spawning run that owns the display stream, or null for a detached child.</param>
     /// <param name="childSessionId">The child run's session identity.</param>
     /// <param name="childRunId">The child run identifier.</param>
     /// <param name="status">The child's terminal status.</param>
     /// <param name="cancellationToken">Cancels the notification; the child run is unaffected.</param>
     ValueTask OnSubagentSettledAsync(
+        AgentSessionId ownerSessionId,
+        AgentRunId? ownerRunId,
         AgentSessionId childSessionId,
         AgentRunId childRunId,
         AgentSubagentStatus status,
@@ -114,7 +136,9 @@ public sealed record AgentSubagentSpec
 /// <see cref="AgentToolContext" /> when subagents are enabled for the session.</summary>
 public interface IAgentSubagentSpawner
 {
-    /// <summary>Gets the owning session identifier.</summary>
+    /// <summary>Gets the session that hosts this spawner: the session whose run created it,
+    /// which for a nested spawner is the immediate parent session rather than the display
+    /// root that receives the child's frames.</summary>
     AgentSessionId SessionId { get; }
 
     /// <summary>Gets the parent run that owns every spawned child.</summary>
@@ -296,11 +320,14 @@ public sealed record AgentSubagentResult
 internal sealed class AgentSubagentHost(
     AgentSessionId sessionId,
     IAgentRunProfileProvider profileProvider,
-    IAgentObjectStore? objectStore)
+    IAgentObjectStore? objectStore,
+    Func<AgentSubagentOwner?>? rootOwner = null)
 {
     private readonly IAgentRunProfileProvider _profileProvider = profileProvider;
 
     private readonly IAgentObjectStore? _objectStore = objectStore;
+
+    private readonly Func<AgentSubagentOwner?>? _rootOwner = rootOwner;
 
     private readonly Lock _gate = new();
     private readonly Dictionary<AgentRunId, List<ChildRecord>> _childrenByParent = [];
@@ -360,6 +387,7 @@ internal sealed class AgentSubagentHost(
         }
 
         var linkedCts = new CancellationTokenSource();
+        var owner = _rootOwner?.Invoke() ?? new AgentSubagentOwner(sessionId, RunId: null);
         AgentSession childSession;
         IAgentRun childRun;
         try
@@ -369,7 +397,8 @@ internal sealed class AgentSubagentHost(
                     _profileProvider.AcquireAsync, subagents, spec, ResolveTools(spec.Tools, availableTools)),
                 objectStore: _objectStore)
             {
-                IsDetachedChild = true
+                IsDetachedChild = true,
+                RootOwner = owner
             };
             onChildSessionCreated?.Invoke(childSession.Id);
             childRun = await childSession
@@ -383,7 +412,7 @@ internal sealed class AgentSubagentHost(
             throw;
         }
 
-        var record = new ChildRecord(childSession.Id, childRun, linkedCts);
+        var record = new ChildRecord(owner, childSession, childRun, linkedCts);
         lock (_gate)
         {
             _detached.Add(record);
@@ -503,16 +532,19 @@ internal sealed class AgentSubagentHost(
         return resolved;
     }
 
-    /// <summary>Creates the per-run spawn context attached to the run's tool calls.</summary>
+    /// <summary>Creates the per-run spawn context attached to the run's tool calls. The root
+    /// owner is the outermost session and run of the caller's spawn chain, so children spawned
+    /// by a nested run still deliver their display frames to the stream that owns the chain.</summary>
     public Spawner CreateSpawner(
         AgentRunId parentRunId,
+        AgentSubagentOwner rootOwner,
         ImmutableDictionary<string, AIFunction> parentTools,
         AgentSessionOptions parentOptions,
         Func<IAgentRunProfileLease> retainProfile,
         Func<bool> parentClosing,
         bool humanApprovalAllowed = true)
     {
-        return new Spawner(this, sessionId, parentRunId, parentTools, parentOptions, retainProfile,
+        return new Spawner(this, sessionId, parentRunId, rootOwner, parentTools, parentOptions, retainProfile,
             parentClosing, humanApprovalAllowed);
     }
 
@@ -540,6 +572,26 @@ internal sealed class AgentSubagentHost(
                 .Concat(_detached)
                 .FirstOrDefault(record => record.RunId == childRunId);
         }
+    }
+
+    /// <summary>Looks up a live child run anywhere below this session's spawn tree, or null
+    /// when no live child matches. A nested child is registered under its intermediate child
+    /// session's own host, so the root session descends through each live child's retained
+    /// session; the display tap rolls nested frames up to the root and the cancel endpoint
+    /// resolves the addressed run through this search.</summary>
+    public ChildRecord? FindChildDeep(AgentRunId childRunId)
+    {
+        var pending = new Stack<ChildRecord>(ListChildren());
+        while (pending.Count > 0)
+        {
+            var record = pending.Pop();
+            if (record.RunId == childRunId)
+                return record;
+            foreach (var nested in record.ChildSession.SubagentHost.ListChildren())
+                pending.Push(nested);
+        }
+
+        return null;
     }
 
     /// <summary>Enumerates every live child of this session, across all parent runs plus the
@@ -616,6 +668,7 @@ internal sealed class AgentSubagentHost(
         AgentSubagentHost host,
         AgentSessionId sessionId,
         AgentRunId parentRunId,
+        AgentSubagentOwner rootOwner,
         ImmutableDictionary<string, AIFunction> parentTools,
         AgentSessionOptions parentOptions,
         Func<IAgentRunProfileLease> retainProfile,
@@ -673,12 +726,13 @@ internal sealed class AgentSubagentHost(
                         new ChildProfileProvider(_ => Task.FromResult(retainProfile()), subagents, spec, tools),
                         objectStore: host._objectStore)
                     {
-                        ParentRun = new AgentParentRun(sessionId, parentRunId, parentOptions.MaxToolResultBytes, parentClosing, humanApprovalAllowed)
+                        ParentRun = new AgentParentRun(sessionId, parentRunId, parentOptions.MaxToolResultBytes, parentClosing, humanApprovalAllowed),
+                        RootOwner = rootOwner
                     };
                     onChildSessionCreated?.Invoke(childSession.Id);
                     var childRun = await childSession.StartTurnAsync(AgentTurn.FromText(spec.Input), linkedCts.Token)
                         .ConfigureAwait(false);
-                    var record = new ChildRecord(childSession.Id, childRun, linkedCts);
+                    var record = new ChildRecord(rootOwner, childSession, childRun, linkedCts);
                     lock (host._gate)
                     {
                         children.Add(record);
@@ -771,14 +825,25 @@ internal sealed class AgentSubagentHost(
     }
 
     internal sealed class ChildRecord(
-        AgentSessionId childSessionId,
+        AgentSubagentOwner owner,
+        AgentSession childSession,
         IAgentRun run,
         CancellationTokenSource linkedCts) : IAgentSubagentHandle
     {
         private readonly TaskCompletionSource<AgentSubagentResult> _completionSource =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public AgentSessionId SessionId { get; } = childSessionId;
+        /// <summary>Gets the outermost session whose stream displays this child.</summary>
+        public AgentSessionId OwnerSessionId { get; } = owner.SessionId;
+
+        /// <summary>Gets the outermost spawning run that owns the display stream, or null for a
+        /// detached (session-scoped) child.</summary>
+        public AgentRunId? OwnerRunId { get; } = owner.RunId;
+
+        /// <summary>Gets the child session that hosts any children this child spawns in turn.</summary>
+        public AgentSession ChildSession { get; } = childSession;
+
+        public AgentSessionId SessionId { get; } = childSession.Id;
 
         public AgentRunId RunId { get; } = run.Id;
 
@@ -811,7 +876,8 @@ internal sealed class AgentSubagentHost(
                     ExtractReport(runResult.AssistantMessage),
                     runResult.Truncated,
                     runResult.Usage,
-                    null) { Images = runResult.Images };
+                    null)
+                { Images = runResult.Images };
             }
             catch (OperationCanceledException exception)
             {
@@ -834,14 +900,14 @@ internal sealed class AgentSubagentHost(
             {
                 if (lifecycle is not null)
                     await lifecycle
-                        .OnSubagentStartedAsync(SessionId, RunId, LinkedCts.Token)
+                        .OnSubagentStartedAsync(OwnerSessionId, OwnerRunId, SessionId, RunId, LinkedCts.Token)
                         .ConfigureAwait(false);
 
                 await foreach (var agentEvent in Run.Events
                                    .WithCancellation(LinkedCts.Token)
                                    .ConfigureAwait(false))
                 {
-                    await sink.OnSubagentEventAsync(SessionId, agentEvent, LinkedCts.Token)
+                    await sink.OnSubagentEventAsync(OwnerSessionId, OwnerRunId, SessionId, agentEvent, LinkedCts.Token)
                         .ConfigureAwait(false);
                 }
             }
@@ -871,7 +937,7 @@ internal sealed class AgentSubagentHost(
                 // settled and its result observed either way.
                 var result = await Completion.ConfigureAwait(false);
                 await lifecycle
-                    .OnSubagentSettledAsync(SessionId, RunId, result.Status, CancellationToken.None)
+                    .OnSubagentSettledAsync(OwnerSessionId, OwnerRunId, SessionId, RunId, result.Status, CancellationToken.None)
                     .ConfigureAwait(false);
             }
         }

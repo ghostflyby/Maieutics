@@ -1,5 +1,5 @@
-using Maieutics.Frontend;
 using System.Text.Json;
+using Maieutics.Frontend;
 
 namespace Maieutics.Product.Tests;
 
@@ -11,7 +11,7 @@ public sealed class FrontendConversationViewTests
         var view = new FrontendConversationView("session");
         view.Start("run", "input");
         view.Publish(new FrontendEventFrame("tool.started", RunId: "run", CallId: "agent-call", Tool: "read")
-            { TranscriptCallId = "provider-call" });
+        { TranscriptCallId = "provider-call" });
         view.Publish(new FrontendEventFrame("run.failed", RunId: "run", Code: "cancelled"));
         var location = view.Locate("run", 2,
             new FrontendMessage("tool", [new FrontendMessagePart("tool_result", CallId: "provider-call")]));
@@ -80,6 +80,44 @@ public sealed class FrontendConversationViewTests
         Assert.Equal(tail.Revision, page.Revision);
     }
 
+    [Theory]
+    [InlineData("run.completed", null)]
+    [InlineData("run.failed", "run_cancelled")]
+    public void ParentTerminalSealsAStillRunningChildRowAsInterrupted(string terminal, string? code)
+    {
+        var view = new FrontendConversationView("session");
+        view.Start("parent", "question");
+        view.Publish(new FrontendEventFrame("run.started", RunId: "detached"));
+        view.Publish(new FrontendEventFrame("text.delta", RunId: "detached", MessageId: "answer", Text: "working"));
+        Assert.Equal(1, view.PendingChildRunCount);
+
+        view.Publish(new FrontendEventFrame(terminal, RunId: "parent", Code: code, Message: "parent stopped"));
+
+        var page = view.Page(null, 80, null);
+        var row = Assert.Single(page.Entries, entry => entry.Id == "detached:child-run");
+        Assert.Equal("child-run", row.Kind);
+        Assert.Equal("sealed", row.State);
+        var summary = view.Content(row.Id, row.ContentRevision, page.Epoch).Text;
+        Assert.StartsWith("Subagent run interrupted", summary);
+        Assert.DoesNotContain("completed", summary);
+        Assert.Equal(0, view.PendingChildRunCount);
+    }
+
+    [Fact]
+    public void ChildActivityAtEntryCapacityDoesNotPublishAnEmptyChange()
+    {
+        var view = new FrontendConversationView("session");
+        view.Seed(new FrontendTranscript("session", 1,
+            [new FrontendTranscriptTurn("stored", false, null, Enumerable.Range(0, 99_999)
+                .Select(_ => new FrontendMessage("assistant", [new FrontendMessagePart("text", "x")]))
+                .ToArray())]));
+        // The next row is the capacity marker, so no child-run row can be created afterwards.
+        view.Start("parent", "question");
+        var before = view.Page(null, 1, null).Revision;
+        view.Publish(new FrontendEventFrame("run.started", RunId: "child"));
+        Assert.Equal(before, view.Page(null, 1, null).Revision);
+    }
+
     [Fact(Timeout = 10_000)]
     public async Task SnapshotSubscriptionFenceAndPageWatermarksRemainContiguous()
     {
@@ -126,27 +164,61 @@ public sealed class FrontendConversationViewTests
     [InlineData("run.completed", null)]
     [InlineData("run.failed", "cancelled")]
     [InlineData("run.failed", "agent_error")]
-    public void ChildTerminalSealsItsOpenRowsWithoutEndingTheParent(string terminal, string? code)
+    public void ChildRunActivityBecomesOneOpenChildRowAndSealsOnItsTerminalFrame(string terminal, string? code)
     {
         var view = new FrontendConversationView("session");
         view.Start("parent", "question");
         view.Publish(new FrontendEventFrame("text.delta", RunId: "parent", MessageId: "parent-answer", Text: "parent"));
-        view.Publish(new FrontendEventFrame("text.delta", RunId: "child", MessageId: "answer", Text: "partial child"));
-        view.Publish(new FrontendEventFrame("reasoning.delta", RunId: "child", MessageId: "summary", Text: "summary"));
+        view.Publish(new FrontendEventFrame("run.started", RunId: "child"));
         view.Publish(new FrontendEventFrame("tool.started", RunId: "child", CallId: "tool", Tool: "read"));
-        var (_, channel) = view.Subscribe();
-        try
+        for (var index = 0; index < 64; index++)
         {
-            view.Publish(new FrontendEventFrame(terminal, RunId: "child", Code: code, Message: "child stopped"));
-            Assert.True(channel.Reader.TryRead(out var frame));
-            Assert.Equal("parent", frame.ActiveRunId);
-            var change = Assert.IsType<FrontendViewChange>(frame.Change);
-            Assert.Equal(3, change.Operations.Count(operation => operation.Entry.InteractionId == "child" && operation.Entry.Kind != "diagnostic"));
-            var rows = view.Page(null, 80, null).Entries;
-            Assert.All(rows.Where(row => row.InteractionId == "child"), row => Assert.Equal("sealed", row.State));
-            Assert.Equal("open", Assert.Single(rows, row => row.Id == "parent:message:parent-answer").State);
+            view.Publish(new FrontendEventFrame("text.delta", RunId: "child", MessageId: "answer",
+                Text: $"partial child {index}"));
         }
-        finally { view.Unsubscribe(channel); }
+        view.Publish(new FrontendEventFrame("reasoning.delta", RunId: "child", MessageId: "summary", Text: "summary"));
+        view.Publish(new FrontendEventFrame("message.completed", RunId: "child", MessageId: "answer",
+            AgentMessage: new FrontendMessage("assistant", [new FrontendMessagePart("text", "child report")])));
+
+        var running = view.Page(null, 80, null);
+        var open = Assert.Single(running.Entries, entry => entry.InteractionId == "child");
+        Assert.Equal("child-run", open.Kind);
+        Assert.Equal("open", open.State);
+        Assert.DoesNotContain(running.Entries, entry => entry.InteractionId == "child" && entry.Kind != "child-run");
+        var parentEntry = Assert.Single(running.Entries, entry => entry.Id == "parent:message:parent-answer");
+        Assert.Equal("parent", view.Content(parentEntry.Id, parentEntry.ContentRevision, running.Epoch).Text);
+
+        view.Publish(new FrontendEventFrame(terminal, RunId: "child", Code: code, Message: "child stopped"));
+
+        var settled = view.Page(null, 80, null);
+        var sealedRow = Assert.Single(settled.Entries, entry => entry.InteractionId == "child");
+        Assert.Equal("child-run", sealedRow.Kind);
+        Assert.Equal("sealed", sealedRow.State);
+        var summary = view.Content(sealedRow.Id, sealedRow.ContentRevision, settled.Epoch).Text;
+        Assert.StartsWith("Subagent run ", summary);
+        Assert.True(summary.Length <= 240, "The child-run summary must stay bounded.");
+        Assert.DoesNotContain("partial child", summary);
+        Assert.DoesNotContain("child report", summary);
+        Assert.Equal("open", Assert.Single(settled.Entries, entry => entry.Id == "parent:message:parent-answer").State);
+    }
+
+    [Fact]
+    public void EachChildRunOwnsExactlyOneChildRunRow()
+    {
+        var view = new FrontendConversationView("session");
+        view.Start("parent", "question");
+        foreach (var child in new[] { "child-a", "child-b" })
+        {
+            view.Publish(new FrontendEventFrame("run.started", RunId: child));
+            view.Publish(new FrontendEventFrame("tool.started", RunId: child, CallId: "tool", Tool: "read"));
+            view.Publish(new FrontendEventFrame("run.completed", RunId: child));
+        }
+
+        var rows = view.Page(null, 80, null).Entries.Where(entry => entry.Kind == "child-run").ToArray();
+        Assert.Equal(["child-a", "child-b"], rows.Select(row => row.InteractionId));
+        Assert.All(rows, row => Assert.Equal("sealed", row.State));
+        Assert.DoesNotContain(view.Page(null, 80, null).Entries,
+            entry => entry.Kind is "message" or "tool" && entry.InteractionId is "child-a" or "child-b");
     }
 
     [Fact(Timeout = 10_000)]

@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.Channels;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Frontend;
@@ -105,6 +107,386 @@ public sealed class SubagentFrontendFramesTests
         }
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task ConcurrentSessionsReceiveOnlyTheirOwnChildFrames()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+
+        var buffer = new SubagentEventBuffer();
+        var client = new SessionRoutingChatClient();
+
+        async ValueTask<JsonElement> SpawnAsync(AIFunctionArguments arguments, CancellationToken spawnToken)
+        {
+            var input = arguments.TryGetValue("input", out var raw) && raw is string text ? text : "child task";
+            var handle = await AgentSubagentContext.GetRequired(arguments)
+                .StartChildAsync(new AgentSubagentSpec { Input = input, Tools = [] }, spawnToken)
+                .ConfigureAwait(false);
+            if (input.StartsWith("child-a", StringComparison.Ordinal))
+                client.ChildAStarted.TrySetResult(handle);
+            else
+                client.ChildBStarted.TrySetResult(handle);
+            return JsonSerializer.SerializeToElement(new SpawnValue("started"),
+                SubagentFrameJsonContext.Default.SpawnValue);
+        }
+
+        await using var manager = new MaieuticsAgentSessionManager(
+            new FixedProfileProvider(new AgentRunProfile(
+                client,
+                new AgentSessionOptions(),
+                tools: [CreateSpawnTool("agent_spawn", SpawnAsync)])),
+            familiesRoot: null,
+            storeFactory: null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance,
+            subagents: new AgentSubagentOptions { MaxDepth = 1, EventSink = buffer });
+        var service = new FrontendSessionService(
+            manager,
+            new MaieuticsCommandExecutor(manager, null, null, null, null),
+            new FrontendDenoReplPresentationRouter(),
+            NullLogger<FrontendSessionService>.Instance,
+            subagentEvents: buffer);
+        var sessionA = manager.Id;
+        var sessionB = manager.StartNew();
+
+        var acceptedA = await service.StartTurnAsync(sessionA.ToString(), "parent-a", token);
+        var streamA = RetainedStream(service, acceptedA.RunId);
+        var (_, channelA) = streamA.Subscribe(0);
+        // The run's model request waits for its stream, so no child frame predates the tap.
+        client.SpawnA.TrySetResult();
+
+        var handleA = await client.ChildAStarted.Task.WaitAsync(token);
+        var childARunId = handleA.RunId.Value.ToString("N");
+        await ReadUntilAsync(channelA.Reader,
+            frame => frame.Type == "text.delta" && frame.RunId == childARunId, token);
+        Assert.True(buffer.TryGetOwnerSession(handleA.RunId, out var childAOwner));
+        Assert.Equal(sessionA, childAOwner);
+
+        var acceptedB = await service.StartTurnAsync(sessionB.ToString(), "parent-b", token);
+        var streamB = RetainedStream(service, acceptedB.RunId);
+        var (_, channelB) = streamB.Subscribe(0);
+        client.SpawnB.TrySetResult();
+
+        var handleB = await client.ChildBStarted.Task.WaitAsync(token);
+        var childBRunId = handleB.RunId.Value.ToString("N");
+        await ReadUntilAsync(channelB.Reader,
+            frame => frame.Type == "text.delta" && frame.RunId == childBRunId, token);
+
+        // Session B attached its stream most recently; child A's remaining frames must still
+        // reach session A's stream and never session B's.
+        client.ChildGateA.TrySetResult();
+        await ReadUntilAsync(channelA.Reader,
+            frame => frame.Type == "run.completed" && frame.RunId == childARunId, token);
+        Assert.False(buffer.TryGetOwnerSession(handleA.RunId, out _));
+
+        var (replayA, _) = streamA.Subscribe(0);
+        var (replayB, _) = streamB.Subscribe(0);
+        Assert.Contains(replayA, frame => frame.RunId == childARunId);
+        Assert.DoesNotContain(replayB, frame => frame.RunId == childARunId);
+        Assert.Contains(replayB, frame => frame.RunId == childBRunId);
+        Assert.DoesNotContain(replayA, frame => frame.RunId == childBRunId);
+
+        client.ReleaseParentA.TrySetResult();
+        client.ReleaseParentB.TrySetResult();
+        await streamA.Settled.WaitAsync(token);
+        await streamB.Settled.WaitAsync(token);
+
+        // Both attachments were released by their own settlement: no cross-run routing entry
+        // outlives the streams it pointed at.
+        Assert.Equal(0, buffer.AttachedStreamCount);
+        Assert.Equal(2, buffer.SettledNotifications);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task NestedGrandchildFramesRideTheTopLevelStream()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+
+        await using var harness = CreateNestedHarness(parkGrandchild: false);
+        var accepted = await harness.Service.StartTurnAsync(
+            harness.Manager.Id.ToString(), "parent task", token);
+        var stream = RetainedStream(harness.Service, accepted.RunId);
+        harness.Client.ParentReady.TrySetResult();
+        var child = await harness.Client.ChildStarted.Task.WaitAsync(token);
+        var grandchild = await harness.Client.GrandchildStarted.Task.WaitAsync(token);
+        await stream.Settled.WaitAsync(token);
+
+        var (initialList, _) = stream.Subscribe(0);
+        var frames = initialList.ToList();
+        var parentRunId = accepted.RunId;
+        var childRunId = child.RunId.Value.ToString("N");
+        var grandchildRunId = grandchild.RunId.Value.ToString("N");
+
+        Assert.Contains(frames, frame => frame.Type == "run.started" && frame.RunId == grandchildRunId);
+        Assert.Contains(frames, frame => frame.Type == "text.delta" && frame.RunId == grandchildRunId);
+        Assert.Contains(frames, frame => frame.Type == "run.completed" && frame.RunId == grandchildRunId);
+        Assert.Contains(frames, frame => frame.Type == "run.completed" && frame.RunId == childRunId);
+        Assert.Contains(frames, frame => frame.Type == "run.completed" && frame.RunId == parentRunId);
+
+        // Join-before-complete orders the chain from the deepest child outward.
+        Assert.True(IndexOf(frames, "run.completed", grandchildRunId) <
+                    IndexOf(frames, "run.completed", childRunId));
+        Assert.True(IndexOf(frames, "run.completed", childRunId) <
+                    IndexOf(frames, "run.completed", parentRunId));
+        Assert.Equal(0, harness.Buffer.AttachedStreamCount);
+
+        static int IndexOf(IReadOnlyList<FrontendEventFrame> frames, string type, string runId)
+        {
+            for (var index = 0; index < frames.Count; index++)
+                if (frames[index].Type == type && frames[index].RunId == runId)
+                    return index;
+            throw new InvalidOperationException($"No {type} frame for run {runId}.");
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RunCancelResolvesANestedGrandchildAndSettlesTheChain()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+
+        await using var harness = CreateNestedHarness(parkGrandchild: true);
+        var accepted = await harness.Service.StartTurnAsync(
+            harness.Manager.Id.ToString(), "parent task", token);
+        var stream = RetainedStream(harness.Service, accepted.RunId);
+        harness.Client.ParentReady.TrySetResult();
+        var grandchild = await harness.Client.GrandchildStarted.Task.WaitAsync(token);
+        var grandchildRunId = grandchild.RunId.Value.ToString("N");
+
+        // Prove the grandchild is live and its activity reached the top-level stream before
+        // the cancel endpoint is exercised on it.
+        var (initialList, channel) = stream.Subscribe(0);
+        await WaitForFrameAsync(initialList, channel.Reader,
+            frame => frame.Type == "text.delta" && frame.RunId == grandchildRunId, token);
+
+        await harness.Service.CancelRunAsync(grandchildRunId, token);
+
+        var result = await grandchild.Completion.WaitAsync(token);
+        Assert.Equal(AgentSubagentStatus.Cancelled, result.Status);
+        await stream.Settled.WaitAsync(token);
+
+        var (settled, _) = stream.Subscribe(0);
+        Assert.Contains(settled, frame =>
+            frame.Type == "run.failed" && frame.RunId == grandchildRunId && frame.Code == "cancelled");
+        Assert.Equal(0, harness.Buffer.AttachedStreamCount);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task CancelRunForAnUnresolvableOwningSessionIsATypedNotFound()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+
+        var buffer = new SubagentEventBuffer();
+        await using var manager = new MaieuticsAgentSessionManager(
+            new FixedProfileProvider(new AgentRunProfile(
+                new SessionRoutingChatClient(),
+                new AgentSessionOptions())),
+            familiesRoot: null,
+            storeFactory: null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance);
+        var service = new FrontendSessionService(
+            manager,
+            new MaieuticsCommandExecutor(manager, null, null, null, null),
+            new FrontendDenoReplPresentationRouter(),
+            NullLogger<FrontendSessionService>.Instance,
+            subagentEvents: buffer);
+
+        // The display tap can carry a mapping whose owning session has since been evicted or
+        // stopped existing; the cancel endpoint must answer a typed 404, never fault.
+        var childRun = AgentRunId.Create();
+        await buffer.OnSubagentStartedAsync(
+            AgentSessionId.Create(), ownerRunId: null, AgentSessionId.Create(), childRun, token);
+
+        var failure = await Assert.ThrowsAsync<FrontendFailureException>(
+            () => service.CancelRunAsync(childRun.Value.ToString("N"), token));
+        Assert.Equal("not_found", failure.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task DetachedChildStillRunningWhenTheParentSettlesIsSealedInTheView()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+
+        var parentReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = CreateHarness(
+            postToolParentResponse: "done", parentRelease: parentReleased.Task);
+        try
+        {
+            var accepted = await harness.Service.StartTurnAsync(
+                harness.Manager.Id.ToString(), "Spawn", token);
+            harness.ParentReady.TrySetResult();
+            await harness.HandleSource.Task.WaitAsync(token);
+            var stream = RetainedStream(harness.Service, accepted.RunId);
+            using var reservation = harness.Service.OpenConversation(harness.Manager.Id.ToString());
+            var view = reservation.View;
+
+            // A detached child outlives the run that displayed it: nothing joins it at the
+            // parent turn's boundary, so its terminal frame can only arrive after the stream
+            // settled. The parent model is gated so the injection happens while it is in flight.
+            var detachedRun = AgentRunId.Create();
+            var detachedSession = AgentSessionId.Create();
+            await harness.Buffer.OnSubagentStartedAsync(
+                harness.Manager.Id, ownerRunId: null, detachedSession, detachedRun, token);
+            Assert.Equal("open", Assert.Single(view.Page(null, 80, null).Entries,
+                entry => entry.Id == $"{detachedRun.Value:N}:child-run").State);
+
+            parentReleased.TrySetResult();
+            await stream.Settled.WaitAsync(token);
+
+            var page = view.Page(null, 80, null);
+            var row = Assert.Single(page.Entries, entry => entry.Id == $"{detachedRun.Value:N}:child-run");
+            Assert.Equal("child-run", row.Kind);
+            Assert.Equal("sealed", row.State);
+            var summary = view.Content(row.Id, row.ContentRevision, page.Epoch).Text;
+            Assert.StartsWith("Subagent run interrupted", summary);
+            Assert.Equal(0, view.PendingChildRunCount);
+            Assert.Equal(0, harness.Buffer.AttachedStreamCount);
+            await harness.Buffer.OnSubagentSettledAsync(
+                harness.Manager.Id, ownerRunId: null, detachedSession, detachedRun,
+                AgentSubagentStatus.Cancelled, CancellationToken.None);
+        }
+        finally
+        {
+            parentReleased.TrySetResult();
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ShutdownSealsAStillRunningChildRowInTheView()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+
+        var parentReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = CreateHarness(
+            postToolParentResponse: "done", parentRelease: parentReleased.Task);
+        try
+        {
+            var accepted = await harness.Service.StartTurnAsync(
+                harness.Manager.Id.ToString(), "Spawn", token);
+            harness.ParentReady.TrySetResult();
+            await harness.HandleSource.Task.WaitAsync(token);
+            var stream = RetainedStream(harness.Service, accepted.RunId);
+            using var reservation = harness.Service.OpenConversation(harness.Manager.Id.ToString());
+            var view = reservation.View;
+
+            var detachedRun = AgentRunId.Create();
+            var detachedSession = AgentSessionId.Create();
+            await harness.Buffer.OnSubagentStartedAsync(
+                harness.Manager.Id, ownerRunId: null, detachedSession, detachedRun, token);
+            Assert.Equal("open", Assert.Single(view.Page(null, 80, null).Entries,
+                entry => entry.Id == $"{detachedRun.Value:N}:child-run").State);
+
+            harness.Service.BeginShutdown();
+            parentReleased.TrySetResult();
+            await stream.Settled.WaitAsync(token);
+
+            var page = view.Page(null, 80, null);
+            var row = Assert.Single(page.Entries, entry => entry.Id == $"{detachedRun.Value:N}:child-run");
+            Assert.Equal("sealed", row.State);
+            Assert.StartsWith("Subagent run interrupted",
+                view.Content(row.Id, row.ContentRevision, page.Epoch).Text);
+            Assert.Equal(0, view.PendingChildRunCount);
+        }
+        finally
+        {
+            parentReleased.TrySetResult();
+        }
+    }
+
+    private static async Task WaitForFrameAsync(
+        IReadOnlyList<FrontendEventFrame> initial,
+        ChannelReader<FrontendEventFrame> reader,
+        Func<FrontendEventFrame, bool> predicate,
+        CancellationToken cancellationToken)
+    {
+        if (initial.Any(predicate)) return;
+        while (!predicate(await reader.ReadAsync(cancellationToken).ConfigureAwait(false))) { }
+    }
+
+    private static NestedHarness CreateNestedHarness(bool parkGrandchild)
+    {
+        var buffer = new SubagentEventBuffer();
+        var client = new NestedChatClient(parkGrandchild);
+
+        async ValueTask<JsonElement> SpawnAsync(AIFunctionArguments arguments, CancellationToken token)
+        {
+            var input = arguments.TryGetValue("input", out var raw) && raw is string text ? text : "child task";
+            var handle = await AgentSubagentContext.GetRequired(arguments)
+                .StartChildAsync(
+                    new AgentSubagentSpec
+                    {
+                        Input = input,
+                        Tools = input == "grandchild task" ? [] : null
+                    },
+                    token)
+                .ConfigureAwait(false);
+            if (input == "child task") client.ChildStarted.TrySetResult(handle);
+            else client.GrandchildStarted.TrySetResult(handle);
+            var result = await handle.Completion.WaitAsync(token).ConfigureAwait(false);
+            return JsonSerializer.SerializeToElement(
+                new SpawnValue(result.Status.ToString()),
+                SubagentFrameJsonContext.Default.SpawnValue);
+        }
+
+        var manager = new MaieuticsAgentSessionManager(
+            new FixedProfileProvider(new AgentRunProfile(
+                client,
+                new AgentSessionOptions(),
+                tools: [CreateSpawnTool("agent_spawn", SpawnAsync)])),
+            familiesRoot: null,
+            storeFactory: null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance,
+            subagents: new AgentSubagentOptions { MaxDepth = 2, EventSink = buffer });
+        var service = new FrontendSessionService(
+            manager,
+            new MaieuticsCommandExecutor(manager, null, null, null, null),
+            new FrontendDenoReplPresentationRouter(),
+            NullLogger<FrontendSessionService>.Instance,
+            subagentEvents: buffer);
+        return new NestedHarness(manager, service, buffer, client);
+    }
+
+    private sealed class NestedHarness(
+        MaieuticsAgentSessionManager manager,
+        FrontendSessionService service,
+        SubagentEventBuffer buffer,
+        NestedChatClient client) : IAsyncDisposable
+    {
+        internal MaieuticsAgentSessionManager Manager { get; } = manager;
+
+        internal FrontendSessionService Service { get; } = service;
+
+        internal SubagentEventBuffer Buffer { get; } = buffer;
+
+        internal NestedChatClient Client { get; } = client;
+
+        public ValueTask DisposeAsync() => Manager.DisposeAsync();
+    }
+
+    private static FrontendRunStream RetainedStream(FrontendSessionService service, string runId)
+    {
+        return service.TryGetRun(runId, out var stream) && stream is not null
+            ? stream
+            : throw new InvalidOperationException("The submitted run left no retained stream.");
+    }
+
+    private static async Task ReadUntilAsync(
+        ChannelReader<FrontendEventFrame> reader,
+        Func<FrontendEventFrame, bool> terminal,
+        CancellationToken cancellationToken)
+    {
+        while (!terminal(await reader.ReadAsync(cancellationToken).ConfigureAwait(false))) { }
+    }
+
     private static Harness CreateHarness(
         string postToolParentResponse,
         Func<IReadOnlyList<ChatMessage>, CancellationToken, IAsyncEnumerable<ChatResponseUpdate>>? childResponse = null,
@@ -186,18 +568,21 @@ public sealed class SubagentFrontendFramesTests
             new FrontendDenoReplPresentationRouter(),
             NullLogger<FrontendSessionService>.Instance,
             subagentEvents: buffer);
-        return new Harness(manager, service, handleSource, parentReady);
+        return new Harness(manager, service, buffer, handleSource, parentReady);
     }
 
     private sealed class Harness(
         MaieuticsAgentSessionManager manager,
         FrontendSessionService service,
+        SubagentEventBuffer buffer,
         TaskCompletionSource<IAgentSubagentHandle> handleSource,
         TaskCompletionSource parentReady) : IAsyncDisposable
     {
         internal MaieuticsAgentSessionManager Manager { get; } = manager;
 
         internal FrontendSessionService Service { get; } = service;
+
+        internal SubagentEventBuffer Buffer { get; } = buffer;
 
         internal TaskCompletionSource<IAgentSubagentHandle> HandleSource { get; } = handleSource;
 
@@ -208,7 +593,7 @@ public sealed class SubagentFrontendFramesTests
 
     private static async IAsyncEnumerable<ChatResponseUpdate> SpawnAfterStreamAttachedAsync(
         Task attached,
-        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         await attached.WaitAsync(cancellationToken);
         yield return ToolCallUpdate("spawn", "agent_spawn", ("input", "child task"));
@@ -216,7 +601,7 @@ public sealed class SubagentFrontendFramesTests
 
     private static async IAsyncEnumerable<ChatResponseUpdate> ChildHangAsync(
         TaskCompletionSource started,
-        [System.Runtime.CompilerServices.EnumeratorCancellation]
+        [EnumeratorCancellation]
         CancellationToken cancellationToken)
     {
         started.TrySetResult();
@@ -278,6 +663,198 @@ public sealed class SubagentFrontendFramesTests
             ]);
     }
 
+}
+
+/// <summary>A deterministic model double that routes by the submitted task: each parent
+/// session parks until its stream exists, each child parks between two text deltas so the test
+/// can overlap the two sessions' children by signal.</summary>
+internal sealed class SessionRoutingChatClient : IChatClient
+{
+    internal TaskCompletionSource SpawnA { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource SpawnB { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource ChildGateA { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource ReleaseParentA { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource ReleaseParentB { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource<IAgentSubagentHandle> ChildAStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource<IAgentSubagentHandle> ChildBStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.FromException<ChatResponse>(new NotSupportedException());
+    }
+
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var request = messages.ToArray();
+        var task = request.LastOrDefault(message => message.Role == ChatRole.User)?.Text;
+        return task switch
+        {
+            "parent-a" => ParentAsync("a", SpawnA.Task, ReleaseParentA.Task, request, cancellationToken),
+            "parent-b" => ParentAsync("b", SpawnB.Task, ReleaseParentB.Task, request, cancellationToken),
+            "child-a task" => ChildAsync("child-a-1", ChildGateA.Task, "child-a-2", cancellationToken),
+            "child-b task" => ChildAsync("child-b-1", Task.CompletedTask, "child-b-2", cancellationToken),
+            _ => throw new InvalidOperationException($"The routing test received an unexpected task '{task}'.")
+        };
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose()
+    {
+    }
+
+    private static ChatResponseUpdate ToolCallUpdate(
+        string callId,
+        string name,
+        params (string Name, object? Value)[] arguments)
+    {
+        return new ChatResponseUpdate(
+            ChatRole.Assistant,
+            [
+                new FunctionCallContent(
+                    callId,
+                    name,
+                    arguments.ToDictionary(static argument => argument.Name, static argument => argument.Value))
+            ]);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> ParentAsync(
+        string id,
+        Task spawnGate,
+        Task release,
+        IReadOnlyList<ChatMessage> request,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (!request.SelectMany(message => message.Contents).Any(content => content is FunctionResultContent))
+        {
+            await spawnGate.WaitAsync(cancellationToken);
+            yield return ToolCallUpdate($"spawn-{id}", "agent_spawn", ("input", $"child-{id} task"));
+            yield break;
+        }
+
+        await release.WaitAsync(cancellationToken);
+        yield return new ChatResponseUpdate(ChatRole.Assistant, $"parent {id} done");
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> ChildAsync(
+        string first,
+        Task gate,
+        string second,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await Task.Yield();
+        yield return new ChatResponseUpdate(ChatRole.Assistant, first);
+        await gate.WaitAsync(cancellationToken);
+        yield return new ChatResponseUpdate(ChatRole.Assistant, second);
+    }
+}
+
+/// <summary>A deterministic model double for a three-level spawn chain: the parent and child
+/// each request one child, and the grandchild reports (or parks until cancelled). The parent's
+/// first request waits for the harness to attach its stream, so no display frame predates it.</summary>
+internal sealed class NestedChatClient(bool parkGrandchild) : IChatClient
+{
+    internal TaskCompletionSource ParentReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource<IAgentSubagentHandle> ChildStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource<IAgentSubagentHandle> GrandchildStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.FromException<ChatResponse>(new NotSupportedException());
+    }
+
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var request = messages.ToArray();
+        var task = request.LastOrDefault(message => message.Role == ChatRole.User)?.Text;
+        var hasToolResult = request.SelectMany(message => message.Contents)
+            .Any(content => content is FunctionResultContent);
+        return task switch
+        {
+            "parent task" => hasToolResult
+                ? StreamAsync("parent report")
+                : ParentSpawnAsync(cancellationToken),
+            "child task" => hasToolResult
+                ? StreamAsync("child report")
+                : StreamAsync(ToolCallUpdate("child-spawn", "agent_spawn", ("input", "grandchild task"))),
+            "grandchild task" => GrandchildAsync(cancellationToken),
+            _ => throw new InvalidOperationException($"The nested test received an unexpected task '{task}'.")
+        };
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose()
+    {
+    }
+
+    private async IAsyncEnumerable<ChatResponseUpdate> ParentSpawnAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await ParentReady.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        yield return ToolCallUpdate("parent-spawn", "agent_spawn", ("input", "child task"));
+    }
+
+    private async IAsyncEnumerable<ChatResponseUpdate> GrandchildAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await Task.Yield();
+        yield return new ChatResponseUpdate(ChatRole.Assistant, "grandchild working");
+        if (!parkGrandchild)
+        {
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "grandchild report");
+            yield break;
+        }
+
+        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(string text)
+    {
+        await Task.Yield();
+        yield return new ChatResponseUpdate(ChatRole.Assistant, text);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(ChatResponseUpdate update)
+    {
+        await Task.Yield();
+        yield return update;
+    }
+
+    private static ChatResponseUpdate ToolCallUpdate(
+        string callId,
+        string name,
+        params (string Name, object? Value)[] arguments)
+    {
+        return new ChatResponseUpdate(
+            ChatRole.Assistant,
+            [
+                new FunctionCallContent(
+                    callId,
+                    name,
+                    arguments.ToDictionary(static argument => argument.Name, static argument => argument.Value))
+            ]);
+    }
 }
 
 internal sealed record SpawnValue(string Status);

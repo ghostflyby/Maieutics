@@ -34,7 +34,54 @@ internal sealed record FrontendCapabilities(
     FrontendHistoryCapability? History = null,
     FrontendManagementCapability? Management = null,
     FrontendContextCapability? Context = null,
-    FrontendMemoryCapability? Memory = null);
+    FrontendMemoryCapability? Memory = null,
+    FrontendTerminalCapability? Terminal = null);
+
+/// <summary>Advertises the session-owned terminal view surface: list, streaming screen
+/// frames, input, interrupt, and resize.</summary>
+internal sealed record FrontendTerminalCapability(int Version, bool Resize = true);
+
+/// <summary>One terminal session owned by the addressed Agent session.</summary>
+internal sealed record FrontendTerminalInfo(string SessionId, string State, string Kind, int? ExitCode);
+
+/// <summary>The terminal list of one addressed session.</summary>
+internal sealed record FrontendTerminalList(FrontendTerminalInfo[] Terminals);
+
+/// <summary>The cursor address and content window of a terminal frame.</summary>
+internal sealed record FrontendTerminalCursor(int Row, int Column, bool Visible, string Style, bool Blink,
+    string Left, string Right, bool Unambiguous);
+
+/// <summary>One screen row carried by a terminal view frame.</summary>
+internal sealed record FrontendTerminalRow(int Row, string Text);
+
+/// <summary>A bounded terminal view frame. <c>type</c> is <c>terminal.snapshot</c> for the
+/// first frame of a connection, <c>terminal.frame</c> for later redraws, and
+/// <c>terminal.closed</c> when the session left the registry; a reconnect starts from a new
+/// bounded full snapshot rather than a frame log.</summary>
+internal sealed record FrontendTerminalFrame(string Type, string SessionId, string State, int? ExitCode,
+    long Version, int Columns, int Rows, FrontendTerminalCursor Cursor, bool AlternateBuffer,
+    FrontendTerminalRow[] Lines, bool Full, bool Truncated, int OmittedCharacters);
+
+/// <summary>Viewer input for one terminal session; the text is written verbatim as UTF-8.</summary>
+internal sealed record FrontendTerminalInputRequest([property: JsonRequired] string? Text)
+{
+    /// <summary>The bounded input budget for one viewer write.</summary>
+    internal const int MaximumTextCharacters = 16 * 1024;
+}
+
+/// <summary>A viewer resize request for one terminal session. The new size is applied to the
+/// child's pseudo-terminal and to the emulator, so the next frame redraws at that size.</summary>
+internal sealed record FrontendTerminalResizeRequest(
+    [property: JsonRequired] int Columns,
+    [property: JsonRequired] int Rows)
+{
+    /// <summary>The bounded width one viewer resize may request, in character cells.</summary>
+    internal const int MaximumColumns = 500;
+
+    /// <summary>The bounded height one viewer resize may request, in character cells.</summary>
+    internal const int MaximumRows = 500;
+}
+
 
 internal sealed record FrontendManagementCapability(int Version);
 
@@ -863,6 +910,11 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendQueueEnqueueRequest))]
 [JsonSerializable(typeof(FrontendQueueEnqueueResponse))]
 [JsonSerializable(typeof(FrontendTaskCancelRequest))]
+[JsonSerializable(typeof(FrontendTerminalInfo[]))]
+[JsonSerializable(typeof(FrontendTerminalList))]
+[JsonSerializable(typeof(FrontendTerminalFrame))]
+[JsonSerializable(typeof(FrontendTerminalInputRequest))]
+[JsonSerializable(typeof(FrontendTerminalResizeRequest))]
 [JsonSerializable(typeof(FrontendRenameRequest))]
 [JsonSerializable(typeof(FrontendTitlePolicyRequest))]
 [JsonSerializable(typeof(FrontendInteractionRequest))]

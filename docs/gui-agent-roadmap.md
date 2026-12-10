@@ -42,18 +42,17 @@ Before expanding higher-level features, five concrete baseline issues must be fi
   - Render concise per-turn and session-total token/cache/estimated-cost indicators in both `maieutics-web` and `maieutics-vscode`.
 
 ### 2.5 Subagent & Task Plane Visibility
-- **Current state**: Subagents default to `MaxDepth = 0` (disabled), `SubagentEventBuffer` is a single-stream singleton, `/tasks` HTTP endpoints are missing, and UIs lack live child-run views.
+- **Current state**: `SubagentEventBuffer` routes child frames to the display owner's session and parent run, so concurrent sessions never collide and nested children ride the top-level stream under their own run ids. `/v1/agent/sessions/{sid}/tasks`, `/tasks/{taskId}`, and `/tasks/{kind}/{id}` serve the task plane over REST, with the typed `404 resource_not_found` and `409 task_ambiguous` answers. `FrontendConversationView` emits one bounded `child-run` row per child, rendered as a collapsible activity card by the shared `maieutics-ui` surface in both Web UI and VS Code. The Web inspector adds a task list with bounded detail and cancel; VS Code keeps its task quick pick over the same endpoints. Subagents default to `MaxDepth = 1`.
 - **Target**:
-  - Scope subagent event routing per session and parent run so concurrent sessions never collide.
-  - Implement `/v1/agent/sessions/{sid}/tasks` and `/v1/agent/sessions/{sid}/tasks/{taskId}` endpoints (list, inspect, cancel).
-  - Emit `child-run` rows from `FrontendConversationView` and render collapsible live subagent/task activity cards in both Web UI and VS Code.
-  - Enable a safe non-zero default subagent depth (e.g., `MaxDepth = 1`) once per-session routing and UI visibility are in place.
+  - Keep task presentation and cancellation on the shared `maieutics-ui` helpers rather than per-host formatting.
+  - Surface settled child reports and usage without fetching child transcripts.
+  - Revisit task retention after a parent run joins its children once task history becomes a product requirement.
 
 ### 2.6 Interactive Terminal / PTY Surface
-- **Current state**: `TerminalFunctions` only captures terminal snapshots as JSON for the model; users cannot watch live command output or interact with an agent-owned PTY.
+- **Current state**: `/v1/agent/sessions/{sid}/terminals` lists the session-owned terminals, `/terminals/{terminalId}/stream` publishes bounded full-screen frames over a half-duplex WebSocket, and `/terminals/{terminalId}/input`, `/interrupt`, and `/resize` carry viewer writes and dimensions. The Web inspector has a terminal viewer/takeover drawer; VS Code has an integrated pseudoterminal opened by "Attach to Session Terminal". Both show long-running commands live and send input, interrupt, or resize. See `docs/frontend-task-and-terminal-surfaces.md`.
 - **Target**:
-  - Expose a streaming terminal view endpoint (`/v1/agent/sessions/{sid}/terminals/{terminalId}/stream`) backed by `TerminalSession`.
-  - Provide a lightweight terminal viewer/takeover drawer in Web UI (and an integrated VS Code Pseudoterminal in `maieutics-vscode`) so users can observe long-running builds/tests live, send input, or interrupt directly.
+  - Add bounded scrollback beyond the emulator screen and a user-initiated close for persistent terminals.
+  - Keep the terminal stream half-duplex: input, interrupt, and resize stay on REST routes, never on the screen socket.
 
 ### 2.7 Provider-Independent Web Fetch & Search Fallback
 - **Current state**: No local `web_fetch` tool exists; web search works only via provider-hosted `HostedWebSearchTool` on OpenAI Responses and Anthropic Messages.

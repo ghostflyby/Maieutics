@@ -37,6 +37,8 @@ import type {
   StoredSession,
   TaskListEntry,
   TaskSnapshot,
+  TerminalFrame,
+  TerminalInfo,
   Transcript,
 } from "./protocol.ts";
 import { FrontendError, ProtocolVersion } from "./protocol.ts";
@@ -360,6 +362,140 @@ export class FrontendClient {
       signal,
     );
     if (!response.ok) throw await this.errorOf(response);
+  }
+
+  /** Lists the session-owned terminal sessions: persistent shells and timed-out
+   * one-shots while they live. */
+  async listTerminals(sessionId: string, signal?: AbortSignal): Promise<TerminalInfo[]> {
+    const body = await this.get<{ terminals: TerminalInfo[] }>(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals`,
+      signal,
+    );
+    return body.terminals;
+  }
+
+  /** Writes viewer input into one terminal and answers its bounded snapshot. */
+  async terminalInput(
+    sessionId: string,
+    terminalId: string,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<TerminalFrame> {
+    return await this.post(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }/input`,
+      { text },
+      signal,
+    );
+  }
+
+  /** Interrupts one terminal through the same key path the model's tools use. */
+  async terminalInterrupt(
+    sessionId: string,
+    terminalId: string,
+    signal?: AbortSignal,
+  ): Promise<TerminalFrame> {
+    return await this.post(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }/interrupt`,
+      undefined,
+      signal,
+    );
+  }
+
+  /** Resizes one terminal's pseudo-terminal and emulator to the requested
+   * character-cell dimensions; the response is the resulting full redraw. */
+  async terminalResize(
+    sessionId: string,
+    terminalId: string,
+    columns: number,
+    rows: number,
+    signal?: AbortSignal,
+  ): Promise<TerminalFrame> {
+    return await this.post(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }/resize`,
+      { columns, rows },
+      signal,
+    );
+  }
+
+  /** Opens the half-duplex terminal screen socket. Frames are bounded full
+   * redraws; input and interrupt never ride this socket. */
+  async *terminalFrames(
+    sessionId: string,
+    terminalId: string,
+    signal: AbortSignal,
+  ): AsyncGenerator<TerminalFrame> {
+    signal.throwIfAborted();
+    const url = new URL(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }/stream`,
+      this.baseUrl,
+    );
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("token", this.token);
+    const socket = new WebSocket(url);
+    const queue: TerminalFrame[] = [];
+    let wake: (() => void) | undefined;
+    let failure: unknown;
+    let closed = false;
+    const stop = (error?: unknown) => {
+      closed = true;
+      failure ??= error;
+      wake?.();
+    };
+    const abort = () => {
+      stop(signal.reason);
+      socket.close();
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    const timeout = setTimeout(() => {
+      stop(new FrontendError("unreachable", 0, "Terminal connection timed out"));
+      socket.close();
+    }, 15_000);
+    socket.onmessage = (event) => {
+      clearTimeout(timeout);
+      try {
+        if (
+          typeof event.data !== "string" || event.data.length > 256_000 || queue.length >= 64
+        ) throw new Error("Terminal stream capacity exceeded");
+        const frame = JSON.parse(event.data) as TerminalFrame;
+        if (
+          frame.type !== "terminal.snapshot" && frame.type !== "terminal.frame" &&
+          frame.type !== "terminal.closed"
+        ) return;
+        queue.push(frame);
+        wake?.();
+      } catch {
+        stop(new FrontendError("protocol_error", 0, "Invalid terminal stream frame"));
+        socket.close();
+      }
+    };
+    socket.onerror = () => stop(new FrontendError("unreachable", 0, "Terminal connection failed"));
+    socket.onclose = () => stop(new FrontendError("disconnected", 0, "Terminal view disconnected"));
+    try {
+      while (true) {
+        if (signal.aborted) throw signal.reason;
+        const next = queue.shift();
+        if (next) {
+          yield next;
+          if (next.type === "terminal.closed") return;
+          continue;
+        }
+        if (closed) throw failure;
+        await new Promise<void>((resolve) => wake = resolve);
+        wake = undefined;
+      }
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", abort);
+      socket.close();
+    }
   }
 
   async listTasks(sessionId: string, signal?: AbortSignal): Promise<TaskListEntry[]> {

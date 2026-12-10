@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { FixtureConversation } from "../fixtures/conversation.ts";
-import { ConversationRuntime } from "./runtime.ts";
+import { ConversationRuntime, isActivity } from "./runtime.ts";
 import { OwnedTasks } from "./tasks.ts";
 import { FrozenScrollLayout } from "./scroll_layout.ts";
 import { ConversationProjection } from "./projection.ts";
@@ -1586,4 +1586,21 @@ Deno.test("presentation and copy text share one exact content read and one bound
   } finally {
     await bounded.dispose();
   }
+});
+
+Deno.test("child-run rows are activities so every host collapses them until expanded", () => {
+  const childRun: ConversationEntry = {
+    id: "child:child-run",
+    ordinal: 3,
+    interactionId: "child",
+    kind: "child-run",
+    contentRevision: "0",
+    preview: "Subagent run in progress: 1 tool call.",
+    state: "open",
+  };
+  assert(isActivity(childRun), "a child-run row renders as a collapsible activity");
+  assert(
+    !isActivity({ ...childRun, kind: "message" }),
+    "ordinary messages stay expanded",
+  );
 });

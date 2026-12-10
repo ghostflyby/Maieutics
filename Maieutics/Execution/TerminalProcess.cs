@@ -23,6 +23,12 @@ internal interface ITerminalProcess : IAsyncDisposable
     /// <summary>The grace window between a graceful close request and a force kill during disposal.</summary>
     TimeSpan GracefulExitTimeout { get; set; }
 
+    /// <summary>Resizes the child's pseudo-terminal to the given character-cell dimensions
+    /// (TIOCSWINSZ on Unix, ResizePseudoConsole on Windows).</summary>
+    /// <param name="columns">The new width in character cells.</param>
+    /// <param name="rows">The new height in character cells.</param>
+    void Resize(int columns, int rows);
+
     /// <summary>Raised on the reaper thread when the child is reaped; the terminal result is already
     /// published on the argument. Handlers must not block.</summary>
     event Action<ITerminalProcess>? Exited;
@@ -49,6 +55,8 @@ internal sealed class LocalTerminalProcess : ITerminalProcess
         get => _process.GracefulExitTimeout;
         set => _process.GracefulExitTimeout = value;
     }
+
+    public void Resize(int columns, int rows) => _process.Resize(columns, rows);
 
     public event Action<ITerminalProcess>? Exited;
 

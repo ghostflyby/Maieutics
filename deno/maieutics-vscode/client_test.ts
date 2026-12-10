@@ -180,6 +180,54 @@ function startMockServer(): Promise<{
         }
       }
 
+      if (url.pathname.startsWith("/v1/agent/sessions/") && url.pathname.includes("/terminals")) {
+        const terminalFrame = {
+          type: "terminal.snapshot",
+          sessionId: "ts-1",
+          state: "idle",
+          version: 3,
+          columns: 120,
+          rows: 30,
+          cursor: {
+            row: 0,
+            column: 0,
+            visible: true,
+            style: "block",
+            blink: false,
+            left: "",
+            right: "",
+            unambiguous: true,
+          },
+          alternateBuffer: false,
+          lines: [{ row: 0, text: "ready" }],
+          full: true,
+          truncated: false,
+          omittedCharacters: 0,
+        };
+        if (url.pathname.endsWith("/stream")) {
+          const { response, socket } = Deno.upgradeWebSocket(request);
+          socket.onopen = () => {
+            socket.send(JSON.stringify(terminalFrame));
+            socket.send(JSON.stringify({ ...terminalFrame, type: "terminal.closed" }));
+          };
+          return response;
+        }
+        if (request.method === "POST") {
+          const body = await request.json().catch(() => undefined) as
+            | { columns?: number; rows?: number }
+            | undefined;
+          if (url.pathname.endsWith("/resize")) {
+            assertEquals(body?.columns, 100);
+            assertEquals(body?.rows, 40);
+            return json(200, { ...terminalFrame, columns: 100, rows: 40 });
+          }
+          return json(200, terminalFrame);
+        }
+        return json(200, {
+          terminals: [{ sessionId: "ts-1", state: "idle", kind: "persistent" }],
+        });
+      }
+
       if (url.pathname.startsWith("/v1/agent/inputs/")) {
         // Captures the answer body verbatim. The action's presence is load-bearing: the
         // elicitation consumer treats an absent action as accept, but the approval vocabulary
@@ -814,6 +862,36 @@ Deno.test("task cancel maps ownership and source failures to typed errors", asyn
     assertEquals(invalid.code, "resource_invalid_uri");
     assertEquals(invalid.status, 400);
   } finally {
+    await shutdown();
+  }
+});
+
+Deno.test("terminal view client lists, streams, inputs, interrupts, and resizes", async () => {
+  const { discovery, shutdown } = await startMockServer();
+  const client = FrontendClient.fromDiscovery(discovery);
+  const sessionId = "a".repeat(32);
+  const owner = new AbortController();
+  try {
+    const terminals = await client.listTerminals(sessionId);
+    assertEquals(terminals.length, 1);
+    assertEquals(terminals[0].sessionId, "ts-1");
+
+    const frames = [];
+    for await (const frame of client.terminalFrames(sessionId, "ts-1", owner.signal)) {
+      frames.push(frame);
+    }
+    assertEquals(frames.map((frame) => frame.type), ["terminal.snapshot", "terminal.closed"]);
+    assertEquals(frames[0].lines[0].text, "ready");
+
+    assertEquals(
+      (await client.terminalInput(sessionId, "ts-1", "echo hi\n")).type,
+      "terminal.snapshot",
+    );
+    assertEquals((await client.terminalInterrupt(sessionId, "ts-1")).type, "terminal.snapshot");
+    const resized = await client.terminalResize(sessionId, "ts-1", 100, 40);
+    assertEquals([resized.columns, resized.rows], [100, 40]);
+  } finally {
+    owner.abort();
     await shutdown();
   }
 });

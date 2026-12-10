@@ -148,3 +148,83 @@ Deno.test("attachment marker uses the canonical grammar and discovery never cros
     "mime=text/plain",
   );
 });
+
+Deno.test("terminal transport lists sessions, streams a bounded snapshot, and posts input", async () => {
+  const closed = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, (request) => {
+    const url = new URL(request.url);
+    requests.push(`${request.method} ${url.pathname}`);
+    if (url.pathname.endsWith("/stream")) {
+      assertEquals(url.searchParams.get("token"), "a".repeat(64));
+      const { socket, response } = Deno.upgradeWebSocket(request);
+      socket.onopen = () => {
+        socket.send(JSON.stringify({
+          type: "terminal.snapshot",
+          sessionId: "terminal",
+          state: "idle",
+          version: 1,
+          columns: 20,
+          rows: 2,
+          cursor: {
+            row: 0,
+            column: 0,
+            visible: true,
+            style: "block",
+            blink: false,
+            left: "",
+            right: "",
+            unambiguous: true,
+          },
+          alternateBuffer: false,
+          lines: [{ row: 0, text: "ready" }],
+          full: true,
+          truncated: false,
+          omittedCharacters: 0,
+        }));
+      };
+      socket.onclose = () => closed.resolve();
+      return response;
+    }
+    assertEquals(request.headers.get("Authorization"), `Bearer ${"a".repeat(64)}`);
+    if (url.pathname.endsWith("/input")) return Response.json({ type: "terminal.frame" });
+    if (url.pathname.endsWith("/interrupt")) return Response.json({ type: "terminal.frame" });
+    if (url.pathname.endsWith("/resize")) {
+      return Response.json({ type: "terminal.frame", columns: 100, rows: 40 });
+    }
+    return Response.json({
+      terminals: [{ sessionId: "terminal", state: "idle", kind: "persistent" }],
+    });
+  });
+  const owner = new AbortController();
+  const connection = new BrowserConnection(`http://127.0.0.1:${server.addr.port}`, "a".repeat(64));
+  try {
+    assertEquals((await connection.terminals("session", owner.signal))[0].sessionId, "terminal");
+    const stream = connection.terminalFrames("session", "terminal", owner.signal);
+    assertEquals((await stream.next()).value?.type, "terminal.snapshot");
+    await stream.return(undefined);
+    assertEquals(
+      (await connection.terminalInput("session", "terminal", "echo hi\n", owner.signal)).type,
+      "terminal.frame",
+    );
+    assertEquals(
+      (await connection.terminalInterrupt("session", "terminal", owner.signal)).type,
+      "terminal.frame",
+    );
+    assertEquals(
+      (await connection.terminalResize("session", "terminal", 100, 40, owner.signal)).columns,
+      100,
+    );
+    await closed.promise;
+    assertEquals(requests, [
+      "GET /v1/agent/sessions/session/terminals",
+      "GET /v1/agent/sessions/session/terminals/terminal/stream",
+      "POST /v1/agent/sessions/session/terminals/terminal/input",
+      "POST /v1/agent/sessions/session/terminals/terminal/interrupt",
+      "POST /v1/agent/sessions/session/terminals/terminal/resize",
+    ]);
+  } finally {
+    owner.abort();
+    await server.shutdown();
+  }
+});

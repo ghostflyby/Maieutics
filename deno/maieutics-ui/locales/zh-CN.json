@@ -63,5 +63,13 @@
   "previewEmpty": "暂无可预览内容。",
   "dropFilesHint": "松开以添加附件",
   "skillKind": "技能",
-  "promptKind": "提示词"
+  "promptKind": "提示词",
+  "tasks": "任务",
+  "taskActivity": "任务活动",
+  "refreshTasks": "刷新任务",
+  "emptyTasks": "没有活动任务。",
+  "cancelTask": "取消任务",
+  "taskDetail": "任务详情",
+  "closeTaskDetail": "关闭详情",
+  "tasksLoading": "正在加载任务…"
 }

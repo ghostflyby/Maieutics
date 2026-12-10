@@ -1,5 +1,9 @@
 import type { ViewFrame } from "../maieutics-frontend/frontendConversation.ts";
-import type { EventFrame } from "../maieutics-frontend/frontendProtocol.ts";
+import type {
+  EventFrame,
+  TerminalFrame,
+  TerminalInfo,
+} from "../maieutics-frontend/frontendProtocol.ts";
 import {
   PresentationError,
   readRenderDiagnostics,
@@ -161,6 +165,78 @@ export class BrowserConnection {
     url.searchParams.set("token", this.token);
     return openCommSocket(url.href, signal, (code, message) => new BrowserError(code, message));
   }
+  /** The session-owned terminal plane: a bounded list plus one half-duplex screen
+   * socket. Input and interrupt stay on POST routes, so the socket never carries
+   * application frames. */
+  async terminals(sessionId: string, signal: AbortSignal): Promise<readonly TerminalInfo[]> {
+    const body = await this.request<{ terminals: TerminalInfo[] }>(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals`,
+      signal,
+    );
+    return body.terminals;
+  }
+  terminalFrames(
+    sessionId: string,
+    terminalId: string,
+    signal: AbortSignal,
+  ): AsyncGenerator<TerminalFrame> {
+    const url = new URL(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }/stream`,
+      this.origin,
+    );
+    url.protocol = "ws:";
+    url.searchParams.set("token", this.token);
+    return socketFrames<TerminalFrame>(url, signal);
+  }
+  async terminalInput(
+    sessionId: string,
+    terminalId: string,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<TerminalFrame> {
+    return await this.request<TerminalFrame>(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }/input`,
+      signal,
+      "POST",
+      { text },
+    );
+  }
+  async terminalInterrupt(
+    sessionId: string,
+    terminalId: string,
+    signal: AbortSignal,
+  ): Promise<TerminalFrame> {
+    return await this.request<TerminalFrame>(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }/interrupt`,
+      signal,
+      "POST",
+    );
+  }
+
+  /** Resizes one terminal's pseudo-terminal and emulator, answering the new
+   * bounded full redraw. The viewer never owns the terminal's lifetime. */
+  async terminalResize(
+    sessionId: string,
+    terminalId: string,
+    columns: number,
+    rows: number,
+    signal: AbortSignal,
+  ): Promise<TerminalFrame> {
+    return await this.request<TerminalFrame>(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }/resize`,
+      signal,
+      "POST",
+      { columns, rows },
+    );
+  }
   /** Separate bounded half-duplex channels; browsers never announce IDE capabilities. */
   frames<T extends ViewFrame | EventFrame>(
     sessionId: string,
@@ -258,6 +334,8 @@ async function* socketFrames<T>(url: URL, signal: AbortSignal): AsyncGenerator<T
   socket.onclose = () => stop(new BrowserError("disconnected", { key: "reconnectToCheckState" }));
   socket.onmessage = (event) => {
     if (failure) return;
+    // Any decoded frame proves the handshake completed; later frames are the stream.
+    clearTimeout(timeout);
     try {
       if (typeof event.data !== "string" || event.data.length > 2_000_000 || queue.length >= 256) {
         throw new BrowserError("stream_capacity", { key: "eventStreamCapacity" });

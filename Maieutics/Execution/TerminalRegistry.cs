@@ -265,6 +265,44 @@ internal sealed class TerminalRegistry(
             .ToArray();
     }
 
+    /// <summary>Finds one session-owned terminal for a live view; null when the ids name no
+    /// registered session. The owner id is the authorization anchor: a terminal id belonging
+    /// to another Agent session is indistinguishable from a missing one.</summary>
+    internal TerminalSession? Find(AgentSessionId ownerSessionId, string sessionId)
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            return _sessions.TryGetValue(ownerSessionId, out var owned) &&
+                   owned.TryGetValue(sessionId, out var session)
+                ? session
+                : null;
+        }
+    }
+
+    /// <summary>Writes viewer input to one explicitly addressed session. The text is written
+    /// as UTF-8 without escape processing; control keys travel the same path the model's
+    /// terminal tools use, so the child's own line discipline handles them.</summary>
+    internal async Task<TerminalInputResult> WriteAsync(
+        AgentSessionId ownerSessionId,
+        string sessionId,
+        string text,
+        TerminalSnapshotRequest snapshotRequest,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var session = GetExisting(ownerSessionId, sessionId);
+        var batch = new TerminalInputBatch([new TerminalTextOperation(1, text)], 1);
+        return await session.ExecuteInputAsync(batch, snapshotRequest, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Resizes one session-owned terminal. The owner id is the authorization anchor,
+    /// so a terminal id of another Agent session is indistinguishable from a missing one.</summary>
+    internal bool Resize(AgentSessionId ownerSessionId, string sessionId, int columns, int rows)
+    {
+        return GetExisting(ownerSessionId, sessionId).TryResize(columns, rows);
+    }
+
     internal async Task<TerminalInputResult> ExecuteAsync(
         AgentSessionId ownerSessionId,
         TerminalInputBatch batch,

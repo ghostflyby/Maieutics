@@ -1,0 +1,90 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { defaultLocalizer, formatMessage, type Localizer } from "../localize.ts";
+import type { TerminalPlaneModel } from "../contracts.ts";
+
+const props = defineProps<{
+  localize?: Localizer;
+  model: TerminalPlaneModel;
+}>();
+
+const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key, ...args);
+const input = ref("");
+
+const screen = computed(() => {
+  const frame = props.model.terminal?.frame;
+  if (!frame) return "";
+  const rows = [...frame.lines].sort((left, right) => left.row - right.row);
+  const count = Math.max(frame.rows, (rows.at(-1)?.row ?? -1) + 1);
+  const lines = new Array<string>(count).fill("");
+  for (const row of rows) {
+    if (row.row >= 0 && row.row < count) lines[row.row] = row.text;
+  }
+  return lines.join("\n").replace(/\s+$/u, "");
+});
+
+const send = () => {
+  if (!input.value || props.model.disabled) return;
+  const text = input.value;
+  input.value = "";
+  props.model.onInput(`${text}\n`);
+};
+</script>
+
+<template>
+  <section class="mweb-terminal" :aria-label="t('terminalViewer')">
+    <header class="mweb-terminal-header">
+      <h2>{{ t("terminals") }}</h2>
+      <button
+        type="button"
+        class="mweb-ghost"
+        :disabled="model.disabled"
+        @click="model.onRefresh"
+      >{{ t("refreshTerminals") }}</button>
+    </header>
+    <p v-if="!model.terminals.length" class="mweb-muted">{{ t("noTerminals") }}</p>
+    <ul v-else class="mweb-terminal-list">
+      <li v-for="terminal in model.terminals" :key="terminal.sessionId">
+        <button
+          type="button"
+          class="mweb-terminal-item"
+          :data-active="terminal.sessionId === model.selectedId ? 'true' : undefined"
+          @click="model.onOpen(terminal.sessionId)"
+        >
+          <span>{{ terminal.kind }} {{ terminal.sessionId.slice(-8) }}</span>
+          <span class="mweb-muted">
+            {{ terminal.state }}{{ terminal.exitCode === undefined ? "" : ` · exit ${terminal.exitCode}` }}
+          </span>
+        </button>
+      </li>
+    </ul>
+    <template v-if="model.terminal">
+      <p v-if="model.terminal.error" class="mweb-detail-note" role="alert">
+        {{ formatMessage(t, model.terminal.error) }}
+      </p>
+      <pre class="mweb-terminal-screen" :aria-label="t('terminalScreen')">{{ screen }}</pre>
+      <form class="mweb-terminal-input" @submit.prevent="send">
+        <input
+          v-model="input"
+          type="text"
+          :placeholder="t('terminalInputPlaceholder')"
+          :disabled="model.disabled || model.terminal.busy"
+          :aria-label="t('terminalInput')"
+          autocomplete="off"
+          spellcheck="false"
+        >
+        <button type="submit"
+          :disabled="model.disabled || !input">{{ t("sendTerminalInput") }}</button>
+        <button
+          type="button"
+          class="mweb-stop"
+          :disabled="model.disabled"
+          @click="model.onInterrupt"
+        >{{ t("interruptTerminal") }}</button>
+        <button type="button" class="mweb-ghost" @click="model.onClose">
+          {{ t("closeTerminal") }}
+        </button>
+      </form>
+    </template>
+  </section>
+</template>

@@ -65,6 +65,42 @@ public sealed class TerminalSessionTests
     }
 
     [Fact(Timeout = 10_000)]
+    public async Task ViewFramesDoNotConsumeTheModelSnapshotBaseline()
+    {
+        var process = new FakeTerminalProcess();
+        await using var session = CreateSession(process);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        var version = session.ScreenVersion;
+        process.Emit("hello");
+        await session.WaitForScreenVersionAsync(version + 1, token);
+
+        var view = session.CaptureViewFrame();
+        Assert.True(view.Full, "a viewer frame is always a complete bounded redraw");
+        Assert.Contains(view.Lines, row => row.Text.Contains("hello", StringComparison.Ordinal));
+
+        var model = session.Snapshot(new TerminalSnapshotRequest());
+        Assert.True(model.Frame.Full, "the viewer frame must not consume the model's first diff baseline");
+        Assert.Contains(model.Frame.Lines, row => row.Text.Contains("hello", StringComparison.Ordinal));
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task ViewWaitWakesOnOutputWithoutPolling()
+    {
+        var process = new FakeTerminalProcess();
+        await using var session = CreateSession(process);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+
+        var wait = session.WaitForViewChangeAsync(session.ScreenVersion, session.StateVersion, token);
+        process.Emit("ready");
+        await wait;
+        Assert.Contains(
+            session.CaptureViewFrame().Lines,
+            row => row.Text.Contains("ready", StringComparison.Ordinal));
+    }
+
+    [Fact(Timeout = 10_000)]
     public async Task RestrictedRunPolicyRejectsTheConfiguredExecutable()
     {
         var fake = new FakeTerminalProcess();
@@ -670,6 +706,30 @@ public sealed class TerminalSessionTests
         Assert.Null(session.GetSnapshot().ExitCode);
     }
 
+    [Fact(Timeout = 10_000)]
+    public async Task ViewerResizeUpdatesThePtyAndTheEmulatorAndWakesTheView()
+    {
+        var process = new FakeTerminalProcess();
+        await using var session = CreateSession(process);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+
+        var wait = session.WaitForViewChangeAsync(session.ScreenVersion, session.StateVersion, token);
+        Assert.True(session.TryResize(100, 25));
+        await wait;
+
+        Assert.Equal(100, process.Columns);
+        Assert.Equal(25, process.Rows);
+        var frame = session.CaptureViewFrame();
+        Assert.Equal(100, frame.Columns);
+        Assert.Equal(25, frame.Rows);
+        Assert.True(frame.Full, "a resize redraws the viewer from a complete frame");
+        Assert.True(
+            session.Snapshot(new TerminalSnapshotRequest(Full: true)).Frame.Full,
+            "a resize drops the model snapshot baseline");
+        Assert.False(session.TryResize(0, 10), "invalid dimensions never reach the child");
+    }
+
     /// <summary>Awaits a state transition on the session's own signal instead of polling:
     /// capture <see cref="TerminalSession.StateChanged"/> before triggering the transition,
     /// then re-check the wire state after each completion. The wait is bounded only by the
@@ -745,6 +805,18 @@ internal sealed class FakeTerminalProcess : ITerminalProcess
     public int? TerminationSignal { get; private set; }
 
     public TimeSpan GracefulExitTimeout { get; set; }
+
+    /// <summary>The latest dimensions the product applied to the pseudo-terminal.</summary>
+    internal int Columns { get; private set; }
+
+    /// <summary>The latest height the product applied to the pseudo-terminal.</summary>
+    internal int Rows { get; private set; }
+
+    public void Resize(int columns, int rows)
+    {
+        Columns = columns;
+        Rows = rows;
+    }
 
     public event Action<ITerminalProcess>? Exited;
 

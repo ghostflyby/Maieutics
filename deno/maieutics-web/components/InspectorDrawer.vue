@@ -1,29 +1,36 @@
 <script setup lang="ts">
 import { ref, toRef } from "vue";
-import { UiIcon } from "../../maieutics-ui/mod.ts";
+import { ConversationTasks, UiIcon } from "../../maieutics-ui/mod.ts";
 import { defaultLocalizer, type Localizer } from "../localize.ts";
 import type {
   ArtifactListModel,
   ArtifactPreviewModel,
   QueueModel,
   RunDetailsModel,
+  TerminalPlaneModel,
 } from "../contracts.ts";
+import type { TaskPlaneModel } from "../../maieutics-ui/mod.ts";
 import { useFocusTrap } from "./focus.ts";
 import RunDetails from "./RunDetails.vue";
 import QueuePanel from "./QueuePanel.vue";
 import ArtifactList from "./ArtifactList.vue";
 import ArtifactPreview from "./ArtifactPreview.vue";
+import TerminalDrawer from "./TerminalDrawer.vue";
 
-export type InspectorTab = "run" | "queue" | "artifacts";
+export type InspectorTab = "run" | "queue" | "artifacts" | "tasks" | "terminals";
 
 const props = defineProps<{
   localize?: Localizer;
+  localizeShared?: import("../../maieutics-ui/mod.ts").ConversationLocalizer;
   tab: InspectorTab;
   modal: boolean;
   runDetails: RunDetailsModel;
   queueModel: QueueModel;
   artifactList: ArtifactListModel;
   artifactPreview?: ArtifactPreviewModel;
+  tasks: TaskPlaneModel;
+  terminalPlane: TerminalPlaneModel;
+  terminalAvailable: boolean;
   onSelectTab: (tab: InspectorTab) => void;
   onClose: () => void;
 }>();
@@ -71,9 +78,32 @@ const { onKeydown } = useFocusTrap(root, toRef(props, "modal"), () => props.onCl
         :data-active="tab === 'artifacts' ? 'true' : undefined"
         @click="onSelectTab('artifacts')"
       >{{ t("attachments") }}</button>
+      <button
+        type="button"
+        :aria-pressed="tab === 'tasks'"
+        :data-active="tab === 'tasks' ? 'true' : undefined"
+        @click="onSelectTab('tasks')"
+      >{{ t("tasks") }}</button>
+      <button
+        v-if="terminalAvailable"
+        type="button"
+        :aria-pressed="tab === 'terminals'"
+        :data-active="tab === 'terminals' ? 'true' : undefined"
+        @click="onSelectTab('terminals')"
+      >{{ t("terminals") }}</button>
     </nav>
     <RunDetails v-if="tab === 'run'" :localize="t" :model="runDetails" />
     <QueuePanel v-else-if="tab === 'queue'" :localize="t" :model="queueModel" />
+    <ConversationTasks
+      v-else-if="tab === 'tasks'"
+      :model="tasks"
+      :localize="localizeShared"
+    />
+    <TerminalDrawer
+      v-else-if="tab === 'terminals'"
+      :localize="t"
+      :model="terminalPlane"
+    />
     <template v-else>
       <ArtifactList :localize="t" :model="artifactList" />
       <ArtifactPreview v-if="artifactPreview?.artifact" :localize="t" :model="artifactPreview" />

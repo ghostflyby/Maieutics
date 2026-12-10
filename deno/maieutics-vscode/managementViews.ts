@@ -1,9 +1,10 @@
-import * as vscode from "vscode";
-import { randomUUID } from "node:crypto";
 import type {
-  FileReview,
+  ApprovalEntry,
   ManagementSnapshot,
+  PermissionReport,
+  PermissionUpdate,
   PluginDeclaration,
+  SandboxStatus,
 } from "../maieutics-frontend/frontendManagement.ts";
 
 export function managementSummary(state: ManagementSnapshot): string {
@@ -28,7 +29,56 @@ export function managementSummary(state: ManagementSnapshot): string {
     ...state.plugins.map((plugin) =>
       `Plugin ${plugin.name} · ${plugin.state} · ${plugin.workers} workers`
     ),
+    ...(state.sandbox ? [sandboxSummary(state.sandbox)] : []),
   ].join("\n");
+}
+
+export function permissionSummary(report: PermissionReport): string {
+  return [
+    `Preset ${report.preset} · configured ${report.configuredPreset}${
+      report.presetOverridden ? " · process override" : ""
+    }`,
+    report.hasSessionOverride ? "Session override active" : "No session override",
+    ...report.rules.map((rule) => {
+      const allows = rule.allow.map((item) => `${item.pattern} [${item.sources.join(",")}]`);
+      const denies = rule.deny.map((item) => `${item.pattern} [${item.sources.join(",")}]`);
+      return `${rule.kind} · allow ${rule.allowAll ? "all" : allows.join(", ") || "0"} · deny ${
+        rule.denyAll ? "all" : denies.join(", ") || "0"
+      }`;
+    }),
+  ].join("\n");
+}
+
+export function approvalSummary(entries: readonly ApprovalEntry[]): string {
+  return entries.length === 0
+    ? "No remembered approvals."
+    : entries.map((entry) =>
+      `${entry.tool}${entry.classification?.destructive ? " · destructive" : ""}${
+        entry.scope ? ` · ${entry.scope.kind}: ${entry.scope.value}` : ""
+      }`
+    ).join("\n");
+}
+
+export function sandboxSummary(status: SandboxStatus): string {
+  return [
+    `Process sandbox ${status.mode} · read mode ${status.readMode ?? "unknown"} · launcher ${
+      status.launcher ?? "none"
+    }`,
+    status.detail,
+    `Writable roots: ${status.writableRoots.join(", ") || "none"}`,
+    `Protected read paths: ${status.protectedReadPaths.join(", ") || "none"}`,
+  ].join("\n");
+}
+
+/** The policy an untrusted workspace applies on connection: Read-Only with no session
+ * override, so a workspace the user has not trusted cannot widen access. */
+export function untrustedPermissionUpdate(): PermissionUpdate {
+  return { preset: "read-only", session: { clear: true } };
+}
+
+/** Restores the configured preset once the user trusts the workspace. */
+export function trustedPermissionUpdate(): PermissionUpdate {
+  return { resetPreset: true };
 }
 
 export function declarationSummary(review: PluginDeclaration): string {
@@ -43,45 +93,4 @@ export function declarationSummary(review: PluginDeclaration): string {
       [item.kind, item.name, item.value].filter(Boolean).join(" · ")
     ) ?? [],
   ].join("\n");
-}
-
-export class FileReviewDocuments implements vscode.Disposable {
-  private readonly previews = new Map<string, string>();
-  private readonly registration = vscode.workspace.registerTextDocumentContentProvider(
-    "maieutics-review",
-    {
-      provideTextDocumentContent: (uri) => this.previews.get(uri.toString()) ?? "Preview expired.",
-    },
-  );
-
-  async show(review: FileReview): Promise<void> {
-    const id = randomUUID();
-    const before = vscode.Uri.from({
-      scheme: "maieutics-review",
-      authority: id,
-      path: `/${review.file.path}`,
-      query: "before",
-    });
-    const after = before.with({ query: "after" });
-    this.previews.set(before.toString(), review.beforePreview);
-    this.previews.set(after.toString(), review.afterPreview);
-    while (this.previews.size > 32) {
-      const first = this.previews.keys().next();
-      if (first.done) break;
-      this.previews.delete(first.value);
-    }
-    const label = review.previewTruncated ? "truncated preview" : "tracked change";
-    await vscode.commands.executeCommand(
-      "vscode.diff",
-      before,
-      after,
-      `${review.file.path} (${label})`,
-      { preview: true },
-    );
-  }
-
-  dispose() {
-    this.registration.dispose();
-    this.previews.clear();
-  }
 }

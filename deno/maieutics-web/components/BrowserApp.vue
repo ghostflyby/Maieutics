@@ -162,6 +162,15 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
         <p v-if="model.noticeText" role="status" class="mweb-notice-banner">
           {{ model.noticeText }}
         </p>
+        <p v-if="model.pluginNotice" role="status" class="mweb-plugin-banner">
+          <span>{{ t("pendingPluginApprovals", model.pluginNotice.count) }}</span>
+          <button type="button" class="mweb-ghost" @click="model.pluginNotice.onReview">
+            {{ t("reviewPlugins") }}
+          </button>
+          <button type="button" class="mweb-ghost" @click="model.pluginNotice.onDismiss">
+            {{ t("dismiss") }}
+          </button>
+        </p>
         <button
           v-if="model.onAllowUncertainSubmission"
           type="button"

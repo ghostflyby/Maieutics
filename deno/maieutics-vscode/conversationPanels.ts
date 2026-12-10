@@ -43,7 +43,7 @@ import {
   readStructuredInput,
   type StructuredInput,
 } from "../maieutics-frontend/frontendInput.ts";
-import { FileReviewDocuments } from "./managementViews.ts";
+import { FileReviewDocuments } from "./managementDocuments.ts";
 import type { FileReview } from "../maieutics-frontend/frontendManagement.ts";
 
 const PanelType = "maieutics.conversation";

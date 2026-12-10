@@ -174,6 +174,12 @@ export interface BrowserConnectedShellModel {
     readonly request: ManagementRequest;
     readonly memoryEnabled: boolean;
   };
+  readonly pluginNotice?: {
+    readonly count: number;
+    readonly names: readonly string[];
+    readonly onReview: () => void;
+    readonly onDismiss: () => void;
+  };
   readonly onReturnToConversation?: () => void;
   readonly activeSnapshot?: BrowserSnapshotView;
   readonly emptySnapshotMessage: string;

@@ -71,6 +71,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
     private TaskCompletionSource _profileChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private IDisposable? _reloadSubscription;
     private ProfileOverride? _sessionOverride;
+    private PermissionPreset? _permissionPresetOverride;
 
     // Registered automatic profiles referenced by explicit acquisition (session overrides), keyed
     // by selector in registration order. Distinct from _sessionOverride on purpose: process
@@ -2087,7 +2088,38 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     PermissionLayer? IPermissionLayerSource.WorkspaceProfile => GetCurrent().WorkspacePermissionsProfile;
 
-    PermissionPreset IPermissionLayerSource.Preset => GetCurrent().Key.Preset;
+    PermissionPreset IPermissionLayerSource.Preset
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _permissionPresetOverride ?? GetCurrent().Key.Preset;
+            }
+        }
+    }
+
+    PermissionPreset IMaieuticsRuntimeConfiguration.ConfiguredPermissionPreset =>
+        GetCurrent().Key.Preset;
+
+    PermissionPreset? IMaieuticsRuntimeConfiguration.PermissionPresetOverride
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _permissionPresetOverride;
+            }
+        }
+    }
+
+    void IMaieuticsRuntimeConfiguration.SetPermissionPreset(PermissionPreset? preset)
+    {
+        lock (_gate)
+        {
+            _permissionPresetOverride = preset;
+        }
+    }
 
     PermissionLayer? IPermissionLayerSource.GetSessionOverride(AgentSessionId sessionId)
     {

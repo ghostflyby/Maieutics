@@ -365,7 +365,8 @@ public static class MaieuticsHost
                 // trusts their spelling so a symlinked ancestor cannot drop their grant.
                 trustedProjectRoots: () => WorkspacePermissionSurface.MountedProjectRoots(
                     services.GetRequiredService<Workspace>().Capture()),
-                buildCachePaths: processSandboxOptions.BuildCachePaths));
+                buildCachePaths: processSandboxOptions.BuildCachePaths,
+                workspaceRoot: () => services.GetRequiredService<Workspace>().Capture().RootPath));
         builder.Services.AddSingleton(frontendOptions);
         builder.Services.AddSingleton<BrowserFrontend>();
         if (frontendOptions.Enabled)
@@ -1153,14 +1154,16 @@ public static class MaieuticsHost
 /// </summary>
 internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : IFrontendPluginSurface, IFrontendPluginManagement
 {
-    public FrontendPluginStatus[] GetStatus() => manager.ListPluginApprovals().Take(256)
-        .Select(plugin => new FrontendPluginStatus(plugin.PluginId, plugin.Name, plugin.State.ToString(), plugin.WorkerCount))
-        .ToArray();
+    public FrontendPluginStatus[] GetStatus() => manager.ContributionsEnabled
+        ? manager.ListPluginApprovals().Take(256)
+            .Select(plugin => new FrontendPluginStatus(plugin.PluginId, plugin.Name, plugin.State.ToString(), plugin.WorkerCount))
+            .ToArray()
+        : [];
 
     public FrontendPluginDeclaration? Review(string pluginId)
     {
         static FrontendDeclarationItem Convert(PluginDeclarationReviewItem item) => new(item.Kind, item.Name, item.Value);
-        return manager.ReviewDeclaration(pluginId) is { } review
+        return manager.ContributionsEnabled && manager.ReviewDeclaration(pluginId) is { } review
             ? new(review.Id, review.Name, review.State.ToString(), review.Fingerprint, review.ApprovedFingerprint,
                 review.Proposed.Select(Convert).ToArray(), review.Approved?.Select(Convert).ToArray())
             : null;
@@ -1179,6 +1182,24 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
         catch (InvalidOperationException)
         {
             throw new FrontendFailureException("plugin_approval_unavailable", "The plugin approval could not be applied.");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FrontendFailureException("plugin_approval_unavailable", "The plugin approval could not be saved.");
+        }
+    }
+
+    public void SetEnabled(bool enabled) => manager.SetContributionsEnabled(enabled);
+
+    public async Task RevokeAsync(string pluginId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await manager.RevokeAsync(pluginId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            throw new FrontendFailureException(FrontendErrors.NotFound, "No discovered plugin matches this id.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

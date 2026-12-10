@@ -41,6 +41,30 @@ public sealed class PluginToolHostIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task ContributionGateHidesPluginToolsUntilReenabled()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(Deadline);
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(deadline.Token);
+
+        harness.Manager.HandleHostMessage(ToolRegistryFrame("plugin-1", "./echo"));
+        var idle = harness.Manager.PluginToolsIdle;
+        await ReplyToDescribeAsync(harness, deadline.Token);
+        await idle.WaitAsync(Deadline, deadline.Token);
+        Assert.Single(harness.Manager.SnapshotPluginTools());
+
+        harness.Manager.SetContributionsEnabled(false);
+        Assert.Empty(harness.Manager.SnapshotPluginTools());
+        Assert.Empty(harness.Manager.GetDynamicMcpServerInfos());
+
+        harness.Manager.SetContributionsEnabled(true);
+        Assert.Single(harness.Manager.SnapshotPluginTools());
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task RemovingTheExportDropsTheFunction()
     {
         if (OperatingSystem.IsWindows())

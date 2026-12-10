@@ -1,4 +1,5 @@
 using Maieutics.Agent;
+using Maieutics.Permissions;
 using Maieutics.Processes;
 using Maieutics.Providers.Probing;
 
@@ -20,6 +21,18 @@ internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IM
         CancellationToken cancellationToken = default);
 
     MaieuticsRuntimeStatus GetStatus();
+
+    /// <summary>The preset bound from the active configuration generation.</summary>
+    PermissionPreset ConfiguredPermissionPreset { get; }
+
+    /// <summary>The process-level preset selected over the configured one, or null when the
+    /// configured preset is active.</summary>
+    PermissionPreset? PermissionPresetOverride { get; }
+
+    /// <summary>Selects the active preset for subsequent acquisitions, or clears the selection
+    /// with null so the configured preset applies again. The choice is process-local and is not
+    /// persisted.</summary>
+    void SetPermissionPreset(PermissionPreset? preset);
 
     /// <summary>Returns models discovered from each model source's API endpoint.</summary>
     /// <param name="sourceId">Optional source identifier to filter by.</param>

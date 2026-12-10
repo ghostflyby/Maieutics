@@ -1,0 +1,46 @@
+import { assertEquals } from "@std/assert";
+import { managementClient } from "../../maieutics-frontend/frontendManagement.ts";
+
+Deno.test("management client targets the permission, approval, sandbox and plugin routes", async () => {
+  const calls: { path: string; method: string; body?: unknown }[] = [];
+  const signal = new AbortController().signal;
+  const client = managementClient(
+    <T>(
+      path: string,
+      _signal: AbortSignal,
+      method?: "POST" | "PUT" | "DELETE",
+      body?: unknown,
+    ): Promise<T> => {
+      calls.push({ path, method: method ?? "GET", body });
+      return Promise.resolve(({}) as T);
+    },
+    "session-1",
+    signal,
+  );
+
+  await client.permissions();
+  await client.updatePermissions({ preset: "read-only", session: { clear: true } });
+  await client.approvals();
+  await client.revokeApproval("approval-id");
+  await client.sandbox();
+  await client.revokePlugin("plugin-1");
+  await client.setPluginsEnabled(false);
+
+  assertEquals(calls, [
+    { path: "/v1/agent/sessions/session-1/permissions", method: "GET", body: undefined },
+    {
+      path: "/v1/agent/sessions/session-1/permissions",
+      method: "PUT",
+      body: { preset: "read-only", session: { clear: true } },
+    },
+    { path: "/v1/agent/sessions/session-1/approvals", method: "GET", body: undefined },
+    {
+      path: "/v1/agent/sessions/session-1/approvals/approval-id",
+      method: "DELETE",
+      body: undefined,
+    },
+    { path: "/v1/sandbox/status", method: "GET", body: undefined },
+    { path: "/v1/plugins/plugin-1/approval", method: "DELETE", body: undefined },
+    { path: "/v1/plugins/enabled", method: "PUT", body: { enabled: false } },
+  ]);
+});

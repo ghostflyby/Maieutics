@@ -14,7 +14,10 @@
   ],
   "main": "./dist/extension.js",
   "capabilities": {
-    "virtualWorkspaces": true
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": {
+      "supported": "limited"
+    }
   },
   "activationEvents": [
     "onCommand:maieutics.newSession",
@@ -33,7 +36,11 @@
     "onView:maieutics.sessions",
     "onCommand:maieutics.switchBranch",
     "onCommand:maieutics.titleSettings",
-    "onWebviewPanel:maieutics.conversation"
+    "onWebviewPanel:maieutics.conversation",
+    "maieutics.managePermissions",
+    "maieutics.revokeApproval",
+    "maieutics.sandboxStatus",
+    "maieutics.revokePluginApproval"
   ],
   "contributes": {
     "customEditors": [
@@ -146,6 +153,26 @@
       {
         "command": "maieutics.selectModel",
         "title": "Select Model for Next Turn",
+        "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.managePermissions",
+        "title": "Manage Permissions",
+        "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.revokeApproval",
+        "title": "Revoke Remembered Approval",
+        "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.sandboxStatus",
+        "title": "Sandbox Status",
+        "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.revokePluginApproval",
+        "title": "Revoke Plugin Approval",
         "category": "Maieutics"
       }
     ],

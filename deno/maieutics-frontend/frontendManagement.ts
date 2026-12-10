@@ -1,4 +1,4 @@
-import type { SessionProfile } from "./frontendProtocol.ts";
+import type { PluginsResponse, SessionProfile } from "./frontendProtocol.ts";
 
 export interface ManagementSnapshot {
   configurationVersion: number;
@@ -23,12 +23,63 @@ export interface ManagementSnapshot {
   }[];
   pluginHostState: string;
   plugins: { id: string; name: string; state: string; workers: number }[];
-  sandbox?: {
-    mode: string;
-    launcherAvailable: boolean;
-    launcher?: string;
-    detail: string;
+  sandbox?: SandboxStatus;
+}
+
+export interface SandboxStatus {
+  mode: string;
+  launcherAvailable: boolean;
+  launcher?: string;
+  detail: string;
+  readMode?: string;
+  writableRoots: string[];
+  protectedReadPaths: string[];
+}
+
+export interface PermissionPattern {
+  pattern: string;
+  sources: string[];
+}
+
+export interface PermissionRule {
+  kind: string;
+  allowAll: boolean;
+  denyAll: boolean;
+  allow: PermissionPattern[];
+  deny: PermissionPattern[];
+}
+
+export interface PermissionReport {
+  sessionId: string;
+  preset: string;
+  configuredPreset: string;
+  presetOverridden: boolean;
+  hasSessionOverride: boolean;
+  rules: PermissionRule[];
+}
+
+export interface PermissionPatternInput {
+  kind: string;
+  pattern: string;
+}
+
+export interface PermissionUpdate {
+  preset?: string;
+  resetPreset?: boolean;
+  session?: {
+    clear?: boolean;
+    allow?: PermissionPatternInput[];
+    deny?: PermissionPatternInput[];
+    removeAllow?: PermissionPatternInput[];
+    removeDeny?: PermissionPatternInput[];
   };
+}
+
+export interface ApprovalEntry {
+  id: string;
+  tool: string;
+  classification?: { readOnly: boolean; destructive: boolean };
+  scope?: { kind: string; value: string };
 }
 
 export interface DeclarationItem {
@@ -69,7 +120,7 @@ export interface FileReview {
 export type ManagementRequest = <T>(
   path: string,
   signal: AbortSignal,
-  method?: "POST" | "DELETE",
+  method?: "POST" | "PUT" | "DELETE",
   body?: unknown,
 ) => Promise<T>;
 
@@ -88,6 +139,23 @@ export function managementClient(
       request<PluginDeclaration>(`${plugin(review.id)}/approval`, signal, "POST", {
         fingerprint: review.fingerprint,
       }),
+    revokePlugin: (id: string) =>
+      request<PluginDeclaration>(`${plugin(id)}/approval`, signal, "DELETE"),
+    plugins: () => request<PluginsResponse>("/v1/plugins", signal),
+    permissions: () => request<PermissionReport>(`${session}/permissions`, signal),
+    updatePermissions: (update: PermissionUpdate) =>
+      request<PermissionReport>(`${session}/permissions`, signal, "PUT", update),
+    approvals: () => request<{ approvals: ApprovalEntry[] }>(`${session}/approvals`, signal),
+    revokeApproval: (id: string) =>
+      request<void>(`${session}/approvals/${encodeURIComponent(id)}`, signal, "DELETE"),
+    sandbox: () => request<SandboxStatus>("/v1/sandbox/status", signal),
+    setPluginsEnabled: (enabled: boolean) =>
+      request<{ id: string; name: string; state: string; workers: number }[]>(
+        "/v1/plugins/enabled",
+        signal,
+        "PUT",
+        { enabled },
+      ),
     changes: (runId?: string) =>
       request<FileChange[]>(
         `${session}/changes${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`,

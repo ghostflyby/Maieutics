@@ -2,13 +2,18 @@
 import { onScopeDispose, ref, shallowRef, watch } from "vue";
 import { UiIcon } from "../../maieutics-ui/mod.ts";
 import {
+  type ApprovalEntry,
   type DeclarationItem,
   type FileChange,
   type FileReview,
   managementClient,
   type ManagementRequest,
   type ManagementSnapshot,
+  type PermissionPatternInput,
+  type PermissionReport,
+  type PermissionUpdate,
   type PluginDeclaration,
+  type SandboxStatus,
 } from "../../maieutics-frontend/frontendManagement.ts";
 import { memoryClient, type MemoryNote } from "../../maieutics-frontend/frontendMemory.ts";
 import {
@@ -36,6 +41,14 @@ const client = () => managementClient(props.request, props.sessionId, owner.sign
 const memoryApi = () => memoryClient(props.request, props.sessionId, owner.signal);
 
 const snapshot = shallowRef<ManagementSnapshot>();
+const permissions = shallowRef<PermissionReport>();
+const approvals = shallowRef<ApprovalEntry[]>();
+const sandbox = shallowRef<SandboxStatus>();
+const presetDraft = ref("");
+const allowKind = ref("read");
+const allowPattern = ref("");
+const denyKind = ref("write");
+const denyPattern = ref("");
 const plugin = shallowRef<PluginDeclaration>();
 const memory = shallowRef<MemoryNote[]>();
 const memoryText = ref("");
@@ -72,7 +85,17 @@ const reload = () => {
   file.value = undefined;
   return run(async (activeClient) => {
     if (props.mode === "status") {
-      snapshot.value = await activeClient.status();
+      const [state, report, remembered, sandboxStatus] = await Promise.all([
+        activeClient.status(),
+        activeClient.permissions(),
+        activeClient.approvals(),
+        activeClient.sandbox(),
+      ]);
+      snapshot.value = state;
+      permissions.value = report;
+      presetDraft.value = report.preset;
+      approvals.value = remembered.approvals;
+      sandbox.value = sandboxStatus;
       memory.value = props.memoryEnabled ? (await memoryApi().list()).notes : undefined;
       plugin.value = undefined;
     } else {
@@ -102,6 +125,46 @@ const approvePlugin = (selected: PluginDeclaration) => {
   if (!confirm(t("confirmApproveDeclaration", selected.name))) return;
   void run(async (activeClient) => {
     plugin.value = await activeClient.approve(selected);
+    snapshot.value = await activeClient.status();
+  });
+};
+
+const applyPermissions = (update: PermissionUpdate) => {
+  void run(async (activeClient) => {
+    const report = await activeClient.updatePermissions(update);
+    permissions.value = report;
+    presetDraft.value = report.preset;
+    snapshot.value = await activeClient.status();
+  });
+};
+
+const addPermissionRule = (deny: boolean) => {
+  const kind = (deny ? denyKind : allowKind).value;
+  const pattern = (deny ? denyPattern : allowPattern).value.trim();
+  if (pattern.length === 0) return;
+  const input: PermissionPatternInput = { kind, pattern };
+  applyPermissions({ session: deny ? { deny: [input] } : { allow: [input] } });
+  if (deny) denyPattern.value = "";
+  else allowPattern.value = "";
+};
+
+const clearPermissionOverride = () => {
+  if (!confirm(t("confirmClearSessionPermissions"))) return;
+  applyPermissions({ session: { clear: true } });
+};
+
+const revokeApproval = (entry: ApprovalEntry) => {
+  if (!confirm(t("confirmRevokeApproval", entry.tool))) return;
+  void run(async (activeClient) => {
+    await activeClient.revokeApproval(entry.id);
+    approvals.value = approvals.value?.filter((item) => item.id !== entry.id);
+  });
+};
+
+const revokePlugin = (id: string, name: string) => {
+  if (!confirm(t("confirmRevokePluginApproval", name))) return;
+  void run(async (activeClient) => {
+    plugin.value = await activeClient.revokePlugin(id);
     snapshot.value = await activeClient.status();
   });
 };
@@ -209,20 +272,114 @@ const removeMemory = (note: MemoryNote) => {
       </section>
 
       <section class="mweb-management-group">
-        <h3>{{ t("workspaceToolPermissions") }}</h3>
-        <ul v-if="snapshot.permissions.length">
-          <li v-for="(rule, index) in snapshot.permissions" :key="`${rule.kind}-${index}`">
-            {{
-              t(
-                "permissionRuleSummary",
-                rule.kind,
-                rule.allowAll ? t("all") : rule.allows,
-                rule.denyAll ? t("all") : rule.denies,
-              )
-            }}
+        <h3>{{ t("permissions") }}</h3>
+        <p v-if="permissions">
+          {{ t("permissionPresetSummary", permissions.preset, permissions.configuredPreset) }}
+          <span v-if="permissions.presetOverridden"> · {{ t("permissionPresetOverridden") }}</span>
+        </p>
+        <label>
+          {{ t("permissionPreset") }}
+          <select v-model="presetDraft" :disabled="busy">
+            <option value="read-only">{{ t("permissionReadOnly") }}</option>
+            <option value="workspace-write">{{ t("permissionWorkspaceWrite") }}</option>
+            <option value="full-access">{{ t("permissionFullAccess") }}</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          class="mweb-ghost"
+          :disabled="busy || !permissions || presetDraft === permissions.preset"
+          @click="applyPermissions({ preset: presetDraft })"
+        >{{ t("permissionApplyPreset") }}</button>
+        <p class="mweb-detail-meta">
+          {{ permissions?.hasSessionOverride ? t("permissionSessionOverride") : t("permissionNoSessionOverride") }}
+        </p>
+        <ul v-if="permissions?.rules.length">
+          <li v-for="rule in permissions.rules" :key="rule.kind">
+            <strong>{{ rule.kind }}</strong>
+            <span v-if="rule.allowAll"> · {{ t("all") }}</span>
+            <span v-if="rule.denyAll"> · {{ t("permissionDenyAll") }}</span>
+            <div v-for="pattern in rule.allow" :key="`allow-${rule.kind}-${pattern.pattern}`">
+              + {{ pattern.pattern }} ({{ pattern.sources.join(", ") }})
+            </div>
+            <div v-for="pattern in rule.deny" :key="`deny-${rule.kind}-${pattern.pattern}`">
+              − {{ pattern.pattern }} ({{ pattern.sources.join(", ") }})
+            </div>
           </li>
         </ul>
         <p v-else class="mweb-muted">{{ t("none") }}</p>
+        <div class="mweb-permission-form">
+          <select v-model="allowKind" :disabled="busy">
+            <option value="read">{{ t("permissionKindRead") }}</option>
+            <option value="write">{{ t("permissionKindWrite") }}</option>
+            <option value="net">{{ t("permissionKindNet") }}</option>
+            <option value="env">{{ t("permissionKindEnv") }}</option>
+            <option value="run">{{ t("permissionKindRun") }}</option>
+            <option value="ffi">{{ t("permissionKindFfi") }}</option>
+            <option value="sys">{{ t("permissionKindSys") }}</option>
+            <option value="import">{{ t("permissionKindImport") }}</option>
+            <option value="instructions">{{ t("permissionKindInstructions") }}</option>
+          </select>
+          <input v-model="allowPattern" :disabled="busy" :placeholder="t('permissionPattern')" />
+          <button type="button" :disabled="busy" @click="addPermissionRule(false)">
+            {{ t("permissionAllow") }}
+          </button>
+        </div>
+        <div class="mweb-permission-form">
+          <select v-model="denyKind" :disabled="busy">
+            <option value="read">{{ t("permissionKindRead") }}</option>
+            <option value="write">{{ t("permissionKindWrite") }}</option>
+            <option value="net">{{ t("permissionKindNet") }}</option>
+            <option value="env">{{ t("permissionKindEnv") }}</option>
+            <option value="run">{{ t("permissionKindRun") }}</option>
+            <option value="ffi">{{ t("permissionKindFfi") }}</option>
+            <option value="sys">{{ t("permissionKindSys") }}</option>
+            <option value="import">{{ t("permissionKindImport") }}</option>
+            <option value="instructions">{{ t("permissionKindInstructions") }}</option>
+          </select>
+          <input v-model="denyPattern" :disabled="busy" :placeholder="t('permissionPattern')" />
+          <button type="button" :disabled="busy" @click="addPermissionRule(true)">
+            {{ t("permissionDeny") }}
+          </button>
+        </div>
+        <button
+          type="button"
+          class="mweb-ghost"
+          :disabled="busy || !permissions?.hasSessionOverride"
+          @click="clearPermissionOverride"
+        >{{ t("permissionClearSession") }}</button>
+      </section>
+
+      <section class="mweb-management-group">
+        <h3>{{ t("sandbox") }}</h3>
+        <p v-if="sandbox">
+          {{ t("sandboxSummary", sandbox.mode, sandbox.readMode ?? t("unavailable"), sandbox.launcher ?? t("none")) }}
+        </p>
+        <p v-if="sandbox" class="mweb-detail-meta">{{ sandbox.detail }}</p>
+        <p v-if="sandbox?.writableRoots.length" class="mweb-detail-meta">
+          {{ t("sandboxWritableRoots") }}: {{ sandbox.writableRoots.join(", ") }}
+        </p>
+        <p v-if="sandbox?.protectedReadPaths.length" class="mweb-detail-meta">
+          {{ t("sandboxProtectedPaths") }}: {{ sandbox.protectedReadPaths.join(", ") }}
+        </p>
+      </section>
+
+      <section class="mweb-management-group">
+        <h3>{{ t("approvals") }}</h3>
+        <ul v-if="approvals?.length">
+          <li v-for="entry in approvals" :key="entry.id">
+            <span>
+              {{ entry.tool }}{{ entry.classification?.destructive ? ` · ${t("permissionDestructive")}` : "" }}{{ entry.scope ? ` · ${entry.scope.kind}: ${entry.scope.value}` : "" }}
+            </span>
+            <button
+              type="button"
+              class="mweb-ghost"
+              :disabled="busy"
+              @click="revokeApproval(entry)"
+            >{{ t("approvalRevoke") }}</button>
+          </li>
+        </ul>
+        <p v-else class="mweb-muted">{{ t("noApprovals") }}</p>
       </section>
 
       <section class="mweb-management-group">
@@ -235,6 +392,13 @@ const removeMemory = (note: MemoryNote) => {
               :disabled="busy"
               @click="openPlugin(entry.id)"
             >{{ `${entry.name} · ${entry.state}` }}</button>
+            <button
+              v-if="entry.state === 'Approved'"
+              type="button"
+              class="mweb-ghost"
+              :disabled="busy"
+              @click="revokePlugin(entry.id, entry.name)"
+            >{{ t("revokePluginApproval") }}</button>
           </li>
         </ul>
       </section>

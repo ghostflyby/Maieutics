@@ -71,7 +71,21 @@ internal sealed record ProcessSandboxStatus(
     string Mode,
     bool LauncherAvailable,
     string? Launcher,
-    string Detail);
+    string Detail)
+{
+    /// <summary>The baseline filesystem read mode (allowlist or host-read).</summary>
+    internal string ReadMode { get; init; } = string.Empty;
+
+    /// <summary>The configured writable roots: the workspace, mounted projects, and opt-in
+    /// build caches. These are the roots eligible when the active preset grants writes; the
+    /// effective policy still decides each launch (a Read-Only preset grants none of them).
+    /// The per-spawn temporary directory is deliberately omitted: it is an ephemeral launch
+    /// detail, not a configured root.</summary>
+    internal IReadOnlyList<string> WritableRoots { get; init; } = [];
+
+    /// <summary>The protected paths sandboxed processes may not read.</summary>
+    internal IReadOnlyList<string> ProtectedReadPaths { get; init; } = [];
+}
 
 /// <summary>Plans an Agent-controlled launch from the owning session's effective policy.</summary>
 internal interface IProcessSandboxPolicy

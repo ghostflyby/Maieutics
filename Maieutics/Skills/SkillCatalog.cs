@@ -125,6 +125,7 @@ internal sealed class SkillCatalog : IAsyncDisposable
     private readonly List<FileSystemWatcher> _watchers = [];
     private readonly Action<SkillCatalogSnapshot>? _onProgressiveCommit;
     private volatile SkillCatalogSnapshot _current = SkillCatalogSnapshot.Empty;
+    private volatile bool _pluginContributionsEnabled = true;
     private TaskCompletionSource _snapshotPublished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource _watcherDebounceRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _rebuildCount;
@@ -187,6 +188,18 @@ internal sealed class SkillCatalog : IAsyncDisposable
     /// disposal no publication ever arrives: a task already returned stays
     /// incomplete forever, and new calls throw <see cref="ObjectDisposedException"/>
     /// — bounded callers are expected to carry their own deadline.</summary>
+    /// <summary>Enables or disables plugin-contributed skills for the merged snapshot. The
+    /// contributions are retained, so enabling again publishes them without a plugin reload.</summary>
+    internal void SetPluginContributionsEnabled(bool enabled)
+    {
+        lock (_gate)
+        {
+            if (_pluginContributionsEnabled == enabled) return;
+            _pluginContributionsEnabled = enabled;
+            RebuildSnapshot();
+        }
+    }
+
     internal Task WaitForNextSnapshotAsync()
     {
         lock (_gate)
@@ -712,9 +725,12 @@ internal sealed class SkillCatalog : IAsyncDisposable
         // Plugin contributions merge after every filesystem source: a plugin skill never
         // shadows workspace or user skills (ADR 0039 decision 1), and within a plugin
         // contribution the caller has already ordered its own production modes. Plugins
-        // iterate in id order so shadowing between plugins is deterministic.
-        foreach (var (_, descriptors) in _pluginContributions.OrderBy(
-                     static pair => pair.Key, StringComparer.Ordinal))
+        // iterate in id order so shadowing between plugins is deterministic. An untrusted
+        // workspace keeps the stored contributions but omits them from the merged snapshot.
+        var pluginContributions = _pluginContributionsEnabled
+            ? _pluginContributions.OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+            : Enumerable.Empty<KeyValuePair<string, IReadOnlyList<SkillDescriptor>>>();
+        foreach (var (_, descriptors) in pluginContributions)
         {
             foreach (var descriptor in descriptors)
             {

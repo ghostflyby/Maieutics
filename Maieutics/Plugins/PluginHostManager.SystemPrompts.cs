@@ -11,6 +11,7 @@ internal sealed partial class PluginHostManager
     /// prompt survives revocation, removal or hook failure; running profiles retain their own text.</summary>
     public async Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(CancellationToken cancellationToken)
     {
+        if (!_contributionsEnabled) return [];
         try
         {
             return await CollectSystemPromptsAsync(cancellationToken).ConfigureAwait(false);
@@ -27,6 +28,7 @@ internal sealed partial class PluginHostManager
 
     public IReadOnlyCollection<string> ActiveExtensionPoints()
     {
+        if (!_contributionsEnabled) return [];
         lock (_gate)
             return _registrations.Where(registration => !IsApprovalBlockedLock(registration.PluginId))
                 .Select(static registration => registration.ExtensionPoint).Distinct(StringComparer.Ordinal).ToArray();

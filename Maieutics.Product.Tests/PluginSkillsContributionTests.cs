@@ -214,6 +214,19 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
             var skill = catalog.Current.Skills.Single(skill => skill.Name == "alpha");
             Assert.Equal(SkillSource.PluginDeclared, skill.Source);
             Assert.Contains(Path.GetFileName(root), skill.BodyPath);
+
+            catalog.SetPluginContributionsEnabled(false);
+            await AwaitCatalogAsync(
+                catalog,
+                snapshot => snapshot.Skills.All(contribution => contribution.Name != "alpha"),
+                TestContext.Current.CancellationToken);
+            Assert.Empty(catalog.Current.Skills);
+
+            catalog.SetPluginContributionsEnabled(true);
+            await AwaitCatalogAsync(
+                catalog,
+                snapshot => snapshot.Skills.Any(contribution => contribution.Name == "alpha"),
+                TestContext.Current.CancellationToken);
         }
         finally
         {

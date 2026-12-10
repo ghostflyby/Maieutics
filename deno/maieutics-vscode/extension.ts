@@ -13,6 +13,7 @@ import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPi
 import { pluginPageUrl, type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
 import { emptyNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import { MaieuticsFileSystemProvider, type SessionLens, VfsScheme } from "./vfs.ts";
+import { attachTrustedConnection } from "./workspaceTrust.ts";
 import {
   approvalSummary,
   declarationSummary,
@@ -20,7 +21,6 @@ import {
   permissionSummary,
   sandboxSummary,
   trustedPermissionUpdate,
-  untrustedPermissionUpdate,
 } from "./managementViews.ts";
 
 export const ExecutablePathSetting = "maieutics.executablePath";
@@ -34,7 +34,6 @@ let connecting: Promise<Connection> | undefined;
 let connectionStartup: AbortController | undefined;
 let conversations: ConversationPanels | undefined;
 let pendingPluginsBadge: vscode.StatusBarItem | undefined;
-const trustApplied = new WeakSet<Connection>();
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let treeRefresh: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
@@ -965,28 +964,6 @@ function lensFolderUri(lens: SessionLens): vscode.Uri {
   return vscode.Uri.from({ scheme: VfsScheme, path: `/${lens}` });
 }
 
-/** Pins the process preset to Read-Only and clears the active session override while the
- * workspace is untrusted. A trusted workspace lets the configured preset apply again. */
-async function applyWorkspaceTrustPolicy(handle: Connection): Promise<void> {
-  if (handle.isDisposed || trustApplied.has(handle)) return;
-  trustApplied.add(handle);
-  const owner = new AbortController();
-  try {
-    const session = await handle.client.session(owner.signal);
-    const management = handle.client.management(session.id, owner.signal);
-    if (vscode.workspace.isTrusted) {
-      await management.setPluginsEnabled(true);
-      return;
-    }
-    await management.setPluginsEnabled(false);
-    await management.updatePermissions(untrustedPermissionUpdate());
-  } catch {
-    // A legacy server without the management capability keeps its configured posture.
-  } finally {
-    owner.abort();
-  }
-}
-
 async function handleWorkspaceTrustGranted(): Promise<void> {
   if (pendingPluginsBadge) void refreshPendingPluginsBadge(connection);
   if (!connection || connection.isDisposed) return;
@@ -1039,10 +1016,13 @@ function startConnection(): Promise<Connection> {
   if (connecting !== undefined) return connecting;
   const startup = new AbortController();
   connectionStartup = startup;
-  return connecting = openConnection(startup.signal).then((attached) => {
+  return connecting = openConnection(startup.signal).then(async (attached) => {
+    await attachTrustedConnection(
+      attached,
+      () => vscode.workspace.isTrusted,
+      (handle) => void refreshPendingPluginsBadge(handle),
+    );
     connection = attached;
-    void applyWorkspaceTrustPolicy(attached);
-    void refreshPendingPluginsBadge(attached);
     return attached;
   }).catch((error) => {
     // Forget the failed attempt so the next command retries instead of

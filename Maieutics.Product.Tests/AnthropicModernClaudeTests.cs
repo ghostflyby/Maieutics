@@ -163,6 +163,63 @@ public sealed class AnthropicModernClaudeTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task ProfileEffortReplacesTheSourceThinkingBudget()
+    {
+        await using var provider = new GatedModelProvider(
+            ModelApiFlavor.Anthropic, ProviderGateMode.Scripted,
+            model: "claude-test", answer: "answer");
+        var options = new AnthropicSourceOptions("test-key", provider.Endpoint)
+        {
+            MaxOutputTokens = 12_000,
+            ThinkingBudgetTokens = 4096
+        };
+        var settings = options.ResolveSettings(null, "high");
+        Assert.Null(settings.ThinkingBudgetTokens);
+        Assert.Equal("high", settings.ThinkingEffort);
+        using var client = new AnthropicMessagesChatClient(
+            "claude-test", "test-key", provider.Endpoint, settings);
+
+        await foreach (var _ in client.GetStreamingResponseAsync(
+                           "hello", cancellationToken: TestContext.Current.CancellationToken))
+        {
+        }
+
+        var body = await provider.RequestBodyAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("adaptive", body.GetProperty("thinking").GetProperty("type").GetString());
+        Assert.Equal("high", body.GetProperty("output_config").GetProperty("effort").GetString());
+        Assert.False(body.GetProperty("thinking").TryGetProperty("budget_tokens", out _));
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData("none")]
+    [InlineData("off")]
+    public async Task ProfileNoneDisablesTheSourceThinkingBudget(string profileEffort)
+    {
+        await using var provider = new GatedModelProvider(
+            ModelApiFlavor.Anthropic, ProviderGateMode.Scripted,
+            model: "claude-test", answer: "answer");
+        var options = new AnthropicSourceOptions("test-key", provider.Endpoint)
+        {
+            MaxOutputTokens = 12_000,
+            ThinkingBudgetTokens = 4096
+        };
+        var settings = options.ResolveSettings(null, profileEffort);
+        Assert.Null(settings.ThinkingBudgetTokens);
+        Assert.Null(settings.ThinkingEffort);
+        using var client = new AnthropicMessagesChatClient(
+            "claude-test", "test-key", provider.Endpoint, settings);
+
+        await foreach (var _ in client.GetStreamingResponseAsync(
+                           "hello", cancellationToken: TestContext.Current.CancellationToken))
+        {
+        }
+
+        var body = await provider.RequestBodyAsync(TestContext.Current.CancellationToken);
+        Assert.False(body.TryGetProperty("thinking", out _));
+        Assert.False(body.TryGetProperty("output_config", out _));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task DisablingReasoningOmitsThinkingAndBudget()
     {
         await using var provider = new GatedModelProvider(

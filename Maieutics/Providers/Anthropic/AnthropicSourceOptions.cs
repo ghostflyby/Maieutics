@@ -49,11 +49,13 @@ internal sealed class AnthropicSourceOptions
 
     internal AnthropicChatSettings ResolveSettings(int? profileMaxOutputTokens, string? profileReasoningEffort)
     {
-        var disableThinking = profileReasoningEffort is not null &&
-                              profileReasoningEffort.Trim().ToLowerInvariant() is "none" or "off";
-        var effort = disableThinking ? null : profileReasoningEffort ?? ThinkingEffort;
         var maxOutputTokens = profileMaxOutputTokens ?? MaxOutputTokens ?? DefaultMaxOutputTokens;
-        var budgetTokens = disableThinking ? null : ThinkingBudgetTokens;
+        // A profile reasoning selector replaces the source thinking selector entirely. Carrying
+        // the source budget alongside a profile effort would make the adapter prefer the budget
+        // and silently ignore the profile override.
+        var useSourceThinking = profileReasoningEffort is null;
+        var effort = NormalizeEffort(useSourceThinking ? ThinkingEffort : profileReasoningEffort);
+        var budgetTokens = useSourceThinking ? ThinkingBudgetTokens : null;
         if (budgetTokens is { } budget && maxOutputTokens <= budget)
             throw new ArgumentException(
                 "The Anthropic output ceiling must exceed the configured thinking budget.",
@@ -61,7 +63,7 @@ internal sealed class AnthropicSourceOptions
         return new AnthropicChatSettings(
             maxOutputTokens,
             budgetTokens,
-            NormalizeEffort(effort),
+            effort,
             PromptCaching);
     }
 

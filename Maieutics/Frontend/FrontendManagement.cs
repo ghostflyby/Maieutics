@@ -252,6 +252,12 @@ internal sealed class FrontendManagement(
 
     internal FrontendSandboxStatus SandboxStatus() => ToSandbox(sandboxPolicy.GetStatus());
 
+    internal FrontendPluginStatus[] SetPluginsEnabled(bool enabled)
+    {
+        plugins.SetEnabled(enabled);
+        return plugins.GetStatus();
+    }
+
     internal async Task<FrontendPluginDeclaration> RevokePluginAsync(
         string pluginId, CancellationToken cancellationToken)
     {

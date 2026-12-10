@@ -238,7 +238,9 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
 
         // Opt-in build caches are kernel configuration, not cell output: an existing directory
         // joins the writable set so a sandboxed build can populate NuGet/npm/Deno/Cargo caches.
-        if (!write.DenyAll && buildCachePaths is not null)
+        // The active preset must already grant some write (Workspace-Write/Full-Access); a
+        // Read-Only baseline carries no write grant, so caches stay out of that sandbox.
+        if (!write.DenyAll && (write.AllowAll || write.Allow.Count > 0) && buildCachePaths is not null)
         {
             foreach (var cache in buildCachePaths)
             {

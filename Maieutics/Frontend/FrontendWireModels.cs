@@ -86,6 +86,7 @@ internal sealed record FrontendDeclarationItem(string Kind, string Name, string?
 internal sealed record FrontendPluginDeclaration(string Id, string Name, string State, string Fingerprint,
     string? ApprovedFingerprint, FrontendDeclarationItem[] Proposed, FrontendDeclarationItem[]? Approved);
 internal sealed record FrontendPluginApprovalRequest([property: JsonRequired] string Fingerprint);
+internal sealed record FrontendPluginEnabledRequest([property: JsonRequired] bool Enabled);
 internal sealed record FrontendFileChange(string Id, string RunId, string Path, string BeforeRevision,
     string AfterRevision, bool CanRevert, bool Reverted);
 internal sealed record FrontendFileReview(FrontendFileChange File, string? Diff, bool DiffTruncated,
@@ -750,6 +751,8 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendSandboxStatus))]
 [JsonSerializable(typeof(FrontendPluginDeclaration))]
 [JsonSerializable(typeof(FrontendPluginApprovalRequest))]
+[JsonSerializable(typeof(FrontendPluginEnabledRequest))]
+[JsonSerializable(typeof(FrontendPluginStatus[]))]
 [JsonSerializable(typeof(FrontendFileChange[]))]
 [JsonSerializable(typeof(FrontendFileReview))]
 [JsonSerializable(typeof(FrontendFileRevertRequest))]

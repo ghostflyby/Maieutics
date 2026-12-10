@@ -44,6 +44,29 @@ public sealed class PluginSystemPromptTests
         Assert.Empty(await host.GetSystemPromptsAsync(budget.Token));
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task ContributionGateHidesPluginPromptsUntilReenabled()
+    {
+        RequireSimulatedHost();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        await using var root = TempArea.Create("system-prompt-gate");
+        await using var approvals = TempArea.Create("system-prompt-gate-approvals");
+        await WritePluginAsync(
+            root.Path, """{"extensions":{"SystemPrompt":[{"name":"style","content":"first"}]}}""", budget.Token);
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, budget.Token,
+            Path.Combine(approvals.Path, "approvals.json"), new FakeTimeProvider());
+        var id = Path.GetFileName(root.Path);
+        await harness.Manager.ApproveAsync(id, budget.Token);
+        var catalog = new SystemPromptCatalog([], harness.Manager);
+        Assert.Equal("first", Assert.Single(await catalog.GetSystemPromptsAsync(budget.Token)).Content);
+
+        harness.Manager.SetContributionsEnabled(false);
+        Assert.Empty(await catalog.GetSystemPromptsAsync(budget.Token));
+
+        harness.Manager.SetContributionsEnabled(true);
+        Assert.Equal("first", Assert.Single(await catalog.GetSystemPromptsAsync(budget.Token)).Content);
+    }
+
     [Theory(Timeout = 60_000)]
     [InlineData(false)]
     [InlineData(true)]
@@ -260,8 +283,11 @@ public sealed class PluginSystemPromptTests
 
     private static void Register(PluginHostManager manager, string id, params string[] exports) => manager.HandleHostMessage(
         JsonSerializer.Serialize(new ReplEnvelope(1, ReplMessageType.ExtensionRegistry, null,
-            JsonSerializer.SerializeToElement(new { plugins = (exports.Length == 0 ? ["main"] : exports)
-                .Select(export => new { pluginId = id, exportName = export, extensionPoints = new[] { "SystemPrompt" } }).ToArray() })),
+            JsonSerializer.SerializeToElement(new
+            {
+                plugins = (exports.Length == 0 ? ["main"] : exports)
+                .Select(export => new { pluginId = id, exportName = export, extensionPoints = new[] { "SystemPrompt" } }).ToArray()
+            })),
             ReplControlJsonContext.Default.ReplEnvelope));
 
     private static async Task<ReplEnvelope> ReadInvokeAsync(PluginHostInvokeTests.HostHarness harness, CancellationToken token)

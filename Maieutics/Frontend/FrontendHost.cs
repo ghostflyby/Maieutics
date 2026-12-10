@@ -299,6 +299,14 @@ internal sealed class FrontendHost : IAsyncDisposable
                 (Delegate)((HttpContext context) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.SandboxStatus(),
                         FrontendJsonContext.Default.FrontendSandboxStatus)))));
+            frontend.MapPut("/v1/plugins/enabled", (Delegate)(async (HttpContext context) =>
+            {
+                var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPluginEnabledRequest);
+                if (request is null) return;
+                await GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.SetPluginsEnabled(request.Enabled),
+                        FrontendJsonContext.Default.FrontendPluginStatusArray)));
+            }));
             frontend.MapDelete("/v1/plugins/{pluginId}/approval", async (HttpContext context, string pluginId) =>
             {
                 await GuardAsync(context, async () =>

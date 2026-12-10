@@ -354,6 +354,7 @@ internal sealed partial class PluginHostManager(
 
     private PluginApprovalStore _approvalStore = PluginApprovalStore.Empty();
     private volatile bool _approvalStoreLoaded;
+    private volatile bool _contributionsEnabled = true;
 
     /// <summary>Single-flight for approval reconciles (approve, revoke, and the approval
     /// branch of watcher reloads): each pass spans state mutation, frame construction,
@@ -694,6 +695,7 @@ internal sealed partial class PluginHostManager(
     /// appear (with their state) but carry no usable links.</summary>
     internal IReadOnlyList<PluginSurfaceInfo> GetPluginSurfaces(PluginHttpGatewayPayload? gateway)
     {
+        if (!_contributionsEnabled) return [];
         PluginDescriptor[] snapshot;
         PluginApprovalState[] surfaceStates;
         lock (_gate)
@@ -732,6 +734,7 @@ internal sealed partial class PluginHostManager(
     /// when the connected host reported none. Token handling is the caller's duty.</summary>
     internal PluginHttpGatewayPayload? GetHttpGateway()
     {
+        if (!_contributionsEnabled) return null;
         lock (_gate)
         {
             return _httpGateway;
@@ -740,6 +743,7 @@ internal sealed partial class PluginHostManager(
 
     internal PluginUiFormDefinition? GetUiFormTemplate(string pluginId)
     {
+        if (!_contributionsEnabled) return null;
         lock (_gate)
         {
             return _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)?.UiForm;
@@ -2074,7 +2078,24 @@ internal sealed partial class PluginHostManager(
     /// frame may describe replacements for the next run.</summary>
     public IReadOnlyList<AIFunction> SnapshotPluginTools()
     {
-        return _toolCoordinator?.SnapshotTools() ?? [];
+        return _contributionsEnabled ? _toolCoordinator?.SnapshotTools() ?? [] : [];
+    }
+
+    /// <summary>Whether plugin contributions reach Agent turns. A frontend may disable them
+    /// for an untrusted workspace without stopping the plugin host: the contribution snapshot
+    /// methods then return nothing, and enabling again restores the already-approved
+    /// contributions for the next run.</summary>
+    internal bool ContributionsEnabled => _contributionsEnabled;
+
+    /// <summary>Enables or disables plugin contributions process-wide. The plugin host keeps
+    /// running; tool, MCP, skill, prompt, and plugin-UI snapshots are filtered until enabled.</summary>
+    internal void SetContributionsEnabled(bool enabled)
+    {
+        if (_contributionsEnabled == enabled) return;
+        _contributionsEnabled = enabled;
+        skillCatalog?.SetPluginContributionsEnabled(enabled);
+        _logger.LogInformation(
+            "Plugin contributions are {State}.", enabled ? "enabled" : "disabled");
     }
 
     /// <summary>Completes when no plugin tool describe pass is running or queued. Internal
@@ -2089,6 +2110,7 @@ internal sealed partial class PluginHostManager(
     public async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
         CancellationToken cancellationToken)
     {
+        if (!_contributionsEnabled) return [];
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
         return _dynamicMcpCoordinator?.AcquireLeases() ?? [];
     }
@@ -2099,7 +2121,7 @@ internal sealed partial class PluginHostManager(
     /// still appear (reconnecting state, empty tool list).</summary>
     public IReadOnlyList<MaieuticsMcpServerInfo> GetDynamicMcpServerInfos()
     {
-        return _dynamicMcpCoordinator?.GetServerInfos() ?? [];
+        return _contributionsEnabled ? _dynamicMcpCoordinator?.GetServerInfos() ?? [] : [];
     }
 
     /// <summary>The plugin-discovered MCP server generations for resource access

@@ -108,6 +108,15 @@ public sealed class FrontendApiIntegrationTests
                 FrontendJsonContext.Default.FrontendPluginDeclaration, token);
             Assert.Equal("PendingApproval", revoked?.State);
 
+            using var disable = await harness.Client.PutAsJsonAsync(
+                "/v1/plugins/enabled", new { enabled = false }, token);
+            Assert.Equal(HttpStatusCode.OK, disable.StatusCode);
+            Assert.False(plugins.Enabled);
+            using var enable = await harness.Client.PutAsJsonAsync(
+                "/v1/plugins/enabled", new { enabled = true }, token);
+            Assert.Equal(HttpStatusCode.OK, enable.StatusCode);
+            Assert.True(plugins.Enabled);
+
             await File.WriteAllTextAsync(local, "user edit", token);
             using var conflict = await harness.Client.PostAsJsonAsync(revert, new { expectedRevision = change.AfterRevision }, token);
             Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
@@ -288,7 +297,9 @@ public sealed class FrontendApiIntegrationTests
     {
         private static readonly string Fingerprint = new('B', 64);
         public bool Approved { get; private set; }
+        public bool Enabled { get; private set; } = true;
         public FrontendPluginStatus[] GetStatus() => [];
+        public void SetEnabled(bool enabled) => Enabled = enabled;
         public FrontendPluginDeclaration? Review(string id) => id == "test"
             ? new(id, "Test", Approved ? "Approved" : "PendingApproval", Fingerprint,
                 Approved ? Fingerprint : null, [], Approved ? [] : null)

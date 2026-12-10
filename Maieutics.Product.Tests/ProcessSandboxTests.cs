@@ -637,8 +637,14 @@ public sealed class ProcessSandboxTests : IDisposable
         var missing = Path.Combine(cache, "missing");
         try
         {
+            var writable = new EffectivePolicy(
+                new Dictionary<PermissionKind, PermissionKindRules>
+                {
+                    [PermissionKind.Write] = new() { Allow = ["/workspace"] }
+                },
+                EffectivePolicy.Default.Variables);
             var profile = PolicyProcessSandboxPolicy.Classify(
-                EffectivePolicy.Default,
+                writable,
                 "/bin/echo",
                 [],
                 sandboxedTemporaryDirectory: Path.Combine(Path.GetTempPath(), $"sandbox-{Guid.NewGuid():N}"),
@@ -647,6 +653,15 @@ public sealed class ProcessSandboxTests : IDisposable
             Assert.Contains(cache, profile.WritablePaths);
             Assert.Contains(cache, profile.TrustedPaths);
             Assert.DoesNotContain(missing, profile.WritablePaths);
+
+            // A Read-Only baseline grants no write, so opt-in caches stay out of its sandbox.
+            var readOnly = PolicyProcessSandboxPolicy.Classify(
+                EffectivePolicy.Default,
+                "/bin/echo",
+                [],
+                sandboxedTemporaryDirectory: Path.Combine(Path.GetTempPath(), $"sandbox-{Guid.NewGuid():N}"),
+                buildCachePaths: [cache]);
+            Assert.DoesNotContain(cache, readOnly.WritablePaths);
         }
         finally
         {

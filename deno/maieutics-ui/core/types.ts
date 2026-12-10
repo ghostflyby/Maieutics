@@ -19,6 +19,8 @@ export interface ConversationEntry {
   readonly preview: string;
   readonly state: "open" | "sealed";
   readonly branch?: import("../../maieutics-frontend/frontendConversation.ts").BranchTarget;
+  /** The settled turn's usage, when the server attached it to this row. */
+  readonly usage?: import("../../maieutics-frontend/frontendProtocol.ts").UsageSummary;
 }
 
 /** An internal source port snapshot, independent of any future HTTP wire schema. */

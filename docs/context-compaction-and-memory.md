@@ -32,7 +32,7 @@ discovery, the memory store, and the frontend projection.
 - `%session compact` (and the `/compact` alias) runs an explicit compaction outside any run. It serializes on the
   same one-mutating-operation gate, acquires one profile lease, and reports the summary outcome as command
   Markdown.
-- The SQLite store gained a `summary` column (schema version 8). Older databases migrate transactionally; raw
+- The SQLite store gained a `summary` column (schema version 8) and a `usage` column (schema version 9). Older databases migrate transactionally; raw
   turns are never deleted by compaction.
 
 ## History events

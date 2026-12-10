@@ -1,0 +1,753 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Maieutics.Agent;
+using Maieutics.Persistence;
+using Microsoft.Data.Sqlite;
+
+namespace Maieutics.Execution;
+
+/// <summary>One file captured by a run checkpoint. The before image lives in the content-addressed
+/// object store; the diff and previews are bounded display metadata.</summary>
+internal sealed record WorkspaceCheckpointFile
+{
+    internal WorkspaceCheckpointFile(string uri, string path, string physicalPath, bool bridged,
+        string beforeRevision, string afterRevision, string? beforeSha256, string? diff,
+        bool diffTruncated, string beforePreview, string afterPreview, bool previewTruncated,
+        bool canRestore)
+    {
+        Uri = uri;
+        Path = path;
+        PhysicalPath = physicalPath;
+        Bridged = bridged;
+        BeforeRevision = beforeRevision;
+        AfterRevision = afterRevision;
+        BeforeSha256 = beforeSha256;
+        Diff = diff;
+        DiffTruncated = diffTruncated;
+        BeforePreview = beforePreview;
+        AfterPreview = afterPreview;
+        PreviewTruncated = previewTruncated;
+        CanRestore = canRestore;
+    }
+
+    internal string Uri { get; }
+    internal string Path { get; }
+    internal string PhysicalPath { get; }
+    internal bool Bridged { get; }
+    internal string BeforeRevision { get; }
+    internal string AfterRevision { get; }
+    internal string? BeforeSha256 { get; }
+    internal string? Diff { get; }
+    internal bool DiffTruncated { get; }
+    internal string BeforePreview { get; }
+    internal string AfterPreview { get; }
+    internal bool PreviewTruncated { get; }
+    internal bool CanRestore { get; }
+}
+
+/// <summary>A run checkpoint's summary: the affected file set, its persisted size, and whether a
+/// whole-checkpoint restore is safe.</summary>
+internal sealed record WorkspaceCheckpointSummary(
+    Guid Id,
+    AgentSessionId SessionId,
+    AgentRunId RunId,
+    DateTimeOffset CreatedAt,
+    bool Complete,
+    string? IncompleteReason,
+    int FileCount,
+    long TotalBytes,
+    bool Restored,
+    string Revision);
+
+/// <summary>A checkpoint with its per-file diffs for inspection and restore.</summary>
+internal sealed record WorkspaceCheckpointReview(
+    WorkspaceCheckpointSummary Summary,
+    IReadOnlyList<WorkspaceCheckpointFile> Files);
+
+/// <summary>One file mutation captured before the run's first write to that file.</summary>
+internal sealed record WorkspaceCheckpointCapture(
+    string Uri,
+    string Path,
+    string PhysicalPath,
+    long WorkspaceVersion,
+    bool Bridged,
+    byte[]? Before,
+    byte[]? After,
+    bool Reversible);
+
+/// <summary>
+///     Persists one checkpoint per mutating run: the earliest before image of every affected
+///     workspace file, content-addressed in <see cref="ObjectStore" /> and indexed in a bounded
+///     SQLite database. The affected set is a run's workspace mutations, not the whole tree;
+///     a checkpoint is restorable only while every file still carries the recorded after
+///     revision. Bounds: 128 files and 16 MiB of before images per checkpoint, 512 checkpoints,
+///     and an 8 KiB diff per file. An overflow makes the checkpoint permanently incomplete so a
+///     partial restore can never masquerade as the whole turn.
+/// </summary>
+internal sealed class WorkspaceCheckpointStore : IDisposable
+{
+    internal const int MaximumFiles = 128;
+    internal const int MaximumBytes = 16 * 1024 * 1024;
+    internal const int MaximumCheckpoints = 512;
+    internal const int MaximumDiffBytes = 8 * 1024;
+    internal const int MaximumDiffLines = 400;
+    private const int PreviewCharacters = 8192;
+    private const int CurrentSchemaVersion = 1;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    private readonly Lock _gate = new();
+    private readonly string? _databasePath;
+    private readonly ObjectStore? _objectStore;
+    private readonly Dictionary<Guid, Builder> _active = [];
+    private readonly Dictionary<(Guid Session, Guid Run), Guid> _runIndex = [];
+    private SqliteConnection? _connection;
+    private bool _disposed;
+
+    internal WorkspaceCheckpointStore(string? databasePath = null, ObjectStore? objectStore = null)
+    {
+        _databasePath = databasePath;
+        _objectStore = objectStore;
+    }
+
+    internal static string Revision(byte[]? bytes) =>
+        bytes is null ? "missing" : Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    /// <summary>Records the earliest before image and latest after revision of one affected
+    /// file. Capture never throws into the edit path: a storage failure marks the checkpoint
+    /// incomplete, so the edit remains successful and restore stays safely unavailable.</summary>
+    internal void Capture(AgentSessionId sessionId, AgentRunId runId, WorkspaceCheckpointCapture capture)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            var key = (sessionId.Value, runId.Value);
+            if (!_runIndex.TryGetValue(key, out var id) ||
+                !_active.TryGetValue(id, out var builder))
+            {
+                id = Guid.NewGuid();
+                builder = new Builder(id, sessionId, runId, DateTimeOffset.UtcNow);
+                _active[id] = builder;
+                _runIndex[key] = id;
+                TrimLocked();
+            }
+
+            try
+            {
+                builder.Capture(capture);
+                PersistBeforeImagesLocked(builder);
+                PersistLocked(builder);
+            }
+            catch (Exception exception) when (exception is SqliteException or IOException or
+                                                  UnauthorizedAccessException or InvalidOperationException or
+                                                  ArgumentException or NotSupportedException)
+            {
+                // A checkpoint is auxiliary to the already-successful edit: keep the captured
+                // metadata in memory, make it safely non-restorable, and never fail the tool.
+                builder.MarkIncomplete("checkpoint_capture_failed");
+            }
+        }
+    }
+
+    /// <summary>Lists checkpoint summaries for one session, or for one run across fork lineage
+    /// when <paramref name="runId" /> is provided.</summary>
+    internal IReadOnlyList<WorkspaceCheckpointSummary> ReadSummaries(AgentSessionId sessionId, AgentRunId? runId)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return [];
+            if (runId is { } run)
+            {
+                var matches = _active.Values
+                    .Where(item => item.RunId == run)
+                    .Select(item => item.ToSummary())
+                    .ToList();
+                if (_databasePath is not null)
+                {
+                    foreach (var persisted in ReadPersistedSummariesLocked(sessionId: null, run))
+                        if (matches.All(item => item.Id != persisted.Id)) matches.Add(persisted);
+                }
+                return matches.OrderByDescending(item => item.CreatedAt).ToArray();
+            }
+
+            if (_databasePath is not null)
+                return ReadPersistedSummariesLocked(sessionId, runId: null);
+
+            return _active.Values
+                .Where(item => item.SessionId == sessionId)
+                .OrderByDescending(item => item.CreatedAt)
+                .Select(item => item.ToSummary())
+                .ToArray();
+        }
+    }
+
+    /// <summary>Reads one checkpoint with its bounded per-file diffs.</summary>
+    internal WorkspaceCheckpointReview? Read(Guid checkpointId)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return null;
+            if (_active.TryGetValue(checkpointId, out var builder)) return builder.ToReview();
+            return _databasePath is null ? null : ReadPersistedReviewLocked(checkpointId);
+        }
+    }
+
+    /// <summary>Reads the stored before image of one file, or null when the file did not exist
+    /// before the run.</summary>
+    internal byte[]? ReadBeforeBytes(Guid checkpointId, WorkspaceCheckpointFile file)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return null;
+            if (_active.TryGetValue(checkpointId, out var builder) &&
+                builder.ByUri.TryGetValue(file.Uri, out var captured) &&
+                captured.Before is { } before)
+                return before;
+            if (file.BeforeSha256 is null || _objectStore is null) return null;
+            try
+            {
+                using var stream = _objectStore.Open(file.BeforeSha256);
+                using var buffer = new MemoryStream();
+                stream.CopyTo(buffer);
+                return buffer.ToArray();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+    }
+
+    internal bool MarkRestored(Guid checkpointId)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return false;
+            if (_active.TryGetValue(checkpointId, out var builder))
+            {
+                builder.Restored = true;
+                PersistStateLocked(builder);
+                return true;
+            }
+
+            if (_databasePath is null) return false;
+            using var command = RequiredConnectionLocked().CreateCommand();
+            command.CommandText = "UPDATE checkpoints SET restored = 1 WHERE id = $id;";
+            command.Parameters.AddWithValue("$id", checkpointId.ToString("N"));
+            return command.ExecuteNonQuery() > 0;
+        }
+    }
+
+    /// <summary>The before-image object addresses live while their checkpoint remains retained.</summary>
+    internal IReadOnlyCollection<string> GetReferencedObjectIds()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return [];
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var builder in _active.Values)
+                foreach (var file in builder.Files)
+                    if (file.BeforeSha256 is { } sha) ids.Add(sha);
+            if (_databasePath is null) return ids;
+            using var command = RequiredConnectionLocked().CreateCommand();
+            command.CommandText = "SELECT DISTINCT before_sha256 FROM checkpoint_files WHERE before_sha256 IS NOT NULL;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) ids.Add(reader.GetString(0));
+            return ids;
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _connection?.Dispose();
+            _connection = null;
+            _active.Clear();
+            _runIndex.Clear();
+        }
+    }
+
+    private void TrimLocked()
+    {
+        while (_active.Count > MaximumCheckpoints)
+        {
+            var oldest = _active.Values.OrderBy(item => item.CreatedAt).First();
+            _active.Remove(oldest.Id);
+            _runIndex.Remove((oldest.SessionId.Value, oldest.RunId.Value));
+            if (_databasePath is null) continue;
+            try { DeletePersistedLocked(oldest.Id); }
+            catch (Exception exception) when (exception is SqliteException or IOException) { }
+        }
+    }
+
+    private void PersistBeforeImagesLocked(Builder builder)
+    {
+        if (_databasePath is null) return;
+        if (_objectStore is null)
+        {
+            builder.MarkIncomplete("object_store_unavailable");
+            return;
+        }
+
+        foreach (var file in builder.Files)
+        {
+            if (file.Before is not { } before || file.Persisted) continue;
+            try
+            {
+                using var stream = new MemoryStream(before, writable: false);
+                _objectStore.Ingest(stream);
+                file.Persisted = true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                builder.MarkIncomplete("object_store_unavailable");
+            }
+        }
+    }
+
+    private void PersistLocked(Builder builder)
+    {
+        if (_databasePath is null) return;
+        try
+        {
+            var connection = RequiredConnectionLocked();
+            using var transaction = connection.BeginTransaction();
+            using (var checkpoint = connection.CreateCommand())
+            {
+                checkpoint.Transaction = transaction;
+                checkpoint.CommandText = """
+                    INSERT INTO checkpoints(id, session_id, run_id, created_at, complete, incomplete_reason,
+                                            file_count, total_bytes, restored, revision)
+                    VALUES($id, $session, $run, $created, $complete, $reason, $files, $bytes, $restored, $revision)
+                    ON CONFLICT(id) DO UPDATE SET complete = excluded.complete,
+                        incomplete_reason = excluded.incomplete_reason,
+                        file_count = excluded.file_count, total_bytes = excluded.total_bytes,
+                        restored = excluded.restored, revision = excluded.revision;
+                    """;
+                checkpoint.Parameters.AddWithValue("$id", builder.Id.ToString("N"));
+                checkpoint.Parameters.AddWithValue("$session", builder.SessionId.Value.ToString("N"));
+                checkpoint.Parameters.AddWithValue("$run", builder.RunId.Value.ToString("N"));
+                checkpoint.Parameters.AddWithValue("$created", builder.CreatedAt.ToString("O"));
+                checkpoint.Parameters.AddWithValue("$complete", builder.Complete ? 1L : 0L);
+                checkpoint.Parameters.AddWithValue("$reason",
+                    (object?)builder.IncompleteReason ?? DBNull.Value);
+                checkpoint.Parameters.AddWithValue("$files", builder.Files.Count);
+                checkpoint.Parameters.AddWithValue("$bytes", builder.TotalBytes);
+                checkpoint.Parameters.AddWithValue("$restored", builder.Restored ? 1L : 0L);
+                checkpoint.Parameters.AddWithValue("$revision", builder.ToSummary().Revision);
+                checkpoint.ExecuteNonQuery();
+            }
+
+            foreach (var (index, file) in builder.Files.Select((file, index) => (index, file)))
+            {
+                using var insert = connection.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = """
+                    INSERT INTO checkpoint_files(checkpoint_id, ordinal, uri, path, physical_path,
+                        workspace_version, bridged, before_sha256, before_size, before_revision,
+                        after_revision, diff, diff_truncated, before_preview, after_preview,
+                        preview_truncated, can_restore)
+                    VALUES($checkpoint, $ordinal, $uri, $path, $physical, $version, $bridged, $sha,
+                        $size, $before, $after, $diff, $diffTruncated, $beforePreview, $afterPreview,
+                        $previewTruncated, $canRestore)
+                    ON CONFLICT(checkpoint_id, uri) DO UPDATE SET
+                        after_revision = excluded.after_revision, diff = excluded.diff,
+                        diff_truncated = excluded.diff_truncated, after_preview = excluded.after_preview,
+                        preview_truncated = excluded.preview_truncated, can_restore = excluded.can_restore;
+                    """;
+                insert.Parameters.AddWithValue("$checkpoint", builder.Id.ToString("N"));
+                insert.Parameters.AddWithValue("$ordinal", index);
+                insert.Parameters.AddWithValue("$uri", file.Uri);
+                insert.Parameters.AddWithValue("$path", file.Path);
+                insert.Parameters.AddWithValue("$physical", file.PhysicalPath);
+                insert.Parameters.AddWithValue("$version", file.WorkspaceVersion);
+                insert.Parameters.AddWithValue("$bridged", file.Bridged ? 1L : 0L);
+                insert.Parameters.AddWithValue("$sha", (object?)file.BeforeSha256 ?? DBNull.Value);
+                insert.Parameters.AddWithValue("$size", file.BeforeBytes);
+                insert.Parameters.AddWithValue("$before", file.BeforeRevision);
+                insert.Parameters.AddWithValue("$after", file.AfterRevision);
+                insert.Parameters.AddWithValue("$diff", (object?)file.Diff ?? DBNull.Value);
+                insert.Parameters.AddWithValue("$diffTruncated", file.DiffTruncated ? 1L : 0L);
+                insert.Parameters.AddWithValue("$beforePreview", file.BeforePreview);
+                insert.Parameters.AddWithValue("$afterPreview", file.AfterPreview);
+                insert.Parameters.AddWithValue("$previewTruncated", file.PreviewTruncated ? 1L : 0L);
+                insert.Parameters.AddWithValue("$canRestore", file.CanRestore ? 1L : 0L);
+                insert.ExecuteNonQuery();
+            }
+
+            transaction.Commit();
+        }
+        catch (Exception exception) when (exception is SqliteException or IOException or InvalidOperationException)
+        {
+            // Keep the in-memory checkpoint usable and make the persisted one safely incomplete.
+            builder.MarkIncomplete("checkpoint_store_unavailable");
+        }
+    }
+
+    private void PersistStateLocked(Builder builder)
+    {
+        if (_databasePath is null) return;
+        try
+        {
+            using var command = RequiredConnectionLocked().CreateCommand();
+            command.CommandText = "UPDATE checkpoints SET restored = $restored WHERE id = $id;";
+            command.Parameters.AddWithValue("$id", builder.Id.ToString("N"));
+            command.Parameters.AddWithValue("$restored", builder.Restored ? 1L : 0L);
+            command.ExecuteNonQuery();
+        }
+        catch (Exception exception) when (exception is SqliteException or IOException or InvalidOperationException) { }
+    }
+
+    private void DeletePersistedLocked(Guid id)
+    {
+        using var transaction = RequiredConnectionLocked().BeginTransaction();
+        using (var files = RequiredConnectionLocked().CreateCommand())
+        {
+            files.Transaction = transaction;
+            files.CommandText = "DELETE FROM checkpoint_files WHERE checkpoint_id = $id;";
+            files.Parameters.AddWithValue("$id", id.ToString("N"));
+            files.ExecuteNonQuery();
+        }
+        using (var checkpoint = RequiredConnectionLocked().CreateCommand())
+        {
+            checkpoint.Transaction = transaction;
+            checkpoint.CommandText = "DELETE FROM checkpoints WHERE id = $id;";
+            checkpoint.Parameters.AddWithValue("$id", id.ToString("N"));
+            checkpoint.ExecuteNonQuery();
+        }
+        transaction.Commit();
+    }
+
+    private IReadOnlyList<WorkspaceCheckpointSummary> ReadPersistedSummariesLocked(
+        AgentSessionId? sessionId, AgentRunId? runId)
+    {
+        var connection = RequiredConnectionLocked();
+        using var command = connection.CreateCommand();
+        command.CommandText = sessionId is null
+            ? """
+                SELECT id, session_id, run_id, created_at, complete, incomplete_reason, file_count,
+                       total_bytes, restored, revision
+                FROM checkpoints WHERE run_id = $run ORDER BY created_at DESC;
+                """
+            : """
+                SELECT id, session_id, run_id, created_at, complete, incomplete_reason, file_count,
+                       total_bytes, restored, revision
+                FROM checkpoints WHERE session_id = $session ORDER BY created_at DESC;
+                """;
+        command.Parameters.AddWithValue("$session", (object?)sessionId?.Value.ToString("N") ?? DBNull.Value);
+        command.Parameters.AddWithValue("$run", (object?)runId?.Value.ToString("N") ?? DBNull.Value);
+        using var reader = command.ExecuteReader();
+        var summaries = new List<WorkspaceCheckpointSummary>();
+        while (reader.Read()) summaries.Add(ReadSummary(reader));
+        return summaries;
+    }
+
+    private WorkspaceCheckpointReview? ReadPersistedReviewLocked(Guid checkpointId)
+    {
+        var connection = RequiredConnectionLocked();
+        WorkspaceCheckpointSummary? summary;
+        using (var checkpoint = connection.CreateCommand())
+        {
+            checkpoint.CommandText = """
+                SELECT id, session_id, run_id, created_at, complete, incomplete_reason, file_count,
+                       total_bytes, restored, revision
+                FROM checkpoints WHERE id = $id;
+                """;
+            checkpoint.Parameters.AddWithValue("$id", checkpointId.ToString("N"));
+            using var reader = checkpoint.ExecuteReader();
+            if (!reader.Read()) return null;
+            summary = ReadSummary(reader);
+        }
+
+        var files = new List<WorkspaceCheckpointFile>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT uri, path, physical_path, bridged, before_sha256, before_revision,
+                       after_revision, diff, diff_truncated, before_preview, after_preview,
+                       preview_truncated, can_restore
+                FROM checkpoint_files WHERE checkpoint_id = $id ORDER BY ordinal;
+                """;
+            command.Parameters.AddWithValue("$id", checkpointId.ToString("N"));
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                files.Add(new WorkspaceCheckpointFile(
+                    reader.GetString(0), reader.GetString(1), reader.GetString(2),
+                    reader.GetInt64(3) != 0,
+                    reader.GetString(5), reader.GetString(6),
+                    reader.IsDBNull(4) ? null : reader.GetString(4),
+                    reader.IsDBNull(7) ? null : reader.GetString(7),
+                    reader.GetInt64(8) != 0,
+                    reader.GetString(9), reader.GetString(10), reader.GetInt64(11) != 0,
+                    reader.GetInt64(12) != 0));
+            }
+        }
+
+        return new WorkspaceCheckpointReview(summary, files);
+    }
+
+    private static WorkspaceCheckpointSummary ReadSummary(SqliteDataReader reader) => new(
+        Guid.ParseExact(reader.GetString(0), "N"),
+        new AgentSessionId(Guid.ParseExact(reader.GetString(1), "N")),
+        new AgentRunId(Guid.ParseExact(reader.GetString(2), "N")),
+        DateTimeOffset.Parse(reader.GetString(3), CultureInfo.InvariantCulture),
+        reader.GetInt64(4) != 0,
+        reader.IsDBNull(5) ? null : reader.GetString(5),
+        reader.GetInt32(6),
+        reader.GetInt64(7),
+        reader.GetInt64(8) != 0,
+        reader.GetString(9));
+
+    private SqliteConnection RequiredConnectionLocked() =>
+        ConnectionLocked() ?? throw new InvalidOperationException(
+            "The workspace checkpoint store is available only when persistence is enabled.");
+
+    private SqliteConnection? ConnectionLocked()
+    {
+        if (_databasePath is null) return null;
+        if (_connection is not null) return _connection;
+        SqliteProviderInit.EnsureInitialized();
+        var directory = Path.GetDirectoryName(Path.GetFullPath(_databasePath));
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        var connection = new SqliteConnection($"Data Source={_databasePath};Pooling=False");
+        try
+        {
+            connection.Open();
+            using var pragmas = connection.CreateCommand();
+            pragmas.CommandText = """
+                PRAGMA journal_mode=WAL;
+                PRAGMA synchronous=NORMAL;
+                PRAGMA foreign_keys=ON;
+                """;
+            pragmas.ExecuteNonQuery();
+            using (var version = connection.CreateCommand())
+            {
+                version.CommandText = "PRAGMA user_version;";
+                var current = Convert.ToInt32(version.ExecuteScalar());
+                if (current > CurrentSchemaVersion)
+                    throw new InvalidOperationException(
+                        $"The workspace checkpoint store was written by a newer build (schema version {current} > {CurrentSchemaVersion}).");
+            }
+
+            using (var schema = connection.CreateCommand())
+            {
+                schema.CommandText = """
+                    CREATE TABLE IF NOT EXISTS checkpoints (
+                        id TEXT PRIMARY KEY,
+                        session_id TEXT NOT NULL,
+                        run_id TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        complete INTEGER NOT NULL,
+                        incomplete_reason TEXT,
+                        file_count INTEGER NOT NULL,
+                        total_bytes INTEGER NOT NULL,
+                        restored INTEGER NOT NULL DEFAULT 0,
+                        revision TEXT NOT NULL);
+                    CREATE INDEX IF NOT EXISTS checkpoints_by_session ON checkpoints(session_id, created_at);
+                    CREATE INDEX IF NOT EXISTS checkpoints_by_run ON checkpoints(run_id);
+                    CREATE TABLE IF NOT EXISTS checkpoint_files (
+                        checkpoint_id TEXT NOT NULL REFERENCES checkpoints(id) ON DELETE CASCADE,
+                        ordinal INTEGER NOT NULL,
+                        uri TEXT NOT NULL,
+                        path TEXT NOT NULL,
+                        physical_path TEXT NOT NULL,
+                        workspace_version INTEGER NOT NULL,
+                        bridged INTEGER NOT NULL,
+                        before_sha256 TEXT,
+                        before_size INTEGER NOT NULL,
+                        before_revision TEXT NOT NULL,
+                        after_revision TEXT NOT NULL,
+                        diff TEXT,
+                        diff_truncated INTEGER NOT NULL,
+                        before_preview TEXT NOT NULL,
+                        after_preview TEXT NOT NULL,
+                        preview_truncated INTEGER NOT NULL,
+                        can_restore INTEGER NOT NULL,
+                        PRIMARY KEY (checkpoint_id, uri));
+                    PRAGMA user_version=1;
+                    """;
+                schema.ExecuteNonQuery();
+            }
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+
+        _connection = connection;
+        return _connection;
+    }
+
+    private static string Preview(byte[]? bytes)
+    {
+        if (bytes is null) return "";
+        var length = Math.Min(bytes.Length, PreviewCharacters);
+        var span = bytes.AsSpan(0, length);
+        if (length < bytes.Length && span.Length > 0)
+        {
+            var start = span.Length - 1;
+            while (start > Math.Max(0, span.Length - 4) && (span[start] & 0b1100_0000) == 0b1000_0000) start--;
+            var expected = (span[start] & 0b1110_0000) == 0b1100_0000 ? 2
+                : (span[start] & 0b1111_0000) == 0b1110_0000 ? 3
+                : (span[start] & 0b1111_1000) == 0b1111_0000 ? 4
+                : 1;
+            if (span.Length - start < expected) span = span[..start];
+        }
+        return Encoding.UTF8.GetString(span);
+    }
+
+    private static bool TryDecodeUtf8(byte[]? bytes, out string text)
+    {
+        if (bytes is null)
+        {
+            text = "";
+            return true;
+        }
+        try
+        {
+            text = StrictUtf8.GetString(bytes);
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            text = "";
+            return false;
+        }
+    }
+
+    private sealed class Builder(Guid id, AgentSessionId sessionId, AgentRunId runId, DateTimeOffset createdAt)
+    {
+        internal Guid Id { get; } = id;
+        internal AgentSessionId SessionId { get; } = sessionId;
+        internal AgentRunId RunId { get; } = runId;
+        internal DateTimeOffset CreatedAt { get; } = createdAt;
+        internal List<MutableFile> Files { get; } = [];
+        internal Dictionary<string, MutableFile> ByUri { get; } = new(StringComparer.Ordinal);
+        internal long TotalBytes { get; private set; }
+        internal bool Complete { get; private set; } = true;
+        internal string? IncompleteReason { get; private set; }
+        internal bool Restored { get; set; }
+
+        internal void MarkIncomplete(string reason)
+        {
+            if (!Complete) return;
+            Complete = false;
+            IncompleteReason ??= reason;
+        }
+
+        internal void Capture(WorkspaceCheckpointCapture capture)
+        {
+            if (ByUri.TryGetValue(capture.Uri, out var existing))
+            {
+                existing.AfterRevision = Revision(capture.After);
+                existing.AfterPreview = Preview(capture.After);
+                existing.Diff = DiffFor(existing, capture.After, out var truncated);
+                existing.DiffTruncated = truncated;
+                if (!capture.Reversible) MarkIncomplete("before_image_unavailable");
+                return;
+            }
+
+            if (Files.Count >= MaximumFiles)
+            {
+                MarkIncomplete("too_many_files");
+                return;
+            }
+
+            var before = capture.Reversible ? capture.Before : null;
+            if (!capture.Reversible) MarkIncomplete("before_image_unavailable");
+            if (capture.Before is { Length: > 0 } measured && TotalBytes + measured.Length > MaximumBytes)
+            {
+                MarkIncomplete("checkpoint_too_large");
+                return;
+            }
+
+            string? sha = null;
+            if (before is not null)
+            {
+                // Ingest is deferred to the persistent layer; the in-memory copy is the source
+                // for the diff and for restore in an ephemeral host.
+                sha = Revision(before);
+            }
+
+            if (capture.Bridged && before is not null && !TryDecodeUtf8(before, out _))
+                MarkIncomplete("bridged_before_not_utf8");
+
+            var file = new MutableFile
+            {
+                Uri = capture.Uri,
+                Path = capture.Path,
+                PhysicalPath = capture.PhysicalPath,
+                WorkspaceVersion = capture.WorkspaceVersion,
+                Bridged = capture.Bridged,
+                Before = before,
+                BeforeSha256 = sha,
+                BeforeBytes = before?.LongLength ?? 0,
+                BeforeRevision = before is null ? "missing" : Revision(before),
+                AfterRevision = Revision(capture.After),
+                BeforePreview = Preview(before),
+                AfterPreview = Preview(capture.After),
+                CanRestore = capture.Reversible && (!capture.Bridged || before is null || TryDecodeUtf8(before, out _))
+            };
+            TotalBytes += file.BeforeBytes;
+            Files.Add(file);
+            ByUri.Add(file.Uri, file);
+            file.Diff = DiffFor(file, capture.After, out var diffTruncated);
+            file.DiffTruncated = diffTruncated;
+        }
+
+        private string? DiffFor(MutableFile file, byte[]? after, out bool truncated)
+        {
+            truncated = false;
+            if (!TryDecodeUtf8(file.Before, out var beforeText) || !TryDecodeUtf8(after, out var afterText))
+                return null;
+            var diff = UnifiedDiff.Create(beforeText, afterText, file.Path, MaximumDiffBytes, MaximumDiffLines);
+            if (diff is null) return null;
+            truncated = diff.Truncated;
+            return diff.Unified;
+        }
+
+        internal WorkspaceCheckpointSummary ToSummary() => new(
+            Id, SessionId, RunId, CreatedAt, Complete, IncompleteReason, Files.Count, TotalBytes, Restored,
+            RevisionHash());
+
+        internal WorkspaceCheckpointReview ToReview() => new(
+            ToSummary(),
+            Files.Select(file => new WorkspaceCheckpointFile(
+                file.Uri, file.Path, file.PhysicalPath, file.Bridged,
+                file.BeforeRevision, file.AfterRevision, file.BeforeSha256,
+                file.Diff, file.DiffTruncated, file.BeforePreview, file.AfterPreview,
+                file.PreviewTruncated, file.CanRestore)).ToArray());
+
+        private string RevisionHash()
+        {
+            var text = string.Join('\n', Files.Select(file => $"{file.Uri}:{file.AfterRevision}"));
+            return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        }
+    }
+
+    private sealed class MutableFile
+    {
+        internal required string Uri { get; init; }
+        internal required string Path { get; init; }
+        internal required string PhysicalPath { get; init; }
+        internal required long WorkspaceVersion { get; init; }
+        internal required bool Bridged { get; init; }
+        internal byte[]? Before { get; init; }
+        internal bool Persisted { get; set; }
+        internal string? BeforeSha256 { get; init; }
+        internal required long BeforeBytes { get; init; }
+        internal required string BeforeRevision { get; init; }
+        internal required string AfterRevision { get; set; }
+        internal string? Diff { get; set; }
+        internal bool DiffTruncated { get; set; }
+        internal required string BeforePreview { get; init; }
+        internal required string AfterPreview { get; set; }
+        internal bool PreviewTruncated => Before is { Length: > PreviewCharacters } || AfterPreview.Length >= PreviewCharacters;
+        internal required bool CanRestore { get; init; }
+    }
+}

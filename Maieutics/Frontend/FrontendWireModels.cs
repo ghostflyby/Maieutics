@@ -93,6 +93,81 @@ internal sealed record FrontendFileReview(FrontendFileChange File, string? Diff,
     string BeforePreview, string AfterPreview, bool PreviewTruncated);
 internal sealed record FrontendFileRevertRequest([property: JsonRequired] string ExpectedRevision);
 
+/// <summary>A run checkpoint summary: the affected file set and whether restore is safe.</summary>
+internal sealed record FrontendCheckpointSummary(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("runId")] string RunId,
+    [property: JsonPropertyName("createdAt")] string CreatedAt,
+    [property: JsonPropertyName("complete")] bool Complete,
+    [property: JsonPropertyName("incompleteReason")]
+    string? IncompleteReason,
+    [property: JsonPropertyName("fileCount")] int FileCount,
+    [property: JsonPropertyName("totalBytes")] long TotalBytes,
+    [property: JsonPropertyName("restored")] bool Restored,
+    [property: JsonPropertyName("revision")] string Revision);
+
+/// <summary>One file inside a checkpoint's bounded diff review.</summary>
+internal sealed record FrontendCheckpointFile(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("beforeRevision")]
+    string BeforeRevision,
+    [property: JsonPropertyName("afterRevision")]
+    string AfterRevision,
+    [property: JsonPropertyName("canRestore")] bool CanRestore,
+    [property: JsonPropertyName("diff")] string? Diff = null,
+    [property: JsonPropertyName("diffTruncated")]
+    bool DiffTruncated = false,
+    [property: JsonPropertyName("beforePreview")]
+    string BeforePreview = "",
+    [property: JsonPropertyName("afterPreview")]
+    string AfterPreview = "",
+    [property: JsonPropertyName("previewTruncated")]
+    bool PreviewTruncated = false);
+
+/// <summary>A checkpoint's whole diff plus the repositories its files live in.</summary>
+internal sealed record FrontendCheckpointReview(
+    [property: JsonPropertyName("checkpoint")]
+    FrontendCheckpointSummary Checkpoint,
+    [property: JsonPropertyName("files")]
+    FrontendCheckpointFile[] Files,
+    [property: JsonPropertyName("git")] FrontendGitStatus? Git = null);
+
+internal sealed record FrontendCheckpointRestoreRequest([property: JsonRequired] string ExpectedRevision);
+
+/// <summary>The restored checkpoint and the post-restore repository status.</summary>
+internal sealed record FrontendCheckpointRestoreResponse(
+    [property: JsonPropertyName("checkpoint")]
+    FrontendCheckpointSummary Checkpoint,
+    [property: JsonPropertyName("git")] FrontendGitStatus? Git = null);
+
+/// <summary>One affected path's porcelain-v2 status.</summary>
+internal sealed record FrontendGitPath(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("staged")] bool Staged,
+    [property: JsonPropertyName("unstaged")] bool Unstaged,
+    [property: JsonPropertyName("untracked")] bool Untracked,
+    [property: JsonPropertyName("conflicted")] bool Conflicted);
+
+/// <summary>One repository's cleanliness and affected paths.</summary>
+internal sealed record FrontendGitRepository(
+    [property: JsonPropertyName("root")] string Root,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("clean")] bool Clean,
+    [property: JsonPropertyName("truncated")] bool Truncated,
+    [property: JsonPropertyName("branch")] string? Branch,
+    [property: JsonPropertyName("ahead")] int? Ahead,
+    [property: JsonPropertyName("behind")] int? Behind,
+    [property: JsonPropertyName("affected")]
+    FrontendGitPath[] Affected);
+
+/// <summary>The read-only Git status surface for a session's workspace.</summary>
+internal sealed record FrontendGitStatus(
+    [property: JsonPropertyName("available")] bool Available,
+    [property: JsonPropertyName("detail")] string? Detail,
+    [property: JsonPropertyName("repositories")]
+    FrontendGitRepository[] Repositories);
+
 internal sealed record FrontendHistoryCapability(int Version);
 
 /// <summary>Advertises context-window usage reporting and typed history lifecycle frames.</summary>
@@ -141,7 +216,8 @@ internal sealed record FrontendInputMediaCapability(int Version, string[] Media)
 
 /// <summary>A bounded, independently addressable conversation output block.</summary>
 internal sealed record FrontendViewEntry(string Id, int Ordinal, string InteractionId, string Kind,
-    string ContentRevision, string Preview, string State, FrontendBranchTarget? Branch = null);
+    string ContentRevision, string Preview, string State, FrontendBranchTarget? Branch = null,
+    FrontendUsage? Usage = null);
 
 internal sealed record FrontendBranchTarget(string RunId, int KeepCount, bool HasAuthoredInput);
 internal sealed record FrontendCommittedInput(FrontendBranchTarget Target, FrontendStructuredInput? Input);
@@ -254,7 +330,8 @@ internal sealed record FrontendSessionInfo(
     [property: JsonPropertyName("profileId")] string? ProfileId = null,
     string? OverrideProfileId = null,
     string? EffectiveProfileId = null,
-    FrontendContextUsage? Context = null);
+    FrontendContextUsage? Context = null,
+    FrontendUsage? Usage = null);
 
 internal sealed record FrontendSessionProfileRequest([property: JsonRequired] string? ProfileId);
 internal sealed record FrontendSessionProfile(
@@ -425,14 +502,28 @@ internal sealed record FrontendCompleteResponse(
     [property: JsonPropertyName("tokenEnd")]
     int TokenEnd);
 
-/// <summary>Token usage a provider reported for one run.</summary>
+/// <summary>Token usage a provider reported for a run, turn, or session. Cache and reasoning
+/// counts stay absent when the provider reported none; the cost is a display-only estimate.
+/// Per-turn usage carries the producing model; a session total lists the models it spans.</summary>
 internal sealed record FrontendUsage(
     [property: JsonPropertyName("inputTokens")]
     long InputTokens,
     [property: JsonPropertyName("outputTokens")]
     long OutputTokens,
     [property: JsonPropertyName("totalTokens")]
-    long? TotalTokens = null);
+    long? TotalTokens = null,
+    [property: JsonPropertyName("cachedInputTokens")]
+    long? CachedInputTokens = null,
+    [property: JsonPropertyName("cacheCreationInputTokens")]
+    long? CacheCreationInputTokens = null,
+    [property: JsonPropertyName("reasoningTokens")]
+    long? ReasoningTokens = null,
+    [property: JsonPropertyName("estimatedCostUsd")]
+    double? EstimatedCostUsd = null,
+    [property: JsonPropertyName("model")]
+    FrontendModelIdentity? Model = null,
+    [property: JsonPropertyName("models")]
+    FrontendModelIdentity[]? Models = null);
 
 /// <summary>One selectable model profile (read-only listing for frontends).</summary>
 internal sealed record FrontendModelProfile(
@@ -587,7 +678,8 @@ internal sealed record FrontendTranscriptTurn(
     [property: JsonPropertyName("messages")]
     IReadOnlyList<FrontendMessage> Messages,
     FrontendStructuredInput? AuthoredInput = null,
-    bool Summary = false);
+    bool Summary = false,
+    FrontendUsage? Usage = null);
 
 /// <summary>The authoritative committed history of one session.</summary>
 internal sealed record FrontendTranscript(
@@ -756,6 +848,11 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendFileChange[]))]
 [JsonSerializable(typeof(FrontendFileReview))]
 [JsonSerializable(typeof(FrontendFileRevertRequest))]
+[JsonSerializable(typeof(FrontendCheckpointSummary[]))]
+[JsonSerializable(typeof(FrontendCheckpointReview))]
+[JsonSerializable(typeof(FrontendCheckpointRestoreRequest))]
+[JsonSerializable(typeof(FrontendCheckpointRestoreResponse))]
+[JsonSerializable(typeof(FrontendGitStatus))]
 [JsonSerializable(typeof(FrontendTranscriptTurn))]
 [JsonSerializable(typeof(FrontendStoredSession))]
 [JsonSerializable(typeof(FrontendSessionInfo[]))]

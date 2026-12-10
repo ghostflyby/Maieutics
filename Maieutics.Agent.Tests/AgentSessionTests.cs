@@ -1085,6 +1085,67 @@ public sealed class AgentSessionTests
         Assert.ThrowsAny<ArgumentException>(() => new AgentMessageCompleted(default, 1, messageId, message));
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task UsageReportsCarryCacheReasoningAndCacheCreationIntoTheCommittedTurn()
+    {
+        var client = new ScriptedChatClient(
+            (_, _) => StreamUpdatesAsync(
+                new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(new UsageDetails
+                {
+                    InputTokenCount = 10,
+                    OutputTokenCount = 4,
+                    TotalTokenCount = 14,
+                    CachedInputTokenCount = 6,
+                    ReasoningTokenCount = 2,
+                    AdditionalCounts = new AdditionalPropertiesDictionary<long>
+                    {
+                        [AgentTurnUsage.CacheCreationInputTokensName] = 3
+                    }
+                })]),
+                new ChatResponseUpdate(ChatRole.Assistant, "Answer")));
+        var session = new AgentSession(client);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Question"), TestContext.Current.CancellationToken);
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        var result = await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+
+        var turn = Assert.Single(result.Transcript.Turns);
+        var usage = turn.Usage;
+        Assert.NotNull(usage);
+        Assert.Equal(10, usage.InputTokens);
+        Assert.Equal(4, usage.OutputTokens);
+        Assert.Equal(14, usage.TotalTokens);
+        Assert.Equal(6, usage.CachedInputTokens);
+        Assert.Equal(3, usage.CacheCreationInputTokens);
+        Assert.Equal(2, usage.ReasoningTokens);
+        Assert.Equal(14, result.Usage?.TotalTokenCount);
+        Assert.Equal(6, result.Usage?.CachedInputTokenCount);
+        Assert.Equal(3, result.Usage?.AdditionalCounts?[AgentTurnUsage.CacheCreationInputTokensName]);
+        Assert.Equal(2, session.GetTranscriptSnapshot().Turns.Single().Usage?.ReasoningTokens);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task CancellationCommitsTheUsageReportedBeforeTheInterrupt()
+    {
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new ScriptedChatClient(
+            (_, token) => WaitAfterUsageAsync(waiting, token));
+        var session = new AgentSession(client);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("cancel"), TestContext.Current.CancellationToken);
+        await waiting.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await run.CancelAsync(TestContext.Current.CancellationToken);
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => { await run.Completion; });
+
+        var turn = Assert.Single(session.GetTranscriptSnapshot().Turns);
+        Assert.True(turn.Truncated);
+        Assert.Equal(11, turn.Usage?.InputTokens);
+        Assert.Equal(5, turn.Usage?.OutputTokens);
+        Assert.Equal(3, turn.Usage?.CachedInputTokens);
+        Assert.Equal(1, turn.Usage?.ReasoningTokens);
+    }
+
     private static async Task CompleteTurnAsync(AgentSession session,
         string input,
         CancellationToken cancellationToken)
@@ -1218,6 +1279,26 @@ public sealed class AgentSessionTests
         waiting.TrySetResult();
         await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
         yield break;
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> WaitAfterUsageAsync(
+        TaskCompletionSource waiting,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        yield return new ChatResponseUpdate(ChatRole.Assistant,
+        [
+            new UsageContent(new UsageDetails
+            {
+                InputTokenCount = 11,
+                OutputTokenCount = 5,
+                TotalTokenCount = 16,
+                CachedInputTokenCount = 3,
+                ReasoningTokenCount = 1
+            }),
+            new TextContent("partial")
+        ]);
+        waiting.TrySetResult();
+        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
     }
 
     private static async IAsyncEnumerable<ChatResponseUpdate> WaitAfterUpdateAsync(

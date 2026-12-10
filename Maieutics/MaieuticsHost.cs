@@ -215,6 +215,11 @@ public static class MaieuticsHost
             builder.Services.AddSingleton<AgentObjectFunctions>();
         }
 
+        builder.Services.AddSingleton(static services => new WorkspaceCheckpointStore(
+            services.GetRequiredService<MaieuticsAgentPersistenceOptions>().Enabled
+                ? services.GetRequiredService<ApplicationPaths>().AgentCheckpointsPath
+                : null,
+            services.GetService<ObjectStore>()));
         builder.Services.AddSingleton(configurationFile);
         builder.Services.AddSingleton(_ => fileProvider);
         builder.Services.AddSingleton(fileErrors);
@@ -654,7 +659,8 @@ public static class MaieuticsHost
                 // write policy; without the acquirer the gate stays dormant and model-initiated
                 // writes to AGENTS.md/.agents would inherit the legacy containment-only posture.
                 acquirer: services.GetRequiredService<PermissionPolicyAcquirer>(),
-                bridge: services.GetRequiredService<IWorkspaceIoBridge>()));
+                bridge: services.GetRequiredService<IWorkspaceIoBridge>(),
+                checkpoints: services.GetRequiredService<WorkspaceCheckpointStore>()));
         builder.Services.AddSingleton<SubagentEventBuffer>();
         builder.Services.AddSingleton<AgentRequestRegistry>();
         // The task-plane tools share the built-in task:// provider instance that the resource
@@ -896,7 +902,8 @@ public static class MaieuticsHost
             services.GetRequiredService<ISystemPromptSource>(), interactionTools,
             services.GetRequiredService<WorkspaceFunctions>().Functions.Single(static tool => tool.Name == "read_text"),
             services.GetRequiredService<WorkspaceInstructions>(),
-            services.GetRequiredService<MemoryStore>());
+            services.GetRequiredService<MemoryStore>(),
+            services.GetRequiredService<WorkspaceCheckpointStore>());
     }
 
     /// <summary>Reads the composition-root subagent configuration (ADR 0030). Enabled by

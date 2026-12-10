@@ -71,7 +71,8 @@ internal sealed class FrontendConversationView(string sessionId)
                             message.Role == "user" ? "input" : "message", authored is not null || text.Length > 0 ? text : Render(message), "sealed", [],
                             message.Role == "assistant" ? new FrontendViewPresentation(1, turn.Truncated ? "markdown" : "assistant") :
                             message.Role == "user" ? null : new FrontendViewPresentation(1, "markdown"),
-                            index == 0 ? targets?.GetValueOrDefault(turn.RunId) : null);
+                            index == 0 ? targets?.GetValueOrDefault(turn.RunId) : null,
+                            index == turn.Messages.Count - 1 ? turn.Usage : null);
                     foreach (var part in message.Parts)
                     {
                         var id = $"{turn.RunId}:tool:{part.CallId}";
@@ -160,6 +161,10 @@ internal sealed class FrontendConversationView(string sessionId)
                     PutLocked($"{run}:failure", run, "diagnostic", $"{frame.Code}: {frame.Message}", "sealed", operations);
                     goto case "run.completed";
                 case "run.completed":
+                    var terminalUsage = frame.Usage;
+                    var usageTarget = terminalUsage is null ? null : _rows.LastOrDefault(row =>
+                        row.Entry.InteractionId == run && row.Entry.Kind == "message" && !row.Truncated);
+                    var usagePublished = false;
                     if (target is not null && _byId.TryGetValue($"{run}:input", out var input) && input.Entry.Kind == "input")
                     {
                         input.Entry = input.Entry with { Branch = target };
@@ -172,7 +177,10 @@ internal sealed class FrontendConversationView(string sessionId)
                         // Failed, interrupted and truncated replies stay passive.
                         if (row.Entry.Kind == "message" && !row.Truncated && frame.Type == "run.completed" && frame.Truncated is not true)
                         {
-                            PutLocked(row.Entry.Id, run, "message", row.TextBuilder.ToString(), "sealed", operations, new FrontendViewPresentation(1, "assistant"));
+                            var attach = ReferenceEquals(row, usageTarget);
+                            usagePublished |= attach;
+                            PutLocked(row.Entry.Id, run, "message", row.TextBuilder.ToString(), "sealed", operations,
+                                new FrontendViewPresentation(1, "assistant"), usage: attach ? terminalUsage : null);
                             continue;
                         }
                         if (row.Entry.Kind == "tool")
@@ -182,6 +190,11 @@ internal sealed class FrontendConversationView(string sessionId)
                         }
                         row.Entry = row.Entry with { State = "sealed" };
                         operations.Add(FrontendViewOperation.Upsert(row.Entry));
+                    }
+                    if (usageTarget is not null && !usagePublished)
+                    {
+                        usageTarget.Entry = usageTarget.Entry with { Usage = terminalUsage };
+                        operations.Add(FrontendViewOperation.Upsert(usageTarget.Entry));
                     }
                     var owned = run == _activeRunId;
                     if (owned) _activeRunId = null;
@@ -385,7 +398,7 @@ internal sealed class FrontendConversationView(string sessionId)
         return true;
     }
 
-    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null)
+    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null, FrontendUsage? usage = null)
     {
         var row = _byId.GetValueOrDefault(id);
         if (row is null && _rows.Count >= MaximumEntries - 1)
@@ -410,7 +423,7 @@ internal sealed class FrontendConversationView(string sessionId)
         var contentRevision = Revision(++_revision);
         var entry = new FrontendViewEntry(id, row?.Entry.Ordinal ?? _rows.Count, run, kind,
             contentRevision, kind == "unavailable" && text.Length == 0 ? "正文超出视图缓存容量。" : text[..Math.Min(text.Length, 240)], state,
-            kind == "input" ? branch : null);
+            kind == "input" ? branch : null, usage ?? row?.Entry.Usage);
         _retainedCharacters += text.Length + presentationSize - (row?.Size ?? 0);
         if (row is null) { row = new Row(entry, text, truncated, presentation, text.Length + presentationSize); _rows.Add(row); _byId.Add(id, row); }
         else { row.Entry = entry; row.TextBuilder = new StringBuilder(text); row.Truncated = truncated; row.Presentation = presentation; row.Size = text.Length + presentationSize; }

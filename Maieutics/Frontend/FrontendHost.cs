@@ -340,6 +340,30 @@ internal sealed class FrontendHost : IAsyncDisposable
                         Results.Json(await management.RevertChangeAsync(sessionId, fileId, request.ExpectedRevision,
                             context.RequestAborted), FrontendJsonContext.Default.FrontendFileChange));
                 });
+            frontend.MapGet("/v1/agent/sessions/{sessionId}/checkpoints",
+                (HttpContext context, string sessionId, string? runId) => GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.ReadCheckpoints(sessionId, runId),
+                        FrontendJsonContext.Default.FrontendCheckpointSummaryArray))));
+            frontend.MapGet("/v1/agent/sessions/{sessionId}/checkpoints/{checkpointId:guid}",
+                (HttpContext context, string sessionId, Guid checkpointId) => GuardAsync(context, async () =>
+                    Results.Json(
+                        await management.ReviewCheckpointAsync(sessionId, checkpointId, context.RequestAborted),
+                        FrontendJsonContext.Default.FrontendCheckpointReview)));
+            frontend.MapPost("/v1/agent/sessions/{sessionId}/checkpoints/{checkpointId:guid}/restore",
+                async (HttpContext context, string sessionId, Guid checkpointId) =>
+                {
+                    var request = await ReadJsonAsync(context,
+                        FrontendJsonContext.Default.FrontendCheckpointRestoreRequest);
+                    if (request is null) return;
+                    await GuardAsync(context, async () => Results.Json(
+                        await management.RestoreCheckpointAsync(sessionId, checkpointId, request.ExpectedRevision,
+                            context.RequestAborted),
+                        FrontendJsonContext.Default.FrontendCheckpointRestoreResponse));
+                });
+            frontend.MapGet("/v1/agent/sessions/{sessionId}/workspace/git",
+                (HttpContext context, string sessionId) => GuardAsync(context, async () =>
+                    Results.Json(await management.WorkspaceGitStatusAsync(sessionId, context.RequestAborted),
+                        FrontendJsonContext.Default.FrontendGitStatus)));
         }
         frontend.MapGet("/v1/plugins", HandlePlugins);
         frontend.MapPost("/v1/plugins/{pluginId}/form", HandlePublishPluginForm);
@@ -2223,8 +2247,8 @@ internal sealed class FrontendHost : IAsyncDisposable
             FrontendErrors.Busy or FrontendErrors.SessionNotActive or FrontendErrors.ConfigurationError
                 or FrontendErrors.QueueFull or FrontendErrors.ItemRunning
                 => StatusCodes.Status409Conflict,
-            FrontendErrors.NotFound or "request_not_pending" or "resource_not_found"
-                => StatusCodes.Status404NotFound,
+            FrontendErrors.NotFound or "request_not_pending" or "resource_not_found" or
+                "workspace_checkpoint_not_found" => StatusCodes.Status404NotFound,
             "not_recipient" or "task_forbidden" => StatusCodes.Status403Forbidden,
             "resource_invalid_uri" => StatusCodes.Status400BadRequest,
             "task_cancel_failed" => StatusCodes.Status502BadGateway,
@@ -2239,7 +2263,9 @@ internal sealed class FrontendHost : IAsyncDisposable
             "view_capacity" => StatusCodes.Status429TooManyRequests,
             "epoch_changed" or "content_revision_gap" or "history_snapshot_expired" or
                 "plugin_declaration_changed" or "plugin_approval_unavailable" or
-                "workspace_write_conflict" or "workspace_review_unavailable" => StatusCodes.Status409Conflict,
+                "workspace_write_conflict" or "workspace_review_unavailable" or
+                "workspace_checkpoint_conflict" or "workspace_checkpoint_incomplete" => StatusCodes.Status409Conflict,
+            "workspace_checkpoint_restore_failed" => StatusCodes.Status500InternalServerError,
             "workspace_read_forbidden" or "workspace_write_forbidden" or "instructions_write_forbidden" => StatusCodes.Status403Forbidden,
             "history_turn_too_large" or "plugin_declaration_too_large" => StatusCodes.Status413PayloadTooLarge,
             _ => StatusCodes.Status400BadRequest

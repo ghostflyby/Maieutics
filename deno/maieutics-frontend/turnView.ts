@@ -898,6 +898,18 @@ function readUsage(frame: EventFrame): UsageSummary | undefined {
     inputTokens: record.inputTokens,
     outputTokens: record.outputTokens,
     ...(typeof record.totalTokens === "number" ? { totalTokens: record.totalTokens } : {}),
+    ...(typeof record.cachedInputTokens === "number"
+      ? { cachedInputTokens: record.cachedInputTokens }
+      : {}),
+    ...(typeof record.cacheCreationInputTokens === "number"
+      ? { cacheCreationInputTokens: record.cacheCreationInputTokens }
+      : {}),
+    ...(typeof record.reasoningTokens === "number"
+      ? { reasoningTokens: record.reasoningTokens }
+      : {}),
+    ...(typeof record.estimatedCostUsd === "number"
+      ? { estimatedCostUsd: record.estimatedCostUsd }
+      : {}),
   };
 }
 

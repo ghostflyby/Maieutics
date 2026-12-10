@@ -21,6 +21,7 @@ import type {
   PluginsResponse,
   SessionInfo,
 } from "../maieutics-frontend/frontendProtocol.ts";
+import { usageIndicator } from "../maieutics-frontend/usage.ts";
 import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import {
   MaximumSnapshotEntries,
@@ -964,6 +965,7 @@ export class BrowserApplication {
         run: state?.run ?? { state: "idle", tools: [] },
         disabled,
         ...this.contextHeader(state?.info.context),
+        ...this.usageHeader(state?.info.usage),
         onStop: () => current && this.act(() => current.stop()),
         onDetails: () => this.openDetails(),
         onRename: () => {
@@ -1272,6 +1274,14 @@ export class BrowserApplication {
       )
       : this.localize("contextUsageNoCapacity", compact(context.usedTokens));
     return { contextText: text, contextTitle: this.localize("contextUsageTitle") };
+  }
+
+  /** Session-total token, cache, and estimated-cost indicator for the conversation header. */
+  private usageHeader(
+    usage?: import("../maieutics-frontend/frontendProtocol.ts").UsageSummary,
+  ): { usageText?: string; usageTitle?: string } {
+    const indicator = usageIndicator(usage);
+    return indicator ? { usageText: indicator.text, usageTitle: indicator.title } : {};
   }
 
   private buildBranchDialog(

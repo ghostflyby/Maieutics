@@ -44,7 +44,7 @@ import {
   type StructuredInput,
 } from "../maieutics-frontend/frontendInput.ts";
 import { FileReviewDocuments } from "./managementDocuments.ts";
-import type { FileReview } from "../maieutics-frontend/frontendManagement.ts";
+import type { CheckpointReview, FileReview } from "../maieutics-frontend/frontendManagement.ts";
 
 const PanelType = "maieutics.conversation";
 export const SnapshotEditorType = "maieutics.snapshot";
@@ -311,6 +311,9 @@ export class ConversationPanel {
         contextChanged: (usage) => {
           void this.post({ ...this.address, event: "context", value: usage }).catch(() => {});
         },
+        usageChanged: (usage) => {
+          void this.post({ ...this.address, event: "usage", value: usage ?? null }).catch(() => {});
+        },
         profilesChanged: (client) => {
           if (this.typedProfile && !this.owner.signal.aborted) {
             this.track(this.refreshProfile(client, this.address, this.owner.signal), this.address);
@@ -513,6 +516,7 @@ export class ConversationPanel {
         history: capabilities.history?.version === 1,
         management: this.typedManagement && this.showFileDiff !== undefined,
         context: session.context,
+        usage: session.usage,
       };
     }
     if (!this.epoch) {
@@ -695,6 +699,7 @@ export class ConversationPanel {
     if (request.method === "search") return await this.searchHistory(client, signal);
     if (request.method === "exportHistory") return await this.saveHistory(client, signal);
     if (request.method === "fileChanges") return await this.reviewFiles(client, signal);
+    if (request.method === "checkpoints") return await this.reviewCheckpoints(client, signal);
     throw new Error(vscode.l10n.t(messages.unsupported));
   }
 
@@ -745,6 +750,88 @@ export class ConversationPanel {
       await management.revert(review.file);
       void vscode.window.showInformationMessage(`Restored ${review.file.path}.`);
     }
+  }
+
+  private async reviewCheckpoints(
+    client: FrontendClient,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const ui = this.native?.quickInputs;
+    if (!ui || !this.typedManagement) return;
+    const management = client.management(this.sessionId, signal);
+    const checkpoints = await management.checkpoints();
+    const selected = await ui.pick(
+      checkpoints.map((checkpoint) => ({
+        label: `Run ${checkpoint.runId.slice(0, 8)} · ${checkpoint.fileCount} file(s)`,
+        description: checkpoint.restored
+          ? "Restored"
+          : checkpoint.complete
+          ? "Captured"
+          : `Incomplete${checkpoint.incompleteReason ? ` (${checkpoint.incompleteReason})` : ""}`,
+        id: checkpoint.id,
+      })),
+      {
+        title: "Workspace checkpoints",
+        placeHolder: checkpoints.length
+          ? "Select a checkpoint to inspect"
+          : "No workspace checkpoint is retained",
+      },
+      undefined,
+      { signal },
+    );
+    if (!selected) return;
+    const review = await management.reviewCheckpoint(selected.id);
+    signal.throwIfAborted();
+    const decision = await ui.pick(
+      [
+        { label: "Open checkpoint diff", action: "diff" },
+        ...(review.checkpoint.complete && !review.checkpoint.restored
+          ? [{ label: "Restore workspace to this checkpoint", action: "restore" }]
+          : []),
+      ],
+      {
+        title: `Run ${
+          review.checkpoint.runId.slice(0, 8)
+        } · ${review.checkpoint.fileCount} file(s)${
+          review.git?.repositories.length
+            ? ` · ${
+              review.git.repositories.map((repository) =>
+                `${repository.name} ${repository.clean ? "clean" : "dirty"}`
+              ).join(", ")
+            }`
+            : ""
+        }`,
+      },
+      undefined,
+      { signal },
+    );
+    if (decision?.action === "diff") {
+      await this.showCheckpointDiff(review);
+    } else if (decision?.action === "restore") {
+      const confirm = await vscode.window.showWarningMessage(
+        `Restore the workspace to before run ${
+          review.checkpoint.runId.slice(0, 8)
+        }? Files changed since the checkpoint stay untouched.`,
+        { modal: true },
+        "Restore",
+      );
+      if (confirm !== "Restore") return;
+      signal.throwIfAborted();
+      const restored = await management.restoreCheckpoint(review.checkpoint);
+      void vscode.window.showInformationMessage(
+        `Restored ${restored.checkpoint.fileCount} file(s) from the workspace checkpoint.`,
+      );
+    }
+  }
+
+  private async showCheckpointDiff(review: CheckpointReview): Promise<void> {
+    const content = review.files.map((file) =>
+      `# ${file.path}\n${file.diff ?? "(no diff for this file)"}${
+        file.diffTruncated ? "\n(diff truncated)" : ""
+      }`
+    ).join("\n\n");
+    const document = await vscode.workspace.openTextDocument({ content, language: "diff" });
+    await vscode.window.showTextDocument(document, { preview: true });
   }
 
   private async searchHistory(

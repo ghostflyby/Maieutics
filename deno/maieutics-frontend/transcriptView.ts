@@ -38,5 +38,5 @@ export function transcriptOutput(turn: TranscriptTurn): OutputSnapshot {
   const snapshot = view.finalOutput();
   // Receipt-time durations would describe this synchronous projection, not the original run.
   for (const tool of snapshot.tools) delete tool.durationMs;
-  return { ...snapshot, truncated: turn.truncated };
+  return { ...snapshot, truncated: turn.truncated, ...(turn.usage ? { usage: turn.usage } : {}) };
 }

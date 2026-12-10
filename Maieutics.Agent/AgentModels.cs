@@ -237,6 +237,88 @@ public sealed record AgentTranscript
     public ImmutableArray<AgentTranscriptTurn> Turns { get; }
 }
 
+/// <summary>Token usage a provider reported for one committed turn, summed across the turn's
+/// model iterations. Absent counts are unknown rather than zero, and cached or reasoning tokens
+/// are subsets of the input and output counts they refine — never additional totals.</summary>
+public sealed record AgentTurnUsage
+{
+    /// <summary>The additional usage count some providers report for prompt-cache writes.</summary>
+    internal const string CacheCreationInputTokensName = "cache_creation_input_tokens";
+
+    /// <summary>Initializes one turn's usage counters.</summary>
+    public AgentTurnUsage(
+        long? inputTokens = null,
+        long? outputTokens = null,
+        long? totalTokens = null,
+        long? cachedInputTokens = null,
+        long? cacheCreationInputTokens = null,
+        long? reasoningTokens = null)
+    {
+        if (inputTokens is < 0)
+            throw new ArgumentOutOfRangeException(nameof(inputTokens), inputTokens, "Usage counts cannot be negative.");
+        if (outputTokens is < 0)
+            throw new ArgumentOutOfRangeException(nameof(outputTokens), outputTokens, "Usage counts cannot be negative.");
+        if (totalTokens is < 0)
+            throw new ArgumentOutOfRangeException(nameof(totalTokens), totalTokens, "Usage counts cannot be negative.");
+        if (cachedInputTokens is < 0)
+            throw new ArgumentOutOfRangeException(nameof(cachedInputTokens), cachedInputTokens,
+                "Usage counts cannot be negative.");
+        if (cacheCreationInputTokens is < 0)
+            throw new ArgumentOutOfRangeException(nameof(cacheCreationInputTokens), cacheCreationInputTokens,
+                "Usage counts cannot be negative.");
+        if (reasoningTokens is < 0)
+            throw new ArgumentOutOfRangeException(nameof(reasoningTokens), reasoningTokens,
+                "Usage counts cannot be negative.");
+        InputTokens = inputTokens;
+        OutputTokens = outputTokens;
+        TotalTokens = totalTokens;
+        CachedInputTokens = cachedInputTokens;
+        CacheCreationInputTokens = cacheCreationInputTokens;
+        ReasoningTokens = reasoningTokens;
+    }
+
+    /// <summary>Gets the input tokens, including cached and cache-creation tokens.</summary>
+    public long? InputTokens { get; }
+
+    /// <summary>Gets the output tokens, including reasoning tokens.</summary>
+    public long? OutputTokens { get; }
+
+    /// <summary>Gets the provider-reported total, when the provider reports one.</summary>
+    public long? TotalTokens { get; }
+
+    /// <summary>Gets the input tokens served from a provider prompt cache.</summary>
+    public long? CachedInputTokens { get; }
+
+    /// <summary>Gets the input tokens the provider wrote to its prompt cache.</summary>
+    public long? CacheCreationInputTokens { get; }
+
+    /// <summary>Gets the reasoning tokens the model spent inside its output.</summary>
+    public long? ReasoningTokens { get; }
+
+    /// <summary>Gets whether the provider reported no counter at all.</summary>
+    internal bool IsEmpty => InputTokens is null && OutputTokens is null && TotalTokens is null &&
+                             CachedInputTokens is null && CacheCreationInputTokens is null &&
+                             ReasoningTokens is null;
+
+    /// <summary>Projects provider usage details, including provider-specific additional counts.</summary>
+    internal static AgentTurnUsage? FromDetails(UsageDetails? details)
+    {
+        if (details is null) return null;
+        long? cacheCreation = null;
+        if (details.AdditionalCounts is { } counts &&
+            counts.TryGetValue(CacheCreationInputTokensName, out var reported))
+            cacheCreation = reported;
+        var usage = new AgentTurnUsage(
+            details.InputTokenCount,
+            details.OutputTokenCount,
+            details.TotalTokenCount,
+            details.CachedInputTokenCount,
+            cacheCreation,
+            details.ReasoningTokenCount);
+        return usage.IsEmpty ? null : usage;
+    }
+}
+
 /// <summary>Represents one atomically committed Agent turn.</summary>
 public sealed record AgentTranscriptTurn
 {
@@ -247,12 +329,14 @@ public sealed record AgentTranscriptTurn
     /// <param name="truncated">Whether the turn was interrupted or exhausted its budget.</param>
     /// <param name="summary">Whether this turn is a durable history summary that replaced older
     /// turns. The raw replaced turns stay in the transcript store for audit and export.</param>
+    /// <param name="usage">The provider-reported usage the turn accumulated, when any.</param>
     public AgentTranscriptTurn(
         AgentRunId runId,
         IReadOnlyList<ChatMessage> messages,
         AgentModelIdentity? modelIdentity = null,
         bool truncated = false,
-        bool summary = false)
+        bool summary = false,
+        AgentTurnUsage? usage = null)
     {
         if (runId.Value == Guid.Empty)
             throw new ArgumentException("Agent run identifiers cannot be empty.", nameof(runId));
@@ -272,6 +356,7 @@ public sealed record AgentTranscriptTurn
         ModelIdentity = modelIdentity;
         Truncated = truncated;
         IsSummary = summary;
+        Usage = usage;
     }
 
     /// <summary>Gets the run that produced this turn.</summary>
@@ -289,6 +374,10 @@ public sealed record AgentTranscriptTurn
     /// <summary>Gets whether the turn is a durable summary that replaced older turns in the
     /// replayed history. The replaced turns remain in the transcript store.</summary>
     public bool IsSummary { get; }
+
+    /// <summary>Gets the provider-reported token usage of the turn, when the provider reported
+    /// any.</summary>
+    public AgentTurnUsage? Usage { get; }
 
     internal AgentAuthoredInput? AuthoredInput { get; init; }
 }

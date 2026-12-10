@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Frontend;
+using Maieutics.Persistence;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics.Product.Tests;
@@ -226,6 +227,72 @@ public sealed class FrontendTranscriptMapperTests
         Assert.Equal("unknown", unknown.Kind);
         Assert.Null(unknown.Text);
         Assert.Null(unknown.Value);
+    }
+
+    [Fact]
+    public void TurnUsageCostsAreEstimatedPerModelAndAbsentForUnknownModels()
+    {
+        var model = new AgentModelIdentity(new AgentModelProfileId("fast"), "OpenAI", "gpt-4o-mini-2024-07-18");
+        var turn = new AgentTranscriptTurn(
+            AgentRunId.Create(),
+            [
+                new ChatMessage(ChatRole.User, [new TextContent("hi")]),
+                new ChatMessage(ChatRole.Assistant, [new TextContent("hello")])
+            ],
+            model,
+            usage: new AgentTurnUsage(1000, 500, 1500, cachedInputTokens: 400, cacheCreationInputTokens: 100));
+
+        var estimated = Assert.Single(FrontendTranscriptMapper.ToTranscript(new AgentTranscript(
+            AgentSessionId.Create(), 1, [turn])).Turns).Usage;
+        Assert.Equal(0.00042, estimated?.EstimatedCostUsd);
+        Assert.Equal("fast", estimated?.Model?.ProfileId);
+        Assert.Equal("gpt-4o-mini-2024-07-18", estimated?.Model?.Model);
+
+        var unknown = new AgentTranscriptTurn(
+            turn.RunId,
+            turn.Messages,
+            new AgentModelIdentity(new AgentModelProfileId("local"), "Local", "unknown-model"),
+            usage: turn.Usage);
+        Assert.Null(FrontendTranscriptMapper.ToTurn(unknown).Usage?.EstimatedCostUsd);
+
+        var sessionUsage = FrontendTranscriptMapper.ToSessionUsage(
+        [
+            new StoredTurnUsage(turn.ModelIdentity, turn.Usage ?? new AgentTurnUsage()),
+            new StoredTurnUsage(unknown.ModelIdentity, unknown.Usage ?? new AgentTurnUsage())
+        ]);
+        Assert.Equal(2000, sessionUsage?.InputTokens);
+        Assert.Equal(1000, sessionUsage?.OutputTokens);
+        Assert.Equal(800, sessionUsage?.CachedInputTokens);
+        Assert.Equal(200, sessionUsage?.CacheCreationInputTokens);
+        // Cached and cache-creation tokens refine the input count; the total never adds them again.
+        Assert.Equal(3000, sessionUsage?.TotalTokens);
+        Assert.Equal(0.00042, sessionUsage?.EstimatedCostUsd);
+        Assert.Equal(2, sessionUsage?.Models?.Length);
+    }
+
+    [Fact]
+    public void CommittedTurnUsageMapsOntoTheWireWithCacheAndReasoningCounts()
+    {
+        var turn = new AgentTranscriptTurn(
+            AgentRunId.Create(),
+            [
+                new ChatMessage(ChatRole.User, [new TextContent("hi")]),
+                new ChatMessage(ChatRole.Assistant, [new TextContent("hello")])
+            ],
+            usage: new AgentTurnUsage(90, 20, 110, cachedInputTokens: 64, cacheCreationInputTokens: 8,
+                reasoningTokens: 5));
+
+        var wire = FrontendTranscriptMapper.ToTurn(turn);
+
+        Assert.Equal(90, wire.Usage?.InputTokens);
+        Assert.Equal(20, wire.Usage?.OutputTokens);
+        Assert.Equal(110, wire.Usage?.TotalTokens);
+        Assert.Equal(64, wire.Usage?.CachedInputTokens);
+        Assert.Equal(8, wire.Usage?.CacheCreationInputTokens);
+        Assert.Equal(5, wire.Usage?.ReasoningTokens);
+        Assert.Null(FrontendTranscriptMapper.ToTurn(new AgentTranscriptTurn(
+            AgentRunId.Create(),
+            [new ChatMessage(ChatRole.User, [new TextContent("hi")]), new ChatMessage(ChatRole.Assistant, "ok")])).Usage);
     }
 
     [Fact]

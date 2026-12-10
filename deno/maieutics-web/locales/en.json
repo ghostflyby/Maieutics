@@ -297,5 +297,21 @@
   "confirmRevokePluginApproval": "Revoke the approved declaration for {0}?",
   "pendingPluginApprovals": "{0} plugin(s) await declaration approval.",
   "reviewPlugins": "Review",
-  "dismiss": "Dismiss"
+  "dismiss": "Dismiss",
+  "usageTitle": "Token, cache, and estimated-cost usage",
+  "checkpoints": "Workspace checkpoints",
+  "checkpointSummary": "Run {0} · {1} file(s) · {2} bytes · {3}",
+  "checkpointCaptured": "captured",
+  "checkpointRestored": "restored",
+  "checkpointIncomplete": "Some checkpoints are incomplete and cannot be restored.",
+  "checkpointIncompleteReason": "Incomplete: {0}",
+  "noCheckpoints": "No workspace checkpoint is retained for this scope.",
+  "restoreCheckpoint": "Restore workspace to this checkpoint",
+  "confirmRestoreCheckpoint": "Restore the workspace to before run {0}? Files that changed since the checkpoint are left untouched.",
+  "gitStatus": "Git status",
+  "gitClean": "clean",
+  "gitDirty": "dirty",
+  "gitUnchanged": "unchanged",
+  "gitNoRepository": "No Git repository contains this workspace.",
+  "gitUnavailable": "Git status is unavailable: {0}"
 }

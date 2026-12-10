@@ -117,6 +117,67 @@ export interface FileReview {
   previewTruncated: boolean;
 }
 
+export interface CheckpointSummary {
+  id: string;
+  runId: string;
+  createdAt: string;
+  complete: boolean;
+  incompleteReason?: string;
+  fileCount: number;
+  totalBytes: number;
+  restored: boolean;
+  revision: string;
+}
+
+export interface CheckpointFile {
+  path: string;
+  beforeRevision: string;
+  afterRevision: string;
+  canRestore: boolean;
+  diff?: string;
+  diffTruncated: boolean;
+  beforePreview: string;
+  afterPreview: string;
+  previewTruncated: boolean;
+}
+
+export interface GitPath {
+  path: string;
+  status: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  conflicted: boolean;
+}
+
+export interface GitRepository {
+  root: string;
+  name: string;
+  clean: boolean;
+  truncated: boolean;
+  branch?: string;
+  ahead?: number;
+  behind?: number;
+  affected: GitPath[];
+}
+
+export interface GitStatus {
+  available: boolean;
+  detail?: string;
+  repositories: GitRepository[];
+}
+
+export interface CheckpointReview {
+  checkpoint: CheckpointSummary;
+  files: CheckpointFile[];
+  git?: GitStatus;
+}
+
+export interface CheckpointRestoreResponse {
+  checkpoint: CheckpointSummary;
+  git?: GitStatus;
+}
+
 export type ManagementRequest = <T>(
   path: string,
   signal: AbortSignal,
@@ -166,5 +227,20 @@ export function managementClient(
       request<FileChange>(`${change(file.id)}/revert`, signal, "POST", {
         expectedRevision: file.afterRevision,
       }),
+    checkpoints: (runId?: string) =>
+      request<CheckpointSummary[]>(
+        `${session}/checkpoints${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`,
+        signal,
+      ),
+    reviewCheckpoint: (id: string) =>
+      request<CheckpointReview>(`${session}/checkpoints/${encodeURIComponent(id)}`, signal),
+    restoreCheckpoint: (checkpoint: CheckpointSummary) =>
+      request<CheckpointRestoreResponse>(
+        `${session}/checkpoints/${encodeURIComponent(checkpoint.id)}/restore`,
+        signal,
+        "POST",
+        { expectedRevision: checkpoint.revision },
+      ),
+    gitStatus: () => request<GitStatus>(`${session}/workspace/git`, signal),
   };
 }

@@ -220,6 +220,19 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             DescribeContextUsage(_sessionManager, profile));
     }
 
+    /// <summary>Whether a session currently holds its single-run gate, so a workspace restore
+    /// must not race an active mutation.</summary>
+    internal bool IsRunInProgress(string sessionId) => ResolveSession(sessionId).IsRunInProgress;
+
+    /// <summary>Whether one committed run is visible in a session's fork lineage. Used to
+    /// scope persisted workspace checkpoints addressed from a fork.</summary>
+    internal bool HasCommittedRun(string sessionId, AgentRunId runId)
+    {
+        var session = ResolveSession(sessionId);
+        return _sessionManager.FindCommittedTurn(session.Id, runId) is not null ||
+               session.GetTranscriptSnapshot().Turns.Any(turn => turn.RunId == runId);
+    }
+
     /// <summary>Whether one session has a stored row, without mutating the live set
     /// (existence checks for socket handshakes).</summary>
     public bool SessionExists(string sessionId)
@@ -242,7 +255,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             _sessionManager.PersistenceEnabled,
             title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
             profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId,
-            DescribeContextUsage(session, profile));
+            DescribeContextUsage(session, profile),
+            FrontendTranscriptMapper.ToSessionUsage(_sessionManager.ReadSessionTurnUsages(session.Id)));
     }
 
     /// <summary>Subscribes one socket to the session's typed history notifications. The session

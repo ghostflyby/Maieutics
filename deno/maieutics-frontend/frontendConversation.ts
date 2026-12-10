@@ -16,6 +16,8 @@ export interface ViewEntry {
   preview: string;
   state: "open" | "sealed";
   branch?: BranchTarget;
+  /** The completed turn's usage, attached once the run settles. */
+  usage?: import("./frontendProtocol.ts").UsageSummary;
 }
 export interface ViewPage {
   sessionId: string;

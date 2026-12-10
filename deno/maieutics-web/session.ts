@@ -340,6 +340,13 @@ export class BrowserSession {
           message: frame.message,
         };
         this.state.requests = this.state.requests.filter((r) => r.scoped);
+        if (frame.type === "run.completed") {
+          try {
+            await this.refreshUsage(signal);
+          } catch {
+            // The terminal frame already carries this run's usage; totals refresh later.
+          }
+        }
       } else if (frame.type === "run.missing") {
         this.state.notice = { key: "runReplayIncomplete" };
       } else if (frame.type.startsWith("tool.") && frame.callId) {
@@ -441,6 +448,16 @@ export class BrowserSession {
       }
     }
     return destination;
+  }
+  /** Re-reads the server's session totals so the header follows a just-committed turn. */
+  async refreshUsage(signal = this.owner.signal): Promise<void> {
+    const info = await this.connection.request<SessionInfo>(
+      `/v1/agent/sessions/${this.state.info.id}`,
+      signal,
+    );
+    if (signal.aborted) return;
+    this.state.info = info;
+    this.changed();
   }
   async refreshQueue(signal = this.owner.signal) {
     const read = ++this.queueRead;

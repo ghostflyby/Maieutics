@@ -42,5 +42,7 @@
   "image": "图片",
   "imageUnavailable": "图片不可用",
   "objectUnavailable": "不可用或超过展示上限",
-  "objectDisplayLimit": "此输出仅展示前四个引用对象。"
+  "objectDisplayLimit": "此输出仅展示前四个引用对象。",
+  "cachedTokens": "{0} 缓存",
+  "estimatedCost": "~${0}"
 }

@@ -83,6 +83,8 @@ export interface SessionInfo {
   titleSource?: "preview" | "derived" | "initial" | "tool" | "manual";
   /** Estimated context-window usage at describe time; absent on older servers. */
   context?: ContextUsage;
+  /** Session-total token, cache, and estimated-cost usage across visible turns. */
+  usage?: UsageSummary;
 }
 
 export interface StoredSession {
@@ -127,6 +129,8 @@ export interface TranscriptTurn {
   model?: { profileId: string; provider: string; model: string };
   messages: TranscriptMessage[];
   authoredInput?: import("./frontendInput.ts").StructuredInput;
+  /** The provider-reported usage this turn accumulated; absent on older servers. */
+  usage?: UsageSummary;
 }
 
 export interface Transcript {
@@ -135,11 +139,25 @@ export interface Transcript {
   turns: TranscriptTurn[];
 }
 
-/** Token usage a provider reported for one run. */
+/** Token usage a provider reported for one run, turn, or session. Cache and
+ * reasoning counts stay absent when the provider reported none; cached and
+ * reasoning tokens are subsets of the input and output counts they refine. */
 export interface UsageSummary {
   inputTokens: number;
   outputTokens: number;
   totalTokens?: number;
+  /** Input tokens served from a provider prompt cache. */
+  cachedInputTokens?: number;
+  /** Input tokens the provider wrote to its prompt cache. */
+  cacheCreationInputTokens?: number;
+  /** Reasoning tokens spent inside the output. */
+  reasoningTokens?: number;
+  /** Display-only cost estimate in United States dollars; absent when unpriced. */
+  estimatedCostUsd?: number;
+  /** The model that produced a turn's usage. */
+  model?: ModelIdentity;
+  /** The models a session total spans. */
+  models?: ModelIdentity[];
 }
 
 /** The configured model identity that produced a run. */

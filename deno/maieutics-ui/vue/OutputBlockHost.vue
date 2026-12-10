@@ -10,6 +10,7 @@ import { ConversationRuntime, ConversationViewState, isActivity } from "../core/
 import type { ConversationEntry, TextContent } from "../core/types.ts";
 import type { ConversationBlockSurface, ConversationHost } from "./contracts.ts";
 import UiIcon from "./UiIcon.vue";
+import { usageIndicator } from "../../maieutics-frontend/usage.ts";
 
 const labels: Record<ConversationEntry["kind"], string> = {
   input: messages.user,
@@ -168,6 +169,7 @@ const textValue = computed(() => {
   return content.value?.text;
 });
 const showHeading = computed(() => !props.joinsPreviousTool || activity.value || writing.value);
+const usage = computed(() => usageIndicator(entry.value?.usage));
 
 const measureRef = (element: unknown) => {
   if (element instanceof HTMLElement) props.measure(element);
@@ -230,6 +232,7 @@ const measureRef = (element: unknown) => {
         class="mui-writing"
         :aria-label="localize(messages.writing)"
       >{{ localize(messages.writing) }}</span>
+      <span v-if="usage" class="mui-usage" :title="usage.title">{{ usage.text }}</span>
     </header>
     <div v-if="rich" ref="body" class="mui-rendered" />
     <div

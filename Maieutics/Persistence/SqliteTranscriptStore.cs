@@ -7,6 +7,9 @@ using Microsoft.Extensions.AI;
 
 namespace Maieutics.Persistence;
 
+/// <summary>One stored turn's provider-reported usage and the model identity that produced it.</summary>
+internal sealed record StoredTurnUsage(AgentModelIdentity? Model, AgentTurnUsage Usage);
+
 /// <summary>
 ///     Persists the canonical Agent transcript in one SQLite database: immutable turn rows plus
 ///     a per-session head, one transaction per committed turn (ADR 0009 metadata store). The
@@ -19,7 +22,7 @@ namespace Maieutics.Persistence;
 /// </summary>
 internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
 {
-    private const int CurrentSchemaVersion = 8;
+    private const int CurrentSchemaVersion = 9;
 
     /// <summary>Bounded display metadata: the preview (first user text) and the title cap at
     /// this many characters.</summary>
@@ -112,7 +115,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             append.Transaction = transaction;
             append.CommandText = """
                 INSERT INTO turns(session_id, seq, run_id, truncated, profile_id, model_provider,
-                                  model_name, messages, byte_count, created_at, authored_input, summary)
+                                  model_name, messages, byte_count, created_at, authored_input, summary, usage)
                 VALUES(
                     $id,
                     (SELECT COALESCE(MAX(seq), -1) + 1 FROM turns WHERE session_id = $id),
@@ -125,7 +128,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     $byteCount,
                     $now,
                     $authoredInput,
-                    $summary);
+                    $summary,
+                    $usage);
                 UPDATE sessions
                 SET last_activity_at = $now, turn_count = turn_count + 1
                 WHERE id = $id;
@@ -141,6 +145,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             append.Parameters.AddWithValue("$now", now);
             append.Parameters.AddWithValue("$authoredInput", (object?)authoredInput ?? DBNull.Value);
             append.Parameters.AddWithValue("$summary", turn.IsSummary ? 1L : 0L);
+            append.Parameters.AddWithValue("$usage", (object?)EncodeUsage(turn.Usage) ?? DBNull.Value);
             append.ExecuteNonQuery();
 
             if (objectReferences.Count > 0)
@@ -493,7 +498,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     {
         using var turns = _connection.CreateCommand();
         turns.CommandText = """
-            SELECT seq, run_id, truncated, profile_id, model_provider, model_name, messages, authored_input, summary
+            SELECT seq, run_id, truncated, profile_id, model_provider, model_name, messages, authored_input, summary, usage
             FROM turns
             WHERE session_id = $id AND seq >= $start AND seq < $end
             ORDER BY seq;
@@ -515,10 +520,66 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     reader.GetString(5));
             var authoredInput = ReadAuthoredInput(reader, 7);
             var summary = reader.GetInt64(8) != 0;
-            builder.Add(new AgentTranscriptTurn(runId, messages, identity, truncated, summary)
+            var usage = DecodeUsage(reader.GetValue(9));
+            builder.Add(new AgentTranscriptTurn(runId, messages, identity, truncated, summary, usage)
             {
                 AuthoredInput = authoredInput
             });
+        }
+    }
+
+    private static string? EncodeUsage(AgentTurnUsage? usage) =>
+        usage is null ? null : JsonSerializer.Serialize(usage, TurnUsageJsonContext.Default.AgentTurnUsage);
+
+    private static AgentTurnUsage? DecodeUsage(object? stored)
+    {
+        if (stored is not string json) return null;
+        try
+        {
+            return JsonSerializer.Deserialize(json, TurnUsageJsonContext.Default.AgentTurnUsage);
+        }
+        catch (JsonException)
+        {
+            // Usage is optional metadata; a malformed row must not hide the committed turn.
+            return null;
+        }
+    }
+
+    /// <summary>Reads the persisted usage of every turn visible in one session's fork lineage,
+    /// with the model identity that produced each turn. Turns without reported usage are
+    /// absent from the result.</summary>
+    internal IReadOnlyList<StoredTurnUsage> ReadSessionTurnUsages(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            if (ReadLineage(sessionId.Value.ToString("N")) is not { } segments) return [];
+            var rows = new List<StoredTurnUsage>();
+            foreach (var segment in segments)
+            {
+                if (segment.Count == 0) continue;
+                using var command = _connection.CreateCommand();
+                command.CommandText = """
+                    SELECT usage, profile_id, model_provider, model_name FROM turns
+                    WHERE session_id = $id AND seq < $end
+                    ORDER BY seq;
+                    """;
+                command.Parameters.AddWithValue("$id", segment.Id);
+                command.Parameters.AddWithValue("$end", segment.Count);
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    if (DecodeUsage(reader.GetValue(0)) is not { } usage) continue;
+                    var model = reader.IsDBNull(1)
+                        ? null
+                        : new AgentModelIdentity(
+                            new AgentModelProfileId(reader.GetString(1)),
+                            reader.GetString(2),
+                            reader.GetString(3));
+                    rows.Add(new StoredTurnUsage(model, usage));
+                }
+            }
+
+            return rows;
         }
     }
 
@@ -719,9 +780,16 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     """;
             }
 
-            // Always runs for versions < 8 since current >= 8 returned or threw above.
+            if (current < 8)
+            {
+                script += """
+                    ALTER TABLE turns ADD COLUMN summary INTEGER NOT NULL DEFAULT 0;
+                    """;
+            }
+
+            // Reaches only versions below 9: a current-version database returns above.
             script += """
-                ALTER TABLE turns ADD COLUMN summary INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE turns ADD COLUMN usage TEXT;
                 """;
 
             script += $"PRAGMA user_version={CurrentSchemaVersion};";

@@ -108,6 +108,48 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
     }
 
     [Fact]
+    public void TurnUsageRoundTripsWithItsCommittedTurn()
+    {
+        var sessionId = AgentSessionId.Create();
+        var usage = new AgentTurnUsage(120, 30, 150, cachedInputTokens: 80, cacheCreationInputTokens: 12,
+            reasoningTokens: 9);
+        using (var store = new SqliteTranscriptStore(_databasePath))
+            store.AppendTurn(sessionId, new AgentTranscriptTurn(
+                AgentRunId.Create(),
+                [new ChatMessage(ChatRole.User, "question"), new ChatMessage(ChatRole.Assistant, "answer")],
+                usage: usage), []);
+
+        using var reopened = new SqliteTranscriptStore(_databasePath);
+        var restored = Assert.Single(Assert.IsType<AgentTranscript>(reopened.LoadTranscript(sessionId)).Turns);
+        Assert.Equal(usage, restored.Usage);
+        Assert.Equal(usage, Assert.Single(reopened.ReadSessionTurnUsages(sessionId)).Usage);
+    }
+
+    [Fact]
+    public void SessionUsageSumsOnlyTheVisibleForkPrefix()
+    {
+        var parent = AgentSessionId.Create();
+        var parentRuns = new[] { AgentRunId.Create(), AgentRunId.Create() };
+        using var store = new SqliteTranscriptStore(_databasePath);
+        store.AppendTurn(parent, new AgentTranscriptTurn(parentRuns[0],
+            [new ChatMessage(ChatRole.User, "one"), new ChatMessage(ChatRole.Assistant, "first")],
+            usage: new AgentTurnUsage(10, 2, 12)), []);
+        store.AppendTurn(parent, new AgentTranscriptTurn(parentRuns[1],
+            [new ChatMessage(ChatRole.User, "two"), new ChatMessage(ChatRole.Assistant, "second")],
+            usage: new AgentTurnUsage(20, 4, 24, cachedInputTokens: 5)), []);
+        var fork = AgentSessionId.Create();
+        store.CreateForkSession(fork, parent, 1, null);
+        store.AppendTurn(fork, new AgentTranscriptTurn(AgentRunId.Create(),
+            [new ChatMessage(ChatRole.User, "branch"), new ChatMessage(ChatRole.Assistant, "third")],
+            usage: new AgentTurnUsage(7, 1, 8)), []);
+
+        Assert.Equal([new AgentTurnUsage(10, 2, 12), new AgentTurnUsage(20, 4, 24, cachedInputTokens: 5)],
+            store.ReadSessionTurnUsages(parent).Select(row => row.Usage));
+        Assert.Equal([new AgentTurnUsage(10, 2, 12), new AgentTurnUsage(7, 1, 8)],
+            store.ReadSessionTurnUsages(fork).Select(row => row.Usage));
+    }
+
+    [Fact]
     public void AppendedObjectReferencesFeedGarbageCollection()
     {
         var sessionId = AgentSessionId.Create();
@@ -170,7 +212,7 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         check.Open();
         using var version = check.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(8, Convert.ToInt32(version.ExecuteScalar()));
+        Assert.Equal(9, Convert.ToInt32(version.ExecuteScalar()));
     }
 
     [Fact]

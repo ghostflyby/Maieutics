@@ -99,6 +99,9 @@ export interface HeaderModel extends RunControlsModel {
   /** Estimated context-window usage, already formatted by the application model. */
   contextText?: string;
   contextTitle?: string;
+  /** Session-total token, cache, and estimated-cost usage, already formatted. */
+  usageText?: string;
+  usageTitle?: string;
 }
 export interface ConnectionModel {
   state: SessionView["connection"];

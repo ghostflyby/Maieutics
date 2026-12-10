@@ -612,12 +612,7 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
             Model: result.ModelIdentity is { } identity
                 ? new FrontendModelIdentity(identity.ProfileId.Value, identity.Provider, identity.Model)
                 : null,
-            Usage: result.Usage is { } usage
-                ? new FrontendUsage(
-                    usage.InputTokenCount ?? 0,
-                    usage.OutputTokenCount ?? 0,
-                    usage.TotalTokenCount)
-                : null));
+            Usage: FrontendTranscriptMapper.ToUsage(result.Usage, result.ModelIdentity)));
     }
 
     private FrontendEventFrame MissingFrame()

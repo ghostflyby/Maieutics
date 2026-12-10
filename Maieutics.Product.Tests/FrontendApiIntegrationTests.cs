@@ -130,6 +130,82 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task CheckpointRoutesInspectAndRestoreTheWholeMutatingRunOrFailClosed()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var id = new AgentSessionId(Guid.ParseExact(sessionId, "N"));
+        var runId = AgentRunId.Create();
+        var root = Assert.IsType<string>(harness.SessionService.WorkspaceRoot);
+        var first = $"checkpoint-a-{Guid.NewGuid():N}.txt";
+        var second = $"checkpoint-b-{Guid.NewGuid():N}.txt";
+        var firstPath = Path.Combine(root, first);
+        var secondPath = Path.Combine(root, second);
+        var arguments = new AIFunctionArguments
+        {
+            Context = new Dictionary<object, object?>
+            {
+                [typeof(AgentToolContext)] = new AgentToolContext(id, runId, AgentToolCallId.Create(),
+                    static (_, _) => ValueTask.CompletedTask)
+            }
+        };
+        var checkpoints = $"/v1/agent/sessions/{sessionId}/checkpoints";
+        try
+        {
+            await File.WriteAllTextAsync(firstPath, "one", token);
+            await File.WriteAllTextAsync(secondPath, "two", token);
+            await harness.WorkspaceEdits.ApplyComputedContentAsync($"workspace://local/{first}", "changed one",
+                arguments, token);
+            await harness.WorkspaceEdits.ApplyComputedContentAsync($"workspace://local/{second}", "changed two",
+                arguments, token);
+
+            var summaries = await harness.Client.GetFromJsonAsync(checkpoints,
+                FrontendJsonContext.Default.FrontendCheckpointSummaryArray, token) ?? [];
+            var summary = Assert.Single(summaries);
+            Assert.True(summary.Complete);
+            Assert.Equal(2, summary.FileCount);
+
+            var review = await harness.Client.GetFromJsonAsync($"{checkpoints}/{summary.Id}",
+                FrontendJsonContext.Default.FrontendCheckpointReview, token);
+            Assert.NotNull(review);
+            Assert.Equal(2, review.Files.Length);
+            Assert.Contains(review.Files, file => file.Diff is not null && file.Diff.Contains("+changed one",
+                StringComparison.Ordinal));
+            Assert.True(review.Git?.Available);
+
+            await File.WriteAllTextAsync(firstPath, "user edit", token);
+            using var conflict = await harness.Client.PostAsJsonAsync($"{checkpoints}/{summary.Id}/restore",
+                new { expectedRevision = summary.Revision }, token);
+            Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+            Assert.Equal("user edit", await File.ReadAllTextAsync(firstPath, token));
+            Assert.Equal("changed two", await File.ReadAllTextAsync(secondPath, token));
+
+            await File.WriteAllTextAsync(firstPath, "changed one", token);
+            using var restored = await harness.Client.PostAsJsonAsync($"{checkpoints}/{summary.Id}/restore",
+                new { expectedRevision = summary.Revision }, token);
+            Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
+            var response = await restored.Content.ReadFromJsonAsync(
+                FrontendJsonContext.Default.FrontendCheckpointRestoreResponse, token);
+            Assert.True(response?.Checkpoint.Restored);
+            Assert.Equal("one", await File.ReadAllTextAsync(firstPath, token));
+            Assert.Equal("two", await File.ReadAllTextAsync(secondPath, token));
+
+            using var git = await harness.Client.GetAsync(
+                $"/v1/agent/sessions/{sessionId}/workspace/git", token);
+            Assert.Equal(HttpStatusCode.OK, git.StatusCode);
+        }
+        finally
+        {
+            File.Delete(firstPath);
+            File.Delete(secondPath);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task AViewlessRunAdmissionRejectsANewViewUntilItsCommittedSnapshotCanBeSeeded()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -1720,6 +1796,21 @@ public sealed class FrontendApiIntegrationTests
         var model = completed.GetProperty("model");
         Assert.Equal("OpenAI", model.GetProperty("provider").GetString());
         Assert.Equal("test-model", model.GetProperty("model").GetString());
+
+        var transcript = await harness.Client.GetFromJsonAsync(
+            $"/v1/agent/sessions/{sessionId}/transcript",
+            FrontendJsonContext.Default.FrontendTranscript, TestContext.Current.CancellationToken);
+        var turn = Assert.Single(transcript?.Turns ?? []);
+        Assert.Equal(1, turn.Usage?.InputTokens);
+        Assert.Equal(1, turn.Usage?.OutputTokens);
+        Assert.Equal("test-model", turn.Usage?.Model?.Model);
+
+        var info = await harness.Client.GetFromJsonAsync(
+            $"/v1/agent/sessions/{sessionId}",
+            FrontendJsonContext.Default.FrontendSessionInfo, TestContext.Current.CancellationToken);
+        Assert.Equal(2, info?.Usage?.TotalTokens);
+        Assert.Equal(1, info?.Usage?.InputTokens);
+        Assert.Equal("test-model", Assert.Single(info?.Usage?.Models ?? []).Model);
     }
 
     [Fact(Timeout = 60_000)]

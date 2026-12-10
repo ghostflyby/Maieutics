@@ -983,6 +983,10 @@ public sealed class FrontendApiIntegrationTests
             ModelApiFlavor.ChatCompletions,
             ProviderGateMode.Scripted,
             answer: Answer);
+        // The profile resolves relative path patterns against its own directory; an absolute
+        // path keeps the assertion platform-neutral (a leading slash is relative on Windows).
+        var secret = Path.GetFullPath(
+            Path.Combine(Path.GetTempPath(), $"maieutics-permission-secret-{Guid.NewGuid():N}"));
         await using var harness = await FrontendHarness.StartAsync(
             deadline.Token,
             provider,
@@ -990,7 +994,8 @@ public sealed class FrontendApiIntegrationTests
             configureBuilder: builder =>
                 builder.Configuration["Maieutics:Permissions:Net:Deny:0"] = "/blocked.example",
             workspacePermissions:
-                """{"default":"main","sets":{"main":{"read":{"deny":["/workspace/secret"]}}}}""");
+                "{\"default\":\"main\",\"sets\":{\"main\":{\"read\":{\"deny\":[" +
+                JsonSerializer.Serialize(secret) + "]}}}}");
         var sessionId = await harness.GetSessionIdAsync(deadline.Token);
 
         var report = await GetAsync(harness, $"/v1/agent/sessions/{sessionId}/permissions", deadline.Token);
@@ -1006,7 +1011,7 @@ public sealed class FrontendApiIntegrationTests
                      entry.GetProperty("sources").EnumerateArray()
                          .Any(source => source.GetString() == "maieutics.json"));
         Assert.Contains(Patterns(report, "read", "deny"),
-            entry => entry.GetProperty("pattern").GetString() == "/workspace/secret" &&
+            entry => entry.GetProperty("pattern").GetString() == secret &&
                      entry.GetProperty("sources").EnumerateArray()
                          .Any(source => source.GetString() == "permissions.json"));
 

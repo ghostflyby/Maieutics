@@ -29,6 +29,7 @@ public sealed class WebFetchTests
     [InlineData("::")]
     [InlineData("fc00::1")]
     [InlineData("fe80::1")]
+    [InlineData("fec0::1")]
     [InlineData("ff02::1")]
     [InlineData("::ffff:127.0.0.1")]
     [InlineData("64:ff9b::7f00:1")]
@@ -430,7 +431,7 @@ public sealed class WebFetchTests
     {
         var denied = Policy(("example.com", [], []));
         Assert.False(WebPermissionSurface.IsAllowed(denied, new Uri("https://example.com/")));
-        Assert.True(WebPermissionSurface.IsAllowed(denied, new Uri("https://other.example/")));
+        Assert.False(WebPermissionSurface.IsAllowed(denied, new Uri("https://other.example/")));
 
         var denyAll = Policy(("", [], []), denyAll: true);
         Assert.False(WebPermissionSurface.IsAllowed(denyAll, new Uri("https://example.com/")));
@@ -452,10 +453,17 @@ public sealed class WebFetchTests
     }
 
     [Fact]
-    public void DefaultPolicyLeavesTheToolAvailable()
+    public void EmptyNetPolicyDeniesTheTool()
     {
         var policy = PermissionLayerStore.Build([], new VariableTable(new NoVariables()));
-        Assert.True(WebPermissionSurface.IsAllowed(policy, new Uri("https://example.com/")));
+        Assert.False(WebPermissionSurface.IsAllowed(policy, new Uri("https://example.com/")));
+    }
+
+    [Fact]
+    public void ExplicitDenyWinsOverAnAllow()
+    {
+        var policy = Policy(("example.com", ["example.com"], []));
+        Assert.False(WebPermissionSurface.IsAllowed(policy, new Uri("https://example.com/")));
     }
 
     [Fact(Timeout = 30_000)]
@@ -485,6 +493,68 @@ public sealed class WebFetchTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task WorkspaceWriteDefaultDeniesWebFetch()
+    {
+        using var client = new WebFetchClient(
+            resolver: new SequenceResolver([PublicAddress]),
+            transport: new ScriptedTransport(TextResponse("should not be reached")));
+        var functions = new WebFetchFunctions(
+            client,
+            TestPermissionPolicies.Unconfigured());
+
+        var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
+            functions.Functions[0].InvokeAsync(
+                Arguments("https://example.com/", AgentSessionId.Create()),
+                TestContext.Current.CancellationToken).AsTask());
+
+        Assert.Equal("web_fetch_forbidden", failure.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task MissingPermissionPolicyDeniesWebFetch()
+    {
+        using var client = new WebFetchClient(
+            resolver: new SequenceResolver([PublicAddress]),
+            transport: new ScriptedTransport(TextResponse("should not be reached")));
+        var functions = new WebFetchFunctions(client);
+
+        var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
+            functions.Functions[0].InvokeAsync(
+                Arguments("https://example.com/", AgentSessionId.Create()),
+                TestContext.Current.CancellationToken).AsTask());
+
+        Assert.Equal("web_fetch_forbidden", failure.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ExplicitNetAllowPermitsWebFetch()
+    {
+        var app = new PermissionLayer
+        {
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Net] = new() { Allow = ["example.com"] }
+            }
+        };
+        var acquirer = new PermissionPolicyAcquirer(
+            () => new FixedLayerSource(app),
+            new NoVariables());
+        using var client = new WebFetchClient(
+            resolver: new SequenceResolver([PublicAddress]),
+            transport: new ScriptedTransport(TextResponse("allowed")));
+        var functions = new WebFetchFunctions(client, acquirer);
+
+        var result = await functions.Functions[0].InvokeAsync(
+            Arguments("https://example.com/", AgentSessionId.Create()),
+            TestContext.Current.CancellationToken);
+
+        var element = Assert.IsType<JsonElement>(result);
+        var fetch = element.Deserialize(WebFetchJsonSerializerContext.Default.WebFetchResult);
+        Assert.NotNull(fetch);
+        Assert.Equal("allowed", Content(fetch));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task ReadOnlyPresetDeniesWebFetchWithoutAnExplicitGrant()
     {
         using var client = new WebFetchClient(
@@ -505,10 +575,20 @@ public sealed class WebFetchTests
     [Fact(Timeout = 30_000)]
     public async Task ToolReturnsTheStructuredFetchResult()
     {
+        var app = new PermissionLayer
+        {
+            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+            {
+                [PermissionKind.Net] = new() { Allow = ["example.com"] }
+            }
+        };
+        var acquirer = new PermissionPolicyAcquirer(
+            () => new FixedLayerSource(app),
+            new NoVariables());
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
             transport: new ScriptedTransport(Response(200, "text/plain", "hello")));
-        var functions = new WebFetchFunctions(client);
+        var functions = new WebFetchFunctions(client, acquirer);
 
         var result = await functions.Functions[0].InvokeAsync(
             Arguments("https://example.com/", AgentSessionId.Create()),

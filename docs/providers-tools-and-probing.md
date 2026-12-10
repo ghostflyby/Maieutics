@@ -22,7 +22,7 @@ Four `IConfiguredChatClientFactory` implementations exist (`OpenAiChatClientFact
 
 ### Local web fallback
 
-`HostedToolCatalog` still maps only provider-hosted `WebSearch`. A run without that hosted capability receives the built-in `web_fetch` function instead: each redirect hop is re-authorized and re-resolved, private and metadata addresses are rejected, the connection is pinned to the validated address, and the decoded body is bounded before HTML-to-Markdown extraction. A plugin or MCP tool named `web_search` is the search fallback while it is connected; it is removed when the endpoint hosts `WebSearch` so the model never sees duplicate search tools.
+`HostedToolCatalog` still maps only provider-hosted `WebSearch`. A run without that hosted capability receives the built-in `web_fetch` function instead: each redirect hop is re-authorized and re-resolved, private and metadata addresses are rejected, the connection is pinned to the validated address, and the decoded body is bounded before HTML-to-Markdown extraction. A plugin or MCP tool named `web_search` is the search fallback while it is connected; it is removed when the endpoint hosts `WebSearch` so the model never sees duplicate search tools. Because `web_fetch` is local egress, it requires an explicit `net` grant (`AllowAll` or a matching host allowlist); an empty network policy denies the call.
 
 ## 2. Immediate Fixes on Existing Providers
 

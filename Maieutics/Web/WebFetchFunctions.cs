@@ -40,16 +40,18 @@ internal sealed class WebFetchFunctions
                     "Fetches one public http(s) URL and returns a bounded, readable version: HTML is " +
                     "converted to Markdown with headings, links, and code blocks preserved, text is " +
                     "returned as-is, and binary responses return a safe summary instead of bytes. " +
-                    "Private, loopback, link-local, multicast, and cloud-metadata addresses are " +
-                    "rejected, including on redirects. Prefer web_search for discovery when that " +
-                    "tool is available.",
+                    "Private, loopback, link-local, site-local, multicast, and cloud-metadata " +
+                    "addresses are rejected, including on redirects. The session's net permission " +
+                    "must explicitly allow the target host; a default-deny or empty network policy " +
+                    "makes web_fetch unavailable. Prefer web_search for discovery when that tool " +
+                    "is available.",
                     SerializerOptions))
         ];
     }
 
     internal IReadOnlyList<AIFunction> Functions { get; }
 
-    [Description("Fetches one public http(s) URL as bounded Markdown or text.")]
+    [Description("Fetches one public http(s) URL as bounded Markdown or text when the session net policy allows the host.")]
     private async ValueTask<WebFetchResult> FetchAsync(
         [Description("The absolute http or https URL to fetch.")]
         string url,
@@ -64,23 +66,18 @@ internal sealed class WebFetchFunctions
             throw new AgentToolException("web_fetch_invalid_url", "url must be an absolute http or https URL.");
 
         var context = AgentToolContext.GetRequired(arguments);
-        var policy = _acquirer?.Acquire(PermissionLayer.Empty, context.SessionId);
-        Func<Uri, CancellationToken, ValueTask>? authorize = null;
-        if (policy is not null)
-        {
-            var capturedPolicy = policy;
-            var denyWhenUnconfigured = _acquirer?.Preset == PermissionPreset.ReadOnly;
-            authorize = (target, token) =>
-            {
-                token.ThrowIfCancellationRequested();
-                WebPermissionSurface.Enforce(capturedPolicy, target, denyWhenUnconfigured);
-                return ValueTask.CompletedTask;
-            };
-        }
-
+        var policy = _acquirer?.Acquire(PermissionLayer.Empty, context.SessionId)
+                     ?? throw new AgentToolException(
+                         "web_fetch_forbidden",
+                         "web_fetch requires a session net permission that explicitly allows the host.");
         return await _client.FetchAsync(
             uri,
-            authorize,
+            (target, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                WebPermissionSurface.Enforce(policy, target);
+                return ValueTask.CompletedTask;
+            },
             maximumCharacters,
             cancellationToken).ConfigureAwait(false);
     }

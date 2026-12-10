@@ -864,8 +864,12 @@ internal sealed class WorkspaceEditFunctions
                     await WriteFileAsync(current, target, bytes, create: !target.Exists,
                         CancellationToken.None).ConfigureAwait(false);
                 }
-                else if (plan.Target is { Exists: true } target)
+                else if (plan.File.AfterRevision == "missing" && plan.Target is { } target &&
+                         File.Exists(target.FullPath))
                 {
+                    // The run deleted this file and the restore recreated its before image.
+                    // Target.Exists was captured before that write, so rollback must consult
+                    // the live filesystem instead of the stale pre-restore flag.
                     current.DeleteFile(target);
                 }
             }

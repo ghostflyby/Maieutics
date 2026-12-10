@@ -55,10 +55,10 @@ Before expanding higher-level features, five concrete baseline issues must be fi
   - Keep the terminal stream half-duplex: input, interrupt, and resize stay on REST routes, never on the screen socket.
 
 ### 2.7 Provider-Independent Web Fetch & Search Fallback
-- **Current state**: No local `web_fetch` tool exists; web search works only via provider-hosted `HostedWebSearchTool` on OpenAI Responses and Anthropic Messages.
+- **Current state**: A built-in `web_fetch` tool is attached when the active endpoint lacks hosted `WebSearch`. Every hop is resolved, checked against loopback/private/link-local/multicast/cloud-metadata ranges, and pinned for the transport so a redirect or DNS answer change cannot reach a private address; redirects, response bytes, characters, and wall-clock time are bounded. HTML is converted to Markdown with headings, links, and code blocks preserved, text passes through, and binary responses return a safe summary. The fetch obeys the session's `net` policy (explicit denials win, allowlists narrow, the read-only preset denies by default) and the normal approval gate. A plugin or MCP `web_search` remains available when hosted search is absent and is suppressed when the endpoint hosts search, so the provider tool is never duplicated.
 - **Target**:
-  - Provide a bounded, permission-governed `web_fetch` tool (or bundled built-in plugin) with SSRF/loopback protection, response size caps, and clean HTML-to-Markdown extraction.
-  - Allow search plugins (via the `Tool` extension point or MCP) to supply web search cleanly when the active model endpoint lacks hosted search.
+  - Keep the local fetch and search fallback bounded and permission-governed as providers add hosted fetch variants.
+  - Surface richer fetch diagnostics (content-type and truncation reasons) in the Web and VS Code tool rows when the existing tool events do not carry enough detail.
 
 ### 2.8 Conversation & Management UX Parity
 - **Session lifecycle**: Add `DELETE /v1/agent/sessions/{sid}` (and archive/pin metadata) with confirmation in both Web UI and VS Code `SessionExplorer`.

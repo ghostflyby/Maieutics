@@ -34,6 +34,11 @@ internal static class BuiltInToolClassifications
             ["search_text"] = ReadOnly,
             ["read_image"] = ReadOnly,
 
+            // External web read. A GET can still reach third-party state and is the only built-in
+            // egress the model can initiate, so it is classified non-read-only to let an approval
+            // rule name it (read-only tools are exempt from name rules by default).
+            ["web_fetch"] = Mutating,
+
             // Workspace write surface. apply_patch is mutating at the tool level; its
             // per-invocation resolver escalates a patch carrying a file deletion to
             // destructive so the default posture prompts only for the risky call.

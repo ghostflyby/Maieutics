@@ -3,6 +3,7 @@ using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.Execution;
 using Maieutics.Mcp;
+using Maieutics.Web;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Protocol;
@@ -25,6 +26,7 @@ public sealed class BuiltInToolClassificationTests
     [InlineData("terminal_run", false, false)]
     [InlineData("apply_patch", false, false)]
     [InlineData("ide_debug_control", false, true)]
+    [InlineData("web_fetch", false, false)]
     public void BuiltInToolsDeclareTheirClassification(string name, bool readOnly, bool destructive)
     {
         Assert.Equal(new AgentToolClassification(readOnly, destructive), BuiltInToolClassifications.For(name));
@@ -71,7 +73,8 @@ public sealed class BuiltInToolClassificationTests
 
         var tools = host.Services.GetRequiredService<IReadOnlyList<AIFunction>>()
             .Concat(host.Services.GetRequiredService<TerminalFunctions>().Functions)
-            .Concat(host.Services.GetRequiredService<IdeToolFamily>().Tools);
+            .Concat(host.Services.GetRequiredService<IdeToolFamily>().Tools)
+            .Concat(host.Services.GetRequiredService<WebFetchFunctions>().Functions);
 
         foreach (var tool in tools)
         {

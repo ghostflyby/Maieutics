@@ -18,6 +18,11 @@ Four `IConfiguredChatClientFactory` implementations exist (`OpenAiChatClientFact
 | Prompt Caching | Missing | Missing | Implemented (`cache_control` & cache tokens) | Missing | Cached-content token accounting (`cachedContent`) |
 | `MaxOutputTokens` / Sampling | Profile controls | Profile controls | Profile controls (default 8192) | Profile controls | Profile controls (Gemini default 8192) |
 | Document / PDF input | Missing | Missing | Implemented (`application/pdf`) | Missing | Implemented (inline PDF) |
+| Local `WebFetch` fallback | When no hosted `WebSearch` | When no hosted `WebSearch` | When no hosted `WebSearch` | When no hosted `WebSearch` | When no hosted `WebSearch` |
+
+### Local web fallback
+
+`HostedToolCatalog` still maps only provider-hosted `WebSearch`. A run without that hosted capability receives the built-in `web_fetch` function instead: each redirect hop is re-authorized and re-resolved, private and metadata addresses are rejected, the connection is pinned to the validated address, and the decoded body is bounded before HTML-to-Markdown extraction. A plugin or MCP tool named `web_search` is the search fallback while it is connected; it is removed when the endpoint hosts `WebSearch` so the model never sees duplicate search tools.
 
 ## 2. Immediate Fixes on Existing Providers
 

@@ -22,6 +22,7 @@ using Maieutics.Providers.Gemini;
 using Maieutics.Providers.OpenAI;
 using Maieutics.Providers.Plugins;
 using Maieutics.Providers.Probing;
+using Maieutics.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -280,6 +281,10 @@ public static class MaieuticsHost
         // denials win and the variable table expands configuration patterns at acquisition.
         builder.Services.AddSingleton<TerminalRegistry>();
         builder.Services.AddSingleton<TerminalFunctions>();
+        builder.Services.AddSingleton(static _ => new WebFetchClient());
+        builder.Services.AddSingleton(static services => new WebFetchFunctions(
+            services.GetRequiredService<WebFetchClient>(),
+            services.GetRequiredService<PermissionPolicyAcquirer>()));
         // One shared HTTP client for every custom resource bridge; per-provider request
         // timeouts live in the provider, so the client itself never cuts a stream short.
         builder.Services.AddSingleton<HttpClient>(static _ => new HttpClient(

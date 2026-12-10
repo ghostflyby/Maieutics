@@ -2172,6 +2172,7 @@ public sealed class MaieuticsConfigurationTests
 
         await using var lease = await runtime.AcquireAsync(deadline.Token);
         Assert.Equal(ResponsesFormatCapabilities, lease.Profile.HostedCapabilities);
+        Assert.DoesNotContain(lease.Profile.Tools, static tool => tool.Name == "web_fetch");
     }
 
     [Theory(Timeout = 40_000)]
@@ -2307,6 +2308,7 @@ public sealed class MaieuticsConfigurationTests
 
             await using var lease = await runtime.AcquireAsync(deadline.Token);
             Assert.Contains(lease.Profile.Tools, tool => tool.Name == "terminal_list");
+            Assert.Contains(lease.Profile.Tools, tool => tool.Name == "web_fetch");
         }
         finally
         {

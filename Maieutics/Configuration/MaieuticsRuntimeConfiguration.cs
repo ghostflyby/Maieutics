@@ -12,6 +12,7 @@ using Maieutics.Plugins;
 using Maieutics.Providers;
 using Maieutics.Providers.Plugins;
 using Maieutics.Providers.Probing;
+using Maieutics.Web;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -57,6 +58,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     private readonly List<Task> _retiredGenerations = [];
     private readonly TerminalFunctions _terminalFunctions;
+    private readonly WebFetchFunctions _webFetchFunctions;
     private readonly IdeToolFamily? _ideTools;
     private long _completedReloadAttempt;
     private long _completedReloadRequest;
@@ -106,6 +108,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         IEnumerable<IConfiguredChatClientFactory> factories,
         IReadOnlyList<AIFunction> builtInTools,
         TerminalFunctions terminalFunctions,
+        WebFetchFunctions webFetchFunctions,
         Processes.IProcessSandboxPolicy processSandbox,
         ILogger<MaieuticsRuntimeConfiguration> logger,
         PermissionOverrideRegistry? permissionOverrides = null,
@@ -124,6 +127,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         _factories = CreateFactoryRegistry(factories);
         _builtInTools = builtInTools ?? throw new ArgumentNullException(nameof(builtInTools));
         _terminalFunctions = terminalFunctions ?? throw new ArgumentNullException(nameof(terminalFunctions));
+        _webFetchFunctions = webFetchFunctions ?? throw new ArgumentNullException(nameof(webFetchFunctions));
         _processSandbox = processSandbox ?? throw new ArgumentNullException(nameof(processSandbox));
         _ideTools = ideTools;
         _toolApprovalGate = toolApprovalGate;
@@ -196,6 +200,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         AgentRequestFunctions.AnswerToolName,
         .. _builtInTools.Select(static function => function.Name),
         .. _terminalFunctions.Functions.Select(static function => function.Name),
+        .. _webFetchFunctions.Functions.Select(static function => function.Name),
         .. _ideTools?.Tools.Select(static function => function.Name) ?? []
     ];
 
@@ -446,6 +451,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         // at invocation.
         if (_ideTools is { Gate.HasIdeFrontend: true } family)
             tools.AddRange(family.Tools);
+        var hostedSearch = WebToolSelection.HasHostedSearch(selection.HostedCapabilities);
+        if (!hostedSearch) tools.AddRange(_webFetchFunctions.Functions);
         // Global exposed-name uniqueness across the whole MCP union (ADR 0034):
         // adjustment chains can rename tools into collisions that no single server
         // sees, so the union point is the only place the guard can live. The later
@@ -493,6 +500,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
             }
         }
 
+        var selectedTools = WebToolSelection.Compose(
+            tools,
+            hostedSearch,
+            _webFetchFunctions.Functions);
         return new RuntimeProfileLease(
             generationLease,
             mcpLeases,
@@ -503,7 +514,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 selection.Identity,
                 selection.Capabilities,
                 selection.HostedCapabilities,
-                tools,
+                selectedTools,
                 HostedToolCatalog.Create(selection.HostedCapabilities),
                 selection.ContextWindow));
     }

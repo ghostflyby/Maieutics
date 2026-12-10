@@ -2160,7 +2160,7 @@ internal sealed partial class PluginHostManager(
     /// reads with the typed unavailable error until the caller releases it.</summary>
     public IReadOnlyList<McpServerGeneration> SnapshotDynamicMcpGenerations()
     {
-        return _dynamicMcpCoordinator?.SnapshotGenerations() ?? [];
+        return _contributionsEnabled ? _dynamicMcpCoordinator?.SnapshotGenerations() ?? [] : [];
     }
 
     /// <summary>

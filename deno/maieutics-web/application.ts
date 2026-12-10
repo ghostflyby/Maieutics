@@ -16,7 +16,11 @@ import {
   createSharedLocalizer,
   formatMessage,
 } from "./localize.ts";
-import type { Capabilities, SessionInfo } from "../maieutics-frontend/frontendProtocol.ts";
+import type {
+  Capabilities,
+  PluginsResponse,
+  SessionInfo,
+} from "../maieutics-frontend/frontendProtocol.ts";
 import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import {
   MaximumSnapshotEntries,
@@ -57,6 +61,8 @@ export class BrowserApplication {
     target: BranchTarget;
   };
   private fileReview?: { session: BrowserSession; runId?: string };
+  private pendingPlugins: string[] = [];
+  private pluginsDismissed = false;
   private readonly managementRequest: ManagementRequest = (path, signal, method, body) =>
     this.connection?.request(path, signal, method, body) ??
       Promise.reject(new Error("Disconnected"));
@@ -176,6 +182,7 @@ export class BrowserApplication {
     }
     this.connection = connection;
     this.capabilities = capabilities;
+    void this.refreshPendingPlugins();
     const [catalog, profiles] = await Promise.all([
       connection.request<SessionInfo[]>("/v1/agent/sessions", this.owner.signal),
       connection.request<{ id: string; provider: string; model: string }[]>(
@@ -195,6 +202,7 @@ export class BrowserApplication {
   }
   private async route() {
     this.contextPicker?.finish();
+    void this.refreshPendingPlugins();
     this.branchAction = undefined;
     this.closeHistory();
     this.fileReview = undefined;
@@ -273,6 +281,25 @@ export class BrowserApplication {
       this.changed();
     }
   }
+  /** The startup pending-plugin badge: a bounded, non-blocking read of the plugins surface.
+   * A legacy server without the management capability simply reports no badge. */
+  private async refreshPendingPlugins(): Promise<void> {
+    if (!this.connection || this.capabilities?.management?.version !== 1) return;
+    try {
+      const response = await this.connection.request<PluginsResponse>(
+        "/v1/plugins",
+        this.owner.signal,
+      );
+      this.pendingPlugins = (response.plugins ?? [])
+        .filter((plugin) => plugin.approvalState === "PendingApproval")
+        .map((plugin) => plugin.name)
+        .slice(0, 16);
+      this.changed();
+    } catch {
+      // A badge is advisory: a failed read must never block the conversation.
+    }
+  }
+
   private async refreshSources() {
     if (!this.connection) return;
     try {
@@ -1026,6 +1053,17 @@ export class BrowserApplication {
           sessionId: current.state.info.id,
           request: this.managementRequest,
           memoryEnabled: this.capabilities?.memory?.version === 1,
+        }
+        : undefined,
+      pluginNotice: this.pendingPlugins.length > 0 && !this.pluginsDismissed
+        ? {
+          count: this.pendingPlugins.length,
+          names: this.pendingPlugins,
+          onReview: () => void this.navigate("/ui/settings"),
+          onDismiss: () => {
+            this.pluginsDismissed = true;
+            this.changed();
+          },
         }
         : undefined,
       onReturnToConversation: this.selected

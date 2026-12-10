@@ -68,6 +68,19 @@ export interface HistoryEvent {
   context?: ContextUsage;
 }
 
+/** One pinned checklist step recorded by the model's plan tool. */
+export interface PlanStep {
+  step: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+/** The session-scoped plan and the revision that orders its updates. */
+export interface PlanState {
+  revision: number;
+  explanation?: string;
+  steps: PlanStep[];
+}
+
 export interface SessionInfo {
   id: string;
   turns: number;
@@ -91,6 +104,8 @@ export interface SessionInfo {
   archived?: boolean;
   /** The user pinned this session to the top of the session list. */
   pinned?: boolean;
+  /** The model's current task checklist, absent before it plans. */
+  plan?: PlanState;
 }
 
 export interface StoredSession {

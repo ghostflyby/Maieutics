@@ -82,5 +82,7 @@
   "branches": "同级分支",
   "previousBranch": "上一个分支",
   "nextBranch": "下一个分支",
-  "continueTurn": "继续"
+  "continueTurn": "继续",
+  "planProgress": "任务计划 {0}/{1}",
+  "planSteps": "任务计划"
 }

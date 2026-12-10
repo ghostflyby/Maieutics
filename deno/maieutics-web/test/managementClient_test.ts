@@ -25,6 +25,9 @@ Deno.test("management client targets the permission, approval, sandbox and plugi
   await client.sandbox();
   await client.revokePlugin("plugin-1");
   await client.setPluginsEnabled(false);
+  await client.mountProject("/tmp/project", "alias");
+  await client.unmountProject("project name");
+  await client.reloadMcp();
 
   assertEquals(calls, [
     { path: "/v1/agent/sessions/session-1/permissions", method: "GET", body: undefined },
@@ -42,5 +45,16 @@ Deno.test("management client targets the permission, approval, sandbox and plugi
     { path: "/v1/sandbox/status", method: "GET", body: undefined },
     { path: "/v1/plugins/plugin-1/approval", method: "DELETE", body: undefined },
     { path: "/v1/plugins/enabled", method: "PUT", body: { enabled: false } },
+    {
+      path: "/v1/agent/sessions/session-1/projects/mount",
+      method: "POST",
+      body: { path: "/tmp/project", alias: "alias" },
+    },
+    {
+      path: "/v1/agent/sessions/session-1/projects/project%20name/unmount",
+      method: "POST",
+      body: undefined,
+    },
+    { path: "/v1/agent/sessions/session-1/mcp/reload", method: "POST", body: undefined },
   ]);
 });

@@ -1033,6 +1033,7 @@ export class BrowserApplication {
         disabled,
         ...this.contextHeader(state?.info.context),
         ...this.usageHeader(state?.info.usage),
+        plan: state?.info.plan,
         onStop: () => current && this.act(() => current.stop()),
         onDetails: () => this.openDetails(),
         onRename: () => {

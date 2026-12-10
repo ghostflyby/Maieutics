@@ -357,6 +357,129 @@ export function activate(context: vscode.ExtensionContext): void {
         owner.abort();
       }
     }),
+    vscode.commands.registerCommand("maieutics.refreshModelDiscovery", async () => {
+      const client = await clientOf();
+      const owner = new AbortController();
+      try {
+        const sources = await client.modelSources(owner.signal);
+        if (sources.length === 0) {
+          await vscode.window.showInformationMessage(
+            "Maieutics: no model sources are configured.",
+          );
+          return;
+        }
+        const picked = await quickInputs.pick(
+          sources.map((source) => ({ label: source })),
+          { title: "Refresh model discovery" },
+          undefined,
+          { signal: owner.signal },
+        );
+        if (!picked) return;
+        const groups = await client.discoverModels(picked.label, owner.signal);
+        const discovered = groups.reduce((total, group) => total + group.models.length, 0);
+        output?.appendLine(
+          `Model discovery for ${picked.label}: ${discovered} model(s) across ${groups.length} source(s).`,
+        );
+        output?.show();
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
+    }),
+    vscode.commands.registerCommand("maieutics.mountProject", async () => {
+      const client = await clientOf();
+      const picked = await vscode.window.showOpenDialog({
+        canSelectFiles: false,
+        canSelectFolders: true,
+        canSelectMany: false,
+        openLabel: "Mount project",
+      });
+      if (!picked?.length) return;
+      const owner = new AbortController();
+      try {
+        const session = await client.session(owner.signal);
+        const state = await client.management(session.id, owner.signal)
+          .mountProject(picked[0].fsPath);
+        output?.appendLine(managementSummary(state));
+        output?.show();
+        treeProvider.refresh();
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
+    }),
+    vscode.commands.registerCommand("maieutics.unmountProject", async () => {
+      const client = await clientOf();
+      const owner = new AbortController();
+      try {
+        const session = await client.session(owner.signal);
+        const management = client.management(session.id, owner.signal);
+        const state = await management.status();
+        if (state.projects.length === 0) {
+          await vscode.window.showInformationMessage(
+            "Maieutics: no mounted projects.",
+          );
+          return;
+        }
+        const picked = await quickInputs.pick(
+          state.projects.map((project) => ({
+            label: project.name,
+            description: `${project.state} · ${project.path}`,
+            name: project.name,
+          })),
+          { title: "Unmount a project" },
+          undefined,
+          { signal: owner.signal },
+        );
+        if (!picked) return;
+        const confirmation = await vscode.window.showWarningMessage(
+          `Unmount the project ${picked.name}? Its files stay on disk; the workspace link and its permission grant are removed.`,
+          { modal: true },
+          "Unmount",
+        );
+        if (confirmation !== "Unmount") return;
+        output?.appendLine(managementSummary(await management.unmountProject(picked.name)));
+        output?.show();
+        treeProvider.refresh();
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
+    }),
+    vscode.commands.registerCommand("maieutics.reloadMcpServers", async () => {
+      const client = await clientOf();
+      const owner = new AbortController();
+      try {
+        const session = await client.session(owner.signal);
+        const state = await client.management(session.id, owner.signal).reloadMcp();
+        output?.appendLine(managementSummary(state));
+        output?.show();
+        await vscode.window.showInformationMessage("Maieutics: MCP servers reloaded.");
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
+    }),
     vscode.commands.registerCommand("maieutics.revokePluginApproval", async () => {
       if (!vscode.workspace.isTrusted) {
         await vscode.window.showWarningMessage(

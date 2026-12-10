@@ -2155,6 +2155,19 @@ internal sealed partial class PluginHostManager(
         return _contributionsEnabled ? _dynamicMcpCoordinator?.GetServerInfos() ?? [] : [];
     }
 
+    /// <summary>Re-runs MCP discovery for every plugin and reconnects every published MCP
+    /// server. Used by the frontend management surface; a host without a started coordinator
+    /// answers false instead of throwing.</summary>
+    internal async Task<bool> RefreshDynamicMcpAsync(CancellationToken cancellationToken)
+    {
+        if (_dynamicMcpCoordinator is not { } coordinator) return false;
+        await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+        PluginRegistration[] registrations;
+        lock (_gate) registrations = _registrations.ToArray();
+        return await coordinator.RefreshAsync(registrations).WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     /// <summary>The plugin-discovered MCP server generations for resource access
     /// (ADR 0026 decision 3). A racy snapshot is safe: a retired generation answers
     /// reads with the typed unavailable error until the caller releases it.</summary>

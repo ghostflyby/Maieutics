@@ -564,6 +564,23 @@ export class FrontendClient {
   async profiles(signal?: AbortSignal): Promise<{ id: string; provider: string; model: string }[]> {
     return await this.get("/v1/model/profiles", signal);
   }
+  /** The configured model sources the discovery refresh can target. */
+  async modelSources(signal?: AbortSignal): Promise<string[]> {
+    return await this.get("/v1/model/sources", signal);
+  }
+  /** Re-fetches one source's model listing, bypassing the discovery cache. */
+  async discoverModels(
+    sourceId: string,
+    signal?: AbortSignal,
+  ): Promise<
+    { sourceId: string; provider: string; failure?: string; models: { id: string }[] }[]
+  > {
+    return await this.post(
+      `/v1/model/sources/${encodeURIComponent(sourceId)}/discover`,
+      undefined,
+      signal,
+    );
+  }
   async selectProfile(
     sessionId: string,
     profileId: string | null,

@@ -44,7 +44,11 @@
     "maieutics.revokePluginApproval",
     "onCommand:maieutics.pinSession",
     "onCommand:maieutics.archiveSession",
-    "onCommand:maieutics.deleteSession"
+    "onCommand:maieutics.deleteSession",
+    "onCommand:maieutics.refreshModelDiscovery",
+    "onCommand:maieutics.mountProject",
+    "onCommand:maieutics.unmountProject",
+    "onCommand:maieutics.reloadMcpServers"
   ],
   "contributes": {
     "customEditors": [
@@ -202,6 +206,30 @@
         "title": "Delete Session",
         "category": "Maieutics",
         "icon": "$(trash)"
+      },
+      {
+        "command": "maieutics.refreshModelDiscovery",
+        "title": "Refresh Model Discovery",
+        "category": "Maieutics",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "maieutics.mountProject",
+        "title": "Mount Project",
+        "category": "Maieutics",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "maieutics.unmountProject",
+        "title": "Unmount Project",
+        "category": "Maieutics",
+        "icon": "$(folder-closed)"
+      },
+      {
+        "command": "maieutics.reloadMcpServers",
+        "title": "Reload MCP Servers",
+        "category": "Maieutics",
+        "icon": "$(plug)"
       }
     ],
     "configuration": {

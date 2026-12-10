@@ -1303,6 +1303,120 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task ManagementMountsAndUnmountsProjectsFromTheAddressedSession()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var projectRoot = Path.Combine(Path.GetTempPath(), $"maieutics-mounted-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(projectRoot);
+        try
+        {
+            using var mount = await harness.Client.PostAsJsonAsync(
+                $"/v1/agent/sessions/{sessionId}/projects/mount",
+                new { path = projectRoot, alias = "mounted" },
+                token);
+            Assert.Equal(HttpStatusCode.OK, mount.StatusCode);
+            var mounted = await mount.Content.ReadFromJsonAsync<JsonElement>(token);
+            var project = Assert.Single(mounted.GetProperty("projects").EnumerateArray());
+            Assert.Equal("mounted", project.GetProperty("name").GetString());
+            Assert.Equal(projectRoot, project.GetProperty("path").GetString());
+
+            var refreshed = await harness.Client.GetFromJsonAsync<JsonElement>(
+                $"/v1/agent/sessions/{sessionId}/management", token);
+            Assert.Single(refreshed.GetProperty("projects").EnumerateArray());
+
+            using var unmount = await harness.Client.PostAsync(
+                $"/v1/agent/sessions/{sessionId}/projects/mounted/unmount", content: null, token);
+            Assert.Equal(HttpStatusCode.OK, unmount.StatusCode);
+            var removed = await unmount.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.Empty(removed.GetProperty("projects").EnumerateArray());
+
+            using var missing = await harness.Client.PostAsync(
+                $"/v1/agent/sessions/{sessionId}/projects/absent/unmount", content: null, token);
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+
+            using var invalid = await harness.Client.PostAsJsonAsync(
+                $"/v1/agent/sessions/{sessionId}/projects/mount",
+                new { path = Path.Combine(projectRoot, "missing") },
+                token);
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+            Assert.Equal("invalid_request",
+                (await invalid.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
+
+            using var unknownSession = await harness.Client.PostAsJsonAsync(
+                $"/v1/agent/sessions/{Guid.NewGuid():N}/projects/mount",
+                new { path = projectRoot },
+                token);
+            Assert.Equal(HttpStatusCode.NotFound, unknownSession.StatusCode);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(projectRoot, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A scanner may still hold a handle; the temp directory is disposable.
+            }
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PlanToolPinsSessionScopedChecklistProgress()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(
+            ModelApiFlavor.ChatCompletions,
+            ProviderGateMode.Scripted,
+            answer: Answer,
+            toolFlow: true,
+            toolName: "update_plan",
+            toolArgumentsJson: """
+                {"explanation":"working through the task","plan":[{"step":"Inspect the workspace","status":"completed"},{"step":"Implement the change","status":"in_progress"},{"step":"Run the tests","status":"pending"}]}
+                """,
+            expectedToolResultText: "revision");
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+
+        await using var events = await harness.OpenEventsAsync(sessionId, token);
+        await events.ReceiveFrameAsync(token);
+        var runId = await harness.SubmitTurnAsync(sessionId, "plan the work", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        var updated = await events.CollectUntilAsync(
+            frame => frame.GetProperty("type").GetString() == "session.updated" &&
+                     frame.GetProperty("session").TryGetProperty("plan", out _),
+            token);
+        var pushed = Assert.Single(updated, frame =>
+            frame.GetProperty("type").GetString() == "session.updated" &&
+            frame.GetProperty("session").TryGetProperty("plan", out _));
+        var pushedPlan = pushed.GetProperty("session").GetProperty("plan");
+        Assert.Equal("working through the task", pushedPlan.GetProperty("explanation").GetString());
+        Assert.Equal(3, pushedPlan.GetProperty("steps").GetArrayLength());
+
+        var session = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{sessionId}", token);
+        var plan = session.GetProperty("plan");
+        Assert.Equal(1L, plan.GetProperty("revision").GetInt64());
+        var steps = plan.GetProperty("steps").EnumerateArray().ToArray();
+        Assert.Equal(["completed", "in_progress", "pending"],
+            steps.Select(step => step.GetProperty("status").GetString()).ToArray());
+        Assert.Equal("Implement the change", steps[1].GetProperty("step").GetString());
+
+        using var created = await harness.Client.PostAsync("/v1/agent/sessions", content: null, token);
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var fresh = await created.Content.ReadFromJsonAsync<JsonElement>(token);
+        Assert.False(fresh.TryGetProperty("plan", out _), "a plan is session-scoped, not process-wide");
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task PermissionManagementReportsProvenanceAndEditsPresetAndSessionOverrides()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

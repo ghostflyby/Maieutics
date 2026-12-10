@@ -686,8 +686,12 @@ public static class MaieuticsHost
                 // the construction cycle without changing the registration.
                 services.GetService<IAgentChildScopeRegistry>,
                 services.GetRequiredService<AgentRequestRegistry>()));
+        builder.Services.AddSingleton<Execution.AgentPlanStore>();
+        builder.Services.AddSingleton(static services =>
+            new PlanFunctions(services.GetRequiredService<Execution.AgentPlanStore>()));
         builder.Services.AddSingleton<IReadOnlyList<AIFunction>>(static services =>
         [
+            .. services.GetRequiredService<PlanFunctions>().Functions,
             .. services.GetRequiredService<WorkspaceFunctions>().Functions,
             .. services.GetRequiredService<WorkspaceInstructions>().Functions,
             .. services.GetRequiredService<MemoryFunctions>().Functions,
@@ -857,7 +861,8 @@ public static class MaieuticsHost
             services.GetRequiredService<SubagentEventBuffer>(),
             services.GetService<Skills.SkillCatalog>(),
             () => services.GetService<IMcpPromptServerSource>()?.GetPromptServers() ?? [],
-            services.GetService<MemoryStore>());
+            services.GetService<MemoryStore>(),
+            services.GetService<Execution.AgentPlanStore>());
     }
 
     private static MaieuticsAgentSessionManager CreateAgentSessionManager(IServiceProvider services)

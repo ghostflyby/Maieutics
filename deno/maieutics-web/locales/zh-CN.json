@@ -334,5 +334,12 @@
   "sessionArchived": "已归档",
   "sessionPinned": "会话已置顶。",
   "sessionUnpinned": "会话已取消置顶。",
-  "sessionUnarchived": "会话已取消归档。"
+  "sessionUnarchived": "会话已取消归档。",
+  "projectPath": "项目目录（绝对路径）",
+  "projectAlias": "可选显示名称",
+  "mountProject": "挂载项目",
+  "unmountProject": "卸载",
+  "confirmUnmountProject": "卸载项目 {0}？磁盘文件保留；工作区链接及其权限授权将被移除。",
+  "reloadMcpServers": "重新加载 MCP 服务器",
+  "modelDiscovery": "模型发现"
 }

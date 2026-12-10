@@ -195,6 +195,18 @@ export function managementClient(
   const change = (id: string) => `${session}/changes/${encodeURIComponent(id)}`;
   return {
     status: () => request<ManagementSnapshot>(`${session}/management`, signal),
+    mountProject: (path: string, alias?: string) =>
+      request<ManagementSnapshot>(`${session}/projects/mount`, signal, "POST", {
+        path,
+        ...(alias ? { alias } : {}),
+      }),
+    unmountProject: (name: string) =>
+      request<ManagementSnapshot>(
+        `${session}/projects/${encodeURIComponent(name)}/unmount`,
+        signal,
+        "POST",
+      ),
+    reloadMcp: () => request<ManagementSnapshot>(`${session}/mcp/reload`, signal, "POST"),
     declaration: (id: string) => request<PluginDeclaration>(`${plugin(id)}/declaration`, signal),
     approve: (review: PluginDeclaration) =>
       request<PluginDeclaration>(`${plugin(review.id)}/approval`, signal, "POST", {

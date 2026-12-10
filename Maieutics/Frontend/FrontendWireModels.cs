@@ -386,6 +386,17 @@ internal sealed record FrontendUiCapability(
     [property: JsonPropertyName("formVersion")]
     int FormVersion);
 
+/// <summary>One checklist step pinned in the conversation header.</summary>
+internal sealed record FrontendPlanStep(
+    [property: JsonPropertyName("step")] string Step,
+    [property: JsonPropertyName("status")] string Status);
+
+/// <summary>The session-scoped plan and the revision that orders its updates.</summary>
+internal sealed record FrontendPlanState(
+    [property: JsonPropertyName("revision")] long Revision,
+    [property: JsonPropertyName("explanation")] string? Explanation,
+    [property: JsonPropertyName("steps")] FrontendPlanStep[] Steps);
+
 /// <summary>Describes the active session to a frontend.</summary>
 internal sealed record FrontendSessionInfo(
     [property: JsonPropertyName("id")] string Id,
@@ -407,7 +418,8 @@ internal sealed record FrontendSessionInfo(
     bool Archived = false,
     [property: JsonPropertyName("pinned")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    bool Pinned = false);
+    bool Pinned = false,
+    [property: JsonPropertyName("plan")] FrontendPlanState? Plan = null);
 
 internal sealed record FrontendSessionProfileRequest([property: JsonRequired] string? ProfileId);
 internal sealed record FrontendSessionProfile(
@@ -437,6 +449,11 @@ internal sealed record FrontendStoredSession(
     [property: JsonPropertyName("pinned")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     bool Pinned = false);
+
+/// <summary>Mounts one external directory as a managed project link.</summary>
+internal sealed record FrontendProjectMountRequest(
+    [property: JsonRequired] string Path,
+    [property: JsonPropertyName("alias")] string? Alias = null);
 
 /// <summary>An archive flag change.</summary>
 internal sealed record FrontendSessionArchiveRequest(
@@ -919,6 +936,8 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendSkillList))]
 [JsonSerializable(typeof(FrontendPromptList))]
 [JsonSerializable(typeof(FrontendSessionInfo))]
+[JsonSerializable(typeof(FrontendPlanState))]
+[JsonSerializable(typeof(FrontendPlanStep))]
 [JsonSerializable(typeof(FrontendContextUsage))]
 [JsonSerializable(typeof(FrontendHistoryEvent))]
 [JsonSerializable(typeof(FrontendMemoryList))]
@@ -935,6 +954,7 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendHistoryCursor))]
 [JsonSerializable(typeof(FrontendHistoryLocation))]
 [JsonSerializable(typeof(FrontendManagementSnapshot))]
+[JsonSerializable(typeof(FrontendProjectMountRequest))]
 [JsonSerializable(typeof(FrontendPermissionReport))]
 [JsonSerializable(typeof(FrontendPermissionUpdateRequest))]
 [JsonSerializable(typeof(FrontendApprovalList))]

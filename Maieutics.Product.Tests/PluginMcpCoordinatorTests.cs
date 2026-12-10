@@ -84,6 +84,37 @@ public sealed class PluginMcpCoordinatorTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task RefreshRediscoveryReconnectsUnchangedGenerations()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        await using var generationFactory = new TestGenerationFactory();
+        var discoveryCalls = 0;
+        await using var coordinator = new PluginMcpCoordinator(
+            (_, cancellationToken) =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Interlocked.Increment(ref discoveryCalls);
+                return Task.FromResult(PluginMcpDiscoveryResult.Success([CreateDefinition("one")]));
+            },
+            generationFactory.CreateAsync,
+            NullLogger<PluginHostManager>.Instance);
+        coordinator.Start();
+
+        Assert.True(await coordinator.PublishRegistryAsync([Registration]).WaitAsync(deadline.Token));
+        Assert.Single(generationFactory.Generations);
+        var original = Assert.Single(coordinator.AcquireLeases());
+        await original.DisposeAsync();
+
+        Assert.True(await coordinator.RefreshAsync([Registration]).WaitAsync(deadline.Token));
+        Assert.Equal(2, discoveryCalls);
+        Assert.Equal(2, generationFactory.Generations.Count());
+        var refreshed = Assert.Single(coordinator.AcquireLeases());
+        Assert.NotSame(original, refreshed);
+        await refreshed.DisposeAsync();
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task UnchangedRegistrationSetRunsNoDiscovery()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

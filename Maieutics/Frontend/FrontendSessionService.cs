@@ -47,6 +47,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private readonly SkillCatalog? _skillCatalog;
     private readonly Func<IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
     private readonly MemoryStore? _memory;
+    private readonly Execution.AgentPlanStore? _plans;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<string, SessionRunHub> _hubs = new(StringComparer.Ordinal);
     private readonly Lock _viewsGate = new();
@@ -148,7 +149,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         SubagentEventBuffer? subagentEvents = null,
         SkillCatalog? skillCatalog = null,
         Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null,
-        MemoryStore? memory = null)
+        MemoryStore? memory = null,
+        Execution.AgentPlanStore? plans = null)
     {
         History = new FrontendCommittedHistory(sessionManager);
         _sessionManager = sessionManager;
@@ -162,7 +164,28 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         _skillCatalog = skillCatalog;
         _promptServersAccessor = promptServersAccessor;
         _memory = memory;
+        _plans = plans;
     }
+
+    /// <summary>Whether this host exposes the session plan tool and its header projection.</summary>
+    internal bool HasPlan => _plans is not null;
+
+    /// <summary>Projects one session's checklist for the wire, or null when it never planned.</summary>
+    internal FrontendPlanState? DescribePlan(string sessionId) =>
+        ToPlan(_plans?.Get(ResolveSession(sessionId).Id));
+
+    /// <summary>Waits until the addressed session's plan revision is newer than the caller's.</summary>
+    internal Task WaitForPlanChangeAsync(string sessionId, long revision, CancellationToken cancellationToken) =>
+        _plans is { } plans
+            ? plans.WaitForChangeAsync(ResolveSession(sessionId).Id, revision, cancellationToken)
+            : Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+
+    private static FrontendPlanState? ToPlan(Execution.AgentPlanState? plan) => plan is null
+        ? null
+        : new FrontendPlanState(
+            plan.Revision,
+            plan.Explanation,
+            [.. plan.Steps.Select(static step => new FrontendPlanStep(step.Step, step.Status))]);
 
     /// <summary>Executes a Maieutics command cell and returns its markdown answer plus
     /// whether this execution moved the foreground session. The addressing session scopes
@@ -225,7 +248,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
             profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId,
             DescribeContextUsage(_sessionManager, profile),
-            Archived: retention.Archived, Pinned: retention.Pinned);
+            Archived: retention.Archived, Pinned: retention.Pinned,
+            Plan: DescribePlan(id.Value.ToString("N")));
     }
 
     /// <summary>Whether a session currently holds its single-run gate, so a workspace restore
@@ -266,7 +290,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId,
             DescribeContextUsage(session, profile),
             FrontendTranscriptMapper.ToSessionUsage(_sessionManager.ReadSessionTurnUsages(session.Id)),
-            retention.Archived, retention.Pinned);
+            retention.Archived, retention.Pinned,
+            DescribePlan(session.Id.Value.ToString("N")));
     }
 
     /// <summary>Subscribes one socket to the session's typed history notifications. The session

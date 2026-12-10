@@ -334,5 +334,12 @@
   "sessionArchived": "Archived",
   "sessionPinned": "Session pinned.",
   "sessionUnpinned": "Session unpinned.",
-  "sessionUnarchived": "Session unarchived."
+  "sessionUnarchived": "Session unarchived.",
+  "projectPath": "Project directory (absolute path)",
+  "projectAlias": "Optional display name",
+  "mountProject": "Mount project",
+  "unmountProject": "Unmount",
+  "confirmUnmountProject": "Unmount the project {0}? Its files stay on disk; the workspace link and its permission grant are removed.",
+  "reloadMcpServers": "Reload MCP servers",
+  "modelDiscovery": "Model discovery"
 }

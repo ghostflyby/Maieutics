@@ -26,6 +26,8 @@ export interface ConversationAppState {
   contextText: string;
   /** Session-total token, cache, and estimated-cost usage. */
   usageText: string;
+  /** The model's current checklist, pinned in the toolbar while a run progresses. */
+  plan?: import("../../maieutics-frontend/frontendProtocol.ts").PlanState;
   view?: ConversationViewState;
   host?: ConversationHost;
   composerActions?: ComposerActions;

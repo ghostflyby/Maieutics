@@ -314,6 +314,9 @@ export class ConversationPanel {
         usageChanged: (usage) => {
           void this.post({ ...this.address, event: "usage", value: usage ?? null }).catch(() => {});
         },
+        planChanged: (plan) => {
+          void this.post({ ...this.address, event: "plan", value: plan ?? null }).catch(() => {});
+        },
         profilesChanged: (client) => {
           if (this.typedProfile && !this.owner.signal.aborted) {
             this.track(this.refreshProfile(client, this.address, this.owner.signal), this.address);
@@ -517,6 +520,7 @@ export class ConversationPanel {
         management: this.typedManagement && this.showFileDiff !== undefined,
         context: session.context,
         usage: session.usage,
+        plan: session.plan,
       };
     }
     if (!this.epoch) {

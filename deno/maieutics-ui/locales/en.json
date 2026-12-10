@@ -82,5 +82,7 @@
   "branches": "Sibling branches",
   "previousBranch": "Previous branch",
   "nextBranch": "Next branch",
-  "continueTurn": "Continue"
+  "continueTurn": "Continue",
+  "planProgress": "Plan {0}/{1}",
+  "planSteps": "Task plan"
 }

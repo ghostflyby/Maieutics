@@ -106,6 +106,7 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
     <template #header>
       <ConversationHeader
         :localize="model.localize"
+        :shared-localize="model.localizeShared"
         :inert="model.inert"
         :show-stop="model.headerShowStop"
         :model="model.header"

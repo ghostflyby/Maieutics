@@ -13,6 +13,18 @@ namespace Maieutics.Web;
 /// </summary>
 internal static class WebPermissionSurface
 {
+    /// <summary>Builds the consumer baseline for the web fetch tool. Full-Access contributes
+    /// its documented network grant; the tighter presets contribute none, so the tool fails
+    /// closed unless configuration or a session override explicitly allows the host.</summary>
+    internal static PermissionLayer Baseline(PermissionPreset preset)
+    {
+        var kinds = new Dictionary<PermissionKind, PermissionKindRules>();
+        if (PermissionPresets.NetGrant(preset) is { } net) kinds[PermissionKind.Net] = net;
+        return kinds.Count == 0
+            ? PermissionLayer.Empty
+            : new PermissionLayer { Kinds = kinds };
+    }
+
     internal static void Enforce(EffectivePolicy policy, Uri uri)
     {
         ArgumentNullException.ThrowIfNull(policy);

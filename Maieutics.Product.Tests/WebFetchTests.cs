@@ -338,6 +338,32 @@ public sealed class WebFetchTests
         Assert.EndsWith("[truncated]", document.Content);
     }
 
+    [Fact]
+    public void OrderedListsNumberItemsPerList()
+    {
+        var document = HtmlMarkdown.Convert(
+            "<ol><li>One</li><li>Two</li></ol>",
+            new Uri("https://example.com/"),
+            10_000);
+
+        Assert.Contains("1. One", document.Content);
+        Assert.Contains("2. Two", document.Content);
+    }
+
+    [Fact]
+    public void NestedOrderedListsRestartTheirOwnNumbering()
+    {
+        var document = HtmlMarkdown.Convert(
+            "<ol><li>Outer one<ol><li>Inner one</li><li>Inner two</li></ol></li><li>Outer two</li></ol>",
+            new Uri("https://example.com/"),
+            10_000);
+
+        Assert.Contains("1. Outer one", document.Content);
+        Assert.Contains("1. Inner one", document.Content);
+        Assert.Contains("2. Inner two", document.Content);
+        Assert.Contains("2. Outer two", document.Content);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task PlainTextResponseIsReturnedWithoutConversion()
     {
@@ -385,6 +411,25 @@ public sealed class WebFetchTests
         Assert.Contains("Binary response", Content(result));
         Assert.Contains("image/png", Content(result));
         Assert.Equal("photo.png", result.FileName);
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData("attachment; filename*=UTF-8''photo%ZZ.png")]
+    [InlineData("attachment; filename*=UTF-8''photo%")]
+    [InlineData("attachment; filename*=UTF-8''")]
+    public async Task MalformedExtendedFilenameFallsBackToNoName(string contentDisposition)
+    {
+        var body = Encoding.ASCII.GetBytes("\u0000PNG");
+        using var client = new WebFetchClient(
+            resolver: new SequenceResolver([PublicAddress]),
+            transport: new ScriptedTransport(new WebFetchTransportResponse(
+                200, null, "image/png", contentDisposition, body, false)));
+
+        var result = await client.FetchAsync(new Uri("https://example.com/photo"), null, null,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("binary", result.Kind);
+        Assert.Null(result.FileName);
     }
 
     [Fact(Timeout = 30_000)]
@@ -552,6 +597,26 @@ public sealed class WebFetchTests
         var fetch = element.Deserialize(WebFetchJsonSerializerContext.Default.WebFetchResult);
         Assert.NotNull(fetch);
         Assert.Equal("allowed", Content(fetch));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task FullAccessPresetPermitsWebFetch()
+    {
+        using var client = new WebFetchClient(
+            resolver: new SequenceResolver([PublicAddress]),
+            transport: new ScriptedTransport(TextResponse("full access")));
+        var functions = new WebFetchFunctions(
+            client,
+            TestPermissionPolicies.Unconfigured(PermissionPreset.FullAccess));
+
+        var result = await functions.Functions[0].InvokeAsync(
+            Arguments("https://example.com/", AgentSessionId.Create()),
+            TestContext.Current.CancellationToken);
+
+        var element = Assert.IsType<JsonElement>(result);
+        var fetch = element.Deserialize(WebFetchJsonSerializerContext.Default.WebFetchResult);
+        Assert.NotNull(fetch);
+        Assert.Equal("full access", Content(fetch));
     }
 
     [Fact(Timeout = 30_000)]

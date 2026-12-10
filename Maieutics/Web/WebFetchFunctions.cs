@@ -66,10 +66,11 @@ internal sealed class WebFetchFunctions
             throw new AgentToolException("web_fetch_invalid_url", "url must be an absolute http or https URL.");
 
         var context = AgentToolContext.GetRequired(arguments);
-        var policy = _acquirer?.Acquire(PermissionLayer.Empty, context.SessionId)
-                     ?? throw new AgentToolException(
-                         "web_fetch_forbidden",
-                         "web_fetch requires a session net permission that explicitly allows the host.");
+        if (_acquirer is not { } acquirer)
+            throw new AgentToolException(
+                "web_fetch_forbidden",
+                "web_fetch requires a session net permission that explicitly allows the host.");
+        var policy = acquirer.Acquire(WebPermissionSurface.Baseline(acquirer.Preset), context.SessionId);
         return await _client.FetchAsync(
             uri,
             (target, token) =>

@@ -36,7 +36,7 @@ internal static class HtmlMarkdown
         private bool _preStarted;
         private string? _preLanguage;
         private readonly Stack<InlineMarker> _markers = new();
-        private readonly Stack<ListKind> _lists = new();
+        private readonly Stack<ListState> _lists = new();
 
         internal void Parse(string html)
         {
@@ -241,13 +241,16 @@ internal static class HtmlMarkdown
                 case "ul":
                 case "ol":
                     StartBlock();
-                    _lists.Push(name == "ol" ? ListKind.Ordered : ListKind.Unordered);
+                    _lists.Push(new ListState(name == "ol" ? ListKind.Ordered : ListKind.Unordered));
                     return;
                 case "li":
                     EnsureNewline();
-                    _output.Append(_lists.TryPeek(out var list) && list == ListKind.Ordered
-                        ? $"{_lists.Count}. "
-                        : "- ");
+                    if (_lists.TryPeek(out var list))
+                    {
+                        list.ItemCount++;
+                        _output.Append(list.Kind == ListKind.Ordered ? $"{list.ItemCount}. " : "- ");
+                    }
+                    else _output.Append("- ");
                     return;
                 case "pre":
                     if (selfClosing) return;
@@ -580,6 +583,13 @@ internal static class HtmlMarkdown
         {
             Unordered,
             Ordered
+        }
+
+        private sealed class ListState(ListKind kind)
+        {
+            internal ListKind Kind { get; } = kind;
+
+            internal int ItemCount { get; set; }
         }
 
         private readonly record struct AttributeSet(Dictionary<string, string> Values)

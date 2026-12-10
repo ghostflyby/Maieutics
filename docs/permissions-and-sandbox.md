@@ -39,7 +39,7 @@ Preset switching applies cleanly across **workspace tools, Deno REPL (`fs_bridge
 1. **Classify every built-in and MCP tool**:
    - Assign explicit `AgentToolClassification` (`ReadOnly`, `Mutating`, `Destructive`) to all built-in tools:
      - Read-only: `list_directory`, `read_text`, `search_text`, `read_image`, `list_resources`, `object_fetch`, read-only `ide_*`.
-     - Mutating: `write_text`, `edit_text`, `ide_apply_edit`, `ide_save_all`, `ide_rename`, `ide_format_document`, `repl_execute`, sandboxed `terminal_*`; `web_fetch` is non-read-only so an approval rule can name the only built-in egress the model initiates (its host eligibility is judged separately by the `net` policy).
+     - Mutating: `write_text`, `edit_text`, `ide_apply_edit`, `ide_save_all`, `ide_rename`, `ide_format_document`, `repl_execute`, sandboxed `terminal_*`; `web_fetch` is non-read-only so an approval rule can name the only built-in egress the model initiates; its host must be explicitly granted by the `net` policy (an empty policy denies).
      - Destructive: `apply_patch` file deletions, outside-workspace operations, `outsideSandbox` execution, `ide_debug_*` state-mutating calls.
    - Map MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`) in `McpServerGeneration` directly onto `AgentToolClassification` (defaulting unannotated MCP tools conservatively to `Destructive: true`, matching plugin tools).
 2. **Scoped "Allow for session" rules**:

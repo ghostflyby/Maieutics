@@ -6,9 +6,9 @@ namespace Maieutics.Web;
 /// <summary>
 ///     The address policy of the model-facing web fetch tool. Every DNS answer and every
 ///     redirect target is judged here before a socket is opened: loopback, private, link-local,
-///     multicast, documentation, translation, and metadata addresses are never reachable. The
-///     tool fails closed on the whole answer set, so a host that resolves to one public and one
-///     private address is rejected instead of raced.
+///     site-local, multicast, documentation, translation, and metadata addresses are never
+///     reachable. The tool fails closed on the whole answer set, so a host that resolves to one
+///     public and one private address is rejected instead of raced.
 /// </summary>
 internal static class WebAddressPolicy
 {
@@ -62,7 +62,8 @@ internal static class WebAddressPolicy
         if (IsAllZero(bytes)) return false;
         if (bytes[..15].All(static value => value == 0) && bytes[15] == 1) return false;
         if ((bytes[0] & 0xFE) == 0xFC) return false;
-        if (bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80) return false;
+        // fe80::/10 link-local and the deprecated fec0::/10 site-local range.
+        if (bytes[0] == 0xFE && (bytes[1] & 0xC0) is 0x80 or 0xC0) return false;
         if (bytes[0] == 0xFF) return false;
         if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8) return false;
         if (bytes[0] == 0x3F && (bytes[1] & 0xF0) == 0xF0) return false;

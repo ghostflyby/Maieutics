@@ -42,7 +42,42 @@ internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, str
     FrontendSessionProfile Profile, string WorkspaceRoot, FrontendProject[] Projects, FrontendMcpStatus[] Mcp,
     FrontendPermissionStatus[] Permissions, string PluginHostState, FrontendPluginStatus[] Plugins,
     FrontendSandboxStatus? Sandbox = null);
-internal sealed record FrontendSandboxStatus(string Mode, bool LauncherAvailable, string? Launcher, string Detail);
+internal sealed record FrontendSandboxStatus(string Mode, bool LauncherAvailable, string? Launcher, string Detail)
+{
+    public string? ReadMode { get; init; }
+    public string[] WritableRoots { get; init; } = [];
+    public string[] ProtectedReadPaths { get; init; } = [];
+}
+
+/// <summary>The effective permission report for one session: the active preset, its provenance,
+/// and every effective rule with the layers that contributed each pattern.</summary>
+internal sealed record FrontendPermissionReport(string SessionId, string Preset, string ConfiguredPreset,
+    bool PresetOverridden, bool HasSessionOverride, FrontendPermissionRule[] Rules);
+
+internal sealed record FrontendPermissionRule(string Kind, bool AllowAll, bool DenyAll,
+    FrontendPermissionPattern[] Allow, FrontendPermissionPattern[] Deny);
+
+internal sealed record FrontendPermissionPattern(string Pattern, string[] Sources);
+
+/// <summary>One PUT body: switch the process preset (or reset it) and edit the addressed
+/// session's override layer in one atomic operation.</summary>
+internal sealed record FrontendPermissionUpdateRequest(string? Preset = null, bool ResetPreset = false,
+    FrontendPermissionSessionUpdate? Session = null);
+
+internal sealed record FrontendPermissionSessionUpdate(bool Clear = false,
+    FrontendPermissionPatternInput[]? Allow = null, FrontendPermissionPatternInput[]? Deny = null,
+    FrontendPermissionPatternInput[]? RemoveAllow = null, FrontendPermissionPatternInput[]? RemoveDeny = null);
+
+internal sealed record FrontendPermissionPatternInput(string Kind, string Pattern);
+
+internal sealed record FrontendApprovalList(FrontendApproval[] Approvals);
+
+internal sealed record FrontendApproval(string Id, string Tool, FrontendApprovalClassification? Classification,
+    FrontendApprovalScope? Scope);
+
+internal sealed record FrontendApprovalClassification(bool ReadOnly, bool Destructive);
+
+internal sealed record FrontendApprovalScope(string Kind, string Value);
 internal sealed record FrontendProject(string Name, string Path, string State);
 internal sealed record FrontendMcpStatus(string Id, string Transport, string State, int AvailableTools, int TotalTools);
 internal sealed record FrontendPermissionStatus(string Kind, bool AllowAll, bool DenyAll, int Allows, int Denies);
@@ -709,6 +744,10 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendHistoryCursor))]
 [JsonSerializable(typeof(FrontendHistoryLocation))]
 [JsonSerializable(typeof(FrontendManagementSnapshot))]
+[JsonSerializable(typeof(FrontendPermissionReport))]
+[JsonSerializable(typeof(FrontendPermissionUpdateRequest))]
+[JsonSerializable(typeof(FrontendApprovalList))]
+[JsonSerializable(typeof(FrontendSandboxStatus))]
 [JsonSerializable(typeof(FrontendPluginDeclaration))]
 [JsonSerializable(typeof(FrontendPluginApprovalRequest))]
 [JsonSerializable(typeof(FrontendFileChange[]))]

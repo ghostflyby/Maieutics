@@ -365,7 +365,8 @@ public static class MaieuticsHost
                 // trusts their spelling so a symlinked ancestor cannot drop their grant.
                 trustedProjectRoots: () => WorkspacePermissionSurface.MountedProjectRoots(
                     services.GetRequiredService<Workspace>().Capture()),
-                buildCachePaths: processSandboxOptions.BuildCachePaths));
+                buildCachePaths: processSandboxOptions.BuildCachePaths,
+                workspaceRoot: () => services.GetRequiredService<Workspace>().Capture().RootPath));
         builder.Services.AddSingleton(frontendOptions);
         builder.Services.AddSingleton<BrowserFrontend>();
         if (frontendOptions.Enabled)
@@ -1179,6 +1180,22 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
         catch (InvalidOperationException)
         {
             throw new FrontendFailureException("plugin_approval_unavailable", "The plugin approval could not be applied.");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FrontendFailureException("plugin_approval_unavailable", "The plugin approval could not be saved.");
+        }
+    }
+
+    public async Task RevokeAsync(string pluginId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await manager.RevokeAsync(pluginId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            throw new FrontendFailureException(FrontendErrors.NotFound, "No discovered plugin matches this id.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

@@ -289,4 +289,5 @@ internal interface IFrontendPluginManagement
     FrontendPluginStatus[] GetStatus();
     FrontendPluginDeclaration? Review(string pluginId);
     Task ApproveAsync(string pluginId, string fingerprint, CancellationToken cancellationToken);
+    Task RevokeAsync(string pluginId, CancellationToken cancellationToken);
 }

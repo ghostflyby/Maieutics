@@ -16,6 +16,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
     private readonly IReadOnlyList<string> _protectedPaths;
     private readonly IReadOnlyList<string> _optionalProtectedPaths;
     private readonly Func<IReadOnlyList<string>>? _trustedProjectRoots;
+    private readonly Func<string?>? _workspaceRoot;
     private readonly IReadOnlyList<string> _buildCachePaths;
 
     internal PolicyProcessSandboxPolicy(
@@ -28,7 +29,8 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         IReadOnlyList<string>? protectedPaths = null,
         IReadOnlyList<string>? optionalProtectedPaths = null,
         Func<IReadOnlyList<string>>? trustedProjectRoots = null,
-        IReadOnlyList<string>? buildCachePaths = null)
+        IReadOnlyList<string>? buildCachePaths = null,
+        Func<string?>? workspaceRoot = null)
     {
         _mode = mode;
         _readMode = readMode;
@@ -39,6 +41,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         _createTemporaryDirectory = createTemporaryDirectory ??
             (static () => Directory.CreateTempSubdirectory("maieutics-spawn-").FullName);
         _trustedProjectRoots = trustedProjectRoots;
+        _workspaceRoot = workspaceRoot;
         _buildCachePaths = buildCachePaths?
             .Where(static path => !string.IsNullOrWhiteSpace(path))
             .Select(Path.GetFullPath)
@@ -54,7 +57,19 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             : OperatingSystem.IsWindows()
                 ? "No native OS sandbox launcher exists on Windows; each process launch is reviewed instead."
                 : "No process sandbox launcher is available (sandbox-exec on macOS, bubblewrap on Linux).";
-        return new ProcessSandboxStatus(_mode.ToString(), launcher is not null, launcher, detail);
+        var writableRoots = new List<string>();
+        if (_workspaceRoot?.Invoke() is { Length: > 0 } workspaceRoot) writableRoots.Add(workspaceRoot);
+        if (_trustedProjectRoots?.Invoke() is { } projects) writableRoots.AddRange(projects);
+        writableRoots.AddRange(_buildCachePaths.Where(Directory.Exists));
+        var protectedPaths = _protectedPaths.Concat(_optionalProtectedPaths)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        return new ProcessSandboxStatus(_mode.ToString(), launcher is not null, launcher, detail)
+        {
+            ReadMode = _readMode.ToString(),
+            WritableRoots = writableRoots.Distinct(StringComparer.Ordinal).ToArray(),
+            ProtectedReadPaths = protectedPaths
+        };
     }
 
     public ProcessLaunchPlan Plan(

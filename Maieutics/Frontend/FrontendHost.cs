@@ -272,6 +272,39 @@ internal sealed class FrontendHost : IAsyncDisposable
             frontend.MapGet("/v1/agent/sessions/{sessionId}/management",
                 (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.Capture(sessionId), FrontendJsonContext.Default.FrontendManagementSnapshot))));
+            frontend.MapGet("/v1/agent/sessions/{sessionId}/permissions",
+                (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.Permissions(sessionId),
+                        FrontendJsonContext.Default.FrontendPermissionReport))));
+            frontend.MapPut("/v1/agent/sessions/{sessionId}/permissions", async (HttpContext context, string sessionId) =>
+            {
+                var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPermissionUpdateRequest);
+                if (request is null) return;
+                await GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.UpdatePermissions(sessionId, request),
+                        FrontendJsonContext.Default.FrontendPermissionReport)));
+            });
+            frontend.MapGet("/v1/agent/sessions/{sessionId}/approvals",
+                (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.Approvals(sessionId),
+                        FrontendJsonContext.Default.FrontendApprovalList))));
+            frontend.MapDelete("/v1/agent/sessions/{sessionId}/approvals/{approvalId}",
+                (HttpContext context, string sessionId, string approvalId) => GuardAsync(context, () =>
+                {
+                    if (!management.RevokeApproval(sessionId, approvalId))
+                        throw new FrontendFailureException(FrontendErrors.NotFound, "No remembered approval matches this id.");
+                    return Task.FromResult(Results.NoContent());
+                }));
+            frontend.MapGet("/v1/sandbox/status",
+                (Delegate)((HttpContext context) => GuardAsync(context, () => Task.FromResult(
+                    Results.Json(management.SandboxStatus(),
+                        FrontendJsonContext.Default.FrontendSandboxStatus)))));
+            frontend.MapDelete("/v1/plugins/{pluginId}/approval", async (HttpContext context, string pluginId) =>
+            {
+                await GuardAsync(context, async () =>
+                    Results.Json(await management.RevokePluginAsync(pluginId, context.RequestAborted),
+                        FrontendJsonContext.Default.FrontendPluginDeclaration));
+            });
             frontend.MapGet("/v1/plugins/{pluginId}/declaration",
                 (HttpContext context, string pluginId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.Review(pluginId), FrontendJsonContext.Default.FrontendPluginDeclaration))));

@@ -1,7 +1,11 @@
+using System.Security.Cryptography;
+using System.Text;
 using Maieutics.Agent;
 using Maieutics.Commands;
+using Maieutics.Configuration;
 using Maieutics.Execution;
 using Maieutics.Permissions;
+using Maieutics.Processes;
 
 namespace Maieutics.Frontend;
 
@@ -10,7 +14,11 @@ internal sealed class FrontendManagement(
     FrontendSessionService sessions,
     PermissionPolicyAcquirer permissions,
     IFrontendPluginManagement plugins,
-    WorkspaceEditFunctions edits)
+    WorkspaceEditFunctions edits,
+    IMaieuticsRuntimeConfiguration runtime,
+    PermissionOverrideRegistry overrides,
+    IProcessSandboxPolicy sandboxPolicy,
+    AgentToolApprovalMemory approvalMemory)
 {
     internal FrontendManagementSnapshot Capture(string sessionId)
     {
@@ -36,13 +44,7 @@ internal sealed class FrontendManagement(
                 pair.Value.Allow.Count, pair.Value.Deny.Count)).ToArray(),
             snapshot.Plugins.State.ToString(),
             plugins.GetStatus(),
-            snapshot.Runtime.Sandbox is { } sandbox
-                ? new FrontendSandboxStatus(
-                    sandbox.Mode,
-                    sandbox.LauncherAvailable,
-                    sandbox.Launcher,
-                    sandbox.Detail)
-                : null);
+            ToSandbox(sandboxPolicy.GetStatus()));
     }
 
     internal FrontendPluginDeclaration Review(string pluginId)
@@ -63,6 +65,231 @@ internal sealed class FrontendManagement(
         _ = Review(pluginId);
         await plugins.ApproveAsync(pluginId, fingerprint, cancellationToken).ConfigureAwait(false);
         return Review(pluginId);
+    }
+
+    internal FrontendPermissionReport Permissions(string sessionId) =>
+        BuildPermissions(ResolveSession(sessionId));
+
+    internal FrontendPermissionReport UpdatePermissions(string sessionId, FrontendPermissionUpdateRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var id = ResolveSession(sessionId);
+        ApplyPresetSelection(request);
+        if (request.Session is { } sessionUpdate) ApplySessionOverride(id, sessionUpdate);
+        return BuildPermissions(id);
+    }
+
+    private FrontendPermissionReport BuildPermissions(AgentSessionId sessionId)
+    {
+        var snapshot = status.Capture();
+        var preset = permissions.Preset;
+        var effective = permissions.Acquire(
+            WorkspacePermissionSurface.ModelToolBaseline(snapshot.Workspace, preset), sessionId);
+        return FrontendPermissionReportBuilder.Build(
+            sessionId,
+            effective,
+            snapshot.Workspace,
+            preset,
+            runtime.ConfiguredPermissionPreset,
+            runtime.PermissionPresetOverride is not null,
+            (IPermissionLayerSource)runtime);
+    }
+
+    private void ApplyPresetSelection(FrontendPermissionUpdateRequest request)
+    {
+        if (request.ResetPreset)
+        {
+            runtime.SetPermissionPreset(null);
+            return;
+        }
+
+        if (request.Preset is not { } value) return;
+        if (!PermissionPresets.TryParse(value, out var preset))
+            throw new FrontendFailureException(
+                FrontendErrors.InvalidRequest,
+                "The permission preset must be read-only, workspace-write, or full-access.");
+        runtime.SetPermissionPreset(preset);
+    }
+
+    /// <summary>Applies one session-override edit: removals first, then additions, over the
+    /// session's current layer. The resulting layer is composed and acquired once before it is
+    /// stored, so an empty, relative path, stray '*', comma-bearing, or unresolvable pattern
+    /// fails the request instead of a later launch. Clearing the last rule drops the layer, so
+    /// the report's session-override flag reflects reality.</summary>
+    private void ApplySessionOverride(AgentSessionId sessionId, FrontendPermissionSessionUpdate update)
+    {
+        if ((update.Allow?.Length ?? 0) > 256 || (update.Deny?.Length ?? 0) > 256 ||
+            (update.RemoveAllow?.Length ?? 0) > 256 || (update.RemoveDeny?.Length ?? 0) > 256)
+            throw new FrontendFailureException(
+                FrontendErrors.InvalidRequest, "At most 256 permission patterns are accepted per request.");
+        var kinds = new Dictionary<PermissionKind, MutableRules>();
+        if (!update.Clear && overrides.TryGet(sessionId) is { } current)
+        {
+            foreach (var (kind, rules) in current.Kinds)
+            {
+                kinds[kind] = new MutableRules
+                {
+                    AllowAll = rules.AllowAll,
+                    DenyAll = rules.DenyAll,
+                    Allow = [.. rules.Allow],
+                    Deny = [.. rules.Deny]
+                };
+            }
+        }
+
+        Remove(update.RemoveAllow, deny: false);
+        Remove(update.RemoveDeny, deny: true);
+        Add(update.Allow, deny: false);
+        Add(update.Deny, deny: true);
+
+        var layer = new PermissionLayer
+        {
+            Kinds = kinds
+                .Where(static pair => pair.Value.AllowAll || pair.Value.DenyAll ||
+                                      pair.Value.Allow.Count > 0 || pair.Value.Deny.Count > 0)
+                .ToDictionary(
+                    static pair => pair.Key,
+                    static pair => new PermissionKindRules
+                    {
+                        AllowAll = pair.Value.AllowAll,
+                        DenyAll = pair.Value.DenyAll,
+                        Allow = pair.Value.Allow,
+                        Deny = pair.Value.Deny
+                    })
+        };
+        if (layer.Kinds.Count == 0)
+        {
+            overrides.Clear(sessionId);
+            return;
+        }
+
+        try
+        {
+            var composed = PermissionLayerStore.Build([layer], VariableTable.Expanded);
+            permissions.Acquire(new PermissionLayer { Kinds = composed.Kinds });
+        }
+        catch (PermissionException exception)
+        {
+            throw new FrontendFailureException("permission_pattern_invalid", exception.Message);
+        }
+
+        overrides.Set(sessionId, layer);
+
+        void Remove(FrontendPermissionPatternInput[]? inputs, bool deny)
+        {
+            foreach (var input in inputs ?? [])
+            {
+                var kind = ParseKind(input.Kind);
+                if (!kinds.TryGetValue(kind, out var rules)) continue;
+                (deny ? rules.Deny : rules.Allow).RemoveAll(
+                    pattern => string.Equals(pattern, input.Pattern, StringComparison.Ordinal));
+            }
+        }
+
+        void Add(FrontendPermissionPatternInput[]? inputs, bool deny)
+        {
+            foreach (var input in inputs ?? [])
+            {
+                var kind = ParseKind(input.Kind);
+                ValidatePattern(kind, input.Pattern);
+                if (!kinds.TryGetValue(kind, out var rules))
+                {
+                    rules = new MutableRules();
+                    kinds.Add(kind, rules);
+                }
+
+                var patterns = deny ? rules.Deny : rules.Allow;
+                if (!patterns.Contains(input.Pattern, StringComparer.Ordinal)) patterns.Add(input.Pattern);
+            }
+        }
+    }
+
+    private static PermissionKind ParseKind(string kind)
+    {
+        if (!PermissionKinds.TryParse(kind, out var parsed))
+            throw new FrontendFailureException(
+                FrontendErrors.InvalidRequest,
+                "The permission kind must be read, write, net, env, run, ffi, sys, import, or instructions.");
+        return parsed;
+    }
+
+    private static void ValidatePattern(PermissionKind kind, string pattern)
+    {
+        if (string.IsNullOrWhiteSpace(pattern) || pattern.Length > 4_096 || pattern.Contains('\0'))
+            throw new FrontendFailureException(
+                FrontendErrors.InvalidRequest,
+                "A permission pattern must be a non-empty value of at most 4096 characters.");
+        if (PermissionKinds.IsFilePathKind(kind) &&
+            !Path.IsPathRooted(pattern) &&
+            !pattern.StartsWith("${", StringComparison.Ordinal))
+            throw new FrontendFailureException(
+                FrontendErrors.InvalidRequest,
+                $"The {PermissionKinds.GetName(kind)} pattern '{pattern}' is relative; path patterns " +
+                "must be absolute or use a ${env.*}/${var.*} token.");
+    }
+
+    internal FrontendApprovalList Approvals(string sessionId)
+    {
+        var id = ResolveSession(sessionId);
+        return new FrontendApprovalList(
+            [.. approvalMemory.Snapshot(id).Take(256).Select(static allowance => new FrontendApproval(
+                ApprovalId(allowance),
+                allowance.Tool,
+                allowance.Classification is { } classification
+                    ? new FrontendApprovalClassification(classification.ReadOnly, classification.Destructive)
+                    : null,
+                allowance.Scope is { } scope ? new FrontendApprovalScope(scope.Kind, scope.Value) : null))]);
+    }
+
+    internal bool RevokeApproval(string sessionId, string approvalId)
+    {
+        var id = ResolveSession(sessionId);
+        var allowance = approvalMemory.Snapshot(id)
+            .FirstOrDefault(candidate => string.Equals(ApprovalId(candidate), approvalId, StringComparison.Ordinal));
+        return allowance is not null &&
+               approvalMemory.Revoke(id, allowance.Tool, allowance.Classification, allowance.Scope);
+    }
+
+    internal FrontendSandboxStatus SandboxStatus() => ToSandbox(sandboxPolicy.GetStatus());
+
+    internal async Task<FrontendPluginDeclaration> RevokePluginAsync(
+        string pluginId, CancellationToken cancellationToken)
+    {
+        _ = Review(pluginId);
+        await plugins.RevokeAsync(pluginId, cancellationToken).ConfigureAwait(false);
+        return Review(pluginId);
+    }
+
+    private static string ApprovalId(AgentToolApprovalAllowance allowance)
+    {
+        var canonical = string.Join('\n',
+            allowance.SessionId.Value.ToString("N"),
+            allowance.Tool,
+            allowance.Classification is { } classification
+                ? $"{classification.ReadOnly}/{classification.Destructive}"
+                : "-",
+            allowance.Scope is { } scope ? $"{scope.Kind}\n{scope.Value}" : "-");
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+        return Convert.ToHexString(hash.AsSpan(0, 8)).ToLowerInvariant();
+    }
+
+    private static FrontendSandboxStatus ToSandbox(ProcessSandboxStatus sandbox) => new(
+        sandbox.Mode,
+        sandbox.LauncherAvailable,
+        sandbox.Launcher,
+        sandbox.Detail)
+    {
+        ReadMode = sandbox.ReadMode,
+        WritableRoots = [.. sandbox.WritableRoots.Take(256)],
+        ProtectedReadPaths = [.. sandbox.ProtectedReadPaths.Take(256)]
+    };
+
+    private sealed class MutableRules
+    {
+        internal bool AllowAll { get; init; }
+        internal bool DenyAll { get; init; }
+        internal List<string> Allow { get; init; } = [];
+        internal List<string> Deny { get; init; } = [];
     }
 
     internal FrontendFileChange[] ReadChanges(string sessionId, string? runId)

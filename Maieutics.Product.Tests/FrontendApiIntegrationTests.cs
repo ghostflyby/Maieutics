@@ -101,6 +101,13 @@ public sealed class FrontendApiIntegrationTests
             Assert.Equal(HttpStatusCode.OK, approve.StatusCode);
             Assert.True(plugins.Approved);
 
+            using var revoke = await harness.Client.DeleteAsync(approval, token);
+            Assert.Equal(HttpStatusCode.OK, revoke.StatusCode);
+            Assert.False(plugins.Approved);
+            var revoked = await revoke.Content.ReadFromJsonAsync<FrontendPluginDeclaration>(
+                FrontendJsonContext.Default.FrontendPluginDeclaration, token);
+            Assert.Equal("PendingApproval", revoked?.State);
+
             await File.WriteAllTextAsync(local, "user edit", token);
             using var conflict = await harness.Client.PostAsJsonAsync(revert, new { expectedRevision = change.AfterRevision }, token);
             Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
@@ -291,6 +298,13 @@ public sealed class FrontendApiIntegrationTests
             cancellationToken.ThrowIfCancellationRequested();
             if (fingerprint != Fingerprint) throw new FrontendFailureException("plugin_declaration_changed", "Stale review.");
             Approved = true;
+            return Task.CompletedTask;
+        }
+
+        public Task RevokeAsync(string id, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Approved = false;
             return Task.CompletedTask;
         }
     }
@@ -958,6 +972,158 @@ public sealed class FrontendApiIntegrationTests
             content: null,
             TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PermissionManagementReportsProvenanceAndEditsPresetAndSessionOverrides()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        var provider = new GatedModelProvider(
+            ModelApiFlavor.ChatCompletions,
+            ProviderGateMode.Scripted,
+            answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(
+            deadline.Token,
+            provider,
+            hanging: false,
+            configureBuilder: builder =>
+                builder.Configuration["Maieutics:Permissions:Net:Deny:0"] = "/blocked.example",
+            workspacePermissions:
+                """{"default":"main","sets":{"main":{"read":{"deny":["/workspace/secret"]}}}}""");
+        var sessionId = await harness.GetSessionIdAsync(deadline.Token);
+
+        var report = await GetAsync(harness, $"/v1/agent/sessions/{sessionId}/permissions", deadline.Token);
+        Assert.Equal("workspace-write", report.GetProperty("preset").GetString());
+        Assert.Equal("workspace-write", report.GetProperty("configuredPreset").GetString());
+        Assert.False(report.GetProperty("presetOverridden").GetBoolean());
+        Assert.False(report.GetProperty("hasSessionOverride").GetBoolean());
+        Assert.Contains(Patterns(report, "read", "allow"),
+            entry => entry.GetProperty("sources").EnumerateArray()
+                .Any(source => source.GetString() == "preset"));
+        Assert.Contains(Patterns(report, "net", "deny"),
+            entry => entry.GetProperty("pattern").GetString() == "/blocked.example" &&
+                     entry.GetProperty("sources").EnumerateArray()
+                         .Any(source => source.GetString() == "maieutics.json"));
+        Assert.Contains(Patterns(report, "read", "deny"),
+            entry => entry.GetProperty("pattern").GetString() == "/workspace/secret" &&
+                     entry.GetProperty("sources").EnumerateArray()
+                         .Any(source => source.GetString() == "permissions.json"));
+
+        using var sessionUpdate = JsonDocument.Parse(
+            """{"session":{"deny":[{"kind":"net","pattern":"session.example"}]}}""");
+        var updated = await PutAsync(
+            harness, $"/v1/agent/sessions/{sessionId}/permissions", sessionUpdate.RootElement, deadline.Token);
+        Assert.True(updated.GetProperty("hasSessionOverride").GetBoolean());
+        Assert.Contains(Patterns(updated, "net", "deny"),
+            entry => entry.GetProperty("pattern").GetString() == "session.example" &&
+                     entry.GetProperty("sources").EnumerateArray()
+                         .Any(source => source.GetString() == "session"));
+
+        using var presetUpdate = JsonDocument.Parse("""{"preset":"read-only"}""");
+        var pinned = await PutAsync(
+            harness, $"/v1/agent/sessions/{sessionId}/permissions", presetUpdate.RootElement, deadline.Token);
+        Assert.Equal("read-only", pinned.GetProperty("preset").GetString());
+        Assert.Equal("workspace-write", pinned.GetProperty("configuredPreset").GetString());
+        Assert.True(pinned.GetProperty("presetOverridden").GetBoolean());
+
+        using var reset = JsonDocument.Parse("""{"resetPreset":true}""");
+        var restored = await PutAsync(
+            harness, $"/v1/agent/sessions/{sessionId}/permissions", reset.RootElement, deadline.Token);
+        Assert.Equal("workspace-write", restored.GetProperty("preset").GetString());
+        Assert.False(restored.GetProperty("presetOverridden").GetBoolean());
+
+        using var clear = JsonDocument.Parse("""{"session":{"clear":true}}""");
+        var cleared = await PutAsync(
+            harness, $"/v1/agent/sessions/{sessionId}/permissions", clear.RootElement, deadline.Token);
+        Assert.False(cleared.GetProperty("hasSessionOverride").GetBoolean());
+
+        static JsonElement[] Patterns(JsonElement report, string kind, string direction) =>
+            report.GetProperty("rules").EnumerateArray()
+                .Single(rule => rule.GetProperty("kind").GetString() == kind)
+                .GetProperty(direction).EnumerateArray().ToArray();
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ApprovalManagementListsAndRevokesOnlyTheAddressedSessionsAllowances()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await StartHostAsync(deadline.Token);
+        var sessionId = await harness.GetSessionIdAsync(deadline.Token);
+        var session = new AgentSessionId(Guid.ParseExact(sessionId, "N"));
+        var other = AgentSessionId.Create();
+        harness.ApprovalMemory.AllowAlways(
+            session,
+            "terminal_run",
+            classification: null,
+            scope: AgentToolApprovalScope.CommandPrefix("/usr/bin/git status"));
+        harness.ApprovalMemory.AllowAlways(other, "write_text");
+
+        var list = await GetAsync(
+            harness, $"/v1/agent/sessions/{sessionId}/approvals", deadline.Token);
+        var approval = Assert.Single(list.GetProperty("approvals").EnumerateArray());
+        Assert.Equal("terminal_run", approval.GetProperty("tool").GetString());
+        Assert.Equal("command", approval.GetProperty("scope").GetProperty("kind").GetString());
+        Assert.Equal("/usr/bin/git status", approval.GetProperty("scope").GetProperty("value").GetString());
+        var approvalId = approval.GetProperty("id").GetString()!;
+
+        using var revoke = await harness.Client.DeleteAsync(
+            $"/v1/agent/sessions/{sessionId}/approvals/{approvalId}", deadline.Token);
+        Assert.Equal(HttpStatusCode.NoContent, revoke.StatusCode);
+        Assert.Empty(harness.ApprovalMemory.Snapshot(session));
+        Assert.Single(harness.ApprovalMemory.Snapshot(other));
+
+        using var missing = await harness.Client.DeleteAsync(
+            $"/v1/agent/sessions/{sessionId}/approvals/{approvalId}", deadline.Token);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        var error = await missing.Content.ReadFromJsonAsync<JsonElement>(deadline.Token);
+        Assert.Equal("not_found", error.GetProperty("code").GetString());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task SandboxStatusReportsModeReadModeLauncherAndPaths()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await StartHostAsync(deadline.Token);
+        var status = await GetAsync(harness, "/v1/sandbox/status", deadline.Token);
+
+        Assert.Equal("Prefer", status.GetProperty("mode").GetString());
+        Assert.False(string.IsNullOrEmpty(status.GetProperty("readMode").GetString()));
+        Assert.True(status.TryGetProperty("launcherAvailable", out _));
+        Assert.NotEmpty(status.GetProperty("writableRoots").EnumerateArray());
+        Assert.NotEmpty(status.GetProperty("protectedReadPaths").EnumerateArray());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task DeletingAnUnknownPluginApprovalAnswersNotFound()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await StartHostAsync(deadline.Token);
+
+        using var response = await harness.Client.DeleteAsync(
+            "/v1/plugins/missing-plugin/approval", deadline.Token);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>(deadline.Token);
+        Assert.Equal("not_found", error.GetProperty("code").GetString());
+    }
+
+    private static async Task<JsonElement> GetAsync(FrontendHarness harness, string path, CancellationToken token)
+    {
+        using var response = await harness.Client.GetAsync(path, token);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(token);
+    }
+
+    private static async Task<JsonElement> PutAsync(
+        FrontendHarness harness, string path, JsonElement body, CancellationToken token)
+    {
+        using var content = JsonContent.Create(body);
+        using var response = await harness.Client.PutAsync(path, content, token);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(token);
     }
 
     [Fact(Timeout = 60_000)]
@@ -2569,7 +2735,8 @@ public sealed class FrontendApiIntegrationTests
             Action<WebApplicationBuilder>? configureBuilder = null,
             string model = "test-model",
             Func<string, string>? transformConfiguration = null,
-            string[]? extraArguments = null)
+            string[]? extraArguments = null,
+            string? workspacePermissions = null)
         {
             var configurationFile = Path.Combine(
                 Path.GetTempPath(),
@@ -2588,6 +2755,11 @@ public sealed class FrontendApiIntegrationTests
             }
 
             await File.WriteAllTextAsync(configurationFile, configurationFileBody, cancellationToken);
+            if (workspacePermissions is not null)
+                await File.WriteAllTextAsync(
+                    Path.Combine(Path.GetDirectoryName(configurationFile)!, "permissions.json"),
+                    workspacePermissions,
+                    cancellationToken);
             var discoveryPath = Path.Combine(
                 Path.GetTempPath(),
                 $"maieutics-frontend-discovery-{Guid.NewGuid():N}.json");
@@ -2645,6 +2817,9 @@ public sealed class FrontendApiIntegrationTests
         internal string FamiliesRoot => _host.Services.GetRequiredService<ApplicationPaths>().AgentFamiliesRoot;
 
         internal AgentRequestRegistry InputRequests => _host.Services.GetRequiredService<AgentRequestRegistry>();
+
+        internal AgentToolApprovalMemory ApprovalMemory =>
+            _host.Services.GetRequiredService<AgentToolApprovalMemory>();
 
         internal IProcessExecutionApproval ProcessApproval =>
             _host.Services.GetRequiredService<FrontendToolApprovalPresenter>();

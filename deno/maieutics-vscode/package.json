@@ -41,7 +41,10 @@
     "maieutics.managePermissions",
     "maieutics.revokeApproval",
     "maieutics.sandboxStatus",
-    "maieutics.revokePluginApproval"
+    "maieutics.revokePluginApproval",
+    "onCommand:maieutics.pinSession",
+    "onCommand:maieutics.archiveSession",
+    "onCommand:maieutics.deleteSession"
   ],
   "contributes": {
     "customEditors": [
@@ -181,6 +184,24 @@
         "command": "maieutics.revokePluginApproval",
         "title": "Revoke Plugin Approval",
         "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.pinSession",
+        "title": "Pin Session",
+        "category": "Maieutics",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "maieutics.archiveSession",
+        "title": "Archive Session",
+        "category": "Maieutics",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "maieutics.deleteSession",
+        "title": "Delete Session",
+        "category": "Maieutics",
+        "icon": "$(trash)"
       }
     ],
     "configuration": {
@@ -274,6 +295,21 @@
         {
           "command": "maieutics.copySessionId",
           "group": "2_copy@1",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
+        },
+        {
+          "command": "maieutics.pinSession",
+          "group": "1_session@4",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
+        },
+        {
+          "command": "maieutics.archiveSession",
+          "group": "1_session@5",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
+        },
+        {
+          "command": "maieutics.deleteSession",
+          "group": "3_delete@1",
           "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
         }
       ]

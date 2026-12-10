@@ -21,6 +21,10 @@ export interface SessionLike {
   parentSessionId?: string;
   /** How many of the parent's turns the fork keeps; absent for roots. */
   forkPointSeq?: number;
+  /** The user archived this session; it stays resumable. */
+  archived?: boolean;
+  /** The user pinned this session to the top of the session list. */
+  pinned?: boolean;
 }
 
 /** One collapsible workspace group; `key: null` is the "Without workspace"

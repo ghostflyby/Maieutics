@@ -8,6 +8,25 @@ using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Commands;
 
+/// <summary>One session's user-facing retention metadata.</summary>
+internal readonly record struct SessionRetention(bool Archived, bool Pinned);
+
+/// <summary>Outcome of deleting one session from the recovery surface.</summary>
+internal enum SessionDeleteOutcome
+{
+    /// <summary>The session was removed from listings and addressing.</summary>
+    Deleted,
+
+    /// <summary>No stored or live session carries the identity.</summary>
+    NotFound,
+
+    /// <summary>Another stored session forks from this one, so its lineage prefix is still needed.</summary>
+    HasChildren,
+
+    /// <summary>The session is running; deleting it would strand the active run.</summary>
+    Busy
+}
+
 /// <summary>
 ///     Owns the executable's live sessions: a bounded registry of <see cref="AgentSession" />
 ///     instances keyed by identity, created eagerly (<see cref="StartNew" />, fork) or lazily
@@ -51,6 +70,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly Dictionary<string, SqliteTranscriptStore> _stores = new(StringComparer.Ordinal);
     private IAgentSession _foreground;
     private readonly Dictionary<AgentSessionId, SessionTitleState> _volatileTitles = [];
+    private readonly Dictionary<AgentSessionId, SessionRetention> _volatileRetention = [];
     private TaskCompletionSource _profileChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public MaieuticsAgentSessionManager(
@@ -194,6 +214,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         // Resume outside the gate: opens family databases and loads transcripts.
         var familyId = ResolveFamily(sessionId) ?? throw new AgentSessionNotFoundException(sessionId);
+        if (RequiredStore(familyId).IsSessionDeleted(sessionId))
+            throw new AgentSessionNotFoundException(sessionId);
         var wrapper = CreateWrapper();
         IAgentSession restored = AgentSession.Resume(
             ProviderFor(wrapper, sessionId),
@@ -530,6 +552,88 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         if (familyId is not { } resolved) return null;
 
         return RequiredStore(resolved).LoadTranscript(sessionId);
+    }
+
+    /// <summary>Reads one session's user-facing retention metadata. A session the store does not
+    /// hold reads as neither archived nor pinned.</summary>
+    internal SessionRetention GetSessionRetention(AgentSessionId sessionId)
+    {
+        if (_storeFactory is not null)
+        {
+            return FindDescriptor(sessionId) is { } descriptor
+                ? new SessionRetention(descriptor.Archived, descriptor.Pinned)
+                : default;
+        }
+
+        lock (_gate) return _volatileRetention.GetValueOrDefault(sessionId);
+    }
+
+    /// <summary>Sets or clears one session's archive and pin flags. Metadata-only: the
+    /// transcript is untouched and an archived session stays resumable.</summary>
+    /// <returns><see langword="false" /> when no stored or live session matches.</returns>
+    internal bool SetSessionRetention(AgentSessionId sessionId, bool? archived = null, bool? pinned = null)
+    {
+        if (_storeFactory is not null)
+        {
+            var familyId = ResolveFamily(sessionId);
+            return familyId is { } resolved &&
+                   RequiredStore(resolved).SetSessionRetention(sessionId, archived, pinned);
+        }
+
+        lock (_gate)
+        {
+            if (!_live.ContainsKey(sessionId.Value.ToString("N"))) return false;
+            var before = _volatileRetention.GetValueOrDefault(sessionId);
+            _volatileRetention[sessionId] = new SessionRetention(
+                archived ?? before.Archived,
+                pinned ?? before.Pinned);
+            return true;
+        }
+    }
+
+    /// <summary>Deletes one session from the recovery surface. The stored row keeps its turns
+    /// so forks that inherit from it stay readable; it no longer appears in listings and can no
+    /// longer be addressed. Deleting the foreground session starts a fresh foreground.</summary>
+    internal SessionDeleteOutcome DeleteSession(AgentSessionId sessionId)
+    {
+        var key = sessionId.Value.ToString("N");
+        LiveSession? entry;
+        lock (_gate) _live.TryGetValue(key, out entry);
+        if (entry is not null && entry.Session.IsRunInProgress) return SessionDeleteOutcome.Busy;
+
+        var stored = false;
+        if (_storeFactory is not null && ResolveFamily(sessionId) is { } family)
+        {
+            var store = RequiredStore(family);
+            if (store.ContainsSession(sessionId))
+            {
+                if (store.IsSessionDeleted(sessionId)) return SessionDeleteOutcome.NotFound;
+                if (store.HasChildSessions(sessionId)) return SessionDeleteOutcome.HasChildren;
+                if (!store.DeleteSession(sessionId)) return SessionDeleteOutcome.NotFound;
+                stored = true;
+            }
+        }
+
+        // A live session that never committed a turn has no stored row; removing the live
+        // instance is the whole deletion for it.
+        if (!stored && entry is null) return SessionDeleteOutcome.NotFound;
+
+        bool wasForeground;
+        lock (_gate)
+        {
+            if (entry is not null && entry.Session.IsRunInProgress) return SessionDeleteOutcome.Busy;
+            wasForeground = entry is not null && ReferenceEquals(entry.Session, _foreground);
+            if (entry is not null)
+            {
+                _live.Remove(key);
+                _volatileTitles.Remove(sessionId);
+                _volatileRetention.Remove(sessionId);
+            }
+        }
+
+        if (wasForeground) StartNew();
+        _logger.LogInformation("Deleted session {SessionId}.", sessionId.Value.ToString("N"));
+        return SessionDeleteOutcome.Deleted;
     }
 
     internal (int KeepCount, AgentAuthoredInput? Input)? FindCommittedTurn(AgentSessionId sessionId, AgentRunId runId) =>

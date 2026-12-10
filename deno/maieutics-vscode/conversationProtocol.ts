@@ -33,6 +33,8 @@ export interface ViewRequest extends ViewAddress {
     | "queue"
     | "reopenInput"
     | "branch"
+    | "switchBranch"
+    | "continueTurn"
     | "profile"
     | "search"
     | "exportHistory"
@@ -79,6 +81,8 @@ export function readViewRequest(value: unknown, address: ViewAddress): ViewReque
       "queue",
       "reopenInput",
       "branch",
+      "switchBranch",
+      "continueTurn",
       "profile",
       "search",
       "exportHistory",

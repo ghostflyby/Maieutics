@@ -155,6 +155,21 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           this.runCommand("maieutics.copySessionId", request.sessionId);
         }
         break;
+      case "pin":
+        if (request.sessionId) {
+          this.runCommand("maieutics.pinSession", request.sessionId);
+        }
+        break;
+      case "archive":
+        if (request.sessionId) {
+          this.runCommand("maieutics.archiveSession", request.sessionId);
+        }
+        break;
+      case "delete":
+        if (request.sessionId) {
+          this.runCommand("maieutics.deleteSession", request.sessionId);
+        }
+        break;
       case "toggleCurrentOnly":
         this.runCommand("maieutics.toggleCurrentWorkspaceFilter");
         break;
@@ -292,6 +307,8 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           busy,
           branch: false,
           stored: false,
+          pinned: active.pinned,
+          archived: active.archived,
           workspaceRoot: group.key ?? undefined,
         });
       }
@@ -314,6 +331,8 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           busy,
           branch: session.parentSessionId !== undefined,
           stored: true,
+          pinned: session.pinned,
+          archived: session.archived,
           workspaceRoot: session.workspaceRoot,
         });
       }

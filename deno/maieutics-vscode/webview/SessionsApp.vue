@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import {
+  type ActionMenuItem,
   SessionExplorer,
   type SessionExplorerGroup,
   type SessionExplorerItem,
+  UiActionMenu,
   UiButton,
 } from "../../maieutics-ui/mod.ts";
 import type { SessionsSnapshot } from "../sessionsProtocol.ts";
@@ -20,7 +22,22 @@ const props = defineProps<{
   onRefresh: () => void;
   onOpenTasks: () => void;
   onOpenPlugins: () => void;
+  onPin: (id: string) => void;
+  onArchive: (id: string) => void;
+  onDelete: (id: string) => void;
 }>();
+
+const openMenuId = ref<string | null>(null);
+const menuItems = (item: SessionExplorerItem): ActionMenuItem[] => [
+  { id: "pin", label: item.pinned ? "Unpin session" : "Pin session", icon: "pin" },
+  { id: "archive", label: item.archived ? "Unarchive session" : "Archive session", icon: "archive" },
+  { id: "delete", label: "Delete session", icon: "trash" },
+];
+const handleMenuAction = (item: SessionExplorerItem, actionId: string) => {
+  if (actionId === "pin") props.onPin(item.id);
+  else if (actionId === "archive") props.onArchive(item.id);
+  else if (actionId === "delete") props.onDelete(item.id);
+};
 
 const needle = computed(() => props.filter.trim().toLowerCase());
 
@@ -51,6 +68,8 @@ const groups = computed<SessionExplorerGroup[]>(() => {
       active: item.active,
       busy: item.busy,
       branch: item.branch,
+      pinned: item.pinned,
+      archived: item.archived,
       context: JSON.stringify({
         webviewSection: "session",
         sessionId: item.id,
@@ -128,6 +147,16 @@ const handleSelect = (item: SessionExplorerItem) => {
         <span class="vscode-sidebar-error">{{ state.error }}</span>
         <UiButton variant="ghost" icon="refresh" :icon-size="12" @click="onRefresh">Retry</UiButton>
       </div>
+    </template>
+    <template #item-actions="{ item }">
+      <UiActionMenu
+        :label="`Actions for ${item.title}`"
+        :items="menuItems(item)"
+        :open="openMenuId === item.id"
+        @update:open="(open) =>
+          openMenuId = open ? item.id : openMenuId === item.id ? null : openMenuId"
+        @select="(actionId) => handleMenuAction(item, actionId)"
+      />
     </template>
     <template #empty>
       <template v-if="state.loading">

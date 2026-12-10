@@ -6,6 +6,7 @@ import {
   formatConversationMessage,
   historyErrorMessageKey,
 } from "../localization.ts";
+import { branchNeighbors } from "../core/branches.ts";
 import { ConversationRuntime, ConversationViewState, isActivity } from "../core/runtime.ts";
 import type { ConversationEntry, TextContent } from "../core/types.ts";
 import type { ConversationBlockSurface, ConversationHost } from "./contracts.ts";
@@ -164,12 +165,32 @@ const rich = computed(() =>
 const textValue = computed(() => {
   const current = entry.value;
   if (!current) return undefined;
+  if (current.statusKey && !current.preview) {
+    return statusText.value ?? localize(messages.unavailable);
+  }
   if (current.kind === "unavailable") return current.preview || localize(messages.removed);
   if (collapsed.value) return current.preview;
   return content.value?.text;
 });
 const showHeading = computed(() => !props.joinsPreviousTool || activity.value || writing.value);
 const usage = computed(() => usageIndicator(entry.value?.usage));
+const navigation = computed(() => entry.value?.branch?.navigation);
+const neighbors = computed(() => branchNeighbors(navigation.value));
+const previousBranch = computed(() => neighbors.value.previous);
+const nextBranch = computed(() => neighbors.value.next);
+const statusTexts: Record<string, string> = {
+  richContent: messages.richContent,
+  outputCleared: messages.outputCleared,
+  historyCapacity: messages.historyCapacity,
+  contentCapacity: messages.contentCapacity,
+  toolCall: messages.toolCall,
+  toolResult: messages.toolResult,
+  boundedPreview: messages.boundedPreview,
+};
+const statusText = computed(() => {
+  const key = entry.value?.statusKey;
+  return key && key in statusTexts ? localize(statusTexts[key]) : undefined;
+});
 
 const measureRef = (element: unknown) => {
   if (element instanceof HTMLElement) props.measure(element);
@@ -214,6 +235,38 @@ const measureRef = (element: unknown) => {
   >
     <header v-if="showHeading" class="mui-block-heading">
       <h3 v-if="!joinsPreviousTool" class="mui-role">{{ localize(labels[entry.kind]) }}</h3>
+      <span
+        v-if="navigation && navigation.total > 1"
+        class="mui-branch-switcher"
+        :aria-label="localize(messages.branches)"
+      >
+        <button
+          type="button"
+          class="mui-button mui-branch-step"
+          :disabled="!previousBranch || !host.switchBranch"
+          :title="previousBranch?.title"
+          :aria-label="localize(messages.previousBranch)"
+          @click="previousBranch && host.switchBranch?.(previousBranch.sessionId)"
+        >‹</button>
+        <span
+          class="mui-branch-position"
+          :title="navigation.options[navigation.position - 1]?.title"
+        >{{ navigation.position }} / {{ navigation.total }}</span>
+        <button
+          type="button"
+          class="mui-button mui-branch-step"
+          :disabled="!nextBranch || !host.switchBranch"
+          :title="nextBranch?.title"
+          :aria-label="localize(messages.nextBranch)"
+          @click="nextBranch && host.switchBranch?.(nextBranch.sessionId)"
+        >›</button>
+      </span>
+      <button
+        v-if="entry.branch?.canContinue && host.continueTurn"
+        type="button"
+        class="mui-button mui-continue-turn"
+        @click="entry.branch && host.continueTurn?.(entry.branch.runId)"
+      ><UiIcon name="refresh" :size="13" />{{ localize(messages.continueTurn) }}</button>
       <button
         v-if="entry.branch && host.openBranchActions"
         type="button"
@@ -241,6 +294,7 @@ const measureRef = (element: unknown) => {
       :data-text-entry="entry.id"
       :data-text-revision="collapsed ? undefined : content?.revision"
     >{{ textValue }}</div>
+    <p v-if="entry.truncated" class="mui-truncated">{{ localize(messages.boundedPreview) }}</p>
     <div
       v-else-if="!failure"
       class="mui-loading"

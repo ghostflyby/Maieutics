@@ -100,6 +100,8 @@ const hasAnyItems = computed(() => props.groups.some((group) => group.items.leng
           :key="item.id"
           class="mui-session-row"
           :data-active="item.active ? 'true' : undefined"
+          :data-archived="item.archived ? 'true' : undefined"
+          :data-pinned="item.pinned ? 'true' : undefined"
           :data-vscode-context="item.context"
         >
           <button
@@ -112,6 +114,10 @@ const hasAnyItems = computed(() => props.groups.some((group) => group.items.leng
             @click="emit('select', item)"
           >
             <strong class="mui-session-title"><UiIcon
+              v-if="item.pinned"
+              name="pin"
+              :size="12"
+            /><UiIcon
               v-if="item.branch"
               name="branch"
               :size="12"

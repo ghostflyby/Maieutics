@@ -87,6 +87,10 @@ export interface SessionInfo {
   context?: ContextUsage;
   /** Session-total token, cache, and estimated-cost usage across visible turns. */
   usage?: UsageSummary;
+  /** The user archived this session; it stays resumable. */
+  archived?: boolean;
+  /** The user pinned this session to the top of the session list. */
+  pinned?: boolean;
 }
 
 export interface StoredSession {
@@ -108,6 +112,10 @@ export interface StoredSession {
   /** How many of the parent's turns the fork keeps as its prefix; absent for
    * root sessions. */
   forkPointSeq?: number;
+  /** The user archived this session; it stays resumable. */
+  archived?: boolean;
+  /** The user pinned this session to the top of the session list. */
+  pinned?: boolean;
 }
 
 export interface TranscriptMessagePart {

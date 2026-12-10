@@ -19,6 +19,10 @@ export interface ConversationHost {
   openBranchActions?(
     target: import("../../maieutics-frontend/frontendConversation.ts").BranchTarget,
   ): void;
+  /** Opens (and resumes host-side) one sibling branch at the same fork point. */
+  switchBranch?(sessionId: string): void;
+  /** Appends a continuation turn after the interrupted run. */
+  continueTurn?(runId: string): void;
   mountBlock?(element: HTMLElement): ConversationBlockSurface;
 }
 /** The draft snapshot remains provisional until the host confirms acceptance. */
@@ -68,6 +72,8 @@ export interface SessionExplorerItem {
   readonly busy?: boolean;
   readonly state?: string;
   readonly branch?: boolean;
+  readonly pinned?: boolean;
+  readonly archived?: boolean;
   readonly context?: string;
 }
 

@@ -264,9 +264,32 @@ internal sealed record FrontendInputMediaCapability(int Version, string[] Media)
 /// <summary>A bounded, independently addressable conversation output block.</summary>
 internal sealed record FrontendViewEntry(string Id, int Ordinal, string InteractionId, string Kind,
     string ContentRevision, string Preview, string State, FrontendBranchTarget? Branch = null,
-    FrontendUsage? Usage = null);
+    FrontendUsage? Usage = null,
+    [property: JsonPropertyName("statusKey")] string? StatusKey = null,
+    [property: JsonPropertyName("truncated")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool Truncated = false);
 
-internal sealed record FrontendBranchTarget(string RunId, int KeepCount, bool HasAuthoredInput);
+internal sealed record FrontendBranchTarget(string RunId, int KeepCount, bool HasAuthoredInput,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool Truncated = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool CanContinue = false,
+    FrontendBranchNavigation? Navigation = null);
+
+/// <summary>One selectable session at a fork point: the owner's continuation or a fork.</summary>
+internal sealed record FrontendBranchSibling(
+    [property: JsonPropertyName("sessionId")] string SessionId,
+    [property: JsonPropertyName("title")] string? Title,
+    [property: JsonPropertyName("current")] bool Current);
+
+/// <summary>The sibling branches at one committed-turn boundary, with the addressed session's
+/// one-based position among them.</summary>
+internal sealed record FrontendBranchNavigation(
+    [property: JsonPropertyName("position")] int Position,
+    [property: JsonPropertyName("total")] int Total,
+    [property: JsonPropertyName("options")]
+    FrontendBranchSibling[] Options);
 internal sealed record FrontendCommittedInput(FrontendBranchTarget Target, FrontendStructuredInput? Input);
 internal sealed record FrontendHistoryPage(string Coverage, long Total, long Offset, FrontendTranscriptTurn[] Turns, string? Cursor);
 internal sealed record FrontendHistoryHit(string RunId, int MessageIndex, string Role, string Excerpt);
@@ -378,7 +401,13 @@ internal sealed record FrontendSessionInfo(
     string? OverrideProfileId = null,
     string? EffectiveProfileId = null,
     FrontendContextUsage? Context = null,
-    FrontendUsage? Usage = null);
+    FrontendUsage? Usage = null,
+    [property: JsonPropertyName("archived")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool Archived = false,
+    [property: JsonPropertyName("pinned")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool Pinned = false);
 
 internal sealed record FrontendSessionProfileRequest([property: JsonRequired] string? ProfileId);
 internal sealed record FrontendSessionProfile(
@@ -401,7 +430,27 @@ internal sealed record FrontendStoredSession(
     [property: JsonPropertyName("parentSessionId")]
     string? ParentSessionId = null,
     [property: JsonPropertyName("forkPointSeq")]
-    int? ForkPointSeq = null);
+    int? ForkPointSeq = null,
+    [property: JsonPropertyName("archived")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool Archived = false,
+    [property: JsonPropertyName("pinned")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool Pinned = false);
+
+/// <summary>An archive flag change.</summary>
+internal sealed record FrontendSessionArchiveRequest(
+    [property: JsonPropertyName("archived")] bool Archived);
+
+/// <summary>A pin flag change.</summary>
+internal sealed record FrontendSessionPinRequest(
+    [property: JsonPropertyName("pinned")] bool Pinned);
+
+/// <summary>The answer to deleting a session: the new foreground description when the deleted
+/// session was current, otherwise none.</summary>
+internal sealed record FrontendSessionDeleteResponse(
+    [property: JsonPropertyName("deletedId")] string DeletedId,
+    [property: JsonPropertyName("session")] FrontendSessionInfo? Session = null);
 
 /// <summary>User-only policy change or explicit asynchronous regeneration.</summary>
 internal sealed record FrontendTitlePolicyRequest(
@@ -879,6 +928,8 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendSessionProfileRequest))]
 [JsonSerializable(typeof(FrontendSessionProfile))]
 [JsonSerializable(typeof(FrontendCommittedInput))]
+[JsonSerializable(typeof(FrontendBranchNavigation))]
+[JsonSerializable(typeof(FrontendBranchSibling[]))]
 [JsonSerializable(typeof(FrontendHistoryPage))]
 [JsonSerializable(typeof(FrontendHistorySearchPage))]
 [JsonSerializable(typeof(FrontendHistoryCursor))]
@@ -902,6 +953,10 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendGitStatus))]
 [JsonSerializable(typeof(FrontendTranscriptTurn))]
 [JsonSerializable(typeof(FrontendStoredSession))]
+[JsonSerializable(typeof(FrontendStoredSession[]))]
+[JsonSerializable(typeof(FrontendSessionArchiveRequest))]
+[JsonSerializable(typeof(FrontendSessionPinRequest))]
+[JsonSerializable(typeof(FrontendSessionDeleteResponse))]
 [JsonSerializable(typeof(FrontendSessionInfo[]))]
 [JsonSerializable(typeof(FrontendTurnRequest))]
 [JsonSerializable(typeof(FrontendTurnAccepted))]

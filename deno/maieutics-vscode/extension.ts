@@ -592,6 +592,81 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.window.showInformationMessage("Maieutics: session id copied.");
       },
     ),
+    vscode.commands.registerCommand(
+      "maieutics.pinSession",
+      async (argument?: CommandArgument) => {
+        const client = await clientOf();
+        const target = await pickSession(
+          client,
+          unwrapSessionRef(argument),
+          "Pin a session",
+          quickInputs,
+        );
+        if (target === undefined) return;
+        const updated = await client.pinSession(target.session.id, !target.session.pinned);
+        treeProvider.refresh();
+        await vscode.window.showInformationMessage(
+          `Maieutics: ${sessionLabel(target.session)} is ${
+            updated.pinned ? "pinned" : "unpinned"
+          }.`,
+        );
+      },
+    ),
+    vscode.commands.registerCommand(
+      "maieutics.archiveSession",
+      async (argument?: CommandArgument) => {
+        const client = await clientOf();
+        const target = await pickSession(
+          client,
+          unwrapSessionRef(argument),
+          "Archive a session",
+          quickInputs,
+        );
+        if (target === undefined) return;
+        const updated = await client.archiveSession(target.session.id, !target.session.archived);
+        treeProvider.refresh();
+        await vscode.window.showInformationMessage(
+          `Maieutics: ${sessionLabel(target.session)} is ${
+            updated.archived ? "archived" : "active"
+          }.`,
+        );
+      },
+    ),
+    vscode.commands.registerCommand(
+      "maieutics.deleteSession",
+      async (argument?: CommandArgument) => {
+        const client = await clientOf();
+        const target = await pickSession(
+          client,
+          unwrapSessionRef(argument),
+          "Delete a session",
+          quickInputs,
+        );
+        if (target === undefined) return;
+        const session = target.session;
+        const choice = await vscode.window.showWarningMessage(
+          `Delete "${
+            sessionLabel(session)
+          }"? Its history leaves the session list. Sessions that fork from it must be deleted first.`,
+          { modal: true },
+          "Delete",
+        );
+        if (choice !== "Delete") return;
+        try {
+          const answer = await client.deleteSession(session.id);
+          treeProvider.refresh();
+          if (conversations?.activeSessionId === session.id && answer.session?.id) {
+            conversations.open(answer.session.id);
+          }
+        } catch (error) {
+          if (!(error instanceof DOMException && error.name === "AbortError")) {
+            void vscode.window.showErrorMessage(
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        }
+      },
+    ),
     vscode.commands.registerCommand("maieutics.pruneObjects", async () => {
       const client = await clientOf();
       const active = await client.session();

@@ -16,7 +16,6 @@ internal sealed class FrontendConversationView(string sessionId)
     private const int MaximumTextCharacters = 64_000;
     private const int MaximumRetainedCharacters = 4_000_000;
     private const int MaximumChildRunSummaryCharacters = 240;
-    private const string Truncation = "\n[此视图仅显示有界正文预览。]";
     private readonly Lock _gate = new();
     private readonly string _epoch = Guid.NewGuid().ToString("N");
     private readonly List<Row> _rows = [];
@@ -66,13 +65,26 @@ internal sealed class FrontendConversationView(string sessionId)
                     var authored = index == 0 ? turn.AuthoredInput : null;
                     var text = authored?.Text ??
                         string.Join("\n", message.Parts.Where(part => part.Kind == "text").Select(part => part.Text));
-                    if (text.Length > 0 || message.Parts.All(part => part.Kind is not ("tool_call" or "tool_result")))
+                    // A message carrying only tool activity has no transcript message row: its
+                    // tool rows below are the addressable projection, so rendering it here
+                    // would duplicate the activity under a second identity.
+                    var toolOnly = text.Length == 0 &&
+                        message.Parts.Any(part => part.Kind is "tool_call" or "tool_result");
+                    var statusKey = (string?)null;
+                    if (toolOnly)
+                    {
+                        var rendered = Render(message);
+                        text = rendered.Text;
+                        statusKey = rendered.StatusKey;
+                    }
+                    if (!toolOnly && (text.Length > 0 || message.Parts.All(part => part.Kind is not ("tool_call" or "tool_result"))))
                         PutLocked($"{turn.RunId}:stored:{index}", turn.RunId,
-                            message.Role == "user" ? "input" : "message", authored is not null || text.Length > 0 ? text : Render(message), "sealed", [],
+                            message.Role == "user" ? "input" : "message", text, "sealed", [],
                             message.Role == "assistant" ? new FrontendViewPresentation(1, turn.Truncated ? "markdown" : "assistant") :
                             message.Role == "user" ? null : new FrontendViewPresentation(1, "markdown"),
                             index == 0 ? targets?.GetValueOrDefault(turn.RunId) : null,
-                            index == turn.Messages.Count - 1 ? turn.Usage : null);
+                            index == turn.Messages.Count - 1 ? turn.Usage : null,
+                            statusKey: statusKey);
                     foreach (var part in message.Parts)
                     {
                         var id = $"{turn.RunId}:tool:{part.CallId}";
@@ -83,6 +95,28 @@ internal sealed class FrontendConversationView(string sessionId)
                     }
                 }
             _publishedRevision = _revision;
+        }
+    }
+
+    /// <summary>Rewrites every row's branch target through <paramref name="update" /> and
+    /// publishes the replacements, so a fork created while a view is open becomes the inline
+    /// switcher's next sibling without discarding the projection.</summary>
+    internal void RefreshBranchNavigation(Func<FrontendBranchTarget, FrontendBranchTarget> update)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+        lock (_gate)
+        {
+            var operations = new List<FrontendViewOperation>();
+            foreach (var row in _rows)
+            {
+                if (row.Entry.Branch is not { } branch) continue;
+                var next = update(branch);
+                if (ReferenceEquals(next, branch) || next == branch) continue;
+                row.Entry = row.Entry with { Branch = next };
+                operations.Add(FrontendViewOperation.Upsert(row.Entry));
+            }
+
+            if (operations.Count > 0) PublishLocked(operations);
         }
     }
 
@@ -208,14 +242,16 @@ internal sealed class FrontendConversationView(string sessionId)
                 case "repl.error":
                     var displayText = frame.Data is { ValueKind: JsonValueKind.Object } data &&
                         data.TryGetProperty("text/plain", out var plain) && plain.ValueKind == JsonValueKind.String
-                        ? plain.GetString() ?? "" : "[富内容]";
+                        ? plain.GetString() ?? "" : "";
                     PutLocked($"{run}:display:{frame.DisplayId ?? _rows.Count.ToString(CultureInfo.InvariantCulture)}",
                         run, frame.Type == "repl.error" ? "diagnostic" : "display", displayText, "sealed", operations,
-                        frame.Data is { } bundle ? new FrontendViewPresentation(1, "mime", bundle.Clone()) : null);
+                        frame.Data is { } bundle ? new FrontendViewPresentation(1, "mime", bundle.Clone()) : null,
+                        statusKey: displayText.Length == 0 ? "richContent" : null);
                     break;
                 case "repl.clear":
                     foreach (var display in _rows.Where(row => row.Entry.InteractionId == run && row.Entry.Kind == "display").ToArray())
-                        PutLocked(display.Entry.Id, run, "unavailable", "输出已清除", "sealed", operations);
+                        PutLocked(display.Entry.Id, run, "unavailable", "", "sealed", operations,
+                            statusKey: "outputCleared");
                     break;
             }
             if (operations.Count > 0 || frame.Type is "run.completed" or "run.failed") PublishLocked(operations);
@@ -398,7 +434,7 @@ internal sealed class FrontendConversationView(string sessionId)
         return true;
     }
 
-    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null, FrontendUsage? usage = null)
+    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null, FrontendUsage? usage = null, string? statusKey = null)
     {
         var row = _byId.GetValueOrDefault(id);
         if (row is null && _rows.Count >= MaximumEntries - 1)
@@ -406,24 +442,24 @@ internal sealed class FrontendConversationView(string sessionId)
             if (_overflowed) return;
             _overflowed = true;
             id = "view:capacity"; run = "view"; kind = "unavailable";
-            text = "此会话已达到历史索引容量。"; state = "sealed"; presentation = null;
+            text = ""; state = "sealed"; presentation = null; statusKey = "historyCapacity";
         }
         var available = MaximumRetainedCharacters - _retainedCharacters + (row?.Size ?? 0);
         var presentationSize = presentation?.Value?.GetRawText().Length ?? 0;
         var presentationTruncated = presentationSize > MaximumTextCharacters || presentationSize + text.Length > available;
-        if (presentationTruncated)
-        { presentation = null; presentationSize = 0; text = string.Concat(text.AsSpan(0, Math.Min(text.Length, MaximumTextCharacters - Truncation.Length)), Truncation); }
-        var budget = Math.Max(Truncation.Length, available);
-        var limit = Math.Min(MaximumTextCharacters, budget);
+        if (presentationTruncated) { presentation = null; presentationSize = 0; }
+        var limit = Math.Max(0, Math.Min(MaximumTextCharacters, available));
         var truncated = presentationTruncated || text.Length > limit;
-        if (text.Length > limit) { text = string.Concat(text.AsSpan(0, limit - Truncation.Length), Truncation); presentation = null; presentationSize = 0; }
+        if (limit == 0)
+        { text = ""; kind = "unavailable"; truncated = true; presentation = null; presentationSize = 0; statusKey = "contentCapacity"; }
+        else if (text.Length > limit) { text = text[..limit]; presentation = null; presentationSize = 0; }
         // Once the shared budget is exhausted, only a fixed-size unavailable marker is admitted.
         if (_retainedCharacters + text.Length + presentationSize - (row?.Size ?? 0) > MaximumRetainedCharacters)
-        { text = ""; kind = "unavailable"; truncated = true; presentation = null; presentationSize = 0; }
+        { text = ""; kind = "unavailable"; truncated = true; presentation = null; presentationSize = 0; statusKey = "contentCapacity"; }
         var contentRevision = Revision(++_revision);
         var entry = new FrontendViewEntry(id, row?.Entry.Ordinal ?? _rows.Count, run, kind,
-            contentRevision, kind == "unavailable" && text.Length == 0 ? "正文超出视图缓存容量。" : text[..Math.Min(text.Length, 240)], state,
-            kind == "input" ? branch : null, usage ?? row?.Entry.Usage);
+            contentRevision, text[..Math.Min(text.Length, 240)], state,
+            kind == "input" ? branch : null, usage ?? row?.Entry.Usage, statusKey, truncated);
         _retainedCharacters += text.Length + presentationSize - (row?.Size ?? 0);
         if (row is null) { row = new Row(entry, text, truncated, presentation, text.Length + presentationSize); _rows.Add(row); _byId.Add(id, row); }
         else { row.Entry = entry; row.TextBuilder = new StringBuilder(text); row.Truncated = truncated; row.Presentation = presentation; row.Size = text.Length + presentationSize; }
@@ -473,27 +509,28 @@ internal sealed class FrontendConversationView(string sessionId)
 
     private static string Revision(long revision) => revision.ToString(CultureInfo.InvariantCulture);
 
-    private static string Render(FrontendMessage message)
+    /// <summary>Renders a message without text parts into a bounded projection value plus the
+    /// typed status key a host localizes; the projection never embeds display language.</summary>
+    private static (string Text, string? StatusKey) Render(FrontendMessage message)
     {
         var text = new StringBuilder();
+        string? statusKey = null;
         foreach (var part in message.Parts)
         {
-            var value = part.Kind switch
+            var (value, key) = part.Kind switch
             {
-                "text" => part.Text,
-                "tool_call" => $"{part.Name} ({part.CallId})\n{part.Value}",
-                "tool_result" => $"工具结果 ({part.CallId})\n{part.Value}",
-                _ => $"[{part.Kind}]"
+                "text" => (part.Text, null),
+                "tool_call" => ($"{part.Name} ({part.CallId})\n{part.Value}", "toolCall"),
+                "tool_result" => (part.Value?.ToString(), "toolResult"),
+                _ => (part.Value?.ToString(), "richContent")
             };
+            statusKey ??= key;
             if (text.Length > 0) text.AppendLine();
             if (value is not null)
-            {
                 text.Append(value.AsSpan(0, Math.Min(value.Length, MaximumTextCharacters)));
-                if (value.Length > MaximumTextCharacters) text.Append(Truncation);
-            }
             if (text.Length > MaximumTextCharacters) break;
         }
-        return text.ToString();
+        return (text.ToString(), statusKey);
     }
 
     private sealed class Row(FrontendViewEntry entry, string text, bool truncated, FrontendViewPresentation? presentation, int size)

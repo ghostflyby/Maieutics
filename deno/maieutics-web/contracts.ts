@@ -114,6 +114,9 @@ export interface SessionListModel {
   onSettings(): void;
   onRename?(id: string): void;
   onCopyId?(id: string): void;
+  onPin?(id: string, pinned: boolean): void;
+  onArchive?(id: string, archived: boolean): void;
+  onDelete?(id: string): void;
   busy?: boolean;
 }
 export interface RunControlsModel {

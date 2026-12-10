@@ -640,6 +640,28 @@ export class BrowserSession {
     }
     return destination;
   }
+  /** Appends a continuation turn after the latest interrupted (truncated) turn. The
+   * interrupted turn stays canonical history; the server starts a normal new run. */
+  async continueTurn(runId: string) {
+    this.requireConnected();
+    if (this.state.pendingAdmission || this.state.admissionUnknown) return;
+    this.state.pendingAdmission = true;
+    this.state.error = undefined;
+    this.changed();
+    try {
+      const answer = await this.connection.request<{ runId?: string }>(
+        `/v1/agent/sessions/${this.state.info.id}/turns/${encodeURIComponent(runId)}/continue`,
+        this.owner.signal,
+        "POST",
+      );
+      if (answer.runId) this.active(answer.runId);
+    } catch (error) {
+      this.state.error = safeError(error);
+    } finally {
+      this.state.pendingAdmission = false;
+      this.changed();
+    }
+  }
   /** Re-reads the server's session totals so the header follows a just-committed turn. */
   async refreshUsage(signal = this.owner.signal): Promise<void> {
     const info = await this.connection.request<SessionInfo>(

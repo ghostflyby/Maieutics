@@ -251,6 +251,14 @@ async function apply(frame: ViewFrame): Promise<void> {
         const signal = view?.signal;
         if (signal) void request("branch", { runId: target.runId }, signal).catch(fail);
       },
+      switchBranch: config.readonly ? undefined : (sessionId: string) => {
+        const signal = view?.signal;
+        if (signal) void request("switchBranch", { sessionId }, signal).catch(fail);
+      },
+      continueTurn: config.readonly ? undefined : (runId: string) => {
+        const signal = view?.signal;
+        if (signal) void request("continueTurn", { runId }, signal).catch(fail);
+      },
     });
     if (!config.readonly) {
       localView.input.restore(draft);

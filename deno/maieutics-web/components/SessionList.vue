@@ -21,9 +21,13 @@ const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key,
 const toItem = (session: SessionListModel["sessions"][number]): SessionExplorerItem => ({
   id: session.id,
   title: session.title || t("untitledSession", session.id.slice(0, 8)),
-  subtitle: session.state ? t(runLabels[session.state]) : t("turnCount", session.turns),
+  subtitle: session.state
+    ? t(runLabels[session.state])
+    : `${session.archived ? `${t("sessionArchived")} · ` : ""}${t("turnCount", session.turns)}`,
   active: props.model.selected === session.id,
   state: session.state,
+  pinned: session.pinned,
+  archived: session.archived,
 });
 
 const groups = computed<SessionExplorerGroup[]>(() => {
@@ -42,7 +46,7 @@ const groups = computed<SessionExplorerGroup[]>(() => {
 
 const openMenuId = ref<string | null>(null);
 
-const menuItems = computed<ActionMenuItem[]>(() => {
+const menuItems = (item: SessionExplorerItem): ActionMenuItem[] => {
   const items: ActionMenuItem[] = [
     { id: "open", label: t("openConversation"), icon: "file" },
   ];
@@ -52,13 +56,33 @@ const menuItems = computed<ActionMenuItem[]>(() => {
   if (props.model.onCopyId) {
     items.push({ id: "copyId", label: t("copySessionId"), icon: "copy" });
   }
+  if (props.model.onPin) {
+    items.push({
+      id: "pin",
+      label: item.pinned ? t("unpinSession") : t("pinSession"),
+      icon: "pin",
+    });
+  }
+  if (props.model.onArchive) {
+    items.push({
+      id: "archive",
+      label: item.archived ? t("unarchiveSession") : t("archiveSession"),
+      icon: "archive",
+    });
+  }
+  if (props.model.onDelete) {
+    items.push({ id: "delete", label: t("deleteSession"), icon: "trash" });
+  }
   return items;
-});
+};
 
-const handleMenuAction = (sessionId: string, actionId: string) => {
-  if (actionId === "open") props.model.onSelect(sessionId);
-  else if (actionId === "rename") props.model.onRename?.(sessionId);
-  else if (actionId === "copyId") props.model.onCopyId?.(sessionId);
+const handleMenuAction = (item: SessionExplorerItem, actionId: string) => {
+  if (actionId === "open") props.model.onSelect(item.id);
+  else if (actionId === "rename") props.model.onRename?.(item.id);
+  else if (actionId === "copyId") props.model.onCopyId?.(item.id);
+  else if (actionId === "pin") props.model.onPin?.(item.id, !item.pinned);
+  else if (actionId === "archive") props.model.onArchive?.(item.id, !item.archived);
+  else if (actionId === "delete") props.model.onDelete?.(item.id);
 };
 </script>
 
@@ -76,10 +100,10 @@ const handleMenuAction = (sessionId: string, actionId: string) => {
     <template #item-actions="{ item }">
       <UiActionMenu
         :label="t('sessionActions')"
-        :items="menuItems"
+        :items="menuItems(item)"
         :open="openMenuId === item.id"
         @update:open="(open) => (openMenuId = open ? item.id : openMenuId === item.id ? null : openMenuId)"
-        @select="(actionId) => handleMenuAction(item.id, actionId)"
+        @select="(actionId) => handleMenuAction(item, actionId)"
       />
     </template>
     <template #footer>

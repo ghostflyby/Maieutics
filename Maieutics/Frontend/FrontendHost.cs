@@ -188,6 +188,9 @@ internal sealed class FrontendHost : IAsyncDisposable
                 _service.ChangeProfile(sessionId, request.ProfileId), FrontendJsonContext.Default.FrontendSessionProfile)));
         });
         frontend.MapPost("/v1/agent/sessions/{sessionId}/rename", HandleRenameSession);
+        frontend.MapDelete("/v1/agent/sessions/{sessionId}", HandleDeleteSession);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/archive", HandleArchiveSession);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/pin", HandlePinSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/title-policy", async (HttpContext context, string sessionId) =>
         {
             var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendTitlePolicyRequest);
@@ -227,6 +230,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/agent/sessions/{sessionId}/gc", HandleGcSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/repair", HandleRepairSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/turns", HandleTurn);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/turns/{runId}/continue", HandleContinueTurn);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/objects", HandleIngestObject);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/queue", HandleGetQueue);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/queue", HandleEnqueueTurns);
@@ -672,6 +676,34 @@ internal sealed class FrontendHost : IAsyncDisposable
             Results.Json(_service.Rename(sessionId, request.Title), FrontendJsonContext.Default.FrontendRenameResponse)));
     }
 
+    private async Task HandleDeleteSession(HttpContext context, string sessionId)
+    {
+        await GuardAsync(context, () => Task.FromResult(Results.Json(
+            _service.Delete(sessionId), FrontendJsonContext.Default.FrontendSessionDeleteResponse)));
+    }
+
+    private async Task HandleArchiveSession(HttpContext context, string sessionId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendSessionArchiveRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, () => Task.FromResult(Results.Json(
+            _service.SetArchived(sessionId, request.Archived),
+            FrontendJsonContext.Default.FrontendSessionInfo)));
+    }
+
+    private async Task HandlePinSession(HttpContext context, string sessionId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendSessionPinRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, () => Task.FromResult(Results.Json(
+            _service.SetPinned(sessionId, request.Pinned),
+            FrontendJsonContext.Default.FrontendSessionInfo)));
+    }
+
     private async Task HandleForkSession(HttpContext context, string sessionId)
     {
         var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendForkRequest)
@@ -839,6 +871,18 @@ internal sealed class FrontendHost : IAsyncDisposable
         {
             await WriteErrorAsync(context, exception.Code, exception.Message);
         }
+    }
+
+    private async Task HandleContinueTurn(HttpContext context, string sessionId, string runId)
+    {
+        await GuardAsync(context, async () =>
+        {
+            var accepted = await _service
+                .ContinueTurnAsync(sessionId, runId, context.RequestAborted)
+                .ConfigureAwait(false);
+            return Results.Json(accepted, FrontendJsonContext.Default.FrontendTurnAccepted,
+                statusCode: StatusCodes.Status202Accepted);
+        });
     }
 
     /// <summary>Ingests attachment bytes (raw body, never base64) into the session's object
@@ -2613,7 +2657,8 @@ internal sealed class FrontendHost : IAsyncDisposable
         context.Response.StatusCode = code switch
         {
             FrontendErrors.Busy or FrontendErrors.SessionNotActive or FrontendErrors.ConfigurationError
-                or FrontendErrors.QueueFull or FrontendErrors.ItemRunning
+                or FrontendErrors.QueueFull or FrontendErrors.ItemRunning or
+                "session_busy" or "session_has_children" or "turn_not_latest"
                 => StatusCodes.Status409Conflict,
             FrontendErrors.NotFound or "request_not_pending" or "resource_not_found" or
                 "workspace_checkpoint_not_found" => StatusCodes.Status404NotFound,

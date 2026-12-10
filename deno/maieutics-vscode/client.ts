@@ -575,6 +575,49 @@ export class FrontendClient {
     if (!response.ok) throw await this.errorOf(response);
     return await response.json();
   }
+  /** Sets or clears one stored session's archive flag. */
+  async archiveSession(
+    sessionId: string,
+    archived: boolean,
+    signal?: AbortSignal,
+  ): Promise<SessionInfo> {
+    return await this.post(
+      `/v1/agent/sessions/${sessionId}/archive`,
+      { archived },
+      signal,
+    );
+  }
+
+  /** Sets or clears one stored session's pin flag. */
+  async pinSession(
+    sessionId: string,
+    pinned: boolean,
+    signal?: AbortSignal,
+  ): Promise<SessionInfo> {
+    return await this.post(`/v1/agent/sessions/${sessionId}/pin`, { pinned }, signal);
+  }
+
+  /** Deletes one stored session; a deleted foreground answers its replacement. */
+  async deleteSession(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<{ deletedId: string; session?: SessionInfo }> {
+    return await this.delete(`/v1/agent/sessions/${sessionId}`, signal);
+  }
+
+  /** Appends a continuation turn after the latest interrupted turn. */
+  async continueTurn(
+    sessionId: string,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<{ runId: string }> {
+    return await this.post(
+      `/v1/agent/sessions/${sessionId}/turns/${encodeURIComponent(runId)}/continue`,
+      undefined,
+      signal,
+    );
+  }
+
   async committedInput(
     sessionId: string,
     runId: string,

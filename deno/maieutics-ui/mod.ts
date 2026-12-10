@@ -36,6 +36,8 @@ export type {
   ConversationComposerBinding,
   ConversationHistoryBinding,
 } from "./vue/mount.ts";
+export { branchNeighbors } from "./core/branches.ts";
+export type { BranchNeighbors } from "./core/branches.ts";
 export { ConversationRuntime, ConversationViewState } from "./core/runtime.ts";
 export { ConversationDraft, QueueDraftRecovery, snapshotFromInput } from "./core/draft.ts";
 export type { DraftItem, DraftSnapshot } from "./core/draft.ts";

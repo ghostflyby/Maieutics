@@ -15,6 +15,10 @@ export interface ViewEntry {
   contentRevision: string;
   preview: string;
   state: "open" | "sealed";
+  /** A typed status/placeholder key the host localizes; the projection carries no display language. */
+  statusKey?: string;
+  /** The executable bounded this block's text; hosts append a localized notice. */
+  truncated?: boolean;
   branch?: BranchTarget;
   /** The completed turn's usage, attached once the run settles. */
   usage?: import("./frontendProtocol.ts").UsageSummary;
@@ -49,10 +53,28 @@ export type ViewFrame =
   | { type: "view.snapshot"; page: ViewPage; activeRunId?: string }
   | { type: "view.change"; change: ViewChange; activeRunId?: string };
 
+export interface BranchSibling {
+  sessionId: string;
+  title?: string;
+  current: boolean;
+}
+
+export interface BranchNavigation {
+  /** The addressed session's one-based position among the siblings. */
+  position: number;
+  total: number;
+  options: BranchSibling[];
+}
+
 export interface BranchTarget {
   runId: string;
   keepCount: number;
   hasAuthoredInput: boolean;
+  /** The turn was committed as interrupted; its partial content is canonical history. */
+  truncated?: boolean;
+  /** The turn is the latest interrupted turn, so a continuation can append to it. */
+  canContinue?: boolean;
+  navigation?: BranchNavigation;
 }
 export interface CommittedInput {
   target: BranchTarget;

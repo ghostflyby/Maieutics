@@ -1062,6 +1062,247 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task SessionLifecycleArchivesPinsDeletesAndRejectsForks()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var runId = await harness.SubmitTurnAsync(sessionId, "root turn", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        using (var archive = await harness.Client.PostAsJsonAsync(
+                   $"/v1/agent/sessions/{sessionId}/archive", new { archived = true }, token))
+        {
+            Assert.Equal(HttpStatusCode.OK, archive.StatusCode);
+            var updated = await archive.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.True(updated.GetProperty("archived").GetBoolean());
+            Assert.False(updated.TryGetProperty("pinned", out var pinnedFlag) && pinnedFlag.GetBoolean());
+        }
+
+        using (var pin = await harness.Client.PostAsJsonAsync(
+                   $"/v1/agent/sessions/{sessionId}/pin", new { pinned = true }, token))
+        {
+            Assert.Equal(HttpStatusCode.OK, pin.StatusCode);
+            var updated = await pin.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.True(updated.GetProperty("pinned").GetBoolean());
+            Assert.True(updated.GetProperty("archived").GetBoolean());
+        }
+
+        var catalog = await harness.Client.GetFromJsonAsync<JsonElement>("/v1/agent/sessions", token);
+        var listed = Assert.Single(catalog.EnumerateArray());
+        Assert.Equal(sessionId, listed.GetProperty("id").GetString());
+        Assert.True(listed.GetProperty("archived").GetBoolean());
+        Assert.True(listed.GetProperty("pinned").GetBoolean());
+
+        string childId;
+        using (var fork = await harness.Client.PostAsJsonAsync(
+                   $"/v1/agent/sessions/{sessionId}/fork", new { seq = 1 }, token))
+        {
+            Assert.Equal(HttpStatusCode.OK, fork.StatusCode);
+            childId = (await fork.Content.ReadFromJsonAsync<JsonElement>(token))
+                .GetProperty("id").GetString() ?? throw new InvalidOperationException("The fork returned no id.");
+        }
+
+        using (var refused = await harness.Client.DeleteAsync($"/v1/agent/sessions/{sessionId}", token))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+            Assert.Equal("session_has_children",
+                (await refused.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
+        }
+
+        using (var deleteChild = await harness.Client.DeleteAsync($"/v1/agent/sessions/{childId}", token))
+        {
+            Assert.Equal(HttpStatusCode.OK, deleteChild.StatusCode);
+            var answer = await deleteChild.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.Equal(childId, answer.GetProperty("deletedId").GetString());
+            // The fork was the foreground, so deleting it answers a fresh replacement.
+            Assert.Equal(JsonValueKind.Object, answer.GetProperty("session").ValueKind);
+        }
+
+        using (var missing = await harness.Client.DeleteAsync($"/v1/agent/sessions/{Guid.NewGuid():N}", token))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+            Assert.Equal("not_found",
+                (await missing.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
+        }
+
+        using (var deleteRoot = await harness.Client.DeleteAsync($"/v1/agent/sessions/{sessionId}", token))
+            Assert.Equal(HttpStatusCode.OK, deleteRoot.StatusCode);
+        using (var gone = await harness.Client.GetAsync($"/v1/agent/sessions/{sessionId}", token))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
+            Assert.Equal("not_found",
+                (await gone.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
+        }
+
+        using (var resumed = await harness.Client.PostAsync(
+                   $"/v1/agent/sessions/{sessionId}/resume", content: null, token))
+            Assert.Equal(HttpStatusCode.NotFound, resumed.StatusCode);
+
+        var foreground = await harness.GetSessionIdAsync(token);
+        using var deleteForeground = await harness.Client.DeleteAsync($"/v1/agent/sessions/{foreground}", token);
+        Assert.Equal(HttpStatusCode.OK, deleteForeground.StatusCode);
+        var replacement = await deleteForeground.Content.ReadFromJsonAsync<JsonElement>(token);
+        var next = replacement.GetProperty("session").GetProperty("id").GetString();
+        Assert.NotNull(next);
+        Assert.NotEqual(foreground, next);
+        Assert.Equal(next, await harness.GetSessionIdAsync(token));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task SessionDeletionIsRefusedWhileTheSessionRuns()
+    {
+        await using var harness = await StartHostWithHangingProviderAsync(TestContext.Current.CancellationToken);
+        var sessionId = await harness.GetSessionIdAsync(TestContext.Current.CancellationToken);
+        var runId = await harness.SubmitTurnAsync(sessionId, "busy turn", TestContext.Current.CancellationToken);
+
+        using (var refused = await harness.Client.DeleteAsync(
+                   $"/v1/agent/sessions/{sessionId}", TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+            Assert.Equal("session_busy",
+                (await refused.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+                .GetProperty("code").GetString());
+        }
+
+        using (var cancel = await harness.Client.PostAsync(
+                   $"/v1/agent/runs/{runId}/cancel", content: null, TestContext.Current.CancellationToken))
+            Assert.Equal(HttpStatusCode.OK, cancel.StatusCode);
+        harness.ReleaseProvider();
+        await harness.WaitForTurnCommittedAsync(sessionId, TestContext.Current.CancellationToken, runId);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ForkPointsExposeInlineSiblingBranchNavigation()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var runId = await harness.SubmitTurnAsync(sessionId, "branch root", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        string childId;
+        using (var fork = await harness.Client.PostAsJsonAsync(
+                   $"/v1/agent/sessions/{sessionId}/fork", new { seq = 1 }, token))
+        {
+            Assert.Equal(HttpStatusCode.OK, fork.StatusCode);
+            childId = (await fork.Content.ReadFromJsonAsync<JsonElement>(token))
+                .GetProperty("id").GetString() ?? throw new InvalidOperationException("The fork returned no id.");
+        }
+
+        static JsonElement NavigationOf(JsonElement page)
+        {
+            var entry = Assert.Single(page.GetProperty("entries").EnumerateArray(),
+                candidate => candidate.TryGetProperty("branch", out var branch) &&
+                             branch.ValueKind == JsonValueKind.Object &&
+                             branch.TryGetProperty("navigation", out var navigation) &&
+                             navigation.ValueKind == JsonValueKind.Object);
+            return entry.GetProperty("branch").GetProperty("navigation");
+        }
+
+        var rootNavigation = NavigationOf(await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{sessionId}/view/entries", token));
+        Assert.Equal(1, rootNavigation.GetProperty("position").GetInt32());
+        Assert.Equal(2, rootNavigation.GetProperty("total").GetInt32());
+        var rootOptions = rootNavigation.GetProperty("options").EnumerateArray().ToArray();
+        Assert.Equal(sessionId, rootOptions[0].GetProperty("sessionId").GetString());
+        Assert.True(rootOptions[0].GetProperty("current").GetBoolean());
+        Assert.Equal(childId, rootOptions[1].GetProperty("sessionId").GetString());
+        Assert.False(rootOptions[1].GetProperty("current").GetBoolean());
+
+        var childNavigation = NavigationOf(await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{childId}/view/entries", token));
+        Assert.Equal(2, childNavigation.GetProperty("position").GetInt32());
+        Assert.Equal(2, childNavigation.GetProperty("total").GetInt32());
+        var childOptions = childNavigation.GetProperty("options").EnumerateArray().ToArray();
+        Assert.Equal(sessionId, childOptions[0].GetProperty("sessionId").GetString());
+        Assert.False(childOptions[0].GetProperty("current").GetBoolean());
+        Assert.True(childOptions[1].GetProperty("current").GetBoolean());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ContinueAppendsAfterTheInterruptedTurnAndRejectsOtherTurns()
+    {
+        await using var harness = await StartHostWithHangingProviderAsync(TestContext.Current.CancellationToken);
+        var sessionId = await harness.GetSessionIdAsync(TestContext.Current.CancellationToken);
+        var runId = await harness.SubmitTurnAsync(sessionId, "interrupted turn", TestContext.Current.CancellationToken);
+
+        using (var cancel = await harness.Client.PostAsync(
+                   $"/v1/agent/runs/{runId}/cancel", content: null, TestContext.Current.CancellationToken))
+            Assert.Equal(HttpStatusCode.OK, cancel.StatusCode);
+        harness.ReleaseProvider();
+        await harness.WaitForTurnCommittedAsync(sessionId, TestContext.Current.CancellationToken, runId);
+
+        var interrupted = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{sessionId}/transcript", TestContext.Current.CancellationToken);
+        Assert.True(Assert.Single(interrupted.GetProperty("turns").EnumerateArray())
+            .GetProperty("truncated").GetBoolean());
+
+        string continuedRunId;
+        using (var response = await harness.Client.PostAsync(
+                   $"/v1/agent/sessions/{sessionId}/turns/{runId}/continue",
+                   content: null,
+                   TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            continuedRunId = (await response.Content.ReadFromJsonAsync<JsonElement>(
+                    TestContext.Current.CancellationToken))
+                .GetProperty("runId").GetString() ?? throw new InvalidOperationException("No continuation run id.");
+        }
+
+        await harness.WaitForTurnCommittedAsync(sessionId, TestContext.Current.CancellationToken, continuedRunId);
+        var transcript = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{sessionId}/transcript", TestContext.Current.CancellationToken);
+        var turns = transcript.GetProperty("turns").EnumerateArray().ToArray();
+        Assert.Equal(2, turns.Length);
+        Assert.Equal(runId, turns[0].GetProperty("runId").GetString());
+        Assert.True(turns[0].GetProperty("truncated").GetBoolean(), "continuing must not rewrite the interrupted turn");
+        Assert.Equal(continuedRunId, turns[1].GetProperty("runId").GetString());
+        Assert.False(turns[1].GetProperty("truncated").GetBoolean());
+        Assert.Equal("Continue from where you stopped.",
+            turns[1].GetProperty("messages")[0].GetProperty("parts")[0].GetProperty("text").GetString());
+
+        using (var older = await harness.Client.PostAsync(
+                   $"/v1/agent/sessions/{sessionId}/turns/{runId}/continue",
+                   content: null,
+                   TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, older.StatusCode);
+            Assert.Equal("turn_not_latest",
+                (await older.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+                .GetProperty("code").GetString());
+        }
+
+        using (var completed = await harness.Client.PostAsync(
+                   $"/v1/agent/sessions/{sessionId}/turns/{continuedRunId}/continue",
+                   content: null,
+                   TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, completed.StatusCode);
+            Assert.Equal("turn_not_truncated",
+                (await completed.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+                .GetProperty("code").GetString());
+        }
+
+        using (var unknown = await harness.Client.PostAsync(
+                   $"/v1/agent/sessions/{sessionId}/turns/{Guid.NewGuid():N}/continue",
+                   content: null,
+                   TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+            Assert.Equal("not_found",
+                (await unknown.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+                .GetProperty("code").GetString());
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task PermissionManagementReportsProvenanceAndEditsPresetAndSessionOverrides()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

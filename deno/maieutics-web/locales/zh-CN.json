@@ -324,5 +324,15 @@
   "sendTerminalInput": "发送",
   "interruptTerminal": "中断",
   "closeTerminal": "关闭查看器",
-  "terminalScreen": "终端屏幕"
+  "terminalScreen": "终端屏幕",
+  "pinSession": "置顶会话",
+  "unpinSession": "取消置顶",
+  "archiveSession": "归档会话",
+  "unarchiveSession": "取消归档",
+  "deleteSession": "删除会话",
+  "confirmDeleteSession": "删除此会话？其历史记录将从会话列表中移除；存在分支时需先删除分支。",
+  "sessionArchived": "已归档",
+  "sessionPinned": "会话已置顶。",
+  "sessionUnpinned": "会话已取消置顶。",
+  "sessionUnarchived": "会话已取消归档。"
 }

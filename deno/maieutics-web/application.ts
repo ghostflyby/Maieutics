@@ -514,6 +514,55 @@ export class BrowserApplication {
     this.message = { key: "sessionIdCopied" };
     this.changed();
   }
+  private async setSessionRetention(id: string, change: "archive" | "pin", value: boolean) {
+    if (!this.connection) throw new BrowserError("offline", { key: "restoreConnectionFirst" });
+    const updated = await this.connection.request<SessionInfo>(
+      `/v1/agent/sessions/${id}/${change}`,
+      this.owner.signal,
+      "POST",
+      change === "archive" ? { archived: value } : { pinned: value },
+    );
+    const open = this.sessions.get(id);
+    if (open) {
+      open.state.info = { ...open.state.info, archived: updated.archived, pinned: updated.pinned };
+    }
+    this.catalog = this.catalog
+      .map((info) =>
+        info.id === id ? { ...info, archived: updated.archived, pinned: updated.pinned } : info
+      )
+      .sort((a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false));
+    this.message = {
+      key: change === "archive"
+        ? (value ? "sessionArchived" : "sessionUnarchived")
+        : (value ? "sessionPinned" : "sessionUnpinned"),
+    };
+    this.changed();
+  }
+  private async deleteSession(id: string) {
+    if (!this.connection) throw new BrowserError("offline", { key: "restoreConnectionFirst" });
+    const answer = await this.connection.request<{ deletedId: string; session?: SessionInfo }>(
+      `/v1/agent/sessions/${id}`,
+      this.owner.signal,
+      "DELETE",
+    );
+    const open = this.sessions.get(id);
+    if (open) {
+      this.sessions.delete(id);
+      await open.dispose();
+    }
+    this.catalog = this.catalog.filter((info) => info.id !== id);
+    if (this.selected === id) {
+      const replacement = answer.session?.id;
+      if (replacement) await this.navigate(`/ui/sessions/${replacement}`);
+      else await this.createSession();
+    } else {
+      this.changed();
+    }
+  }
+  private async continueTurn(runId: string) {
+    const current = this.current();
+    if (current) await current.continueTurn(runId);
+  }
   private async fork(
     action: NonNullable<BrowserApplication["branchAction"]>,
     mode: "after" | "edit",
@@ -962,6 +1011,14 @@ export class BrowserApplication {
             if (title !== null) this.act(() => this.renameSession(id, title));
           },
           onCopyId: (id: string) => this.act(() => this.copySessionId(id)),
+          onPin: (id: string, pinned: boolean) =>
+            this.act(() => this.setSessionRetention(id, "pin", pinned)),
+          onArchive: (id: string, archived: boolean) =>
+            this.act(() => this.setSessionRetention(id, "archive", archived)),
+          onDelete: (id: string) => {
+            if (!confirm(this.localize("confirmDeleteSession"))) return;
+            this.act(() => this.deleteSession(id));
+          },
         },
       },
       headerShowStop: this.page !== "conversation" || !state?.view,
@@ -1094,6 +1151,12 @@ export class BrowserApplication {
                 this.branchAction = { session: current, view: state.view, target };
                 this.changed();
               }
+            },
+            switchBranch: (sessionId: string) => {
+              if (!disabled) void this.navigate(`/ui/sessions/${sessionId}`);
+            },
+            continueTurn: (runId: string) => {
+              if (!disabled) this.act(() => this.continueTurn(runId));
             },
           },
         }

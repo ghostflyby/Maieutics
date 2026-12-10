@@ -29,9 +29,30 @@ public interface IAgentTranscriptStore
     /// <exception cref="InvalidOperationException">The stored transcript exists but cannot be reconstructed.</exception>
     AgentTranscript? LoadTranscript(AgentSessionId sessionId);
 
-    /// <summary>Lists the stored sessions, most recently active first, for recovery and inspection.</summary>
+    /// <summary>Lists the stored sessions, most recently active first, for recovery and inspection.
+    /// Sessions marked deleted are omitted.</summary>
     /// <returns>The session descriptors; ordering beyond recency is unspecified.</returns>
     IReadOnlyList<AgentSessionDescriptor> ListSessions();
+
+    /// <summary>Updates one stored session's retention metadata without touching its transcript.</summary>
+    /// <param name="sessionId">The session whose metadata changes.</param>
+    /// <param name="archived">The new archive flag, or <see langword="null" /> to keep it.</param>
+    /// <param name="pinned">The new pin flag, or <see langword="null" /> to keep it.</param>
+    /// <returns><see langword="false" /> when the store holds no row for the session.</returns>
+    bool SetSessionRetention(AgentSessionId sessionId, bool? archived = null, bool? pinned = null) => false;
+
+    /// <summary>Marks one stored session deleted so it disappears from listings while its rows stay
+    /// readable as a fork parent's lineage.</summary>
+    /// <param name="sessionId">The session to mark deleted.</param>
+    /// <returns><see langword="false" /> when the store holds no row or it is already deleted.</returns>
+    bool DeleteSession(AgentSessionId sessionId) => false;
+
+    /// <summary>Gets whether any live stored session forks from the given session. Deleted
+    /// children do not block deletion: they no longer need the parent's lineage.</summary>
+    bool HasChildSessions(AgentSessionId sessionId) => false;
+
+    /// <summary>Gets whether one stored session is marked deleted.</summary>
+    bool IsSessionDeleted(AgentSessionId sessionId) => false;
 }
 
 /// <summary>Describes one persisted Agent session without its transcript content.</summary>
@@ -47,7 +68,9 @@ public sealed record AgentSessionDescriptor
         string? preview = null,
         string? workspaceRoot = null,
         AgentSessionId? parentSessionId = null,
-        int? forkPointSeq = null)
+        int? forkPointSeq = null,
+        bool archived = false,
+        bool pinned = false)
     {
         Id = id;
         CreatedAt = createdAt;
@@ -58,6 +81,8 @@ public sealed record AgentSessionDescriptor
         WorkspaceRoot = workspaceRoot;
         ParentSessionId = parentSessionId;
         ForkPointSeq = forkPointSeq;
+        Archived = archived;
+        Pinned = pinned;
     }
 
     /// <summary>Gets the session identifier.</summary>
@@ -95,4 +120,11 @@ public sealed record AgentSessionDescriptor
     /// history prefix, or <see langword="null" /> for a root session. Zero means the fork
     /// starts from an empty history.</summary>
     public int? ForkPointSeq { get; }
+
+    /// <summary>Gets whether the user archived this session, hiding it from the default
+    /// conversation list without deleting its history.</summary>
+    public bool Archived { get; }
+
+    /// <summary>Gets whether the user pinned this session to the top of the conversation list.</summary>
+    public bool Pinned { get; }
 }

@@ -294,7 +294,6 @@ const measureRef = (element: unknown) => {
       :data-text-entry="entry.id"
       :data-text-revision="collapsed ? undefined : content?.revision"
     >{{ textValue }}</div>
-    <p v-if="entry.truncated" class="mui-truncated">{{ localize(messages.boundedPreview) }}</p>
     <div
       v-else-if="!failure"
       class="mui-loading"
@@ -305,5 +304,6 @@ const measureRef = (element: unknown) => {
         class="mui-button mui-retry"
         @click="load"
       >{{ localize(messages.retry) }}</button></div>
+    <p v-if="entry.truncated" class="mui-truncated">{{ localize(messages.boundedPreview) }}</p>
   </article>
 </template>

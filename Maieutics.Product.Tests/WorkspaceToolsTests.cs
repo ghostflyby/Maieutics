@@ -547,7 +547,7 @@ public sealed class WorkspaceToolsTests
                 "list_directory", "read_text", "search_text", "read_instructions", "memory_list",
                 "memory_write", "memory_delete", "write_text", "edit_text", "apply_patch", "list_resources",
                 "repl_execute", "repl_create", "repl_list", "repl_restart", "repl_close", "agent_spawn",
-                "task_wait", "task_cancel",
+                "task_wait", "task_cancel", "update_plan",
             ], commandHost.Services.GetRequiredService<IReadOnlyList<AIFunction>>()
                 .Select(static function => function.Name));
         }

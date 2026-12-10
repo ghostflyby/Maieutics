@@ -691,7 +691,6 @@ public static class MaieuticsHost
             new PlanFunctions(services.GetRequiredService<Execution.AgentPlanStore>()));
         builder.Services.AddSingleton<IReadOnlyList<AIFunction>>(static services =>
         [
-            .. services.GetRequiredService<PlanFunctions>().Functions,
             .. services.GetRequiredService<WorkspaceFunctions>().Functions,
             .. services.GetRequiredService<WorkspaceInstructions>().Functions,
             .. services.GetRequiredService<MemoryFunctions>().Functions,
@@ -699,7 +698,8 @@ public static class MaieuticsHost
             .. services.GetRequiredService<ResourceFunctions>().Functions,
             .. services.GetRequiredService<DenoReplFunctions>().Functions,
             .. services.GetRequiredService<AgentSubagentFunctions>().Functions,
-            .. services.GetService<AgentObjectFunctions>()?.Functions ?? []
+            .. services.GetService<AgentObjectFunctions>()?.Functions ?? [],
+            .. services.GetRequiredService<PlanFunctions>().Functions
         ]);
         builder.Services.AddSingleton(CreateAgentSessionManager);
         builder.Services.AddSingleton<IAgentSession>(static services =>

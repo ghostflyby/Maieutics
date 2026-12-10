@@ -1,5 +1,5 @@
 /// <reference lib="deno.ns" />
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertRejects } from "@std/assert";
 import type { Connection } from "./connection.ts";
 import { trustedPermissionUpdate, untrustedPermissionUpdate } from "./managementViews.ts";
 import { applyWorkspaceTrustPolicy, attachTrustedConnection } from "./workspaceTrust.ts";
@@ -13,6 +13,9 @@ interface FakeConnectionOptions {
   disposed?: boolean;
   /** Holds the permission update open until it resolves. */
   pendingUpdate?: Promise<unknown>;
+  rejectSession?: boolean;
+  rejectUpdate?: boolean;
+  onDispose?: () => void;
 }
 
 function fakeConnection(
@@ -26,14 +29,22 @@ function fakeConnection(
     },
     updatePermissions: (update: unknown) => {
       calls.push({ method: "updatePermissions", argument: update });
+      if (options.rejectUpdate) return Promise.reject(new Error("permission update failed"));
       return options.pendingUpdate ?? Promise.resolve({});
     },
   };
   return {
     isDisposed: options.disposed ?? false,
     client: {
-      session: () => Promise.resolve({ id: "session-1" }),
+      session: () =>
+        options.rejectSession
+          ? Promise.reject(new Error("session unavailable"))
+          : Promise.resolve({ id: "session-1" }),
       management: () => management,
+    },
+    dispose: () => {
+      options.onDispose?.();
+      return Promise.resolve();
     },
   } as unknown as Connection;
 }
@@ -68,6 +79,52 @@ Deno.test("a disposed connection skips the trust policy", async () => {
   const calls: ManagementCall[] = [];
   await applyWorkspaceTrustPolicy(fakeConnection(calls, { disposed: true }), () => false);
   assertEquals(calls, []);
+});
+
+Deno.test("an untrusted pin failure keeps the connection unexposed", async () => {
+  const calls: ManagementCall[] = [];
+  let disposed = 0;
+  const handle = fakeConnection(calls, {
+    rejectUpdate: true,
+    onDispose: () => disposed++,
+  });
+  const badges: Connection[] = [];
+  await assertRejects(() =>
+    attachTrustedConnection(handle, () => false, (value) => badges.push(value))
+  );
+  assertEquals(disposed, 1);
+  assertEquals(badges, []);
+  assertEquals(calls, [
+    { method: "setPluginsEnabled", argument: false },
+    { method: "updatePermissions", argument: untrustedPermissionUpdate() },
+  ]);
+});
+
+Deno.test("an untrusted policy that cannot reach management fails closed", async () => {
+  const calls: ManagementCall[] = [];
+  await assertRejects(
+    () => applyWorkspaceTrustPolicy(fakeConnection(calls, { rejectSession: true }), () => false),
+  );
+});
+
+Deno.test("a trusted pin failure keeps the restrictive posture and exposes the connection", async () => {
+  const calls: ManagementCall[] = [];
+  let disposed = 0;
+  const handle = fakeConnection(calls, {
+    rejectUpdate: true,
+    onDispose: () => disposed++,
+  });
+  const badges: Connection[] = [];
+  assertEquals(
+    await attachTrustedConnection(handle, () => true, (value) => badges.push(value)),
+    handle,
+  );
+  assertEquals(disposed, 0);
+  assertEquals(badges, [handle]);
+  assertEquals(calls, [
+    { method: "setPluginsEnabled", argument: true },
+    { method: "updatePermissions", argument: trustedPermissionUpdate() },
+  ]);
 });
 
 Deno.test("a connection is exposed only after its permission update settles", async () => {

@@ -5,7 +5,9 @@ const applied = new WeakSet<Connection>();
 
 /** Pins the process preset to Read-Only, clears the active session override, and disables
  * plugin contributions while the workspace is untrusted. A trusted workspace restores the
- * configured preset and plugin contributions. Each connection is handled once. */
+ * configured preset and plugin contributions. An untrusted workspace fails closed when the
+ * policy cannot be applied; a trusted one keeps its restrictive posture. Each connection is
+ * handled once. */
 export async function applyWorkspaceTrustPolicy(
   handle: Connection,
   isTrusted: () => boolean,
@@ -14,31 +16,46 @@ export async function applyWorkspaceTrustPolicy(
   applied.add(handle);
   const owner = new AbortController();
   try {
-    const session = await handle.client.session(owner.signal);
-    const management = handle.client.management(session.id, owner.signal);
     if (isTrusted()) {
-      await management.setPluginsEnabled(true);
-      await management.updatePermissions(trustedPermissionUpdate());
+      try {
+        const session = await handle.client.session(owner.signal);
+        const management = handle.client.management(session.id, owner.signal);
+        await management.setPluginsEnabled(true);
+        await management.updatePermissions(trustedPermissionUpdate());
+      } catch {
+        // A trusted workspace keeps its restrictive posture when the management
+        // capability is unavailable.
+      }
       return;
     }
+    const session = await handle.client.session(owner.signal);
+    const management = handle.client.management(session.id, owner.signal);
     await management.setPluginsEnabled(false);
     await management.updatePermissions(untrustedPermissionUpdate());
-  } catch {
-    // A legacy server without the management capability keeps its configured posture.
   } finally {
     owner.abort();
   }
 }
 
 /** Exposes a freshly opened connection only after its trust policy settled, so an untrusted
- * workspace cannot start a turn against the configured preset. The badge refresh runs after
- * the policy and never delays the connection. */
+ * workspace cannot start a turn against the configured preset. A connection whose untrusted
+ * policy fails is disposed instead of exposed. The badge refresh runs after the policy and
+ * never delays the connection. */
 export async function attachTrustedConnection(
   handle: Connection,
   isTrusted: () => boolean,
   refreshBadge: (handle: Connection) => void,
 ): Promise<Connection> {
-  await applyWorkspaceTrustPolicy(handle, isTrusted);
+  try {
+    await applyWorkspaceTrustPolicy(handle, isTrusted);
+  } catch (error) {
+    try {
+      await handle.dispose();
+    } catch {
+      // The abandoned connection's disposal failure must not mask the policy failure.
+    }
+    throw error;
+  }
   refreshBadge(handle);
   return handle;
 }

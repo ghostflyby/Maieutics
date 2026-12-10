@@ -218,14 +218,14 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
             catalog.SetPluginContributionsEnabled(false);
             await AwaitCatalogAsync(
                 catalog,
-                snapshot => snapshot.Skills.All(skill => skill.Name != "alpha"),
+                snapshot => snapshot.Skills.All(contribution => contribution.Name != "alpha"),
                 TestContext.Current.CancellationToken);
             Assert.Empty(catalog.Current.Skills);
 
             catalog.SetPluginContributionsEnabled(true);
             await AwaitCatalogAsync(
                 catalog,
-                snapshot => snapshot.Skills.Any(skill => skill.Name == "alpha"),
+                snapshot => snapshot.Skills.Any(contribution => contribution.Name == "alpha"),
                 TestContext.Current.CancellationToken);
         }
         finally

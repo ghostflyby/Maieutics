@@ -101,6 +101,7 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
     private readonly ObjectStore? _objectStore;
     private readonly Dictionary<Guid, Builder> _active = [];
     private readonly Dictionary<(Guid Session, Guid Run), Guid> _runIndex = [];
+    private readonly HashSet<Guid> _pinned = [];
     private SqliteConnection? _connection;
     private bool _disposed;
 
@@ -156,6 +157,7 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
         lock (_gate)
         {
             if (_disposed) return [];
+            TrimPersistedLocked();
             if (runId is { } run)
             {
                 var matches = _active.Values
@@ -188,7 +190,9 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
         {
             if (_disposed) return null;
             if (_active.TryGetValue(checkpointId, out var builder)) return builder.ToReview();
-            return _databasePath is null ? null : ReadPersistedReviewLocked(checkpointId);
+            if (_databasePath is null) return null;
+            TrimPersistedLocked([checkpointId]);
+            return ReadPersistedReviewLocked(checkpointId);
         }
     }
 
@@ -267,6 +271,67 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
             _connection = null;
             _active.Clear();
             _runIndex.Clear();
+            _pinned.Clear();
+        }
+    }
+
+    /// <summary>Pins one checkpoint against retention eviction while a restore operation is
+    /// using it. Disposing the returned scope removes the pin.</summary>
+    internal IDisposable Pin(Guid checkpointId)
+    {
+        lock (_gate) _pinned.Add(checkpointId);
+        return new PinScope(this, checkpointId);
+    }
+
+    /// <summary>Gets the number of checkpoints currently persisted, for diagnostics and tests.</summary>
+    internal int PersistedCheckpointCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_databasePath is null) return _active.Count;
+                using var command = RequiredConnectionLocked().CreateCommand();
+                command.CommandText = "SELECT COUNT(*) FROM checkpoints;";
+                return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+            }
+        }
+    }
+
+    /// <summary>Enforces the persisted maximum after an insert or load. The oldest rows are
+    /// removed first, with their file rows; the in-memory active builders and any explicitly
+    /// pinned checkpoint are never candidates.</summary>
+    private void TrimPersistedLocked(IReadOnlyCollection<Guid>? pinned = null)
+    {
+        if (_databasePath is null) return;
+        try
+        {
+            var keep = new HashSet<Guid>(_active.Keys);
+            keep.UnionWith(_pinned);
+            if (pinned is not null) keep.UnionWith(pinned);
+            var connection = RequiredConnectionLocked();
+            var ids = new List<Guid>();
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT id FROM checkpoints ORDER BY created_at ASC, id ASC;";
+                using var reader = command.ExecuteReader();
+                while (reader.Read()) ids.Add(Guid.ParseExact(reader.GetString(0), "N"));
+            }
+
+            var excess = ids.Count - MaximumCheckpoints;
+            foreach (var id in ids)
+            {
+                if (excess <= 0) break;
+                if (keep.Contains(id)) continue;
+                DeletePersistedLocked(id);
+                excess--;
+            }
+        }
+        catch (Exception exception) when (exception is SqliteException or IOException or
+                                              InvalidOperationException or ArgumentException)
+        {
+            // Retention is best-effort maintenance; a locked or unavailable store must not
+            // break the read or the capture that is already committed.
         }
     }
 
@@ -274,7 +339,11 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
     {
         while (_active.Count > MaximumCheckpoints)
         {
-            var oldest = _active.Values.OrderBy(item => item.CreatedAt).First();
+            var oldest = _active.Values
+                .Where(item => !_pinned.Contains(item.Id))
+                .OrderBy(item => item.CreatedAt)
+                .FirstOrDefault();
+            if (oldest is null) break;
             _active.Remove(oldest.Id);
             _runIndex.Remove((oldest.SessionId.Value, oldest.RunId.Value));
             if (_databasePath is null) continue;
@@ -384,7 +453,10 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
         {
             // Keep the in-memory checkpoint usable and make the persisted one safely incomplete.
             builder.MarkIncomplete("checkpoint_store_unavailable");
+            return;
         }
+
+        TrimPersistedLocked([builder.Id]);
     }
 
     private void PersistStateLocked(Builder builder)
@@ -617,6 +689,14 @@ internal sealed class WorkspaceCheckpointStore : IDisposable
         {
             text = "";
             return false;
+        }
+    }
+
+    private sealed class PinScope(WorkspaceCheckpointStore owner, Guid checkpointId) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner._gate) owner._pinned.Remove(checkpointId);
         }
     }
 

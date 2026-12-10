@@ -679,6 +679,7 @@ internal sealed class WorkspaceEditFunctions
         string expectedRevision,
         CancellationToken cancellationToken)
     {
+        using var pin = Checkpoints.Pin(checkpointId);
         var review = Checkpoints.Read(checkpointId) ??
             throw new WorkspaceException("workspace_checkpoint_not_found",
                 "This workspace checkpoint is no longer retained.");

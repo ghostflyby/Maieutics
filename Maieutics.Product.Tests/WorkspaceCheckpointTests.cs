@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Persistence;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics.Product.Tests;
@@ -140,6 +142,118 @@ public sealed class WorkspaceCheckpointTests
         }
 
         Assert.Equal("one\n", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "a.txt"), token));
+    }
+
+    [Fact(Timeout = 120_000)]
+    public void PersistedCheckpointsStayBoundedAcrossReopenAndReload()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var root = Path.Combine(workspace.Path, "state");
+        var database = Path.Combine(root, "checkpoints.db");
+        var objects = Path.Combine(root, "objects");
+        Directory.CreateDirectory(root);
+        var session = AgentSessionId.Create();
+        var firstRun = AgentRunId.Create();
+        var snapshot = Workspace.Create(workspace.Path, workspace.Path).Capture();
+        var store = new ObjectStore(objects);
+
+        using (var checkpoints = new WorkspaceCheckpointStore(database, store))
+        {
+            var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path),
+                checkpoints: checkpoints);
+            for (var index = 0; index <= WorkspaceCheckpointStore.MaximumCheckpoints + 2; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var run = index == 0 ? firstRun : AgentRunId.Create();
+                var name = $"bounded-{index:D4}.txt";
+                edits.Changes.Record(ArgumentContext(session, run), snapshot,
+                    $"workspace://local/{name}", name, [name],
+                    Encoding.UTF8.GetBytes($"before {index}"), Encoding.UTF8.GetBytes($"after {index}"),
+                    diff: null);
+            }
+
+            Assert.Equal(WorkspaceCheckpointStore.MaximumCheckpoints, checkpoints.PersistedCheckpointCount);
+            Assert.Equal(WorkspaceCheckpointStore.MaximumCheckpoints,
+                checkpoints.ReadSummaries(session, null).Count);
+            Assert.Empty(checkpoints.ReadSummaries(session, firstRun));
+        }
+
+        var extraSession = AgentSessionId.Create();
+        var extraIds = new List<string>();
+        using (var connection = new SqliteConnection($"Data Source={database};Pooling=False"))
+        {
+            connection.Open();
+            for (var index = 0; index < 3; index++)
+            {
+                var id = Guid.NewGuid().ToString("N");
+                extraIds.Add(id);
+                using var insert = connection.CreateCommand();
+                insert.CommandText = """
+                    INSERT INTO checkpoints(id, session_id, run_id, created_at, complete,
+                        incomplete_reason, file_count, total_bytes, restored, revision)
+                    VALUES($id, $session, $run, $created, 1, NULL, 1, 0, 0, $revision);
+                    INSERT INTO checkpoint_files(checkpoint_id, ordinal, uri, path, physical_path,
+                        workspace_version, bridged, before_sha256, before_size, before_revision,
+                        after_revision, diff, diff_truncated, before_preview, after_preview,
+                        preview_truncated, can_restore)
+                    VALUES($id, 0, $uri, $path, $physical, 0, 0, NULL, 0, 'missing',
+                        'missing', NULL, 0, '', '', 0, 1);
+                    """;
+                insert.Parameters.AddWithValue("$id", id);
+                insert.Parameters.AddWithValue("$session", extraSession.Value.ToString("N"));
+                insert.Parameters.AddWithValue("$run", AgentRunId.Create().ToString());
+                insert.Parameters.AddWithValue("$created",
+                    DateTimeOffset.UtcNow.AddHours(1).AddSeconds(index).ToString("O"));
+                insert.Parameters.AddWithValue("$revision", new string('a', 64));
+                insert.Parameters.AddWithValue("$uri", $"workspace://local/legacy-{index}.txt");
+                insert.Parameters.AddWithValue("$path", $"legacy-{index}.txt");
+                insert.Parameters.AddWithValue("$physical", Path.Combine(workspace.Path, $"legacy-{index}.txt"));
+                insert.ExecuteNonQuery();
+            }
+        }
+
+        using (var reopened = new WorkspaceCheckpointStore(database, store))
+        {
+            Assert.Equal(WorkspaceCheckpointStore.MaximumCheckpoints + 3,
+                reopened.PersistedCheckpointCount);
+            var loaded = reopened.ReadSummaries(extraSession, null);
+            Assert.Equal(WorkspaceCheckpointStore.MaximumCheckpoints, reopened.PersistedCheckpointCount);
+            Assert.Equal(3, loaded.Count);
+            Assert.All(loaded, summary => Assert.Contains(summary.Id.ToString("N"), extraIds));
+            Assert.Equal(WorkspaceCheckpointStore.MaximumCheckpoints - extraIds.Count,
+                reopened.ReadSummaries(session, null).Count);
+            Assert.Empty(reopened.ReadSummaries(session, firstRun));
+
+            using var connection = new SqliteConnection($"Data Source={database};Pooling=False");
+            connection.Open();
+            using var orphans = connection.CreateCommand();
+            orphans.CommandText = """
+                SELECT COUNT(*) FROM checkpoint_files files
+                LEFT JOIN checkpoints checkpoints ON checkpoints.id = files.checkpoint_id
+                WHERE checkpoints.id IS NULL;
+                """;
+            Assert.Equal(0, Convert.ToInt32(orphans.ExecuteScalar()));
+        }
+
+        using (var reopened = new WorkspaceCheckpointStore(database, store))
+        {
+            var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path),
+                checkpoints: reopened);
+            var nextRun = AgentRunId.Create();
+            edits.Changes.Record(ArgumentContext(session, nextRun), snapshot,
+                "workspace://local/bounded-next.txt", "bounded-next.txt", ["bounded-next.txt"],
+                Encoding.UTF8.GetBytes("before next"), Encoding.UTF8.GetBytes("after next"), diff: null);
+            Assert.Equal(WorkspaceCheckpointStore.MaximumCheckpoints, reopened.PersistedCheckpointCount);
+            Assert.Single(reopened.ReadSummaries(session, nextRun));
+        }
+
+        using (var reopened = new WorkspaceCheckpointStore(database, store))
+        {
+            Assert.Equal(WorkspaceCheckpointStore.MaximumCheckpoints, reopened.PersistedCheckpointCount);
+            Assert.Equal(WorkspaceCheckpointStore.MaximumCheckpoints - extraIds.Count,
+                reopened.ReadSummaries(session, null).Count);
+        }
     }
 
     [Fact(Timeout = 30_000)]

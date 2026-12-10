@@ -27,6 +27,13 @@ public sealed class SubagentHostConfigurationTests
         Assert.Null(Resolve(("Maieutics:Agent:Subagents:MaxDepth", "0")));
     }
 
+    [Fact]
+    public void MalformedDepthFailsClosedInsteadOfEnablingTheDefault()
+    {
+        Assert.Null(Resolve(("Maieutics:Agent:Subagents:MaxDepth", "many")));
+        Assert.Null(Resolve(("Maieutics:Agent:Subagents:MaxDepth", "-1")));
+    }
+
     private static AgentSubagentOptions? Resolve(params (string Key, string Value)[] settings)
     {
         var configuration = new ConfigurationBuilder()

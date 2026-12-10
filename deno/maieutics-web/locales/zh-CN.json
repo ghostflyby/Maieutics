@@ -313,7 +313,7 @@
   "gitDirty": "有更改",
   "gitUnchanged": "未更改",
   "gitNoRepository": "此工作区不在任何 Git 仓库中。",
-  "gitUnavailable": "Git 状态不可用：{0}"
+  "gitUnavailable": "Git 状态不可用：{0}",
   "terminals": "终端",
   "terminalViewer": "终端查看器",
   "refreshTerminals": "刷新终端",

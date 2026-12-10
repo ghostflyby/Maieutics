@@ -38,8 +38,8 @@ internal sealed record FrontendCapabilities(
     FrontendTerminalCapability? Terminal = null);
 
 /// <summary>Advertises the session-owned terminal view surface: list, streaming screen
-/// frames, input, and interrupt.</summary>
-internal sealed record FrontendTerminalCapability(int Version);
+/// frames, input, interrupt, and resize.</summary>
+internal sealed record FrontendTerminalCapability(int Version, bool Resize = true);
 
 /// <summary>One terminal session owned by the addressed Agent session.</summary>
 internal sealed record FrontendTerminalInfo(string SessionId, string State, string Kind, int? ExitCode);
@@ -67,6 +67,19 @@ internal sealed record FrontendTerminalInputRequest([property: JsonRequired] str
 {
     /// <summary>The bounded input budget for one viewer write.</summary>
     internal const int MaximumTextCharacters = 16 * 1024;
+}
+
+/// <summary>A viewer resize request for one terminal session. The new size is applied to the
+/// child's pseudo-terminal and to the emulator, so the next frame redraws at that size.</summary>
+internal sealed record FrontendTerminalResizeRequest(
+    [property: JsonRequired] int Columns,
+    [property: JsonRequired] int Rows)
+{
+    /// <summary>The bounded width one viewer resize may request, in character cells.</summary>
+    internal const int MaximumColumns = 500;
+
+    /// <summary>The bounded height one viewer resize may request, in character cells.</summary>
+    internal const int MaximumRows = 500;
 }
 
 
@@ -901,6 +914,7 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendTerminalList))]
 [JsonSerializable(typeof(FrontendTerminalFrame))]
 [JsonSerializable(typeof(FrontendTerminalInputRequest))]
+[JsonSerializable(typeof(FrontendTerminalResizeRequest))]
 [JsonSerializable(typeof(FrontendRenameRequest))]
 [JsonSerializable(typeof(FrontendTitlePolicyRequest))]
 [JsonSerializable(typeof(FrontendInteractionRequest))]

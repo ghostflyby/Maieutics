@@ -14,8 +14,15 @@ A session address is resolved before any task logic runs, so an unknown session 
 | Route | Semantics |
 | --- | --- |
 | `GET /v1/agent/sessions/{sid}/tasks` | Lists the addressed session's live tasks (`terminal` one-shots and `agent` child runs). |
-| `GET /v1/agent/sessions/{sid}/tasks/{kind}/{id}` | Reads one fresh task snapshot; a task that left the plane is `404 resource_not_found`. |
+| `GET /v1/agent/sessions/{sid}/tasks/{taskId}` | Reads one fresh task snapshot from its path identifier; unknown is `404 resource_not_found` and an identifier shared by two live authorities is `409 task_ambiguous`. |
+| `POST /v1/agent/sessions/{sid}/tasks/{taskId}` | Cancels one task from its path identifier and answers its terminal snapshot; an already-terminal task answers unchanged (idempotent). |
+| `GET /v1/agent/sessions/{sid}/tasks/{kind}/{id}` | Reads one fresh task snapshot by explicit authority and path id; a task that left the plane is `404 resource_not_found`. |
 | `POST /v1/agent/sessions/{sid}/tasks/cancel` | Cancels one task by URI; an already-terminal task answers unchanged (idempotent). |
+
+The `{taskId}` form is the child run id for an `agent` task and the terminal session id for a
+`terminal` task. It is resolved inside the addressed session only, so a task owned by another session
+is the typed 404 rather than a distinguishable denial; the explicit `{kind}/{id}` route remains for
+callers that must be unambiguous.
 
 `FrontendConversationView` projects each child run into one bounded `child-run` row. The shared
 `maieutics-ui` conversation surface renders those rows as collapsible activity cards in both hosts, so
@@ -37,6 +44,7 @@ missing one and never crosses the session boundary.
 | `GET /v1/agent/sessions/{sid}/terminals/{terminalId}/stream` | Half-duplex WebSocket of bounded screen frames. |
 | `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/input` | Writes viewer text verbatim as UTF-8 and answers the resulting snapshot. |
 | `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/interrupt` | Sends the terminal key path's interrupt and answers the resulting snapshot. |
+| `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/resize` | Applies bounded character-cell dimensions to the child's pseudo-terminal and the emulator, and answers a full redraw. |
 
 ### Frame model
 
@@ -70,13 +78,13 @@ than receiving synthesized input.
   viewer to the stream. The viewer renders the bounded rows, sends command text on submit, exposes an
   explicit interrupt, and can detach without closing the PTY.
 - **VS Code**: `maieutics.openTerminal` lists the addressed session's terminals and opens an
-  integrated pseudoterminal. Keyboard input is forwarded through the input route; `Ctrl+C` is written
-  as the interrupt byte the PTY's line discipline expects. The viewer is transient and does not own
-  the terminal's lifetime.
+  integrated pseudoterminal. Keyboard input is forwarded through the input route; `Ctrl+C` goes
+  through the interrupt route, and pseudoterminal dimension changes resize the PTY through the
+  resize route when the server advertises it. The viewer is transient and does not own the
+  terminal's lifetime.
 
 ## Deferred
 
-- PTY resize (the kernel owns a fixed size in this version).
 - Scrollback beyond the emulator's screen; the frame is the current screen only.
 - A user-initiated close for persistent terminals; the model's `terminal_close` and the task cancel
   endpoint remain the close surfaces.

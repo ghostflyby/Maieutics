@@ -43,6 +43,8 @@ internal sealed class TerminalSession : IAsyncDisposable
     private readonly UTF8Encoding _utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
     private bool _cursorBlink;
     private CursorStyle _cursorStyle = CursorStyle.Block;
+    private int _columns;
+    private int _rows;
     private int _disposeState;
     private int? _exitCode;
     private string[]? _lastRowTexts;
@@ -91,10 +93,12 @@ internal sealed class TerminalSession : IAsyncDisposable
         _options = options;
         _factory = factory;
         _logger = logger;
+        _columns = options.Columns;
+        _rows = options.Rows;
         _terminal = new Terminal(new XTerm.Options.TerminalOptions
         {
-            Cols = options.Columns,
-            Rows = options.Rows,
+            Cols = _columns,
+            Rows = _rows,
             Scrollback = 0
         });
         // The emulator has no cursor-style getter; it only raises CursorStyleChanged (DECSCUSR). The pump
@@ -160,6 +164,47 @@ internal sealed class TerminalSession : IAsyncDisposable
 
             await signal.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Resizes both the child's pseudo-terminal and the emulator to the given
+    /// character-cell dimensions. The resize publishes a view-state change so an attached
+    /// viewer redraws at the new size; a session that has not started keeps the size for its
+    /// launch. The model snapshot baseline is dropped, so its next read is a complete frame.</summary>
+    /// <returns><see langword="false" /> when the child's pseudo-terminal rejected the resize;
+    /// the emulator keeps its previous size in that case.</returns>
+    internal bool TryResize(int columns, int rows)
+    {
+        if (columns < 1 || rows < 1) return false;
+
+        var process = Volatile.Read(ref _process);
+        if (process is not null)
+        {
+            try
+            {
+                process.Resize(columns, rows);
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or
+                                               InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                return false;
+            }
+        }
+
+        lock (_terminalGate)
+        {
+            Volatile.Write(ref _columns, columns);
+            Volatile.Write(ref _rows, rows);
+            _terminal.Resize(columns, rows);
+            _lastRowTexts = null;
+        }
+
+        lock (_stateGate)
+        {
+            _stateVersion++;
+        }
+
+        NotifyViewChanged();
+        return true;
     }
 
     public async ValueTask DisposeAsync()
@@ -273,7 +318,7 @@ internal sealed class TerminalSession : IAsyncDisposable
                 lock (_terminalGate)
                 {
                     _terminal.Reset();
-                    _terminal.Resize(_options.Columns, _options.Rows);
+                    _terminal.Resize(_columns, _rows);
                     _screenVersion = 0;
                     _cursorStyle = CursorStyle.Block;
                     _cursorBlink = false;
@@ -322,7 +367,8 @@ internal sealed class TerminalSession : IAsyncDisposable
         return ProcessLaunchThread<ITerminalProcess>.Start(() =>
         {
             var child = _factory.Start(
-                launch.Argv[0], arguments, _workingDirectory, launch.Environment, _options.Columns, _options.Rows);
+                launch.Argv[0], arguments, _workingDirectory, launch.Environment,
+                Volatile.Read(ref _columns), Volatile.Read(ref _rows));
             child.GracefulExitTimeout = _options.GracefulExitTimeout;
             child.Exited += OnProcessExited;
             return child;
@@ -1126,30 +1172,26 @@ internal sealed class TerminalSession : IAsyncDisposable
     /// that completed, or a persistent child that faulted, during startup).</summary>
     private void SetStateIdleIfStarting()
     {
-        var changed = false;
         lock (_stateGate)
         {
             if (_state != TerminalSessionState.Starting) return;
             _state = TerminalSessionState.Idle;
             PublishStateLocked();
-            changed = true;
         }
 
-        if (changed) NotifyViewChanged();
+        NotifyViewChanged();
     }
 
     private void MarkFaulted()
     {
-        var changed = false;
         lock (_stateGate)
         {
             if (_state is TerminalSessionState.Closing or TerminalSessionState.Closed) return;
             _state = TerminalSessionState.Faulted;
             PublishStateLocked();
-            changed = true;
         }
 
-        if (changed) NotifyViewChanged();
+        NotifyViewChanged();
     }
 
     private AgentToolException CreateFaultedException()

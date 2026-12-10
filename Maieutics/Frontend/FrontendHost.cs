@@ -237,6 +237,8 @@ internal sealed class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/agent/sessions/{sessionId}/memory", HandleWriteMemory);
         frontend.MapDelete("/v1/agent/sessions/{sessionId}/memory/{noteId}", HandleDeleteMemory);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/tasks", HandleListTasks);
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/tasks/{taskId}", HandleReadSessionTask);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/tasks/{taskId}", HandleCancelSessionTask);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/tasks/{kind}/{id}", HandleReadTask);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/tasks/cancel", HandleCancelTask);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/terminals", HandleListTerminals);
@@ -244,6 +246,7 @@ internal sealed class FrontendHost : IAsyncDisposable
             .WithMetadata(FrontendQueryTokenMetadata.Instance);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/input", HandleTerminalInput);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/interrupt", HandleTerminalInterrupt);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/resize", HandleTerminalResize);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/view/entries",
             (HttpContext context, string sessionId, int? offset, int? limit, string? epoch) => GuardAsync(context, () =>
             {
@@ -950,6 +953,34 @@ internal sealed class FrontendHost : IAsyncDisposable
             TaskResourceJsonContext.Default.TaskResourceSnapshotArray);
     });
 
+    /// <summary>Reads one live task of the addressed session from its path identifier alone.
+    /// The identifier is resolved inside the addressed session's namespace, so a task of
+    /// another session is the typed 404, and an identifier shared by two live authorities is
+    /// the typed <c>task_ambiguous</c> conflict.</summary>
+    private Task HandleReadSessionTask(HttpContext context, string sessionId, string taskId) =>
+        GuardAsync(context, async () =>
+        {
+            var ownerSessionId = _service.ResolveSessionId(sessionId);
+            var snapshot = await RequireTaskResources()
+                .ReadSessionTaskByIdAsync(ownerSessionId, taskId, context.RequestAborted)
+                .ConfigureAwait(false);
+            return Results.Json(snapshot, TaskResourceJsonContext.Default.TaskResourceSnapshot);
+        });
+
+    /// <summary>Cancels one live task of the addressed session by its path identifier and
+    /// answers the task's terminal snapshot. Resolution and ownership are both anchored to the
+    /// addressed session, so a task of another session is the typed 404 rather than a
+    /// distinguishable denial.</summary>
+    private Task HandleCancelSessionTask(HttpContext context, string sessionId, string taskId) =>
+        GuardAsync(context, async () =>
+        {
+            var ownerSessionId = _service.ResolveSessionId(sessionId);
+            var snapshot = await RequireTaskResources()
+                .CancelSessionTaskByIdAsync(ownerSessionId, taskId, context.RequestAborted)
+                .ConfigureAwait(false);
+            return Results.Json(snapshot, TaskResourceJsonContext.Default.TaskResourceSnapshot);
+        });
+
     /// <summary>Reads one task by its authority and path id inside the addressed session's
     /// namespace; the composed URI embeds that session, so the read stays scoped to it.</summary>
     private Task HandleReadTask(HttpContext context, string sessionId, string kind, string id) =>
@@ -1056,7 +1087,7 @@ internal sealed class FrontendHost : IAsyncDisposable
                 }
 
                 TerminalInfo info;
-                Maieutics.Execution.TerminalFrame frame;
+                TerminalFrame frame;
                 long stateVersion;
                 try
                 {
@@ -1099,9 +1130,11 @@ internal sealed class FrontendHost : IAsyncDisposable
         }
         catch (OperationCanceledException) when (peer.IsCancellationRequested)
         {
+            // The host shut down or the viewer went away; the terminal session stays live.
         }
         catch (WebSocketException)
         {
+            // The viewer disconnected; the terminal session is untouched.
         }
         catch (InvalidOperationException)
         {
@@ -1194,6 +1227,49 @@ internal sealed class FrontendHost : IAsyncDisposable
             }
         });
 
+    /// <summary>Resizes the addressed terminal through the registry, applying the size to the
+    /// child's pseudo-terminal and to the emulator, and answers the resulting bounded full
+    /// redraw. The viewer owns only its view: the terminal session's launch and input policy
+    /// are unchanged by a resize.</summary>
+    private async Task HandleTerminalResize(HttpContext context, string sessionId, string terminalId)
+    {
+        var request = await ReadJsonAsync(
+            context, FrontendJsonContext.Default.FrontendTerminalResizeRequest).ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, () =>
+        {
+            if (request.Columns is < 1 or > FrontendTerminalResizeRequest.MaximumColumns ||
+                request.Rows is < 1 or > FrontendTerminalResizeRequest.MaximumRows)
+                throw new FrontendFailureException(
+                    FrontendErrors.InvalidRequest,
+                    "A terminal resize must be within the bounded character-cell range.");
+
+            var owner = _service.ResolveSessionId(sessionId);
+            var terminals = RequireTerminals();
+            try
+            {
+                if (!terminals.Resize(owner, terminalId, request.Columns, request.Rows))
+                    throw new FrontendFailureException(
+                        "terminal_resize_denied",
+                        "The terminal's pseudo-terminal rejected the resize.");
+                var session = terminals.Find(owner, terminalId) ?? throw TerminalMissing(terminalId);
+                var info = session.GetSnapshot();
+                return Task.FromResult(Results.Json(
+                    ProjectTerminalFrame("terminal.frame", info, session.CaptureViewFrame()),
+                    FrontendJsonContext.Default.FrontendTerminalFrame));
+            }
+            catch (AgentToolException exception)
+            {
+                throw new FrontendFailureException(exception.Code, exception.Message);
+            }
+            catch (ArgumentException)
+            {
+                throw TerminalMissing(terminalId);
+            }
+        });
+    }
+
     private static FrontendFailureException TerminalMissing(string terminalId) =>
         new("terminal_session_not_found",
             $"The terminal session '{terminalId}' does not exist in the addressed Agent session.");
@@ -1201,7 +1277,7 @@ internal sealed class FrontendHost : IAsyncDisposable
     private static FrontendTerminalFrame ProjectTerminalFrame(
         string type,
         TerminalInfo info,
-        Maieutics.Execution.TerminalFrame frame)
+        TerminalFrame frame)
     {
         return new FrontendTerminalFrame(
             type,
@@ -2530,9 +2606,11 @@ internal sealed class FrontendHost : IAsyncDisposable
             "resource_invalid_uri" => StatusCodes.Status400BadRequest,
             "task_cancel_failed" => StatusCodes.Status502BadGateway,
             "task_plane_unavailable" => StatusCodes.Status503ServiceUnavailable,
+            "task_ambiguous" => StatusCodes.Status409Conflict,
             "terminal_session_not_found" => StatusCodes.Status404NotFound,
             "terminal_plane_unavailable" => StatusCodes.Status503ServiceUnavailable,
             "terminal_input_denied" => StatusCodes.Status403Forbidden,
+            "terminal_resize_denied" => StatusCodes.Status409Conflict,
             FrontendErrors.SkillUnknown => StatusCodes.Status404NotFound,
             FrontendErrors.McpPromptUnknown => StatusCodes.Status404NotFound,
             FrontendErrors.McpPromptUnavailable => StatusCodes.Status409Conflict,

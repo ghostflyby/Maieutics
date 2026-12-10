@@ -296,6 +296,13 @@ internal sealed class TerminalRegistry(
         return await session.ExecuteInputAsync(batch, snapshotRequest, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Resizes one session-owned terminal. The owner id is the authorization anchor,
+    /// so a terminal id of another Agent session is indistinguishable from a missing one.</summary>
+    internal bool Resize(AgentSessionId ownerSessionId, string sessionId, int columns, int rows)
+    {
+        return GetExisting(ownerSessionId, sessionId).TryResize(columns, rows);
+    }
+
     internal async Task<TerminalInputResult> ExecuteAsync(
         AgentSessionId ownerSessionId,
         TerminalInputBatch batch,

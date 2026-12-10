@@ -313,7 +313,7 @@
   "gitDirty": "dirty",
   "gitUnchanged": "unchanged",
   "gitNoRepository": "No Git repository contains this workspace.",
-  "gitUnavailable": "Git status is unavailable: {0}"
+  "gitUnavailable": "Git status is unavailable: {0}",
   "terminals": "Terminals",
   "terminalViewer": "Terminal viewer",
   "refreshTerminals": "Refresh terminals",

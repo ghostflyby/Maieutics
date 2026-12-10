@@ -119,6 +119,35 @@ public sealed class FrontendTerminalViewTests
         Assert.Equal("closed", closed.GetProperty("state").GetString());
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task ViewerResizeAppliesToThePtyAndAnswersAFullRedraw()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        await using var fixture = await TerminalViewFixture.StartAsync(token);
+        var owner = fixture.Manager.Id;
+        var other = fixture.Manager.StartNew();
+        var run = await fixture.StartPersistentAsync(owner, token);
+
+        using var resized = await fixture.PostResizeAsync(owner, run.SessionId, 100, 40, token);
+        Assert.Equal(HttpStatusCode.OK, resized.StatusCode);
+        var frame = await resized.Content.ReadFromJsonAsync<JsonElement>(token);
+        Assert.Equal("terminal.frame", frame.GetProperty("type").GetString());
+        Assert.Equal(100, frame.GetProperty("columns").GetInt32());
+        Assert.Equal(40, frame.GetProperty("rows").GetInt32());
+        Assert.Equal(100, fixture.Process.Columns);
+        Assert.Equal(40, fixture.Process.Rows);
+
+        using var invalid = await fixture.PostResizeAsync(owner, run.SessionId, 0, 40, token);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Equal("invalid_request", await ErrorCodeAsync(invalid, token));
+
+        using var foreign = await fixture.PostResizeAsync(other, run.SessionId, 100, 40, token);
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal("terminal_session_not_found", await ErrorCodeAsync(foreign, token));
+    }
+
     private static async Task<string?> ErrorCodeAsync(HttpResponseMessage response, CancellationToken token)
     {
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(token);
@@ -234,6 +263,19 @@ public sealed class FrontendTerminalViewTests
             return Client.PostAsync(
                 $"/v1/agent/sessions/{owner.Value:N}/terminals/{terminalId}/interrupt",
                 content: null,
+                cancellationToken);
+        }
+
+        internal Task<HttpResponseMessage> PostResizeAsync(
+            AgentSessionId owner,
+            string terminalId,
+            int columns,
+            int rows,
+            CancellationToken cancellationToken)
+        {
+            return Client.PostAsJsonAsync(
+                $"/v1/agent/sessions/{owner.Value:N}/terminals/{terminalId}/resize",
+                new { columns, rows },
                 cancellationToken);
         }
 

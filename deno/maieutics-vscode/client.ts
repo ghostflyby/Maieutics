@@ -405,6 +405,24 @@ export class FrontendClient {
     );
   }
 
+  /** Resizes one terminal's pseudo-terminal and emulator to the requested
+   * character-cell dimensions; the response is the resulting full redraw. */
+  async terminalResize(
+    sessionId: string,
+    terminalId: string,
+    columns: number,
+    rows: number,
+    signal?: AbortSignal,
+  ): Promise<TerminalFrame> {
+    return await this.post(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }/resize`,
+      { columns, rows },
+      signal,
+    );
+  }
+
   /** Opens the half-duplex terminal screen socket. Frames are bounded full
    * redraws; input and interrupt never ride this socket. */
   async *terminalFrames(

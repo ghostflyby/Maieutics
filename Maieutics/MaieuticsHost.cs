@@ -915,7 +915,12 @@ public static class MaieuticsHost
     internal static AgentSubagentOptions? CreateSubagentOptions(IServiceProvider services)
     {
         var configuration = services.GetService<IConfiguration>();
-        var maxDepth = ReadIntSetting(configuration, "Maieutics:Agent:Subagents:MaxDepth") ?? 1;
+        var rawDepth = configuration?["Maieutics:Agent:Subagents:MaxDepth"];
+        // A malformed depth disables spawning instead of falling back to the enabled default:
+        // an operator who tried to constrain depth must not get the opposite posture.
+        var maxDepth = 1;
+        if (rawDepth is not null && (!int.TryParse(rawDepth, out maxDepth) || maxDepth < 0))
+            return null;
         if (maxDepth <= 0)
             return null;
 

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -359,6 +360,64 @@ public sealed class TaskResourceTests
             NullLogger<TerminalSession>.Instance,
             TestPermissionPolicies.Unconfigured(),
             TestPermissionPolicies.ProcessSandboxOff());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task PathIdentifiersResolveAcrossAuthoritiesOnlyWhenUnique()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var owner = AgentSessionId.Create();
+        var taskId = Guid.NewGuid().ToString("N");
+
+        var ambiguous = new TaskResourceProvider(
+        [
+            new StaticTaskSource("agent", taskId),
+            new StaticTaskSource("terminal", taskId)
+        ]);
+        var collision = await Assert.ThrowsAnyAsync<ResourceException>(
+            () => ambiguous.ReadSessionTaskByIdAsync(owner, taskId, token).AsTask());
+        Assert.Equal("task_ambiguous", collision.Code);
+
+        var unique = new TaskResourceProvider(
+        [
+            new StaticTaskSource("agent", "different"),
+            new StaticTaskSource("terminal", null)
+        ]);
+        var snapshot = await unique.ReadSessionTaskByIdAsync(owner, "different", token);
+        Assert.Equal("working", snapshot.Status);
+
+        var missing = await Assert.ThrowsAnyAsync<ResourceException>(
+            () => unique.ReadSessionTaskByIdAsync(owner, "missing", token).AsTask());
+        Assert.Equal("resource_not_found", missing.Code);
+
+        var malformed = await Assert.ThrowsAnyAsync<ResourceException>(
+            () => unique.ReadSessionTaskByIdAsync(owner, "not a segment", token).AsTask());
+        Assert.Equal("resource_invalid_uri", malformed.Code);
+    }
+
+    /// <summary>A source that exposes one optional fixed path identifier under its authority.</summary>
+    private sealed class StaticTaskSource(string authority, string? exposedId) : ITaskResourceSource
+    {
+        public string Authority { get; } = authority;
+
+        public ImmutableArray<ResourceCatalogEntry> ListTasks(CancellationToken cancellationToken) => [];
+
+        public ValueTask<TaskResourceSnapshot?> ReadTaskAsync(Uri uri, CancellationToken cancellationToken)
+        {
+            var id = uri.Segments[^1];
+            return ValueTask.FromResult(
+                exposedId is not null && string.Equals(id, exposedId, StringComparison.Ordinal)
+                    ? new TaskResourceSnapshot(uri.ToString(), Authority, "working", null)
+                    : null);
+        }
+
+        public ValueTask<TaskResourceSnapshot> WaitTaskAsync(
+            Uri uri,
+            TimeSpan timeout,
+            CancellationToken cancellationToken) => throw new ResourceException("resource_not_found", "not waitable");
+
+        public ValueTask<TaskResourceSnapshot> CancelTaskAsync(Uri uri, CancellationToken cancellationToken) =>
+            throw new ResourceException("resource_not_found", "not cancellable");
     }
 
     private sealed class TaskHarness : IAsyncDisposable

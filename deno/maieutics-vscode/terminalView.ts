@@ -9,12 +9,15 @@ export class SessionTerminal implements vscode.Pseudoterminal, vscode.Disposable
   private readonly closes = new vscode.EventEmitter<number>();
   private readonly owner = new AbortController();
   private closed = false;
+  private columns = 0;
+  private rows = 0;
 
   constructor(
     private readonly client: FrontendClient,
     private readonly sessionId: string,
     private readonly terminalId: string,
     readonly label: string,
+    private readonly resizeEnabled: boolean,
   ) {}
 
   readonly onDidWrite = this.writes.event;
@@ -30,12 +33,36 @@ export class SessionTerminal implements vscode.Pseudoterminal, vscode.Disposable
 
   handleInput(data: string): void {
     if (this.closed || !data) return;
+    // Ctrl+C is the terminal interrupt, not text: route it through the same key
+    // path the model's terminal tools use instead of the bounded text writer.
+    if (data === "\x03") {
+      void this.client.terminalInterrupt(this.sessionId, this.terminalId, this.owner.signal)
+        .then((frame) => this.writes.fire(renderTerminalFrame(frame)))
+        .catch((error) => this.fail("interrupt", error));
+      return;
+    }
     void this.client.terminalInput(this.sessionId, this.terminalId, data, this.owner.signal)
-      .catch((error) => this.writes.fire(`\r\n[input failed: ${String(error)}]\r\n`));
+      .then((frame) => this.writes.fire(renderTerminalFrame(frame)))
+      .catch((error) => this.fail("input", error));
   }
 
-  setDimensions(): void {
-    // The kernel owns a fixed PTY size; resize is not part of the v1 stream.
+  setDimensions(dimensions: vscode.TerminalDimensions): void {
+    if (this.closed || !this.resizeEnabled) return;
+    const columns = Math.floor(dimensions.columns);
+    const rows = Math.floor(dimensions.rows);
+    if (columns < 1 || rows < 1 || columns > 500 || rows > 500) return;
+    if (columns === this.columns && rows === this.rows) return;
+    this.columns = columns;
+    this.rows = rows;
+    void this.client.terminalResize(
+      this.sessionId,
+      this.terminalId,
+      columns,
+      rows,
+      this.owner.signal,
+    )
+      .then((frame) => this.writes.fire(renderTerminalFrame(frame)))
+      .catch((error) => this.fail("resize", error));
   }
 
   dispose(): void {
@@ -44,6 +71,11 @@ export class SessionTerminal implements vscode.Pseudoterminal, vscode.Disposable
     this.owner.abort();
     this.writes.dispose();
     this.closes.dispose();
+  }
+
+  private fail(action: string, error: unknown): void {
+    if (this.closed) return;
+    this.writes.fire(`\r\n[${action} failed: ${String(error)}]\r\n`);
   }
 
   private async pump(): Promise<void> {
@@ -94,11 +126,13 @@ export class TerminalViews implements vscode.Disposable {
       return;
     }
     const client = await this.clientOf();
+    const capabilities = await client.capabilities().catch(() => undefined);
     const pty = new SessionTerminal(
       client,
       sessionId,
       terminal.sessionId,
       `Maieutics ${terminal.kind} ${terminal.sessionId.slice(-8)}`,
+      capabilities?.terminal?.resize === true,
     );
     const created = vscode.window.createTerminal({
       name: `Maieutics ${terminal.kind} ${terminal.sessionId.slice(-8)}`,

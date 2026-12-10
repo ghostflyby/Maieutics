@@ -204,6 +204,77 @@ internal sealed class TaskResourceProvider : IResourceCatalogProvider
                    $"The task resource '{uri}' does not exist.");
     }
 
+    /// <summary>Reads one live task of the addressed session from its path identifier alone.
+    /// Every registered authority is composed with the addressed session, so a task owned by
+    /// another session is indistinguishable from a missing one. An identifier carried by two
+    /// live tasks of different authorities is rejected instead of guessed.</summary>
+    /// <exception cref="ResourceException">
+    ///     <c>resource_invalid_uri</c> when the identifier is not a URI path segment;
+    ///     <c>resource_not_found</c> when no live task of the addressed session matches;
+    ///     <c>task_ambiguous</c> when more than one authority's live task matches.
+    /// </exception>
+    internal async ValueTask<TaskResourceSnapshot> ReadSessionTaskByIdAsync(
+        AgentSessionId sessionId,
+        string taskId,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await ResolveSessionTaskAsync(sessionId, taskId, cancellationToken)
+            .ConfigureAwait(false);
+        return resolved.Snapshot;
+    }
+
+    /// <summary>Cancels one live task of the addressed session by its path identifier. The
+    /// task is resolved inside the addressed session first, so cancellation cannot cross the
+    /// session boundary; the source's own idempotent terminal-snapshot semantics are
+    /// preserved for an already-terminal task.</summary>
+    /// <exception cref="ResourceException">
+    ///     The same resolution failures as <see cref="ReadSessionTaskByIdAsync" />, plus the
+    ///     source's <c>task_cancel_failed</c> when it cannot settle the task.
+    /// </exception>
+    internal async ValueTask<TaskResourceSnapshot> CancelSessionTaskByIdAsync(
+        AgentSessionId sessionId,
+        string taskId,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await ResolveSessionTaskAsync(sessionId, taskId, cancellationToken)
+            .ConfigureAwait(false);
+        return await CancelTaskAsync(resolved.Uri, sessionId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<(TaskResourceSnapshot Snapshot, string Uri)> ResolveSessionTaskAsync(
+        AgentSessionId sessionId,
+        string taskId,
+        CancellationToken cancellationToken)
+    {
+        if (!IsTaskSegment(taskId))
+            throw new ResourceException(
+                "resource_invalid_uri",
+                "The task identifier must be a non-empty URI path segment.");
+
+        TaskResourceSnapshot? match = null;
+        string? matchUri = null;
+        foreach (var authority in _sourcesByAuthority.Keys)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!TryComposeSessionTaskUri(sessionId, authority, taskId, out var uri)) continue;
+            var snapshot = await ReadSnapshotAsync(uri, cancellationToken).ConfigureAwait(false);
+            if (snapshot is null) continue;
+            if (match is not null)
+                throw new ResourceException(
+                    "task_ambiguous",
+                    $"'{taskId}' names live tasks in more than one authority of the addressed session.");
+            match = snapshot;
+            matchUri = uri;
+        }
+
+        if (match is null || matchUri is null)
+            throw new ResourceException(
+                "resource_not_found",
+                $"No live task '{taskId}' exists in the addressed Agent session.");
+
+        return (match, matchUri);
+    }
+
     /// <summary>Whether the value is an absolute URI in the reserved task scheme.</summary>
     internal static bool IsTaskUri(string? uri)
     {

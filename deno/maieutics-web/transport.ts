@@ -218,6 +218,25 @@ export class BrowserConnection {
       "POST",
     );
   }
+
+  /** Resizes one terminal's pseudo-terminal and emulator, answering the new
+   * bounded full redraw. The viewer never owns the terminal's lifetime. */
+  async terminalResize(
+    sessionId: string,
+    terminalId: string,
+    columns: number,
+    rows: number,
+    signal: AbortSignal,
+  ): Promise<TerminalFrame> {
+    return await this.request<TerminalFrame>(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }/resize`,
+      signal,
+      "POST",
+      { columns, rows },
+    );
+  }
   /** Separate bounded half-duplex channels; browsers never announce IDE capabilities. */
   frames<T extends ViewFrame | EventFrame>(
     sessionId: string,

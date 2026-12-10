@@ -129,6 +129,62 @@ public sealed class FrontendTaskPlaneTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task PathIdentifierRouteReadsAndCancelsInsideTheAddressedSession()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        await using var fixture = await TaskPlaneFixture.StartAsync(token);
+        var owner = fixture.Manager.Id;
+        var other = fixture.Manager.StartNew();
+        var oneShot = await fixture.StartOneShotAsync(owner, token);
+
+        using var read = await fixture.GetTaskAsync(owner, oneShot.Result.SessionId, token);
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        var snapshot = await read.Content.ReadFromJsonAsync<JsonElement>(token);
+        Assert.Equal(oneShot.Uri, snapshot.GetProperty("uri").GetString());
+        Assert.Equal("working", snapshot.GetProperty("status").GetString());
+
+        using var foreign = await fixture.GetTaskAsync(other, oneShot.Result.SessionId, token);
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal("resource_not_found", await ErrorCodeAsync(foreign, token));
+
+        using var cancelled = await fixture.PostTaskCancelAsync(owner, oneShot.Result.SessionId, token);
+        Assert.Equal(HttpStatusCode.OK, cancelled.StatusCode);
+        Assert.Equal("cancel", await StatusAsync(cancelled, token));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task PathIdentifierRouteAnswersTypedErrorsForUnknownSessionsAndIds()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        await using var fixture = await TaskPlaneFixture.StartAsync(token);
+        var owner = fixture.Manager.Id;
+        var taskId = Guid.NewGuid().ToString("N");
+
+        using var unknownSessionRead = await fixture.Client.GetAsync(
+            $"/v1/agent/sessions/{UnknownSession}/tasks/{taskId}", token);
+        Assert.Equal(HttpStatusCode.NotFound, unknownSessionRead.StatusCode);
+        Assert.Equal("not_found", await ErrorCodeAsync(unknownSessionRead, token));
+
+        using var unknownSessionCancel = await fixture.Client.PostAsync(
+            $"/v1/agent/sessions/{UnknownSession}/tasks/{taskId}", null, token);
+        Assert.Equal(HttpStatusCode.NotFound, unknownSessionCancel.StatusCode);
+        Assert.Equal("not_found", await ErrorCodeAsync(unknownSessionCancel, token));
+
+        using var unknownTask = await fixture.GetTaskAsync(owner, taskId, token);
+        Assert.Equal(HttpStatusCode.NotFound, unknownTask.StatusCode);
+        Assert.Equal("resource_not_found", await ErrorCodeAsync(unknownTask, token));
+
+        using var malformed = await fixture.Client.GetAsync(
+            $"/v1/agent/sessions/{owner.Value:N}/tasks/{Uri.EscapeDataString("bad id")}", token);
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        Assert.Equal("resource_invalid_uri", await ErrorCodeAsync(malformed, token));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task UnknownSessionsAnswerNotFoundBeforeTaskLogic()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -233,6 +289,24 @@ public sealed class FrontendTaskPlaneTests
         internal Task<HttpResponseMessage> PostCancelAsync(AgentSessionId sessionId, string uri, CancellationToken token)
         {
             return PostCancelAsync(sessionId.Value.ToString("N"), uri, token);
+        }
+
+        internal Task<HttpResponseMessage> GetTaskAsync(
+            AgentSessionId sessionId,
+            string taskId,
+            CancellationToken token)
+        {
+            return Client.GetAsync(
+                $"/v1/agent/sessions/{sessionId.Value:N}/tasks/{Uri.EscapeDataString(taskId)}", token);
+        }
+
+        internal Task<HttpResponseMessage> PostTaskCancelAsync(
+            AgentSessionId sessionId,
+            string taskId,
+            CancellationToken token)
+        {
+            return Client.PostAsync(
+                $"/v1/agent/sessions/{sessionId.Value:N}/tasks/{Uri.EscapeDataString(taskId)}", null, token);
         }
 
         internal Task<HttpResponseMessage> PostCancelAsync(string sessionId, string uri, CancellationToken token)

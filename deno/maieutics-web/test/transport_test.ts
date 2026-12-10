@@ -189,6 +189,9 @@ Deno.test("terminal transport lists sessions, streams a bounded snapshot, and po
     assertEquals(request.headers.get("Authorization"), `Bearer ${"a".repeat(64)}`);
     if (url.pathname.endsWith("/input")) return Response.json({ type: "terminal.frame" });
     if (url.pathname.endsWith("/interrupt")) return Response.json({ type: "terminal.frame" });
+    if (url.pathname.endsWith("/resize")) {
+      return Response.json({ type: "terminal.frame", columns: 100, rows: 40 });
+    }
     return Response.json({
       terminals: [{ sessionId: "terminal", state: "idle", kind: "persistent" }],
     });
@@ -208,12 +211,17 @@ Deno.test("terminal transport lists sessions, streams a bounded snapshot, and po
       (await connection.terminalInterrupt("session", "terminal", owner.signal)).type,
       "terminal.frame",
     );
+    assertEquals(
+      (await connection.terminalResize("session", "terminal", 100, 40, owner.signal)).columns,
+      100,
+    );
     await closed.promise;
     assertEquals(requests, [
       "GET /v1/agent/sessions/session/terminals",
       "GET /v1/agent/sessions/session/terminals/terminal/stream",
       "POST /v1/agent/sessions/session/terminals/terminal/input",
       "POST /v1/agent/sessions/session/terminals/terminal/interrupt",
+      "POST /v1/agent/sessions/session/terminals/terminal/resize",
     ]);
   } finally {
     owner.abort();

@@ -19,8 +19,8 @@ export interface Capabilities {
   management?: { version: number };
   memory?: { version: number };
   context?: { version: number };
-  /** Session-owned terminal list, streaming screen frames, input, and interrupt. */
-  terminal?: { version: number };
+  /** Session-owned terminal list, streaming screen frames, input, interrupt, and resize. */
+  terminal?: { version: number; resize?: boolean };
   structuredInput?: { version: number; maxContextItems: number };
   protocolVersion: number;
   serverVersion: string;

@@ -1142,6 +1142,11 @@ internal sealed class FrontendHost : IAsyncDisposable
         }
         finally
         {
+            // Send the close frame before tearing the transport down: disposing an open
+            // socket aborts it, and a peer that has not yet read the last terminal frame
+            // then observes a reset instead of a completed close handshake.
+            await CloseSocketOutputAsync(
+                socket, WebSocketCloseStatus.NormalClosure, "terminal closed").ConfigureAwait(false);
             await peer.CancelAsync().ConfigureAwait(false);
             try
             {

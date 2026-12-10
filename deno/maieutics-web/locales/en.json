@@ -314,6 +314,7 @@
   "gitUnchanged": "unchanged",
   "gitNoRepository": "No Git repository contains this workspace.",
   "gitUnavailable": "Git status is unavailable: {0}",
+  "tasks": "Tasks",
   "terminals": "Terminals",
   "terminalViewer": "Terminal viewer",
   "refreshTerminals": "Refresh terminals",

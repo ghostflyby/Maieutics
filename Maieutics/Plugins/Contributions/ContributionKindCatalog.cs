@@ -22,6 +22,7 @@ internal static class ContributionKindCatalog
         SkillsContributionKind.Instance,
         SystemPromptContributionKind.Instance,
         UiContributionKind.Instance,
+        ModelProviderContributionKind.Instance,
     ];
 
     /// <summary>The contract claiming the extensions kind (any spelling), or null when

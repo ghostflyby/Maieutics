@@ -701,14 +701,20 @@ public sealed class PluginManifestTests
 
         var diagnostic = Assert.Single(descriptor.ExtensionDiagnostics);
         Assert.Contains("FutureKind", diagnostic);
-        Assert.Contains($"known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}", diagnostic);
+        Assert.Contains(
+            $"known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
+            $"SystemPrompt, {ModelProviderContributionKind.Instance.KindName}",
+            diagnostic);
         Assert.DoesNotContain("recommended", diagnostic);
 
         // The known-kinds list is the extensions grammar's participation set, ending
         // exactly at it: data-entry-only kinds (whose names are not extensions kinds)
         // never join, while any newly catalogued extensions kind joins by claiming its
         // name — with or without a compute form.
-        Assert.EndsWith($"(known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, SystemPrompt).", diagnostic);
+        Assert.EndsWith(
+            $"(known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
+            $"SystemPrompt, {ModelProviderContributionKind.Instance.KindName}).",
+            diagnostic);
     }
 
     [Fact]

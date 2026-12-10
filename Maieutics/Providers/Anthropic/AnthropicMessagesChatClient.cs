@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -12,7 +11,7 @@ namespace Maieutics.Providers.Anthropic;
 
 internal sealed class AnthropicMessagesChatClient : IChatClient
 {
-    private const string AnthropicVersion = "2023-06-01";
+    internal const string AnthropicVersion = "2023-06-01";
 
     /// <summary>Anthropic's server-executed web search tool. The version selects behavior; no
     /// beta header is involved.</summary>
@@ -170,7 +169,7 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         // The BCL parser owns SSE framing (multi-line data, CRLF, comments, and an EOF that
         // closes the final event without a trailing blank line), so the adapter only maps each
         // event payload.
-        await foreach (var item in SseParser.Create(new EndOfStreamTerminatedStream(stream))
+        await foreach (var item in SseStreams.Create(stream)
                            .EnumerateAsync(cancellationToken).ConfigureAwait(false))
         {
             if (string.IsNullOrWhiteSpace(item.Data)) continue;
@@ -1078,76 +1077,6 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
     {
         var value = endpoint.AbsoluteUri;
         return value.EndsWith('/') ? endpoint : new Uri(value + '/');
-    }
-
-    /// <summary>Terminates a final SSE event that the server closed without a trailing blank
-    /// line. The BCL parser dispatches an event only on a line boundary, so a stream that ends
-    /// mid-line would otherwise lose its last event; appending blank lines at EOF makes the EOF
-    /// itself the boundary.</summary>
-    private sealed class EndOfStreamTerminatedStream(Stream inner) : Stream
-    {
-        private static readonly byte[] Terminator = "\n\n"u8.ToArray();
-        private int _terminatorOffset;
-        private bool _terminated;
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count)
-        {
-            throw new NotSupportedException();
-        }
-
-        public override async ValueTask<int> ReadAsync(
-            Memory<byte> buffer,
-            CancellationToken cancellationToken = default)
-        {
-            if (_terminated) return 0;
-
-            var read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (read != 0) return read;
-            if (_terminatorOffset >= Terminator.Length)
-            {
-                _terminated = true;
-                return 0;
-            }
-
-            var remaining = Terminator.Length - _terminatorOffset;
-            var count = Math.Min(buffer.Length, remaining);
-            Terminator.AsMemory(_terminatorOffset, count).CopyTo(buffer);
-            _terminatorOffset += count;
-            return count;
-        }
-
-        public override void Flush()
-        {
-        }
-
-        public override long Seek(long offset, SeekOrigin origin)
-        {
-            throw new NotSupportedException();
-        }
-
-        public override void SetLength(long value)
-        {
-            throw new NotSupportedException();
-        }
-
-        public override void Write(byte[] buffer, int offset, int count)
-        {
-            throw new NotSupportedException();
-        }
     }
 
     /// <summary>The usage Anthropic has reported for the message currently streaming. Input

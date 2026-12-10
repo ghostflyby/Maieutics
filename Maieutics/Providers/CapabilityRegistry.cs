@@ -54,15 +54,34 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
                 ]),
             // The Anthropic Messages API serves its server-executed web search tool; it has no
             // equivalent for the other hosted names.
-            ["api.anthropic.com"] = new("anthropic", ["WebSearch", "ImageInput", "DocumentInput"])
+            ["api.anthropic.com"] = new("anthropic", ["WebSearch", "ImageInput", "DocumentInput"]),
+            ["generativelanguage.googleapis.com"] = new("google",
+                ["WebSearch", "ImageInput", "DocumentInput"])
         };
+
+    /// <summary>Azure OpenAI resource hosts are per deployment, so the built-in vendor is
+    /// recognized by suffix instead of an exact host. The served capabilities are OpenAI's,
+    /// gated by the source's API flavor.</summary>
+    private static readonly BuiltInVendor AzureOpenAiVendor = new(
+        "azure-openai",
+        [
+            "WebSearch", "FileSearch", "CodeInterpreter", "ComputerUse", "ImageGeneration",
+            "ImageInput", "ApplyPatch", "Mcp"
+        ]);
+
+    private static readonly IReadOnlyList<BuiltInVendorSuffix> BuiltInVendorSuffixes =
+    [
+        new(".openai.azure.com", AzureOpenAiVendor),
+        new(".cognitiveservices.azure.com", AzureOpenAiVendor)
+    ];
 
     /// <summary>The vendor host to assume for each provider when no endpoint is configured.</summary>
     private static readonly IReadOnlyDictionary<string, string> DefaultVendorHosts =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["OpenAI"] = "api.openai.com",
-            ["Anthropic"] = "api.anthropic.com"
+            ["Anthropic"] = "api.anthropic.com",
+            ["Google"] = "generativelanguage.googleapis.com"
         };
 
     private readonly IReadOnlyDictionary<string, EndpointCapabilityProfile> _endpointProfiles;
@@ -95,10 +114,16 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
 
         var vendorId = ResolveVendorId(source);
-        var knownVendor = IsKnownVendor(vendorId);
+        var declared = source is IDeclaredCapabilitySource declaredSource
+            ? declaredSource.DeclaredCapabilities
+            : [];
+        var knownVendor = IsKnownVendor(vendorId) || declared.Count > 0;
         var endpointProfile = GetEndpointProfile(source.EndpointUri);
         var aggregate = ResolveAggregateCapabilities(source, model, vendorId);
-        var remote = IntersectCapabilities(source.FormatCapabilities, aggregate);
+        if (declared.Count > 0) aggregate = UnionCapabilities(aggregate, declared);
+        var remote = UnionCapabilities(
+            IntersectCapabilities(source.FormatCapabilities, aggregate),
+            declared);
         var local = ResolveLocalKernelCapabilities(source, vendorId, model);
         var potential = UnionCapabilities(remote, local);
         var effective = knownVendor
@@ -148,7 +173,13 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
             if (pair.Value.EndpointHosts.Contains(host, StringComparer.OrdinalIgnoreCase))
                 return pair.Key;
 
-        return BuiltInVendors.TryGetValue(host, out var builtIn) ? builtIn.VendorId : null;
+        if (BuiltInVendors.TryGetValue(host, out var builtIn)) return builtIn.VendorId;
+
+        foreach (var suffix in BuiltInVendorSuffixes)
+            if (host.EndsWith(suffix.HostSuffix, StringComparison.OrdinalIgnoreCase))
+                return suffix.Vendor.VendorId;
+
+        return null;
     }
 
     private string? TryResolveHost(IConfiguredChatClientSource source)
@@ -182,12 +213,25 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
             return vendorProfile.Capabilities;
         }
 
-        if (BuiltInVendors.Values.FirstOrDefault(vendor =>
-                string.Equals(vendor.VendorId, vendorId, StringComparison.OrdinalIgnoreCase)) is { } builtIn)
-            return builtIn.Capabilities;
+        if (FindBuiltInVendor(vendorId) is { } builtIn) return builtIn.Capabilities;
 
         // An explicit vendor without catalog knowledge narrows nothing; the format is the ceiling.
         return source.FormatCapabilities;
+    }
+
+    private static BuiltInVendor? FindBuiltInVendor(string? vendorId)
+    {
+        if (vendorId is null) return null;
+
+        foreach (var builtIn in BuiltInVendors.Values)
+            if (string.Equals(builtIn.VendorId, vendorId, StringComparison.OrdinalIgnoreCase))
+                return builtIn;
+
+        foreach (var suffix in BuiltInVendorSuffixes)
+            if (string.Equals(suffix.Vendor.VendorId, vendorId, StringComparison.OrdinalIgnoreCase))
+                return suffix.Vendor;
+
+        return null;
     }
 
     /// <summary>
@@ -218,11 +262,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
 
         if (_vendorProfiles.ContainsKey(vendorId)) return true;
 
-        foreach (var builtIn in BuiltInVendors.Values)
-            if (string.Equals(builtIn.VendorId, vendorId, StringComparison.OrdinalIgnoreCase))
-                return true;
-
-        return false;
+        return FindBuiltInVendor(vendorId) is not null;
     }
 
     private EndpointCapabilityProfile? GetEndpointProfile(Uri? endpoint)
@@ -505,6 +545,16 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
     }
 
     private sealed record BuiltInVendor(string VendorId, IReadOnlyList<string> Capabilities);
+
+    private sealed record BuiltInVendorSuffix(string HostSuffix, BuiltInVendor Vendor);
+}
+
+/// <summary>Capability names a source declares explicitly. A plugin-declared provider is
+/// approved configuration, so its hints join the potential and effective sets even when the
+/// endpoint host is unknown to the built-in catalog.</summary>
+internal interface IDeclaredCapabilitySource
+{
+    IReadOnlyList<string> DeclaredCapabilities { get; }
 }
 
 /// <summary>The compatibility surface resolved for one model source and model.</summary>

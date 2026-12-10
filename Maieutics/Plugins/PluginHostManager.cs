@@ -13,6 +13,7 @@ using Maieutics.Mcp;
 using Maieutics.Permissions;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Processes;
+using Maieutics.Providers.Plugins;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Hosting;
@@ -949,6 +950,36 @@ internal sealed partial class PluginHostManager(
             return _registrations
                 .Where(registration => registration.ExtensionPoint == extensionPoint)
                 .ToArray();
+        }
+    }
+
+    /// <summary>Raised after a registry frame published a plugin set, so the configuration
+    /// snapshot can pick up changed declarative model providers. Never raised under the gate.</summary>
+    internal Action? ModelProvidersChanged { get; set; }
+
+    /// <summary>Whether the plugin declared any network grant. Tier 2 scriptable providers
+    /// require it: the worker performs the HTTP calls the kernel would otherwise own.</summary>
+    internal bool PluginHasNetworkAccess(string pluginId)
+    {
+        lock (_gate)
+        {
+            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+            return descriptor is not null &&
+                   !IsApprovalBlockedLock(pluginId) &&
+                   (descriptor.Permissions.Net.AllowAll || descriptor.Permissions.Net.Values.Count > 0);
+        }
+    }
+
+    /// <summary>The model providers declared by currently approved plugins. Parsed from the
+    /// kernel-held manifest snapshot, never from a host frame.</summary>
+    internal PluginModelProviderCatalogResult SnapshotModelProviders()
+    {
+        lock (_gate)
+        {
+            var active = _descriptors
+                .Where(descriptor => !IsApprovalBlockedLock(descriptor.Id))
+                .ToArray();
+            return PluginModelProviderDeclaration.Read(active);
         }
     }
 
@@ -3934,6 +3965,8 @@ internal sealed partial class PluginHostManager(
                 new HashSet<string>(forcedByReload, StringComparer.Ordinal),
                 changedSkillPlugins));
         }
+
+        ModelProvidersChanged?.Invoke();
     }
 
     /// <summary>Whether a plugin currently has any skill surface to reconcile: declared

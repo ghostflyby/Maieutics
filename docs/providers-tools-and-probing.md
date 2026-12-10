@@ -4,21 +4,20 @@ This document maps the current state of model providers and provider-specific bu
 
 ## 1. Current Provider & Built-In Tool Matrix
 
-Only two `IConfiguredChatClientFactory` implementations exist today (`OpenAiChatClientFactory` and `AnthropicChatClientFactory`). Key gaps and regressions identified in the codebase:
+Four `IConfiguredChatClientFactory` implementations exist (`OpenAiChatClientFactory`, `AnthropicChatClientFactory`, `GeminiChatClientFactory`, and `PluginModelProviderFactory`). Key gaps and regressions identified in the codebase:
 
-| Capability / Built-In Tool | OpenAI Responses | OpenAI ChatCompletions | Anthropic Messages | OpenAI-Compatible Gateways | Gemini / Azure |
+| Capability / Built-In Tool | OpenAI Responses | OpenAI ChatCompletions | Anthropic Messages | OpenAI-Compatible Gateways | Gemini / Azure OpenAI |
 |---|---|---|---|---|---|
-| Streaming + Function Calling | Implemented | Implemented | Implemented (NativeAOT HTTP/SSE) | Implemented | Missing |
-| Model Discovery (`/v1/models`) | Manual (`%model available`) | Manual | Manual | Manual | Missing |
-| Hosted `WebSearch` | Default on `api.openai.com` | Missing | `web_search_20250305` + citations | Off unless configured | Missing |
+| Streaming + Function Calling | Implemented | Implemented | Implemented (NativeAOT HTTP/SSE) | Implemented | Implemented (NativeAOT REST/SSE; Azure over the OpenAI adapters) |
+| Model Discovery (`/v1/models`) | Manual (`%model available`) | Manual | Manual | Manual | Implemented (`/v1beta/models`; Azure deployments are configured) |
+| Hosted `WebSearch` | Default on `api.openai.com` | Missing | `web_search_20250305` + citations | Off unless configured | `googleSearch` grounding + citations |
 | Native `apply_patch` | **Unconditionally attached** (bypasses `CapabilityRegistry`) | Hidden (`write_text`/`edit_text`) | Hidden (`write_text`/`edit_text`) | **Breaks incompatible Responses gateways** | Missing |
 | Local `Shell` (`terminal_*`) | **Bug: omitted from defaults** | **Bug: omitted from defaults** | **Bug: omitted from defaults** | Manual `Endpoints` only | Missing |
-| Native `ImageInput` | **Bug: omitted from `BuiltInVendors`** | **Bug: omitted from `BuiltInVendors`** | **Bug: omitted from `BuiltInVendors`** | Manual `Endpoints` only | Missing |
-| Reasoning / Thinking | Boolean summary only; stripped on persistence | Not supported | **Missing** (`thinking` / `signature_delta`) | Missing | Missing |
-| Prompt Caching | Missing | Missing | **Missing** (`cache_control` & cache tokens) | Missing | Missing |
-| `MaxOutputTokens` / Sampling | Not exposed | Not exposed | **Hardcoded `4096`** | Not exposed | Missing |
-| Document / PDF input | Missing | Missing | Rejected (`NotSupportedException`) | Missing | Missing |
-| Hosted `CodeInterpreter` / `FileSearch` / `WebFetch` | Declared names only (`HostedToolCatalog` ignores them) | Missing | Missing | Missing | Missing |
+| Native `ImageInput` | Implemented | Implemented | Implemented | Manual `Endpoints` only | Implemented (inline image/PDF parts) |
+| Reasoning / Thinking | Boolean summary only; stripped on persistence | Not supported | Implemented (`thinking` / `signature_delta`) | Missing | Implemented (`thinkingConfig`; Azure over OpenAI) |
+| Prompt Caching | Missing | Missing | Implemented (`cache_control` & cache tokens) | Missing | Cached-content token accounting (`cachedContent`) |
+| `MaxOutputTokens` / Sampling | Profile controls | Profile controls | Profile controls (default 8192) | Profile controls | Profile controls (Gemini default 8192) |
+| Document / PDF input | Missing | Missing | Implemented (`application/pdf`) | Missing | Implemented (inline PDF) |
 
 ## 2. Immediate Fixes on Existing Providers
 
@@ -43,12 +42,56 @@ Only two `IConfiguredChatClientFactory` implementations exist today (`OpenAiChat
 
 ## 3. First-Class Provider Expansion & Plugin Model Providers
 
-1. **Built-in NativeAOT providers to add in C#**:
-   - **Google Gemini (`GeminiChatClientFactory`)**: NativeAOT-safe REST + `SseParser` streaming client supporting function calling, multimodal image/PDF input, thinking config, cached content tokens, `googleSearch` grounding, and `/v1beta/models` discovery.
-   - **Azure OpenAI**: Support deployment-based endpoint URLs, `api-version`, `api-key` header, and Entra ID token hook over `OpenAiChatClientFactory`.
-2. **Plugin-contributed Model Providers** (see [Plugin Architecture](plugin-architecture-and-frontend-isolation.md)):
-   - **Tier 1 (Declarative + Dynamic Auth Hook)**: Plugins declare protocol flavor, endpoint, auth env/header or `resolveAuth` hook, capability hints, and custom discovery mapping while C# executes streaming HTTP/SSE directly.
-   - **Tier 2 (Scriptable Streaming Provider)**: Optional worker-backed provider streaming canonical chunks for non-standard protocols or custom routers.
+1. **Google Gemini (`GeminiChatClientFactory`)** — NativeAOT-safe REST + `SseParser` streaming over
+   `generateContent`, with function calling, inline image/PDF parts, `thinkingConfig` budgets or
+   levels, cached-content references and token accounting, `googleSearch` grounding with citations,
+   and `/v1beta/models` discovery. The provider name is `Google`; the default endpoint is
+   `https://generativelanguage.googleapis.com/`.
+2. **Azure OpenAI** — `OpenAiChatClientFactory` accepts `Deployment`, `ApiVersion`, and
+   `Authentication` (`ApiKey` or `EntraId`). The deployment URL is
+   `{endpoint}/openai/deployments/{deployment}/`, every request carries `api-version`, API-key
+   authentication sends the `api-key` header, and Entra ID obtains a bearer token from the
+   host-registered `IAzureOpenAiTokenProvider` seam. That seam intentionally has no default
+   binding in this repository: the executable registers no credential acquisition, so a host
+   chooses `Azure.Identity`, CLI, managed identity, or another token source without adding that
+   dependency to the provider. The same options work for Azure-compatible gateways. Azure
+   deployments are configured explicitly; the data plane exposes no model catalog.
+3. **Plugin-contributed model providers** (see
+   [Plugin Architecture](plugin-architecture-and-frontend-isolation.md)):
+   - **Tier 1 (Declarative + Dynamic Auth Hook)** — a plugin declares a provider under
+     `extensions.ModelProvider`; C# executes the HTTP/SSE protocol directly, with no per-token JS
+     hop and no worker network grant. The declaration carries a protocol flavor
+     (`openai-chat`, `openai-responses`, `anthropic-messages`, `gemini`, or `worker`), endpoint,
+     auth metadata (`bearer`, `header`, `api-key`, or `resolve-auth`), capability hints, an optional
+     declared model list, and an optional custom discovery mapping. `resolve-auth` names a
+     `ModelProviderAuth` worker export that returns a token; the kernel caches it until shortly
+     before expiry.
+   - **Tier 2 (Scriptable Streaming Provider)** — an approved plugin with a `net` grant exports a
+     `ChatProvider` (use `defineChatProvider`). The kernel pulls canonical `text`, `reasoning`,
+     `tool_call`, `usage`, and `finish` chunks through the existing extension-call transport, so the
+     worker owns the wire protocol and the kernel still records the normal transcript.
+
+   A plugin provider is exposed as a synthetic source after the plugin set loads, so its models are
+   reachable through discovery and `@source/model` selectors. To give it configured profiles,
+   declare a source with `Provider: "Plugin"` and `ProviderId: "<pluginId>/<providerId>"`, optionally
+   overriding `Endpoint` and `ApiKey`.
+
+   ```json
+   {
+     "extensions": {
+       "ModelProvider": [
+         {
+           "id": "acme",
+           "protocol": "openai-chat",
+           "endpoint": "https://gateway.example/v1/",
+           "auth": { "type": "resolve-auth", "export": "resolveAuth" },
+           "capabilities": ["ImageInput", "DocumentInput"],
+           "discovery": { "path": "models", "items": "data", "id": "id" }
+         }
+       ]
+     }
+   }
+   ```
 
 ## 4. Three-Tier Source & Capability Probing Model
 

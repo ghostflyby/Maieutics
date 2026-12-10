@@ -1,4 +1,5 @@
 using System.ClientModel;
+using System.ClientModel.Primitives;
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -17,11 +18,16 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
 {
     private readonly EndpointProbeStore? _probes;
     private readonly ILogger? _logger;
+    private readonly IAzureOpenAiTokenProvider? _azureTokens;
 
-    public OpenAiChatClientFactory(EndpointProbeStore? probes = null, ILoggerFactory? loggerFactory = null)
+    public OpenAiChatClientFactory(
+        EndpointProbeStore? probes = null,
+        ILoggerFactory? loggerFactory = null,
+        IAzureOpenAiTokenProvider? azureTokens = null)
     {
         _probes = probes;
         _logger = loggerFactory?.CreateLogger("Maieutics.Providers.OpenAI");
+        _azureTokens = azureTokens;
     }
 
     public string ProviderName => "OpenAI";
@@ -36,13 +42,35 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
         return new OpenAiSource(
             options,
             _probes,
-            _logger is null ? null : message => _logger.LogWarning("{ProviderDiagnostic}", message));
+            _logger is null ? null : message => _logger.LogWarning("{ProviderDiagnostic}", message),
+            _azureTokens,
+            transportClient: null);
+    }
+
+    /// <summary>Creates a client over a caller-supplied transport, for sources whose
+    /// credentials and endpoint are resolved outside the configuration binder (plugin
+    /// providers). The caller owns the HTTP client and its lifetime.</summary>
+    internal static IChatClient CreateWithTransport(
+        string model,
+        OpenAiSourceOptions options,
+        ChatClientProfileSettings settings,
+        IReadOnlyList<string> resolvedCapabilities,
+        HttpClient transportClient,
+        EndpointProbeStore? probes = null,
+        Action<string>? diagnostic = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(transportClient);
+        var source = new OpenAiSource(options, probes, diagnostic, azureTokens: null, transportClient);
+        return source.Create(model, settings, resolvedCapabilities);
     }
 
     private sealed class OpenAiSource(
         OpenAiSourceOptions options,
         EndpointProbeStore? probes,
-        Action<string>? diagnostic)
+        Action<string>? diagnostic,
+        IAzureOpenAiTokenProvider? azureTokens,
+        HttpClient? transportClient)
         : IConfiguredChatClientSource, IModelDiscoverySource, IEndpointProbeSource
     {
         private static readonly HttpClient DiscoveryHttpClient = new();
@@ -56,7 +84,10 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
             options.Endpoint?.AbsoluteUri,
             options.Vendor,
             options.MaxOutputTokens,
-            options.ReasoningEffort);
+            options.ReasoningEffort,
+            options.ApiVersion,
+            options.Deployment,
+            options.Authentication);
 
         public AgentModelCapabilities Capabilities =>
             AgentModelCapabilities.StreamingText | AgentModelCapabilities.FunctionCalling;
@@ -109,9 +140,14 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
             var applyPatch = flavor == OpenAiApiFlavor.Responses &&
                              resolvedCapabilities.Contains("ApplyPatch", StringComparer.Ordinal) &&
                              probes?.IsNegative(endpointKey, model, "ApplyPatch") != true;
-            var credential = new ApiKeyCredential(options.ApiKey);
+            var credential = new ApiKeyCredential(
+                options.Authentication == OpenAiAuthentication.EntraId ? "entra-id" : options.ApiKey);
             var clientOptions = new OpenAIClientOptions();
-            if (options.Endpoint is not null) clientOptions.Endpoint = options.Endpoint;
+            if (options.ResolveEndpoint(model) is { } endpoint) clientOptions.Endpoint = endpoint;
+            if (transportClient is not null)
+                clientOptions.Transport = new HttpClientPipelineTransport(transportClient);
+            else if (options.UsesAzureTransport)
+                clientOptions.Transport = CreateAzureTransport();
             var openAiClient = new OpenAIClient(credential, clientOptions);
 
 #pragma warning disable OPENAI001 // The OpenAI .NET Responses surface is currently marked experimental.
@@ -225,6 +261,19 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
 #pragma warning restore OPENAI001
         }
 
+        /// <summary>Builds the transport Azure OpenAI needs: the SDK still constructs request
+        /// paths, while the handler supplies the resource's header and API version.</summary>
+        private HttpClientPipelineTransport CreateAzureTransport()
+        {
+            var client = new HttpClient(
+                new AzureOpenAiAuthHandler(options, azureTokens),
+                disposeHandler: true)
+            {
+                Timeout = Timeout.InfiniteTimeSpan
+            };
+            return new HttpClientPipelineTransport(client);
+        }
+
         /// <summary>Validates the provider-neutral effort name and returns the wire spelling.
         /// Both OpenAI wire flavors accept the same vocabulary.</summary>
         private static string? NormalizeReasoningEffort(string? effort)
@@ -250,9 +299,19 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
             CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(model);
-            var baseUri = EnsureTrailingSlash(ProbeEndpointUri);
+            var baseUri = EnsureTrailingSlash(options.ResolveEndpoint(model) ?? ProbeEndpointUri);
+            string? entraToken = null;
             try
             {
+                if (options.Authentication == OpenAiAuthentication.EntraId)
+                {
+                    if (azureTokens is null)
+                        return Failed(
+                            "The source has no Entra ID token provider, so the probe cannot authenticate.");
+                    entraToken = AzureOpenAiAuthHandler.NormalizeToken(
+                        await azureTokens.GetTokenAsync(cancellationToken).ConfigureAwait(false));
+                }
+
                 var responses = await ProbeWireAsync("responses", ResponsesBody(model, maxOutputTokens: 1), cancellationToken)
                     .ConfigureAwait(false);
                 if (responses == EndpointProbeOutcome.AuthenticationFailed)
@@ -335,8 +394,32 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                 return await EndpointProbeHttp.PostAsync(
                         new Uri(baseUri, path),
                         body,
-                        request => request.Headers.Authorization =
-                            new AuthenticationHeaderValue("Bearer", options.ApiKey),
+                        request =>
+                        {
+                            if (options.Authentication == OpenAiAuthentication.EntraId)
+                            {
+                                if (entraToken is null)
+                                    throw new InvalidOperationException(
+                                        "The Entra ID probe token was not available.");
+                                request.Headers.Authorization = new AuthenticationHeaderValue(
+                                    "Bearer",
+                                    entraToken);
+                            }
+                            else if (options.UsesAzureTransport)
+                            {
+                                request.Headers.Add("api-key", options.ApiKey);
+                            }
+                            else
+                            {
+                                request.Headers.Authorization =
+                                    new AuthenticationHeaderValue("Bearer", options.ApiKey);
+                            }
+
+                            if (options.UsesAzureTransport && options.ApiVersion is { Length: > 0 } version)
+                                request.RequestUri = AzureOpenAiAuthHandler.AppendApiVersion(
+                                    request.RequestUri,
+                                    version);
+                        },
                         token)
                     .ConfigureAwait(false);
             }
@@ -427,6 +510,10 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
         public async ValueTask<IReadOnlyList<AgentModelDescriptor>> GetAvailableModelsAsync(
             CancellationToken cancellationToken = default)
         {
+            // Azure OpenAI exposes deployments rather than a model catalog on the data plane;
+            // the configured deployment/model pair is authoritative there.
+            if (options.UsesAzureTransport) return [];
+
             var endpoint = options.Endpoint is null
                 ? new Uri("https://api.openai.com/v1/models")
                 : new Uri(options.Endpoint, "models");
@@ -482,15 +569,21 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
         string? endpoint,
         string? vendor,
         int? maxOutputTokens,
-        string? reasoningEffort) : IEquatable<SourceGenerationKey>
+        string? reasoningEffort,
+        string? apiVersion,
+        string? deployment,
+        OpenAiAuthentication authentication) : IEquatable<SourceGenerationKey>
     {
         private readonly OpenAiApiFlavor _apiFlavor = apiFlavor;
-        private readonly bool _requestReasoningSummary = requestReasoningSummary;
+        private readonly string? _apiVersion = apiVersion;
         private readonly string _apiKey = apiKey;
+        private readonly OpenAiAuthentication _authentication = authentication;
+        private readonly string? _deployment = deployment;
         private readonly string? _endpoint = endpoint;
-        private readonly string? _vendor = vendor;
         private readonly int? _maxOutputTokens = maxOutputTokens;
         private readonly string? _reasoningEffort = reasoningEffort;
+        private readonly bool _requestReasoningSummary = requestReasoningSummary;
+        private readonly string? _vendor = vendor;
 
         public bool Equals(SourceGenerationKey? other)
         {
@@ -501,7 +594,10 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                    string.Equals(_endpoint, other._endpoint, StringComparison.Ordinal) &&
                    string.Equals(_vendor, other._vendor, StringComparison.Ordinal) &&
                    _maxOutputTokens == other._maxOutputTokens &&
-                   string.Equals(_reasoningEffort, other._reasoningEffort, StringComparison.Ordinal);
+                   string.Equals(_reasoningEffort, other._reasoningEffort, StringComparison.Ordinal) &&
+                   _authentication == other._authentication &&
+                   string.Equals(_apiVersion, other._apiVersion, StringComparison.Ordinal) &&
+                   string.Equals(_deployment, other._deployment, StringComparison.Ordinal);
         }
 
         public override bool Equals(object? obj)
@@ -511,20 +607,24 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
 
         public override int GetHashCode()
         {
-            return HashCode.Combine(
-                _apiFlavor,
-                _requestReasoningSummary,
-                StringComparer.Ordinal.GetHashCode(_apiKey),
-                _endpoint is null ? 0 : StringComparer.Ordinal.GetHashCode(_endpoint),
-                _vendor is null ? 0 : StringComparer.Ordinal.GetHashCode(_vendor),
-                _maxOutputTokens,
-                _reasoningEffort is null ? 0 : StringComparer.Ordinal.GetHashCode(_reasoningEffort));
+            var hash = new HashCode();
+            hash.Add(_apiFlavor);
+            hash.Add(_requestReasoningSummary);
+            hash.Add(_apiKey, StringComparer.Ordinal);
+            hash.Add(_endpoint, StringComparer.Ordinal);
+            hash.Add(_vendor, StringComparer.Ordinal);
+            hash.Add(_maxOutputTokens);
+            hash.Add(_reasoningEffort, StringComparer.Ordinal);
+            hash.Add(_authentication);
+            hash.Add(_apiVersion, StringComparer.Ordinal);
+            hash.Add(_deployment, StringComparer.Ordinal);
+            return hash.ToHashCode();
         }
 
         public override string ToString()
         {
             return
-                $"SourceGenerationKey {{ ApiFlavor = {_apiFlavor}, RequestReasoningSummary = {_requestReasoningSummary}, ApiKey = <redacted>, Endpoint = {_endpoint ?? "<default>"}, Vendor = {_vendor ?? "<none>"} }}";
+                $"SourceGenerationKey {{ ApiFlavor = {_apiFlavor}, RequestReasoningSummary = {_requestReasoningSummary}, ApiKey = <redacted>, Endpoint = {_endpoint ?? "<default>"}, Vendor = {_vendor ?? "<none>"}, Authentication = {_authentication} }}";
         }
     }
 }
@@ -551,12 +651,74 @@ internal sealed class OpenAiSourceOptions
     /// <c>max</c>), or null to leave the provider default.</summary>
     public string? ReasoningEffort { get; set; }
 
+    /// <summary>Gets or sets how the source authenticates. Azure OpenAI accepts an API key in
+    /// its own header; Entra ID uses the host's token hook.</summary>
+    public OpenAiAuthentication Authentication { get; set; } = OpenAiAuthentication.ApiKey;
+
+    /// <summary>Gets or sets the Azure OpenAI deployment name. When absent the selected model
+    /// name is the deployment, which is the usual Azure naming convention.</summary>
+    public string? Deployment { get; set; }
+
+    /// <summary>Gets or sets the Azure OpenAI API version sent as the <c>api-version</c> query
+    /// parameter. A version already present in the endpoint is kept.</summary>
+    public string? ApiVersion { get; set; }
+
+    /// <summary>Whether the source needs the Azure transport rather than the SDK's default
+    /// bearer-key transport.</summary>
+    internal bool UsesAzureTransport => Authentication == OpenAiAuthentication.EntraId ||
+                                        ApiVersion is not null ||
+                                        Deployment is not null ||
+                                        IsAzureHost;
+
+    private bool IsAzureHost =>
+        Endpoint?.Host.EndsWith(".openai.azure.com", StringComparison.OrdinalIgnoreCase) == true ||
+        Endpoint?.Host.EndsWith(".cognitiveservices.azure.com", StringComparison.OrdinalIgnoreCase) == true;
+
+    private bool UsesDeploymentEndpoint => Deployment is not null || IsAzureHost;
+
+    /// <summary>Resolves the endpoint the SDK builds request paths from. A deployment-based
+    /// Azure endpoint gains the <c>/openai/deployments/{deployment}</c> prefix; an endpoint that
+    /// already names a deployment is used unchanged.</summary>
+    internal Uri? ResolveEndpoint(string? model)
+    {
+        if (Endpoint is null) return Endpoint;
+        if (!UsesAzureTransport || !UsesDeploymentEndpoint) return Endpoint;
+        if (Endpoint.AbsolutePath.Contains("/openai/deployments/", StringComparison.OrdinalIgnoreCase))
+            return Endpoint.AbsoluteUri.EndsWith('/') ? Endpoint : new Uri(Endpoint.AbsoluteUri + '/');
+
+        var deployment = Deployment ?? model;
+        if (string.IsNullOrWhiteSpace(deployment)) return Endpoint;
+        var baseUri = Endpoint.AbsoluteUri.EndsWith('/') ? Endpoint : new Uri(Endpoint.AbsoluteUri + '/');
+        return new Uri(baseUri, $"openai/deployments/{Uri.EscapeDataString(deployment)}/");
+    }
+
     internal void Validate()
     {
         if (Provider is not null && !string.Equals(Provider, "OpenAI", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The OpenAI source Provider must be 'OpenAI'.", nameof(Provider));
 
-        ArgumentException.ThrowIfNullOrWhiteSpace(ApiKey);
+        if (!Enum.IsDefined(Authentication))
+            throw new ArgumentOutOfRangeException(
+                nameof(Authentication),
+                Authentication,
+                "Unsupported OpenAI authentication mode.");
+
+        if (Authentication == OpenAiAuthentication.ApiKey)
+            ArgumentException.ThrowIfNullOrWhiteSpace(ApiKey);
+        if (Authentication == OpenAiAuthentication.EntraId && Endpoint is null)
+            throw new ArgumentException(
+                "The OpenAI source requires an Endpoint for Entra ID authentication.",
+                nameof(Endpoint));
+        if ((Deployment is not null || ApiVersion is not null) && Endpoint is null)
+            throw new ArgumentException(
+                "The OpenAI source requires an Endpoint for a deployment or API version.",
+                nameof(Endpoint));
+
+        if (ApiVersion is not null && string.IsNullOrWhiteSpace(ApiVersion))
+            throw new ArgumentException("The OpenAI ApiVersion must not be empty when present.", nameof(ApiVersion));
+        if (Deployment is not null && string.IsNullOrWhiteSpace(Deployment))
+            throw new ArgumentException("The OpenAI Deployment must not be empty when present.", nameof(Deployment));
+
         if (!Enum.IsDefined(ApiFlavor))
             throw new ArgumentOutOfRangeException(nameof(ApiFlavor), ApiFlavor, "Unsupported OpenAI API flavor.");
 

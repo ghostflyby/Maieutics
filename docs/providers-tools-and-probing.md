@@ -51,8 +51,11 @@ Four `IConfiguredChatClientFactory` implementations exist (`OpenAiChatClientFact
    `Authentication` (`ApiKey` or `EntraId`). The deployment URL is
    `{endpoint}/openai/deployments/{deployment}/`, every request carries `api-version`, API-key
    authentication sends the `api-key` header, and Entra ID obtains a bearer token from the
-   host-registered `IAzureOpenAiTokenProvider` seam. The same options work for Azure-compatible
-   gateways. Azure deployments are configured explicitly; the data plane exposes no model catalog.
+   host-registered `IAzureOpenAiTokenProvider` seam. That seam intentionally has no default
+   binding in this repository: the executable registers no credential acquisition, so a host
+   chooses `Azure.Identity`, CLI, managed identity, or another token source without adding that
+   dependency to the provider. The same options work for Azure-compatible gateways. Azure
+   deployments are configured explicitly; the data plane exposes no model catalog.
 3. **Plugin-contributed model providers** (see
    [Plugin Architecture](plugin-architecture-and-frontend-isolation.md)):
    - **Tier 1 (Declarative + Dynamic Auth Hook)** — a plugin declares a provider under

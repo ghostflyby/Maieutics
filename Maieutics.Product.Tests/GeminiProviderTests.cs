@@ -84,7 +84,8 @@ public sealed class GeminiProviderTests
         Assert.Equal(4, usage.OutputTokenCount);
         Assert.Equal(14, usage.TotalTokenCount);
         Assert.Equal(6, usage.CachedInputTokenCount);
-        Assert.Equal(2, usage.AdditionalCounts?["reasoning_tokens"]);
+        Assert.Equal(2L, usage.ReasoningTokenCount);
+        Assert.Equal(2L, AgentTurnUsage.FromDetails(usage)?.ReasoningTokens);
     }
 
     [Fact(Timeout = 15_000)]

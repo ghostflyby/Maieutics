@@ -148,9 +148,7 @@ internal sealed class PluginChatProviderChatClient(
                         TotalTokenCount = usage.TotalTokens ??
                                           (usage.InputTokens ?? 0) + (usage.OutputTokens ?? 0),
                         CachedInputTokenCount = usage.CachedInputTokens,
-                        AdditionalCounts = usage.ReasoningTokens is { } reasoning
-                            ? new AdditionalPropertiesDictionary<long> { ["reasoning_tokens"] = reasoning }
-                            : null
+                        ReasoningTokenCount = usage.ReasoningTokens
                     })]);
             case "finish":
                 var update = new ChatResponseUpdate(ChatRole.Assistant, []);

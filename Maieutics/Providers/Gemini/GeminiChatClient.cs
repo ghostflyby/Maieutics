@@ -723,9 +723,7 @@ internal sealed class GeminiChatClient : IChatClient
                 OutputTokenCount = OutputTokens,
                 TotalTokenCount = TotalTokens ?? (InputTokens ?? 0) + (OutputTokens ?? 0),
                 CachedInputTokenCount = CachedTokens,
-                AdditionalCounts = ThoughtTokens is { } thoughts
-                    ? new AdditionalPropertiesDictionary<long> { ["reasoning_tokens"] = thoughts }
-                    : null
+                ReasoningTokenCount = ThoughtTokens
             };
         }
 

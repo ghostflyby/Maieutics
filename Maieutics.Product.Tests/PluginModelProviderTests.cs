@@ -297,7 +297,8 @@ public sealed class PluginModelProviderTests
         Assert.Equal(4L, details.OutputTokenCount);
         Assert.Equal(7L, details.TotalTokenCount);
         Assert.Equal(2L, details.CachedInputTokenCount);
-        Assert.Equal(1L, details.AdditionalCounts?["reasoning_tokens"]);
+        Assert.Equal(1L, details.ReasoningTokenCount);
+        Assert.Equal(1L, AgentTurnUsage.FromDetails(details)?.ReasoningTokens);
 
         var finish = Assert.IsType<ChatResponseUpdate>(PluginChatProviderChatClient.CreateUpdate(
             new PluginChatChunk("finish", FinishReason: "tool_calls")));

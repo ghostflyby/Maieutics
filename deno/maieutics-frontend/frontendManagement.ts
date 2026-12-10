@@ -149,6 +149,13 @@ export function managementClient(
     revokeApproval: (id: string) =>
       request<void>(`${session}/approvals/${encodeURIComponent(id)}`, signal, "DELETE"),
     sandbox: () => request<SandboxStatus>("/v1/sandbox/status", signal),
+    setPluginsEnabled: (enabled: boolean) =>
+      request<{ id: string; name: string; state: string; workers: number }[]>(
+        "/v1/plugins/enabled",
+        signal,
+        "PUT",
+        { enabled },
+      ),
     changes: (runId?: string) =>
       request<FileChange[]>(
         `${session}/changes${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`,

@@ -24,6 +24,7 @@ Deno.test("management client targets the permission, approval, sandbox and plugi
   await client.revokeApproval("approval-id");
   await client.sandbox();
   await client.revokePlugin("plugin-1");
+  await client.setPluginsEnabled(false);
 
   assertEquals(calls, [
     { path: "/v1/agent/sessions/session-1/permissions", method: "GET", body: undefined },
@@ -40,5 +41,6 @@ Deno.test("management client targets the permission, approval, sandbox and plugi
     },
     { path: "/v1/sandbox/status", method: "GET", body: undefined },
     { path: "/v1/plugins/plugin-1/approval", method: "DELETE", body: undefined },
+    { path: "/v1/plugins/enabled", method: "PUT", body: { enabled: false } },
   ]);
 });

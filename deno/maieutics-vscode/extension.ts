@@ -34,7 +34,7 @@ let connecting: Promise<Connection> | undefined;
 let connectionStartup: AbortController | undefined;
 let conversations: ConversationPanels | undefined;
 let pendingPluginsBadge: vscode.StatusBarItem | undefined;
-const untrustedPinned = new WeakSet<Connection>();
+const trustApplied = new WeakSet<Connection>();
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let treeRefresh: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
@@ -968,14 +968,18 @@ function lensFolderUri(lens: SessionLens): vscode.Uri {
 /** Pins the process preset to Read-Only and clears the active session override while the
  * workspace is untrusted. A trusted workspace lets the configured preset apply again. */
 async function applyWorkspaceTrustPolicy(handle: Connection): Promise<void> {
-  if (vscode.workspace.isTrusted || handle.isDisposed || untrustedPinned.has(handle)) return;
-  untrustedPinned.add(handle);
+  if (handle.isDisposed || trustApplied.has(handle)) return;
+  trustApplied.add(handle);
   const owner = new AbortController();
   try {
     const session = await handle.client.session(owner.signal);
-    await handle.client.management(session.id, owner.signal).updatePermissions(
-      untrustedPermissionUpdate(),
-    );
+    const management = handle.client.management(session.id, owner.signal);
+    if (vscode.workspace.isTrusted) {
+      await management.setPluginsEnabled(true);
+      return;
+    }
+    await management.setPluginsEnabled(false);
+    await management.updatePermissions(untrustedPermissionUpdate());
   } catch {
     // A legacy server without the management capability keeps its configured posture.
   } finally {
@@ -989,9 +993,9 @@ async function handleWorkspaceTrustGranted(): Promise<void> {
   const owner = new AbortController();
   try {
     const session = await connection.client.session(owner.signal);
-    await connection.client.management(session.id, owner.signal).updatePermissions(
-      trustedPermissionUpdate(),
-    );
+    const management = connection.client.management(session.id, owner.signal);
+    await management.setPluginsEnabled(true);
+    await management.updatePermissions(trustedPermissionUpdate());
   } catch {
     // The next connection applies the configured preset.
   } finally {

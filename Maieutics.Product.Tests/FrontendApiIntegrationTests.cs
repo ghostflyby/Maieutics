@@ -1097,6 +1097,26 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task PermissionRoutesAnswerTypedNotFoundForAnUnknownSession()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await StartHostAsync(deadline.Token);
+        var unknown = Guid.NewGuid().ToString("N");
+        foreach (var path in new[]
+                 {
+                     $"/v1/agent/sessions/{unknown}/permissions",
+                     $"/v1/agent/sessions/{unknown}/approvals"
+                 })
+        {
+            using var response = await harness.Client.GetAsync(path, deadline.Token);
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            var error = await response.Content.ReadFromJsonAsync<JsonElement>(deadline.Token);
+            Assert.Equal("not_found", error.GetProperty("code").GetString());
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task DeletingAnUnknownPluginApprovalAnswersNotFound()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

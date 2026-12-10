@@ -93,6 +93,8 @@ export const ExtensionPoint: {
   readonly UiEvent: symbol;
   readonly Skills: symbol;
   readonly SystemPrompt: symbol;
+  readonly ModelProviderAuth: symbol;
+  readonly ChatProvider: symbol;
 } = {
   McpDiscover: Symbol.for(`${NAMESPACE}/mcp.discover`),
   McpAdjust: Symbol.for(`${NAMESPACE}/mcp.adjust`),
@@ -103,6 +105,8 @@ export const ExtensionPoint: {
   UiEvent: Symbol.for(`${NAMESPACE}/ui.event`),
   Skills: Symbol.for(`${NAMESPACE}/skills.generate`),
   SystemPrompt: Symbol.for(`${NAMESPACE}/system.prompt`),
+  ModelProviderAuth: Symbol.for(`${NAMESPACE}/model.provider.auth`),
+  ChatProvider: Symbol.for(`${NAMESPACE}/model.provider.chat`),
 };
 
 export type ExtensionPointName = keyof typeof ExtensionPoint;
@@ -304,6 +308,215 @@ export type McpDiscoverInput =
   | McpDiscoverFunctionInput;
 export type McpDiscover = McpDiscoverObject | McpDiscoverFunction;
 
+/**
+ * `ModelProviderAuth` — dynamic credential acquisition for a declarative model
+ * provider. The kernel invokes the export when a request needs a token and the
+ * provider declaration selected `resolve-auth`. The returned token is cached
+ * until shortly before `expiresAt` (Unix seconds).
+ */
+export interface ModelProviderAuthContext {
+  readonly providerId: string;
+  readonly pluginId: string;
+}
+
+export interface ModelProviderAuthResult {
+  readonly token: string;
+  readonly header?: string;
+  readonly scheme?: string;
+  readonly expiresAt?: number;
+}
+
+export interface ModelProviderAuthObjectInput {
+  handler(
+    context: ModelProviderAuthContext,
+  ): ModelProviderAuthResult | Promise<ModelProviderAuthResult>;
+}
+
+export interface ModelProviderAuthObject extends ModelProviderAuthObjectInput {
+  readonly [ExtensionPoint.ModelProviderAuth]: true;
+}
+
+export type ModelProviderAuthFunctionInput = (
+  context: ModelProviderAuthContext,
+) => ModelProviderAuthResult | Promise<ModelProviderAuthResult>;
+
+export type ModelProviderAuthFunction = ModelProviderAuthFunctionInput & {
+  readonly [ExtensionPoint.ModelProviderAuth]: true;
+};
+
+export type ModelProviderAuthInput =
+  | ModelProviderAuthObjectInput
+  | ModelProviderAuthFunctionInput;
+export type ModelProviderAuth = ModelProviderAuthObject | ModelProviderAuthFunction;
+
+/** One content item in the canonical request the kernel sends a ChatProvider. */
+export interface ChatProviderContent {
+  readonly type:
+    | "text"
+    | "reasoning"
+    | "image"
+    | "document"
+    | "function_call"
+    | "function_result";
+  readonly text?: string;
+  readonly mediaType?: string;
+  readonly data?: string;
+  readonly protectedData?: string;
+  readonly callId?: string;
+  readonly name?: string;
+  readonly arguments?: Record<string, unknown>;
+  readonly result?: unknown;
+}
+
+export interface ChatProviderMessage {
+  readonly role: "system" | "user" | "assistant" | "tool";
+  readonly contents: readonly ChatProviderContent[];
+}
+
+export interface ChatProviderTool {
+  readonly name: string;
+  readonly description?: string;
+  readonly parameters: Record<string, unknown>;
+}
+
+export interface ChatProviderRequest {
+  readonly model: string;
+  readonly messages: readonly ChatProviderMessage[];
+  readonly tools?: readonly ChatProviderTool[];
+  readonly options?: {
+    readonly maxOutputTokens?: number;
+    readonly temperature?: number;
+    readonly instructions?: string;
+  };
+}
+
+/** One canonical streamed chunk. `finish` ends the provider's stream. */
+export type ChatProviderChunk =
+  | { readonly type: "text"; readonly text: string }
+  | {
+    readonly type: "reasoning";
+    readonly text?: string;
+    readonly signature?: string;
+  }
+  | {
+    readonly type: "tool_call";
+    readonly callId?: string;
+    readonly name: string;
+    readonly arguments?: Record<string, unknown>;
+  }
+  | {
+    readonly type: "usage";
+    readonly usage: {
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly totalTokens?: number;
+      readonly cachedInputTokens?: number;
+      readonly reasoningTokens?: number;
+    };
+  }
+  | {
+    readonly type: "finish";
+    readonly finishReason?: "stop" | "tool_calls" | "length" | "content_filter";
+  };
+
+export interface ChatProviderContext {
+  readonly signal: AbortSignal;
+}
+
+export type ChatProviderHandler = (
+  request: ChatProviderRequest,
+  context: ChatProviderContext,
+) => AsyncIterable<ChatProviderChunk> | Promise<AsyncIterable<ChatProviderChunk>>;
+
+interface PluginChatStreamRequest {
+  readonly phase: "open" | "next" | "close";
+  readonly streamId?: string;
+  readonly request?: ChatProviderRequest;
+}
+
+interface PluginChatStreamResponse {
+  readonly streamId?: string;
+  readonly chunk?: ChatProviderChunk;
+  readonly done?: boolean;
+  readonly error?: string;
+}
+
+/**
+ * Declares a Tier 2 scriptable streaming provider. The export owns the HTTP
+ * protocol and therefore requires an approved `net` grant; the kernel pulls
+ * canonical chunks and records them in the normal transcript. The returned
+ * surface implements the kernel's pull protocol (open/next/close) so streaming
+ * stays incremental without a second transport.
+ */
+export function defineChatProvider(handler: ChatProviderHandler): ChatProvider {
+  const streams = new Map<
+    string,
+    { iterator: AsyncIterator<ChatProviderChunk>; controller: AbortController }
+  >();
+  let sequence = 0;
+  const dispatch = async (
+    request: PluginChatStreamRequest,
+  ): Promise<PluginChatStreamResponse> => {
+    switch (request.phase) {
+      case "open": {
+        const id = `chat-${++sequence}-${Date.now().toString(36)}`;
+        const controller = new AbortController();
+        const iterable = await handler(request.request as ChatProviderRequest, {
+          signal: controller.signal,
+        });
+        streams.set(id, { iterator: iterable[Symbol.asyncIterator](), controller });
+        return { streamId: id };
+      }
+      case "next": {
+        const id = request.streamId ?? "";
+        const stream = streams.get(id);
+        if (stream === undefined) return { streamId: id, done: true };
+        const next = await stream.iterator.next();
+        if (next.done === true) {
+          streams.delete(id);
+          return { streamId: id, done: true };
+        }
+        return { streamId: id, chunk: next.value, done: false };
+      }
+      case "close": {
+        const id = request.streamId ?? "";
+        const stream = streams.get(id);
+        if (stream !== undefined) {
+          streams.delete(id);
+          stream.controller.abort();
+          await stream.iterator.return?.();
+        }
+        return { streamId: id, done: true };
+      }
+      default:
+        throw new Error(`Unknown ChatProvider phase '${request.phase}'.`);
+    }
+  };
+  return defineExtensionPoint("ChatProvider", dispatch) as unknown as ChatProvider;
+}
+
+export type ChatProviderDispatch = (
+  request: PluginChatStreamRequest,
+) => Promise<PluginChatStreamResponse>;
+
+export interface ChatProviderObjectInput {
+  handler: ChatProviderDispatch;
+}
+
+export type ChatProviderFunctionInput = ChatProviderDispatch;
+
+export type ChatProviderInput = ChatProviderObjectInput | ChatProviderFunctionInput;
+
+export interface ChatProviderObject extends ChatProviderObjectInput {
+  readonly [ExtensionPoint.ChatProvider]: true;
+}
+
+export type ChatProviderFunction = ChatProviderDispatch & {
+  readonly [ExtensionPoint.ChatProvider]: true;
+};
+
+export type ChatProvider = ChatProviderObject | ChatProviderFunction;
+
 export interface ToolPreInvokeObjectInput {
   handler(
     context: ToolInvokeContext,
@@ -454,6 +667,8 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "Tool" ? ToolRequest
     : K extends "Skills" ? SkillsContext
     : K extends "SystemPrompt" ? SystemPromptContext
+    : K extends "ModelProviderAuth" ? ModelProviderAuthContext
+    : K extends "ChatProvider" ? PluginChatStreamRequest
     : ToolPostInvokeContext;
   input: K extends "McpDiscover" ? McpDiscoverInput
     : K extends "McpAdjust" ? McpAdjustInput
@@ -462,6 +677,8 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "Tool" ? ToolImplementationInput
     : K extends "Skills" ? SkillsInput
     : K extends "SystemPrompt" ? SystemPromptInput
+    : K extends "ModelProviderAuth" ? ModelProviderAuthInput
+    : K extends "ChatProvider" ? ChatProviderInput
     : ToolPostInvokeInput;
   impl: K extends "McpDiscover" ? McpDiscover
     : K extends "McpAdjust" ? McpAdjust
@@ -470,6 +687,8 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "Tool" ? ToolImplementation
     : K extends "Skills" ? Skills
     : K extends "SystemPrompt" ? SystemPrompt
+    : K extends "ModelProviderAuth" ? ModelProviderAuth
+    : K extends "ChatProvider" ? ChatProvider
     : ToolPostInvoke;
 }
 

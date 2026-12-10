@@ -10,6 +10,7 @@ using Maieutics.Mcp;
 using Maieutics.Permissions;
 using Maieutics.Plugins;
 using Maieutics.Providers;
+using Maieutics.Providers.Plugins;
 using Maieutics.Providers.Probing;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -983,6 +984,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
             Volatile.Write(ref _pluginHosts, activePluginHosts);
             activePluginHosts.SetReservedToolNames(ReservedToolNames);
+            activePluginHosts.ModelProvidersChanged = SignalReload;
             return _initialization ??= InitializeCoreAsync(cancellationToken);
         }
     }
@@ -1537,14 +1539,18 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 "The named Sources/Profiles configuration cannot be combined with legacy Model configuration.");
 
         if (!hasNewSchema && !hasLegacySchema)
+        {
+            var pluginSources = new Dictionary<string, BoundSource>(StringComparer.OrdinalIgnoreCase);
+            AddPluginModelProviderSources(pluginSources);
             return CreateCandidate(
                 options,
                 string.Empty,
                 [],
-                [],
+                pluginSources.Values.ToArray(),
                 capabilityRegistry,
                 appPermissionsDefaults,
                 workspacePermissionsProfile);
+        }
 
         return hasNewSchema
             ? CreateNamedCandidate(root, options, capabilityRegistry, appPermissionsDefaults, workspacePermissionsProfile)
@@ -1574,6 +1580,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             sources.Add(sourceId, new BoundSource(sourceId, source));
         }
 
+        AddPluginModelProviderSources(sources);
         if (sources.Count == 0) throw new InvalidOperationException("At least one model source must be configured.");
 
         var profiles = new List<CandidateProfile>();
@@ -1680,14 +1687,67 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 options.Model.Name,
                 ChatClientProfileSettings.Default),
             ContextWindow: null);
+        var sources = new List<BoundSource> { new(sourceId, source) };
+        AddPluginModelProviderSources(sources);
         return CreateCandidate(
             options,
             profileId,
             [profile],
-            [new BoundSource(sourceId, source)],
+            sources,
             capabilityRegistry,
             appPermissionsDefaults,
             workspacePermissionsProfile);
+    }
+
+    /// <summary>Adds one source per plugin-declared model provider that no configured source
+    /// already selects. The synthetic source has no profile; its models are reachable through
+    /// discovery and automatic selectors, while a configured source can name a profile
+    /// explicitly. A plugin provider set change therefore changes the source catalog and the
+    /// configuration snapshot version.</summary>
+    private void AddPluginModelProviderSources(Dictionary<string, BoundSource> sources)
+    {
+        if (Volatile.Read(ref _pluginHosts) is not { } hosts) return;
+        var catalog = hosts.SnapshotModelProviders();
+        var logger = _logger;
+        foreach (var diagnostic in catalog.Diagnostics)
+            logger.LogWarning("Plugin model provider declaration: {Diagnostic}", diagnostic);
+
+        var configured = sources.Values
+            .Select(static bound => bound.Source)
+            .OfType<IPluginModelProviderSource>()
+            .Select(static provider => (provider.PluginId, provider.ProviderId))
+            .ToHashSet();
+        foreach (var provider in catalog.Providers)
+        {
+            if (configured.Contains((provider.PluginId, provider.Id))) continue;
+            // A scriptable provider without an approved network grant could never stream;
+            // keeping it out of the source catalog avoids offering an unusable profile.
+            if (provider.RequiresWorker && !hosts.PluginHasNetworkAccess(provider.PluginId))
+            {
+                _logger.LogWarning(
+                    "Plugin model provider '{PluginId}/{ProviderId}' is hidden until the plugin holds an approved network grant.",
+                    provider.PluginId,
+                    provider.Id);
+                continue;
+            }
+
+            var sourceId = provider.SyntheticSourceId;
+            if (sources.ContainsKey(sourceId)) continue;
+            var source = PluginModelProviderFactory.CreateSynthetic(
+                provider,
+                hosts,
+                _endpointProbes,
+                logger is null ? null : message => logger.LogWarning("{ProviderDiagnostic}", message));
+            sources.Add(sourceId, new BoundSource(sourceId, source));
+        }
+    }
+
+    private void AddPluginModelProviderSources(List<BoundSource> sources)
+    {
+        var map = sources.ToDictionary(static source => source.Id, StringComparer.OrdinalIgnoreCase);
+        AddPluginModelProviderSources(map);
+        sources.Clear();
+        sources.AddRange(map.Values);
     }
 
     private Candidate CreateCandidate(
@@ -1858,7 +1918,9 @@ internal sealed class MaieuticsRuntimeConfiguration :
         IConfiguredChatClientSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (!string.Equals(factory.ProviderName, source.ProviderName, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(factory.ProviderName, source.ProviderName, StringComparison.OrdinalIgnoreCase) &&
+            !(string.Equals(factory.ProviderName, "Plugin", StringComparison.OrdinalIgnoreCase) &&
+              source.ProviderName.StartsWith("Plugin:", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException(
                 $"Provider factory '{factory.ProviderName}' returned source '{source.ProviderName}'.");
 

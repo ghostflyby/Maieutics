@@ -1,6 +1,11 @@
 import * as AuthorAPI from "./entry.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
-import { defineExtensionPoint, ExtensionPoint, type McpAdjustedTool } from "./entry.ts";
+import {
+  defineChatProvider,
+  defineExtensionPoint,
+  ExtensionPoint,
+  type McpAdjustedTool,
+} from "./entry.ts";
 
 Deno.test("global symbols are shared across any module instance", () => {
   assertEquals(
@@ -100,4 +105,33 @@ Deno.test("SDK 0.2 exposes native Vue refs and watchers without Preact compatibi
   assertEquals(typeof AuthorAPI.effectScope, "function");
   assertEquals("signal" in AuthorAPI, false);
   assertEquals("effect" in AuthorAPI, false);
+});
+
+Deno.test("defineChatProvider streams chunks through the pull protocol", async () => {
+  const provider = defineChatProvider(async function* () {
+    yield { type: "text", text: "hello" } as const;
+    yield { type: "finish", finishReason: "stop" } as const;
+  }) as unknown as (
+    request: { phase: "open" | "next" | "close"; streamId?: string },
+  ) => Promise<{
+    streamId?: string;
+    chunk?: { type: string; text?: string };
+    done?: boolean;
+  }>;
+
+  assertEquals(
+    (provider as unknown as Record<symbol, unknown>)[
+      ExtensionPoint.ChatProvider
+    ],
+    true,
+  );
+  const opened = await provider({ phase: "open" });
+  assertEquals(typeof opened.streamId, "string");
+  const first = await provider({ phase: "next", streamId: opened.streamId });
+  assertEquals(first.done, false);
+  assertEquals(first.chunk, { type: "text", text: "hello" });
+  const second = await provider({ phase: "next", streamId: opened.streamId });
+  assertEquals(second.chunk?.type, "finish");
+  const closed = await provider({ phase: "next", streamId: opened.streamId });
+  assertEquals(closed.done, true);
 });

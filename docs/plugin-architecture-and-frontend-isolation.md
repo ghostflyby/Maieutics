@@ -70,6 +70,7 @@ Enable community and enterprise LLM integrations without degrading streaming per
   - An optional `resolveAuth` hook allows dynamic token acquisition (OAuth2 refresh, enterprise SSO, cloud IAM/Entra/ADC) while the `.NET` NativeAOT `IChatClient` streams HTTP/SSE directly with zero per-token JS hop and zero worker `net` permission.
 - **Tier 2 — Scriptable Streaming Provider (Escape Hatch)**:
   - For non-standard protocols, custom request signing (e.g., SigV4), or multi-model routing plugins, an opt-in `ChatProvider` worker export (requiring explicit `net` approval) streams canonical chat chunks (`text`, `reasoning`, `tool_call`, `usage`, `finish`) to the kernel.
+- **Implementation**: Tier 1 declarations live under `extensions.ModelProvider` and reuse the built-in OpenAI, Anthropic, and Gemini adapters in C#; `ModelProviderAuth` supplies dynamic tokens. Tier 2 exports use `defineChatProvider` from `@maieutics/plugin-sdk` and are exposed only while the plugin holds a network grant. See [Model Providers, Built-In Tools & Probing](providers-tools-and-probing.md) §3 for the declaration shape.
 
 ### 3.7 SDK Ergonomics Cleanup
 - Export `ide.query` as a first-class helper on `capabilities` in `@maieutics/plugin-sdk` (matching the already-implemented C# capability).

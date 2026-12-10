@@ -33,6 +33,10 @@ export {
 
 export { defineTool, schema, ToolError } from "./tools.ts";
 
+// —— Scriptable model providers (Tier 2) and dynamic provider auth ——
+
+export { defineChatProvider } from "./mod.ts";
+
 // —— Actor surfaces and dependency interop ——
 
 export { defineActor, defineDependency, depActor } from "./mod.ts";
@@ -110,6 +114,14 @@ export type {
   RemoteActor,
 } from "./mod.ts";
 export type {
+  ChatProvider,
+  ChatProviderChunk,
+  ChatProviderContent,
+  ChatProviderContext,
+  ChatProviderHandler,
+  ChatProviderMessage,
+  ChatProviderRequest,
+  ChatProviderTool,
   DiscoverContext,
   McpAdjust,
   McpAdjustContext,
@@ -126,6 +138,9 @@ export type {
   McpDiscoverObject,
   McpDiscoverObjectInput,
   McpDiscovery,
+  ModelProviderAuth,
+  ModelProviderAuthContext,
+  ModelProviderAuthResult,
   PluginEvent,
   PluginEventContext,
   PluginEventFunction,

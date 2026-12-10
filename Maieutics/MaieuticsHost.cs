@@ -18,7 +18,9 @@ using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
+using Maieutics.Providers.Gemini;
 using Maieutics.Providers.OpenAI;
+using Maieutics.Providers.Plugins;
 using Maieutics.Providers.Probing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -231,6 +233,8 @@ public static class MaieuticsHost
             services.GetRequiredService<TimeProvider>()));
         builder.Services.AddSingleton<IConfiguredChatClientFactory, OpenAiChatClientFactory>();
         builder.Services.AddSingleton<IConfiguredChatClientFactory, AnthropicChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory, GeminiChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory, PluginModelProviderFactory>();
         builder.Services.AddSingleton<PermissionOverrideRegistry>();
         builder.Services.AddSingleton<MaieuticsRuntimeConfiguration>();
         // The configuration object owns the two configuration-derived layers of the overlay, so

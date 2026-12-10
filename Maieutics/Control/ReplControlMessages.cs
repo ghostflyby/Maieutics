@@ -226,6 +226,16 @@ internal static class ReplExtensionPointName
     /// recommended authoring spelling.</summary>
     public const string Skills = "Skills";
 
+    /// <summary>Dynamic authentication hook for a declarative plugin model provider: the
+    /// kernel invokes the export when a request needs a token and the provider declared
+    /// <c>resolve-auth</c>. The worker returns one bounded token descriptor.</summary>
+    public const string ModelProviderAuth = "ModelProviderAuth";
+
+    /// <summary>Opt-in scriptable streaming provider (Tier 2): the kernel pulls canonical
+    /// chat chunks from the export. The plugin must hold a network grant, which is the
+    /// explicit approval that lets its worker talk to the endpoint.</summary>
+    public const string ChatProvider = "ChatProvider";
+
     public static bool IsKnown(string name)
     {
         return name.Equals(McpDiscover, StringComparison.OrdinalIgnoreCase) ||
@@ -235,7 +245,9 @@ internal static class ReplExtensionPointName
                name.Equals(Tool, StringComparison.OrdinalIgnoreCase) ||
                name.Equals(UiEvent, StringComparison.OrdinalIgnoreCase) ||
                name.Equals(Skills, StringComparison.OrdinalIgnoreCase) ||
-               name.Equals(SystemPrompt, StringComparison.OrdinalIgnoreCase);
+               name.Equals(SystemPrompt, StringComparison.OrdinalIgnoreCase) ||
+               name.Equals(ModelProviderAuth, StringComparison.OrdinalIgnoreCase) ||
+               name.Equals(ChatProvider, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The canonical constant for a known name (any spelling), or null.
@@ -243,7 +255,8 @@ internal static class ReplExtensionPointName
     /// correct regardless of what the reporting side spelled.</summary>
     public static string? Canonicalize(string name)
     {
-        foreach (var candidate in (string[])[McpDiscover, McpAdjust, ToolPreInvoke, ToolPostInvoke, Tool, UiEvent, Skills, SystemPrompt])
+        foreach (var candidate in (string[])[McpDiscover, McpAdjust, ToolPreInvoke, ToolPostInvoke, Tool, UiEvent,
+                     Skills, SystemPrompt, ModelProviderAuth, ChatProvider])
             if (name.Equals(candidate, StringComparison.OrdinalIgnoreCase))
                 return candidate;
         return null;

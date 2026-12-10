@@ -1661,6 +1661,25 @@ public sealed class MaieuticsConfigurationTests
             Assert.False(secondPolicy.RequiresApproval(
                 "reader", new AgentToolClassification(ReadOnly: true, Destructive: false), out _));
             await second.DisposeAsync();
+
+            // An unconvertible duration is a fallback, not a reload rejection: the accepted
+            // configuration keeps the default wait budget and the rest of the policy.
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                WithToolApproval(CreateConfiguration("Fake", "one"),
+                    ["writer_*"], requireForMutating: true, waitTimeout: "not-a-duration"),
+                deadline.Token);
+
+            Assert.Equal(MaieuticsConfigurationReloadOutcome.Applied, runtime.GetStatus().LastReload.Outcome);
+            Assert.Equal(FrontendToolApprovalPresenter.DefaultWaitTimeout, waitTimeout.Value);
+
+            var third = await runtime.AcquireAsync(deadline.Token);
+            var thirdPolicy = Assert.IsType<AgentToolApprovalOptions>(third.Profile.Options.ToolApproval).Policy;
+            Assert.Equal(["writer_*"], thirdPolicy.Require);
+            Assert.True(thirdPolicy.RequireForMutating);
+            await third.DisposeAsync();
         }
         finally
         {

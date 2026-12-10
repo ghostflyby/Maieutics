@@ -1147,6 +1147,16 @@ internal sealed class FrontendHost : IAsyncDisposable
             // then observes a reset instead of a completed close handshake.
             await CloseSocketOutputAsync(
                 socket, WebSocketCloseStatus.NormalClosure, "terminal closed").ConfigureAwait(false);
+            try
+            {
+                // Let the peer consume the final frame and answer the close before the
+                // transport is disposed; an immediate abort can reset unread frames.
+                await drain.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
+
             await peer.CancelAsync().ConfigureAwait(false);
             try
             {

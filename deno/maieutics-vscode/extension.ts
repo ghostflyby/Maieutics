@@ -13,7 +13,15 @@ import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPi
 import { pluginPageUrl, type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
 import { emptyNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import { MaieuticsFileSystemProvider, type SessionLens, VfsScheme } from "./vfs.ts";
-import { declarationSummary, managementSummary } from "./managementViews.ts";
+import {
+  approvalSummary,
+  declarationSummary,
+  managementSummary,
+  permissionSummary,
+  sandboxSummary,
+  trustedPermissionUpdate,
+  untrustedPermissionUpdate,
+} from "./managementViews.ts";
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
@@ -25,6 +33,8 @@ let connection: Connection | undefined;
 let connecting: Promise<Connection> | undefined;
 let connectionStartup: AbortController | undefined;
 let conversations: ConversationPanels | undefined;
+let pendingPluginsBadge: vscode.StatusBarItem | undefined;
+const untrustedPinned = new WeakSet<Connection>();
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let treeRefresh: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
@@ -39,7 +49,12 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("maieutics.reopenInput", () => quickInputs.reopen()),
   );
   output = vscode.window.createOutputChannel("Maieutics");
-  context.subscriptions.push(output);
+  pendingPluginsBadge = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  pendingPluginsBadge.command = "maieutics.listPlugins";
+  context.subscriptions.push(output, pendingPluginsBadge);
+  context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => {
+    void handleWorkspaceTrustGranted();
+  }));
   conversations = new ConversationPanels(
     context.extensionUri,
     clientOf,
@@ -199,6 +214,184 @@ export function activate(context: vscode.ExtensionContext): void {
         owner.abort();
       }
     }),
+    vscode.commands.registerCommand("maieutics.managePermissions", async () => {
+      if (!vscode.workspace.isTrusted) {
+        await vscode.window.showWarningMessage(
+          "Maieutics keeps this untrusted workspace at Read-Only until it is trusted.",
+        );
+        return;
+      }
+      const client = await clientOf();
+      const owner = new AbortController();
+      try {
+        const session = await client.session(owner.signal);
+        const management = client.management(session.id, owner.signal);
+        const report = await management.permissions();
+        const action = await quickInputs.pick(
+          [
+            { label: "Change preset", description: report.preset, action: "preset" },
+            { label: "Allow a pattern", action: "allow" },
+            { label: "Deny a pattern", action: "deny" },
+            { label: "Clear session override", action: "clear" },
+          ],
+          { title: "Maieutics permissions" },
+          undefined,
+          { signal: owner.signal },
+        );
+        if (!action) return;
+        if (action.action === "preset") {
+          const preset = await quickInputs.pick(
+            [
+              { label: "Read-only", id: "read-only" },
+              { label: "Workspace-write", id: "workspace-write" },
+              { label: "Full-access", id: "full-access" },
+            ],
+            { title: "Active permission preset" },
+            undefined,
+            { signal: owner.signal },
+          );
+          if (!preset) return;
+          output?.appendLine(permissionSummary(
+            await management.updatePermissions({ preset: preset.id }),
+          ));
+        } else if (action.action === "clear") {
+          output?.appendLine(permissionSummary(
+            await management.updatePermissions({ session: { clear: true } }),
+          ));
+        } else {
+          const kinds = [
+            "read",
+            "write",
+            "net",
+            "env",
+            "run",
+            "ffi",
+            "sys",
+            "import",
+            "instructions",
+          ];
+          const kind = await quickInputs.pick(
+            kinds.map((value) => ({ label: value })),
+            { title: "Permission kind" },
+            undefined,
+            { signal: owner.signal },
+          );
+          if (!kind) return;
+          const pattern = await quickInputs.input(
+            {
+              title: action.action === "allow" ? "Allow pattern" : "Deny pattern",
+              prompt: "Absolute path or ${env.*}/${var.*} token for path kinds.",
+            },
+            undefined,
+            { signal: owner.signal },
+          );
+          if (!pattern) return;
+          const input = { kind: kind.label, pattern };
+          output?.appendLine(permissionSummary(
+            await management.updatePermissions({
+              session: action.action === "allow" ? { allow: [input] } : { deny: [input] },
+            }),
+          ));
+        }
+        output?.show();
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
+    }),
+    vscode.commands.registerCommand("maieutics.revokeApproval", async () => {
+      const client = await clientOf();
+      const owner = new AbortController();
+      try {
+        const session = await client.session(owner.signal);
+        const management = client.management(session.id, owner.signal);
+        const { approvals } = await management.approvals();
+        if (approvals.length === 0) {
+          await vscode.window.showInformationMessage("Maieutics: no remembered approvals.");
+          return;
+        }
+        const picked = await quickInputs.pick(
+          approvals.map((entry) => ({
+            label: entry.tool,
+            description: entry.scope ? `${entry.scope.kind}: ${entry.scope.value}` : "whole tool",
+            id: entry.id,
+          })),
+          { title: "Revoke a remembered approval" },
+          undefined,
+          { signal: owner.signal },
+        );
+        if (!picked) return;
+        await management.revokeApproval(picked.id);
+        output?.appendLine(approvalSummary((await management.approvals()).approvals));
+        output?.show();
+        await vscode.window.showInformationMessage(
+          `Revoked the remembered approval for ${picked.label}.`,
+        );
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
+    }),
+    vscode.commands.registerCommand("maieutics.sandboxStatus", async () => {
+      const client = await clientOf();
+      const owner = new AbortController();
+      try {
+        const session = await client.session(owner.signal);
+        const management = client.management(session.id, owner.signal);
+        output?.appendLine(sandboxSummary(await management.sandbox()));
+        output?.show();
+      } finally {
+        owner.abort();
+      }
+    }),
+    vscode.commands.registerCommand("maieutics.revokePluginApproval", async () => {
+      if (!vscode.workspace.isTrusted) {
+        await vscode.window.showWarningMessage(
+          "Maieutics plugins stay disabled until this workspace is trusted.",
+        );
+        return;
+      }
+      const client = await clientOf();
+      const owner = new AbortController();
+      try {
+        const { plugins } = await client.plugins();
+        const approved = plugins.filter((plugin) => plugin.approvalState === "Approved");
+        if (approved.length === 0) {
+          await vscode.window.showInformationMessage("Maieutics: no approved plugin to revoke.");
+          return;
+        }
+        const picked = await quickInputs.pick(
+          approved.map((plugin) => ({ label: plugin.name, id: plugin.id })),
+          { title: "Revoke a plugin approval" },
+          undefined,
+          { signal: owner.signal },
+        );
+        if (!picked) return;
+        const session = await client.session(owner.signal);
+        const review = await client.management(session.id, owner.signal).revokePlugin(picked.id);
+        output?.appendLine(`${review.name} · ${review.state}`);
+        output?.show();
+        void refreshPendingPluginsBadge(connection);
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
+    }),
     vscode.commands.registerCommand("maieutics.listSessions", async () => {
       const client = await clientOf();
       const sessions = await client.listSessions();
@@ -230,6 +423,12 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }),
     vscode.commands.registerCommand("maieutics.listPlugins", async () => {
+      if (!vscode.workspace.isTrusted) {
+        await vscode.window.showWarningMessage(
+          "Maieutics plugins stay disabled until this workspace is trusted.",
+        );
+        return;
+      }
       const client = await clientOf();
       const { plugins } = await client.plugins();
       if (plugins.length === 0) {
@@ -766,6 +965,65 @@ function lensFolderUri(lens: SessionLens): vscode.Uri {
   return vscode.Uri.from({ scheme: VfsScheme, path: `/${lens}` });
 }
 
+/** Pins the process preset to Read-Only and clears the active session override while the
+ * workspace is untrusted. A trusted workspace lets the configured preset apply again. */
+async function applyWorkspaceTrustPolicy(handle: Connection): Promise<void> {
+  if (vscode.workspace.isTrusted || handle.isDisposed || untrustedPinned.has(handle)) return;
+  untrustedPinned.add(handle);
+  const owner = new AbortController();
+  try {
+    const session = await handle.client.session(owner.signal);
+    await handle.client.management(session.id, owner.signal).updatePermissions(
+      untrustedPermissionUpdate(),
+    );
+  } catch {
+    // A legacy server without the management capability keeps its configured posture.
+  } finally {
+    owner.abort();
+  }
+}
+
+async function handleWorkspaceTrustGranted(): Promise<void> {
+  if (pendingPluginsBadge) void refreshPendingPluginsBadge(connection);
+  if (!connection || connection.isDisposed) return;
+  const owner = new AbortController();
+  try {
+    const session = await connection.client.session(owner.signal);
+    await connection.client.management(session.id, owner.signal).updatePermissions(
+      trustedPermissionUpdate(),
+    );
+  } catch {
+    // The next connection applies the configured preset.
+  } finally {
+    owner.abort();
+  }
+}
+
+/** A non-blocking startup badge: a warning count of plugins awaiting declaration approval.
+ * Untrusted workspaces hide it because plugins stay disabled there. */
+async function refreshPendingPluginsBadge(handle: Connection | undefined): Promise<void> {
+  if (!pendingPluginsBadge) return;
+  if (!handle || handle.isDisposed || !vscode.workspace.isTrusted) {
+    pendingPluginsBadge.hide();
+    return;
+  }
+  try {
+    const { plugins } = await handle.client.plugins();
+    const pending = plugins.filter((plugin) => plugin.approvalState === "PendingApproval").length;
+    if (pending === 0) {
+      pendingPluginsBadge.hide();
+      return;
+    }
+    pendingPluginsBadge.text = `$(warning) Maieutics: ${pending} plugin approval${
+      pending === 1 ? "" : "s"
+    }`;
+    pendingPluginsBadge.tooltip = "Plugins are waiting for declaration approval. Click to review.";
+    pendingPluginsBadge.show();
+  } catch {
+    pendingPluginsBadge.hide();
+  }
+}
+
 async function clientOf(): Promise<FrontendClient> {
   const attached = connection ?? await startConnection();
   await syncEditorProjects(attached);
@@ -779,6 +1037,8 @@ function startConnection(): Promise<Connection> {
   connectionStartup = startup;
   return connecting = openConnection(startup.signal).then((attached) => {
     connection = attached;
+    void applyWorkspaceTrustPolicy(attached);
+    void refreshPendingPluginsBadge(attached);
     return attached;
   }).catch((error) => {
     // Forget the failed attempt so the next command retries instead of

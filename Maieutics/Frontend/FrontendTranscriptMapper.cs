@@ -59,7 +59,84 @@ internal static class FrontendTranscriptMapper
             : null,
         (sanitize ? AgentTranscriptCodec.CreatePublicMessages(turn.Messages) : turn.Messages).Select(ToMessage).ToArray(),
         turn.AuthoredInput is { } input ? ToInput(input) : null,
-        turn.IsSummary);
+        turn.IsSummary,
+        ToUsage(turn.Usage, turn.ModelIdentity));
+
+    /// <summary>Projects a committed turn's usage onto the wire shape.</summary>
+    internal static FrontendUsage? ToUsage(AgentTurnUsage? usage, AgentModelIdentity? model) => usage is null
+        ? null
+        : new FrontendUsage(
+            usage.InputTokens ?? 0,
+            usage.OutputTokens ?? 0,
+            usage.TotalTokens,
+            usage.CachedInputTokens,
+            usage.CacheCreationInputTokens,
+            usage.ReasoningTokens,
+            usage.IsEmpty ? null : ModelPricing.Estimate(model?.Model, usage),
+            model is null ? null : ToModel(model));
+
+    /// <summary>Projects live provider usage onto the wire shape.</summary>
+    internal static FrontendUsage? ToUsage(UsageDetails? usage, AgentModelIdentity? model)
+    {
+        if (usage is null) return null;
+        var creation = CacheCreationTokens(usage);
+        var turnUsage = new AgentTurnUsage(
+            usage.InputTokenCount,
+            usage.OutputTokenCount,
+            usage.TotalTokenCount,
+            usage.CachedInputTokenCount,
+            creation,
+            usage.ReasoningTokenCount);
+        return new FrontendUsage(
+            usage.InputTokenCount ?? 0,
+            usage.OutputTokenCount ?? 0,
+            usage.TotalTokenCount,
+            usage.CachedInputTokenCount,
+            creation,
+            usage.ReasoningTokenCount,
+            ModelPricing.Estimate(model?.Model, turnUsage),
+            model is null ? null : ToModel(model));
+    }
+
+    private static long? CacheCreationTokens(UsageDetails usage) =>
+        usage.AdditionalCounts is { } counts &&
+        counts.TryGetValue(AgentTurnUsage.CacheCreationInputTokensName, out var creation)
+            ? creation
+            : null;
+
+    /// <summary>Sums one session's visible turn usage and its per-turn cost estimates.</summary>
+    internal static FrontendUsage? ToSessionUsage(IReadOnlyList<Persistence.StoredTurnUsage> turns)
+    {
+        if (turns.Count == 0) return null;
+        long? input = null, output = null, total = null, cached = null, creation = null, reasoning = null;
+        double? cost = null;
+        var models = new List<FrontendModelIdentity>();
+        foreach (var (model, usage) in turns)
+        {
+            input = Sum(input, usage.InputTokens);
+            output = Sum(output, usage.OutputTokens);
+            total = Sum(total, usage.TotalTokens);
+            cached = Sum(cached, usage.CachedInputTokens);
+            creation = Sum(creation, usage.CacheCreationInputTokens);
+            reasoning = Sum(reasoning, usage.ReasoningTokens);
+            if (ModelPricing.Estimate(model?.Model, usage) is { } estimate) cost = (cost ?? 0) + estimate;
+            if (model is not null)
+            {
+                var identity = ToModel(model);
+                if (!models.Contains(identity)) models.Add(identity);
+            }
+        }
+
+        return new FrontendUsage(input ?? 0, output ?? 0, total, cached, creation, reasoning,
+            cost is null ? null : Math.Round(cost.Value, 6, MidpointRounding.AwayFromZero),
+            Models: models.Count == 0 ? null : models.ToArray());
+    }
+
+    private static long? Sum(long? total, long? reported) =>
+        total is null && reported is null ? null : (total ?? 0) + (reported ?? 0);
+
+    internal static FrontendModelIdentity ToModel(AgentModelIdentity identity) =>
+        new(identity.ProfileId.Value, identity.Provider, identity.Model);
 
     internal static FrontendStructuredInput ToInput(AgentAuthoredInput input) =>
         new(input.Text, input.Context.Select<AgentAuthoredContext, FrontendInputContext>(item => item switch

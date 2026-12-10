@@ -39,7 +39,9 @@ internal sealed class WorkspaceEditFunctions
     private readonly SemaphoreSlim[] _diskEdits = Enumerable.Range(0, 32)
         .Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
-    internal WorkspaceChangeJournal Changes { get; } = new();
+    internal WorkspaceChangeJournal Changes { get; }
+
+    internal WorkspaceCheckpointStore Checkpoints => Changes.Checkpoints;
 
     internal WorkspaceEditFunctions(
         Workspace workspace,
@@ -48,8 +50,10 @@ internal sealed class WorkspaceEditFunctions
         int maximumEditedFileBytes = DefaultMaximumEditedFileBytes,
         int maximumDiffBytes = DefaultMaximumDiffBytes,
         int maximumDiffLines = DefaultMaximumDiffLines,
-        IWorkspaceIoBridge? bridge = null)
+        IWorkspaceIoBridge? bridge = null,
+        WorkspaceCheckpointStore? checkpoints = null)
     {
+        Changes = new WorkspaceChangeJournal(checkpoints);
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _acquirer = acquirer;
         _bridge = bridge;
@@ -665,6 +669,232 @@ internal sealed class WorkspaceEditFunctions
 
     private static WorkspaceException ReviewConflict() =>
         new("workspace_write_conflict", "The file or tracked revision changed. Refresh the review before restoring it.");
+
+    /// <summary>Restores every file a run checkpoint captured, after validating the recorded
+    /// after revision of all of them. A conflict in any file restores nothing; a write failure
+    /// rolls already-restored files back to their pre-restore bytes.</summary>
+    internal async Task<WorkspaceCheckpointReview> RestoreCheckpointAsync(
+        AgentSessionId sessionId,
+        Guid checkpointId,
+        string expectedRevision,
+        CancellationToken cancellationToken)
+    {
+        var review = Checkpoints.Read(checkpointId) ??
+            throw new WorkspaceException("workspace_checkpoint_not_found",
+                "This workspace checkpoint is no longer retained.");
+        if (!string.Equals(review.Summary.Revision, expectedRevision, StringComparison.Ordinal))
+            throw CheckpointConflict();
+        if (!review.Summary.Complete || review.Summary.Restored || review.Files.Count == 0 ||
+            review.Files.Any(static file => !file.CanRestore))
+            throw CheckpointIncomplete();
+
+        var snapshot = _workspace.Capture();
+        var bridge = review.Files.Any(static file => file.Bridged)
+            ? _bridge?.Acquire(sessionId.Value.ToString("N"))
+            : null;
+        if (review.Files.Any(static file => file.Bridged) && bridge is null)
+            throw new WorkspaceException("workspace_review_unavailable",
+                "Reconnect the covering editor to restore this checkpoint.");
+
+        var maximumRead = Math.Max(_maximumEditedFileBytes, _maximumWriteBytes);
+        var plans = new List<CheckpointPlan>(review.Files.Count);
+        foreach (var file in review.Files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var logical = snapshot.ResolveLogical(file.Uri, allowRoot: false);
+            var physical = snapshot.ToPhysicalPath(logical.Segments);
+            if (!string.Equals(physical, file.PhysicalPath, StringComparison.Ordinal))
+                throw CheckpointConflict();
+            var relative = WorkspaceRelativePath(file.Uri) ?? "";
+            WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, relative, sessionId);
+            WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Write,
+                physical, file.Path, sessionId);
+            WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Read,
+                physical, file.Path, sessionId);
+
+            var before = file.BeforeRevision == "missing" ? null : Checkpoints.ReadBeforeBytes(checkpointId, file);
+            if (file.BeforeRevision != "missing" && before is null) throw CheckpointIncomplete();
+            if (file.Bridged)
+            {
+                if (bridge is not { } channel)
+                    throw new WorkspaceException("workspace_review_unavailable",
+                        "Reconnect the covering editor to restore this checkpoint.");
+                string? current;
+                try
+                {
+                    current = await channel
+                        .ReadTextAsync(logical.Segments, maximumRead, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (WorkspaceException exception) when (exception.Code == "workspace_path_not_found")
+                {
+                    current = null;
+                }
+
+                var currentRevision = current is null ? "missing" : WorkspaceCheckpointStore.Revision(EncodeUtf8(current));
+                if (!string.Equals(currentRevision, file.AfterRevision, StringComparison.Ordinal))
+                    throw CheckpointConflict();
+                string? beforeText = null;
+                if (before is not null)
+                {
+                    try { beforeText = StrictUtf8.GetString(before); }
+                    catch (DecoderFallbackException) { throw CheckpointIncomplete(); }
+                }
+                plans.Add(new CheckpointPlan(file, logical, null, before, null, beforeText, current, channel));
+                continue;
+            }
+
+            var target = snapshot.ResolveWriteTarget(file.Uri);
+            byte[]? currentBytes = null;
+            if (file.AfterRevision == "missing")
+            {
+                if (target.Exists) throw CheckpointConflict();
+            }
+            else
+            {
+                if (!target.Exists) throw CheckpointConflict();
+                var read = await snapshot.ReadAsync(target.FullPath, target.Segments, maximumRead, cancellationToken)
+                    .ConfigureAwait(false);
+                if (read.ExceededLimit) throw CheckpointConflict();
+                currentBytes = read.Bytes;
+                if (!string.Equals(WorkspaceCheckpointStore.Revision(currentBytes), file.AfterRevision, StringComparison.Ordinal))
+                    throw CheckpointConflict();
+            }
+            plans.Add(new CheckpointPlan(file, logical, target, before, currentBytes, null, null, null));
+        }
+
+        var gates = plans
+            .Select(static plan => plan.Target)
+            .OfType<WorkspaceWriteTarget>()
+            .Select(static target => target.FullPath)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .Select(DiskGate)
+            .ToArray();
+        foreach (var gate in gates) await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            // The workspace may have changed while the gates were being acquired.
+            for (var index = 0; index < plans.Count; index++)
+            {
+                var plan = plans[index];
+                if (plan.Target is not { } target) continue;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (plan.File.AfterRevision == "missing")
+                {
+                    if (target.Exists) throw CheckpointConflict();
+                    continue;
+                }
+                if (!target.Exists) throw CheckpointConflict();
+                var recheck = await snapshot.ReadAsync(target.FullPath, target.Segments, maximumRead, cancellationToken)
+                    .ConfigureAwait(false);
+                if (recheck.ExceededLimit ||
+                    !string.Equals(WorkspaceCheckpointStore.Revision(recheck.Bytes), plan.File.AfterRevision, StringComparison.Ordinal))
+                    throw CheckpointConflict();
+                plans[index] = plan with { CurrentBytes = recheck.Bytes };
+            }
+
+            var written = new List<CheckpointPlan>(plans.Count);
+            try
+            {
+                foreach (var plan in plans)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (plan.Bridge is { } channel)
+                    {
+                        await channel.RestoreAsync(plan.Logical.Segments, plan.BeforeText, plan.File.AfterRevision,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    else if (plan.Before is { } before)
+                    {
+                        if (plan.Target is not { } target) throw CheckpointConflict();
+                        if (!target.Exists) WorkspaceSnapshot.EnsureParentDirectories(target);
+                        await WriteFileAsync(snapshot, target, before, create: !target.Exists, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    else if (plan.Target is { Exists: true } target)
+                    {
+                        snapshot.DeleteFile(target);
+                    }
+                    written.Add(plan);
+                }
+            }
+            catch (Exception failure)
+            {
+                await RollBackCheckpointAsync(written).ConfigureAwait(false);
+                if (failure is WorkspaceException { Code: "workspace_write_conflict" }) throw CheckpointConflict();
+                throw;
+            }
+
+            Changes.MarkRunReverted(review.Summary.SessionId, review.Summary.RunId);
+            try { Checkpoints.MarkRestored(checkpointId); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+                                                  Microsoft.Data.Sqlite.SqliteException)
+            {
+                // The files are restored; a metadata write failure leaves the checkpoint
+                // restorable only through the revision guard, which now fails closed.
+            }
+            return Checkpoints.Read(checkpointId) ?? review;
+        }
+        finally
+        {
+            foreach (var gate in gates) gate.Release();
+        }
+    }
+
+    private async Task RollBackCheckpointAsync(List<CheckpointPlan> written)
+    {
+        for (var index = written.Count - 1; index >= 0; index--)
+        {
+            var plan = written[index];
+            try
+            {
+                var current = _workspace.Capture();
+                if (plan.Bridge is { } channel)
+                {
+                    // The bridge just accepted this checkpoint's before image; its revision is
+                    // the precondition for undoing that write.
+                    await channel.RestoreAsync(plan.Logical.Segments, plan.CurrentText,
+                        plan.File.BeforeRevision, CancellationToken.None).ConfigureAwait(false);
+                }
+                else if (plan.CurrentBytes is { } bytes)
+                {
+                    if (plan.Target is not { } target) continue;
+                    if (!target.Exists) WorkspaceSnapshot.EnsureParentDirectories(target);
+                    await WriteFileAsync(current, target, bytes, create: !target.Exists,
+                        CancellationToken.None).ConfigureAwait(false);
+                }
+                else if (plan.Target is { Exists: true } target)
+                {
+                    current.DeleteFile(target);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+                                                  WorkspaceException)
+            {
+                throw new WorkspaceException("workspace_checkpoint_restore_failed",
+                    "The checkpoint could not be restored and an already-restored file could not be rolled back.");
+            }
+        }
+    }
+
+    private static WorkspaceException CheckpointConflict() =>
+        new("workspace_checkpoint_conflict",
+            "A file changed after this checkpoint was captured. Refresh the checkpoint before restoring it.");
+
+    private static WorkspaceException CheckpointIncomplete() =>
+        new("workspace_checkpoint_incomplete",
+            "This checkpoint is incomplete, already restored, or no longer has every before image.");
+
+    private sealed record CheckpointPlan(
+        WorkspaceCheckpointFile File,
+        WorkspaceLogicalPath Logical,
+        WorkspaceWriteTarget? Target,
+        byte[]? Before,
+        byte[]? CurrentBytes,
+        string? BeforeText,
+        string? CurrentText,
+        WorkspaceBridgeChannel? Bridge);
 
     [Description("Applies an OpenAI apply_patch V4A patch document to workspace files.")]
     private async ValueTask<ApplyPatchResult> ApplyPatchAsync(

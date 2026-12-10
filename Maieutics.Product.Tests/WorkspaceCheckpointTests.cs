@@ -1,0 +1,271 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Maieutics.Agent;
+using Maieutics.Execution;
+using Maieutics.Persistence;
+using Microsoft.Extensions.AI;
+
+namespace Maieutics.Product.Tests;
+
+[Collection(ProductIntegrationCollection.Name)]
+public sealed class WorkspaceCheckpointTests
+{
+    [Fact(Timeout = 30_000)]
+    public async Task WholeCheckpointRestoresMultiFileTurnAndInspectsItsCombinedDiff()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        var session = AgentSessionId.Create();
+        var arguments = ContextArguments(session);
+        await File.WriteAllTextAsync(Path.Combine(workspace.Path, "a.txt"), "one\n", token);
+        await File.WriteAllTextAsync(Path.Combine(workspace.Path, "b.txt"), "two\n", token);
+
+        await InvokeAsync(edits, "write_text",
+            """{"uri":"workspace://local/a.txt","content":"alpha\nbeta\n"}""", arguments, token);
+        await InvokeAsync(edits, "write_text",
+            """{"uri":"workspace://local/b.txt","content":"gamma\n"}""", arguments, token);
+        await InvokeAsync(edits, "edit_text",
+            """{"uri":"workspace://local/a.txt","oldText":"beta","newText":"BETA"}""", arguments, token);
+
+        var run = AgentToolContext.GetRequired(arguments).RunId;
+        var checkpoint = Assert.Single(edits.Checkpoints.ReadSummaries(session, run));
+        Assert.True(checkpoint.Complete);
+        Assert.Equal(2, checkpoint.FileCount);
+        var review = edits.Checkpoints.Read(checkpoint.Id);
+        Assert.NotNull(review);
+        var a = Assert.Single(review.Files, file => file.Path == "a.txt");
+        Assert.Contains("-one", a.Diff, StringComparison.Ordinal);
+        Assert.Contains("+alpha", a.Diff, StringComparison.Ordinal);
+        Assert.Contains("+BETA", a.Diff, StringComparison.Ordinal);
+
+        var restored = await edits.RestoreCheckpointAsync(session, checkpoint.Id, checkpoint.Revision, token);
+
+        Assert.True(restored.Summary.Restored);
+        Assert.Equal("one\n", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "a.txt"), token));
+        Assert.Equal("two\n", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "b.txt"), token));
+        Assert.All(edits.Changes.Read(session, run), change => Assert.True(change.Reverted));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RestoreFailsClosedOnAnyConflictAndLeavesEveryFileUntouched()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        var session = AgentSessionId.Create();
+        var arguments = ContextArguments(session);
+        await File.WriteAllTextAsync(Path.Combine(workspace.Path, "a.txt"), "one\n", token);
+        await File.WriteAllTextAsync(Path.Combine(workspace.Path, "b.txt"), "two\n", token);
+        await InvokeAsync(edits, "write_text",
+            """{"uri":"workspace://local/a.txt","content":"changed\n"}""", arguments, token);
+        await InvokeAsync(edits, "write_text",
+            """{"uri":"workspace://local/b.txt","content":"changed\n"}""", arguments, token);
+
+        var run = AgentToolContext.GetRequired(arguments).RunId;
+        var checkpoint = Assert.Single(edits.Checkpoints.ReadSummaries(session, run));
+        await File.WriteAllTextAsync(Path.Combine(workspace.Path, "a.txt"), "user edit\n", token);
+
+        var conflict = await Assert.ThrowsAsync<WorkspaceException>(() =>
+            edits.RestoreCheckpointAsync(session, checkpoint.Id, checkpoint.Revision, token));
+        Assert.Equal("workspace_checkpoint_conflict", conflict.Code);
+        Assert.Equal("user edit\n", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "a.txt"), token));
+        Assert.Equal("changed\n", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "b.txt"), token));
+        Assert.False(Assert.Single(edits.Checkpoints.ReadSummaries(session, run)).Restored);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task StaleCheckpointRevisionAndCancellationNeverWrite()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        var session = AgentSessionId.Create();
+        var arguments = ContextArguments(session);
+        await File.WriteAllTextAsync(Path.Combine(workspace.Path, "a.txt"), "one\n", token);
+        await InvokeAsync(edits, "write_text",
+            """{"uri":"workspace://local/a.txt","content":"changed\n"}""", arguments, token);
+        var checkpoint = Assert.Single(edits.Checkpoints.ReadSummaries(session, null));
+
+        var stale = await Assert.ThrowsAsync<WorkspaceException>(() =>
+            edits.RestoreCheckpointAsync(session, checkpoint.Id, new string('0', 64), token));
+        Assert.Equal("workspace_checkpoint_conflict", stale.Code);
+        Assert.Equal("changed\n", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "a.txt"), token));
+
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            edits.RestoreCheckpointAsync(session, checkpoint.Id, checkpoint.Revision, canceled.Token));
+        Assert.Equal("changed\n", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "a.txt"), token));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task PersistedCheckpointSurvivesReopenAndRestoresFromTheObjectStore()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Combine(workspace.Path, "state");
+        var database = Path.Combine(root, "checkpoints.db");
+        var objects = Path.Combine(root, "objects");
+        Directory.CreateDirectory(root);
+        var session = AgentSessionId.Create();
+        var arguments = ContextArguments(session);
+        await File.WriteAllTextAsync(Path.Combine(workspace.Path, "a.txt"), "one\n", token);
+
+        Guid checkpointId;
+        string revision;
+        {
+            var store = new ObjectStore(objects);
+            using var checkpointStore = new WorkspaceCheckpointStore(database, store);
+            var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path),
+                checkpoints: checkpointStore);
+            await InvokeAsync(edits, "write_text",
+                """{"uri":"workspace://local/a.txt","content":"changed\n"}""", arguments, token);
+            var checkpoint = Assert.Single(edits.Checkpoints.ReadSummaries(session, null));
+            checkpointId = checkpoint.Id;
+            revision = checkpoint.Revision;
+        }
+
+        {
+            var store = new ObjectStore(objects);
+            using var reopened = new WorkspaceCheckpointStore(database, store);
+            var review = reopened.Read(checkpointId);
+            Assert.NotNull(review);
+            Assert.True(review.Summary.Complete);
+            Assert.Contains(reopened.GetReferencedObjectIds(),
+                id => review.Files.Any(file => file.BeforeSha256 == id));
+            var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path),
+                checkpoints: reopened);
+            _ = await edits.RestoreCheckpointAsync(session, checkpointId, revision, token);
+        }
+
+        Assert.Equal("one\n", await File.ReadAllTextAsync(Path.Combine(workspace.Path, "a.txt"), token));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task UnreversibleCaptureStaysInspectableButCannotRestore()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        var snapshot = Workspace.Create(workspace.Path, workspace.Path).Capture();
+        var session = AgentSessionId.Create();
+        var run = AgentRunId.Create();
+        var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        edits.Changes.Record(ArgumentContext(session, run), snapshot, "workspace://local/a.txt", "a.txt",
+            ["a.txt"], before: null, after: [1, 2, 3], diff: null, reversible: false);
+
+        var checkpoint = Assert.Single(edits.Checkpoints.ReadSummaries(session, run));
+        Assert.False(checkpoint.Complete);
+        Assert.Equal("before_image_unavailable", checkpoint.IncompleteReason);
+        var incomplete = await Assert.ThrowsAsync<WorkspaceException>(() =>
+            edits.RestoreCheckpointAsync(session, checkpoint.Id, checkpoint.Revision, token));
+        Assert.Equal("workspace_checkpoint_incomplete", incomplete.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task GitProbeReportsRepositoryCleanlinessAndAffectedPathStatus()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        if (!await TryRunGitAsync(workspace.Path, token, "init", "-q")) Assert.Skip("git is not available.");
+        var path = Path.Combine(workspace.Path, "tracked.txt");
+        await File.WriteAllTextAsync(path, "one\n", token);
+        var snapshot = Workspace.Create(workspace.Path, workspace.Path).Capture();
+
+        var untracked = await WorkspaceGitProbe.InspectAsync(snapshot, [path], token);
+        Assert.True(untracked.Available);
+        var repository = Assert.Single(untracked.Repositories);
+        Assert.False(repository.Clean);
+        var entry = Assert.Single(repository.Affected);
+        Assert.True(entry.Untracked);
+        Assert.Equal("??", entry.Status);
+
+        Assert.True(await TryRunGitAsync(workspace.Path, token, "add", "tracked.txt"));
+        Assert.True(await TryRunGitAsync(workspace.Path, token, "-c", "user.email=test@example.invalid",
+            "-c", "user.name=Test", "commit", "-q", "-m", "initial"));
+        var clean = await WorkspaceGitProbe.InspectAsync(snapshot, [path], token);
+        var cleanRepository = Assert.Single(clean.Repositories);
+        Assert.True(cleanRepository.Clean);
+        Assert.Empty(cleanRepository.Affected[0].Status);
+
+        await File.WriteAllTextAsync(path, "two\n", token);
+        var modified = await WorkspaceGitProbe.InspectAsync(snapshot, [path], token);
+        var modifiedEntry = Assert.Single(Assert.Single(modified.Repositories).Affected);
+        Assert.True(modifiedEntry.Unstaged);
+        Assert.Equal("tracked.txt", modifiedEntry.Path);
+        ClearReadOnlyAttributes(workspace.Path);
+    }
+
+    private static void ClearReadOnlyAttributes(string root)
+    {
+        if (!Directory.Exists(root)) return;
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            var attributes = File.GetAttributes(file);
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+        }
+    }
+
+    private static async Task InvokeAsync(WorkspaceEditFunctions edits, string name, string json,
+        AIFunctionArguments arguments, CancellationToken cancellationToken)
+    {
+        using var document = JsonDocument.Parse(json);
+        var call = new AIFunctionArguments(document.RootElement.EnumerateObject().ToDictionary(
+            static property => property.Name,
+            static property => (object?)property.Value.Clone()))
+        {
+            Context = arguments.Context
+        };
+        _ = await edits.Functions.Single(function => function.Name == name)
+            .InvokeAsync(call, cancellationToken);
+    }
+
+    private static AIFunctionArguments ContextArguments(AgentSessionId sessionId) =>
+        new(new Dictionary<string, object?>())
+        {
+            Context = new Dictionary<object, object?>
+            {
+                [typeof(AgentToolContext)] = new AgentToolContext(
+                    sessionId, AgentRunId.Create(), AgentToolCallId.Create(),
+                    static (_, _) => ValueTask.CompletedTask)
+            }
+        };
+
+    private static AIFunctionArguments ArgumentContext(AgentSessionId sessionId, AgentRunId runId) =>
+        new(new Dictionary<string, object?>())
+        {
+            Context = new Dictionary<object, object?>
+            {
+                [typeof(AgentToolContext)] = new AgentToolContext(
+                    sessionId, runId, AgentToolCallId.Create(),
+                    static (_, _) => ValueTask.CompletedTask)
+            }
+        };
+
+    private static async Task<bool> TryRunGitAsync(string directory, CancellationToken cancellationToken,
+        params string[] arguments)
+    {
+        var info = new ProcessStartInfo("git")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        info.ArgumentList.Add("-C");
+        info.ArgumentList.Add(directory);
+        foreach (var argument in arguments) info.ArgumentList.Add(argument);
+        try
+        {
+            using var process = Process.Start(info);
+            if (process is null) return false;
+            await process.WaitForExitAsync(cancellationToken);
+            return process.ExitCode == 0;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+}

@@ -24,6 +24,13 @@ internal sealed class WorkspaceChangeJournal
     private readonly LinkedList<WorkspaceChange> _entries = [];
     private int _bytes;
 
+    internal WorkspaceChangeJournal(WorkspaceCheckpointStore? checkpoints = null)
+    {
+        Checkpoints = checkpoints ?? new WorkspaceCheckpointStore();
+    }
+
+    internal WorkspaceCheckpointStore Checkpoints { get; }
+
     internal static string Revision(byte[]? bytes) =>
         bytes is null ? "missing" : Convert.ToHexStringLower(SHA256.HashData(bytes));
 
@@ -35,10 +42,14 @@ internal sealed class WorkspaceChangeJournal
             value is not AgentToolContext context) return;
         var beforeText = Preview(before, out var beforeTruncated);
         var afterText = Preview(after, out var afterTruncated);
+        var physicalPath = workspace.ToPhysicalPath(segments);
         var change = new WorkspaceChange(Guid.NewGuid(), context.SessionId, context.RunId, uri, path,
-            workspace.ToPhysicalPath(segments), workspace.Version, bridged, reversible ? before : null,
+            physicalPath, workspace.Version, bridged, reversible ? before : null,
             reversible ? Revision(before) : "unavailable", Revision(after), diff, beforeText, afterText,
             beforeTruncated || afterTruncated, reversible);
+        Checkpoints.Capture(context.SessionId, context.RunId,
+            new WorkspaceCheckpointCapture(uri, path, physicalPath, workspace.Version, bridged,
+                before, after, reversible));
         lock (_gate)
         {
             _entries.AddLast(change);
@@ -72,6 +83,22 @@ internal sealed class WorkspaceChangeJournal
             if (node is null) return;
             node.Value = change with { Before = null, Reverted = true };
             _bytes -= change.Before?.Length ?? 0;
+        }
+    }
+
+    /// <summary>Marks every retained single-file change of one run as restored, so the review
+    /// surface agrees with a whole-checkpoint rollback.</summary>
+    internal void MarkRunReverted(AgentSessionId sessionId, AgentRunId runId)
+    {
+        lock (_gate)
+        {
+            for (var node = _entries.First; node is not null; node = node.Next)
+            {
+                if (node.Value.SessionId != sessionId || node.Value.RunId != runId ||
+                    node.Value.Reverted || !node.Value.CanRevert) continue;
+                _bytes -= node.Value.Before?.Length ?? 0;
+                node.Value = node.Value with { Before = null, Reverted = true };
+            }
         }
     }
 

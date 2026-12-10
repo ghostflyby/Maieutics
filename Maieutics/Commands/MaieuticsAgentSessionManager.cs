@@ -39,6 +39,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly Func<AgentSessionId, SqliteTranscriptStore>? _storeFactory;
     private readonly IAgentObjectStore? _objectStore;
     private readonly IObjectReclaimer? _reclaimer;
+    private readonly Execution.WorkspaceCheckpointStore? _checkpoints;
     private readonly string? _viewSessionsRoot;
     private readonly string? _objectsRoot;
     private readonly ILogger<MaieuticsAgentSessionManager> _logger;
@@ -69,7 +70,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AgentInteractionTools? interactionTools = null,
         AIFunction? readTextTool = null,
         Execution.WorkspaceInstructions? instructions = null,
-        Memory.MemoryStore? memory = null)
+        Memory.MemoryStore? memory = null,
+        Execution.WorkspaceCheckpointStore? checkpoints = null)
     {
         _profileProvider = profileProvider ?? throw new ArgumentNullException(nameof(profileProvider));
         _runtimeConfiguration = runtimeConfiguration;
@@ -77,6 +79,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _storeFactory = storeFactory;
         _objectStore = objectStore;
         _reclaimer = reclaimer;
+        _checkpoints = checkpoints;
         _viewSessionsRoot = viewSessionsRoot;
         _objectsRoot = objectsRoot;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -534,6 +537,13 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             ? RequiredStore(family).FindCommittedTurn(sessionId, runId)
             : null;
 
+    /// <summary>Reads the persisted usage of every turn visible in one session's fork lineage,
+    /// or an empty list when this host persists no usage.</summary>
+    internal IReadOnlyList<StoredTurnUsage> ReadSessionTurnUsages(AgentSessionId sessionId) =>
+        _storeFactory is not null && ResolveFamily(sessionId) is { } family
+            ? RequiredStore(family).ReadSessionTurnUsages(sessionId)
+            : [];
+
     internal Dictionary<AgentRunId, int> FindCommittedTurnBoundaries(
         AgentSessionId sessionId, IReadOnlyCollection<AgentRunId> runIds) =>
         _storeFactory is not null && runIds.Count > 0 && ResolveFamily(sessionId) is { } family
@@ -611,6 +621,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 liveIds.UnionWith(RequiredStore(new AgentSessionId(familyId)).GetReferencedObjectIds());
             }
         }
+        if (_checkpoints is not null) liveIds.UnionWith(_checkpoints.GetReferencedObjectIds());
 
         return _reclaimer.DeleteExcept(liveIds, DateTimeOffset.UtcNow - gracePeriod);
     }

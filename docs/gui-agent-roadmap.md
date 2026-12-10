@@ -28,14 +28,14 @@ Before expanding higher-level features, five concrete baseline issues must be fi
   - Introduce a structured, user-inspectable memory layer (project-scoped and user-scoped notes) exposed via dedicated tools or a virtual resource plane (`memory://`), editable from the GUI inspector.
 
 ### 2.3 Turn-Level Workspace Checkpoints & Rollback
-- **Current state**: `WorkspaceChangeJournal` is an in-memory ring buffer (256 entries / 16 MiB, lost on restart) supporting only single-file revert.
+- **Current state**: `WorkspaceChangeJournal` remains the single-file review ring (256 entries / 16 MiB), while `WorkspaceCheckpointStore` persists one before-image checkpoint per mutating run: affected files are content-addressed in `ObjectStore`, indexed per session/run in bounded SQLite (`checkpoints.db`), inspectable as a multi-file diff, and restorable as a whole with fail-closed revision checks. A read-only `WorkspaceGitProbe` reports repository cleanliness and affected paths. The REST surface is `/v1/agent/sessions/{sid}/checkpoints`, `.../{checkpointId}`, `.../{checkpointId}/restore`, and `.../workspace/git`; Web and VS Code expose the same review/restore flow.
 - **Target**:
   - Back file-change snapshots by `ObjectStore` (content-addressed, deduplicated) and associate change sets with committed `runId` / turn boundaries in SQLite so they survive restarts.
   - Support multi-file turn rollback ("Restore workspace to before this turn") integrated with conversation branching (`POST /v1/agent/sessions/{sid}/fork`).
   - Provide a read-only Git status/diff summary surface in the inspector without exposing raw `.git` directory writes to the model.
 
 ### 2.4 Persisted Token, Cache & Cost Accounting
-- **Current state**: `RunToolState.AccumulateUsage` records only input/output/total counts; `SqliteTranscriptStore` and `FrontendTranscriptMapper` discard `UsageContent`; Web UI dumps raw JSON only for the active run; VS Code displays no usage.
+- **Current state**: `RunToolState` sums input, output, total, cached-input, cache-creation, and reasoning counts across a run's model iterations; `AgentTranscriptTurn.Usage` persists them with the committed turn (SQLite schema 9), fork-lineage reads aggregate visible turns, and `FrontendTranscriptMapper` projects per-turn and session totals with a display-only model-priced cost estimate. Web and VS Code headers show session totals, and settled conversation rows show per-turn tokens, cache, and cost with the producing model.
 - **Target**:
   - Extend usage records with cached input tokens, cache creation tokens, reasoning tokens, and per-turn totals.
   - Persist usage metadata alongside committed turns in SQLite and project it into conversation views.

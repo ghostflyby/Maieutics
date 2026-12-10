@@ -41,6 +41,33 @@ public sealed class FrontendConversationViewTests
     }
 
     [Fact]
+    public void SeededTurnsCarryTheirUsageOnTheReplyRowAndLiveRunsAttachItOnCompletion()
+    {
+        var usage = new FrontendUsage(80, 20, 100, 40, 6, 3);
+        var view = new FrontendConversationView("session");
+        view.Seed(new FrontendTranscript("session", 1,
+        [
+            new FrontendTranscriptTurn("stored", false, null,
+            [
+                new FrontendMessage("user", [new FrontendMessagePart("text", "question")]),
+                new FrontendMessage("assistant", [new FrontendMessagePart("text", "answer")])
+            ], Usage: usage)
+        ]));
+
+        var reply = Assert.Single(view.Page(null, 80, null).Entries, entry => entry.Kind == "message");
+        Assert.Equal(usage, reply.Usage);
+        Assert.Null(Assert.Single(view.Page(null, 80, null).Entries, entry => entry.Kind == "input").Usage);
+
+        view.Start("live", "next question");
+        view.Publish(new FrontendEventFrame("message.completed", RunId: "live", MessageId: "m",
+            AgentMessage: new FrontendMessage("assistant", [new FrontendMessagePart("text", "next answer")])));
+        view.Publish(new FrontendEventFrame("run.completed", RunId: "live", Usage: new FrontendUsage(9, 4, 13)));
+        var live = Assert.Single(view.Page(null, 80, null).Entries,
+            entry => entry.Kind == "message" && entry.InteractionId == "live");
+        Assert.Equal(new FrontendUsage(9, 4, 13), live.Usage);
+    }
+
+    [Fact]
     public void VersionOneFixturesRoundTripWithNativeAotMetadataAndTolerateUnknownFields()
     {
         using var stream = typeof(FrontendConversationViewTests).Assembly.GetManifestResourceStream(

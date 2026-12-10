@@ -265,6 +265,18 @@ function parseOutput(value: Record<string, unknown>): OutputSnapshot {
           ...(typeof value.usage.totalTokens === "number"
             ? { totalTokens: value.usage.totalTokens }
             : {}),
+          ...(typeof value.usage.cachedInputTokens === "number"
+            ? { cachedInputTokens: value.usage.cachedInputTokens }
+            : {}),
+          ...(typeof value.usage.cacheCreationInputTokens === "number"
+            ? { cacheCreationInputTokens: value.usage.cacheCreationInputTokens }
+            : {}),
+          ...(typeof value.usage.reasoningTokens === "number"
+            ? { reasoningTokens: value.usage.reasoningTokens }
+            : {}),
+          ...(typeof value.usage.estimatedCostUsd === "number"
+            ? { estimatedCostUsd: value.usage.estimatedCostUsd }
+            : {}),
         },
       }
       : {}),

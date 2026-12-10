@@ -42,5 +42,7 @@
   "image": "Image",
   "imageUnavailable": "Image unavailable",
   "objectUnavailable": "Unavailable or exceeds the presentation budget",
-  "objectDisplayLimit": "Only the first four referenced objects are presented in this output."
+  "objectDisplayLimit": "Only the first four referenced objects are presented in this output.",
+  "cachedTokens": "{0} cached",
+  "estimatedCost": "~${0}"
 }

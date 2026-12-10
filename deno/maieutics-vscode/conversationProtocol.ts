@@ -37,6 +37,7 @@ export interface ViewRequest extends ViewAddress {
     | "search"
     | "exportHistory"
     | "fileChanges"
+    | "checkpoints"
     | "abort"
     | "reload";
   params?: Record<string, unknown>;
@@ -47,7 +48,7 @@ export interface ViewResponse extends ViewAddress {
   error?: { code: string; message: string; status?: number };
 }
 export interface ViewEvent extends ViewAddress {
-  event: "frame" | "draft" | "failure" | "presentation" | "profile" | "context";
+  event: "frame" | "draft" | "failure" | "presentation" | "profile" | "context" | "usage";
   value: unknown;
 }
 
@@ -82,6 +83,7 @@ export function readViewRequest(value: unknown, address: ViewAddress): ViewReque
       "search",
       "exportHistory",
       "fileChanges",
+      "checkpoints",
       "abort",
       "reload",
     ].includes(

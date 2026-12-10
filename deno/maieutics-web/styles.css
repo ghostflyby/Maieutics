@@ -323,6 +323,13 @@
     color: var(--mui-muted);
     font-variant-numeric: tabular-nums;
   }
+  .mweb-usage {
+    flex: none;
+    font-size: 11.5px;
+    color: var(--mui-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
   .mweb-rename {
     padding: 4px 8px;
     font-size: 12px;

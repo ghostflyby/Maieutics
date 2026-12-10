@@ -52,6 +52,9 @@ internal sealed record ApplicationPaths(
     /// <summary>The user- and project-scoped persistent memory notes.</summary>
     public string AgentMemoryPath => Path.Combine(AgentRoot, "memory.json");
 
+    /// <summary>Run workspace checkpoints: bounded before-image metadata over the object store.</summary>
+    public string AgentCheckpointsPath => Path.Combine(AgentRoot, "checkpoints.db");
+
     /// <summary>Same-volume ingest staging for atomic blob publication.</summary>
     public string AgentStagingRoot => Path.Combine(AgentObjectsRoot, ".staging");
 

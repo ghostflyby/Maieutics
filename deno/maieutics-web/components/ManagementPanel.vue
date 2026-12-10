@@ -3,6 +3,8 @@ import { onScopeDispose, ref, shallowRef, watch } from "vue";
 import { UiIcon } from "../../maieutics-ui/mod.ts";
 import {
   type ApprovalEntry,
+  type CheckpointReview,
+  type CheckpointSummary,
   type DeclarationItem,
   type FileChange,
   type FileReview,
@@ -55,6 +57,8 @@ const memoryText = ref("");
 const memoryScope = ref<"user" | "project">("project");
 const files = shallowRef<FileChange[]>();
 const file = shallowRef<FileReview>();
+const checkpoints = shallowRef<CheckpointSummary[]>();
+const checkpoint = shallowRef<CheckpointReview>();
 const notice = ref<BrowserMessage>("");
 const busy = ref(false);
 let operationId = 0;
@@ -83,6 +87,8 @@ const reload = () => {
   plugin.value = undefined;
   files.value = undefined;
   file.value = undefined;
+  checkpoints.value = undefined;
+  checkpoint.value = undefined;
   return run(async (activeClient) => {
     if (props.mode === "status") {
       const [state, report, remembered, sandboxStatus] = await Promise.all([
@@ -99,8 +105,14 @@ const reload = () => {
       memory.value = props.memoryEnabled ? (await memoryApi().list()).notes : undefined;
       plugin.value = undefined;
     } else {
-      files.value = await activeClient.changes(props.runId);
+      const [changes, checkpointList] = await Promise.all([
+        activeClient.changes(props.runId),
+        activeClient.checkpoints(props.runId),
+      ]);
+      files.value = changes;
+      checkpoints.value = checkpointList;
       file.value = undefined;
+      checkpoint.value = undefined;
     }
   });
 };
@@ -182,6 +194,24 @@ const revertFile = (review: FileReview) => {
     const updated = await activeClient.revert(review.file);
     file.value = { ...review, file: updated };
     files.value = files.value?.map((entry) => entry.id === updated.id ? updated : entry);
+  });
+};
+
+const openCheckpoint = (id: string) => {
+  void run(async (activeClient) => {
+    checkpoint.value = undefined;
+    checkpoint.value = await activeClient.reviewCheckpoint(id);
+  });
+};
+
+const restoreCheckpoint = (review: CheckpointReview) => {
+  if (!confirm(t("confirmRestoreCheckpoint", review.checkpoint.runId.slice(0, 8)))) return;
+  void run(async (activeClient) => {
+    const restored = await activeClient.restoreCheckpoint(review.checkpoint);
+    checkpoint.value = { ...review, checkpoint: restored.checkpoint, git: restored.git };
+    checkpoints.value = checkpoints.value?.map((entry) =>
+      entry.id === restored.checkpoint.id ? restored.checkpoint : entry
+    );
   });
 };
 
@@ -483,6 +513,73 @@ const removeMemory = (note: MemoryNote) => {
       </li>
     </ul>
     <p v-else-if="files" class="mweb-muted">{{ t("noTrackedEdits") }}</p>
+
+    <section v-if="checkpoints?.length" class="mweb-management-section">
+      <h3>{{ t("checkpoints") }}</h3>
+      <ul class="mweb-file-list">
+        <li v-for="entry in checkpoints" :key="entry.id">
+          <button
+            type="button"
+            class="mweb-ghost"
+            :disabled="busy"
+            @click="openCheckpoint(entry.id)"
+          >{{
+            t(
+              "checkpointSummary",
+              entry.runId.slice(0, 8),
+              entry.fileCount,
+              entry.totalBytes,
+              entry.restored ? t("checkpointRestored") : t("checkpointCaptured"),
+            )
+          }}</button>
+        </li>
+      </ul>
+      <p v-if="checkpoints.some((entry) => !entry.complete)" class="mweb-muted">
+        {{ t("checkpointIncomplete") }}
+      </p>
+    </section>
+    <p v-else-if="checkpoints" class="mweb-muted">{{ t("noCheckpoints") }}</p>
+
+    <section v-if="checkpoint" class="mweb-management-review" :aria-label="t('checkpoints')">
+      <h3>{{ t("checkpointSummary", checkpoint.checkpoint.runId.slice(0, 8), checkpoint.checkpoint.fileCount, checkpoint.checkpoint.totalBytes, checkpoint.checkpoint.restored ? t("checkpointRestored") : t("checkpointCaptured")) }}</h3>
+      <p v-if="checkpoint.checkpoint.incompleteReason" class="mweb-muted">
+        {{ t("checkpointIncompleteReason", checkpoint.checkpoint.incompleteReason) }}
+      </p>
+      <section v-if="checkpoint.git" class="mweb-management-group">
+        <h3>{{ t("gitStatus") }}</h3>
+        <p v-if="!checkpoint.git.available" class="mweb-muted">
+          {{ t("gitUnavailable", checkpoint.git.detail ?? t("unavailable")) }}
+        </p>
+        <p v-else-if="checkpoint.git.repositories.length === 0" class="mweb-muted">
+          {{ t("gitNoRepository") }}
+        </p>
+        <ul v-else>
+          <li v-for="repository in checkpoint.git.repositories" :key="repository.root">
+            {{ `${repository.name} · ${repository.clean ? t("gitClean") : t("gitDirty")}${repository.branch ? ` · ${repository.branch}` : ""}` }}
+            <div v-for="path in repository.affected" :key="path.path" class="mweb-detail-meta">
+              {{ `${path.status || t("gitUnchanged")} ${path.path}` }}
+            </div>
+          </li>
+        </ul>
+      </section>
+      <section
+        v-for="entry in checkpoint.files"
+        :key="entry.path"
+        class="mweb-management-group"
+      >
+        <h3>{{ entry.path }}</h3>
+        <p class="mweb-detail-meta">{{ `${entry.beforeRevision} → ${entry.afterRevision}` }}</p>
+        <pre v-if="entry.diff">{{ entry.diff }}</pre>
+        <p v-if="entry.diffTruncated" class="mweb-muted">{{ t("diffPreviewTruncated") }}</p>
+      </section>
+      <button
+        v-if="checkpoint.checkpoint.complete && !checkpoint.checkpoint.restored"
+        type="button"
+        class="mweb-stop"
+        :disabled="busy"
+        @click="restoreCheckpoint(checkpoint)"
+      >{{ t("restoreCheckpoint") }}</button>
+    </section>
 
     <section v-if="file" class="mweb-management-review" :aria-label="t('fileChangeReview')">
       <h3>{{ file.file.path }}</h3>

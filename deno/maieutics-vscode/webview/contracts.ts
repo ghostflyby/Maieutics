@@ -24,6 +24,8 @@ export interface ConversationAppState {
   profileVisible: boolean;
   profileText: string;
   contextText: string;
+  /** Session-total token, cache, and estimated-cost usage. */
+  usageText: string;
   view?: ConversationViewState;
   host?: ConversationHost;
   composerActions?: ComposerActions;

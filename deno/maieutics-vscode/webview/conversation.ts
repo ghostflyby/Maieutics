@@ -23,6 +23,7 @@ import type {
 } from "../conversationProtocol.ts";
 import { createConversationSurfaces } from "./presentation.ts";
 import { ViewRequests } from "./requests.ts";
+import { usageIndicator } from "../../maieutics-frontend/usage.ts";
 import { type DraftSnapshot, readDraftSnapshot } from "../../maieutics-ui/core/draft.ts";
 import type {
   InputContext,
@@ -92,6 +93,7 @@ const state = reactive<ConversationAppState>({
   profileVisible: false,
   profileText: "Model",
   contextText: "",
+  usageText: "",
   view: undefined,
   host: undefined,
   composerActions: undefined,
@@ -354,6 +356,7 @@ const app = createApp({
       onSearchHistory,
       onExportHistory: () => void request("exportHistory").catch(fail),
       onFileChanges: () => void request("fileChanges").catch(fail),
+      onCheckpoints: () => void request("checkpoints").catch(fail),
       onSubmit: (submission: ConversationSubmission) => void submit(submission).catch(fail),
     }),
 });
@@ -373,6 +376,11 @@ globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewE
     state.contextText = formatContext(
       message.value as import("../../maieutics-frontend/frontendProtocol.ts").ContextUsage,
     );
+  } else if (message.event === "usage") {
+    state.usageText = usageIndicator(
+      message.value as import("../../maieutics-frontend/frontendProtocol.ts").UsageSummary | null ??
+        undefined,
+    )?.text ?? "";
   } else if (message.event === "profile") {
     const profile = message
       .value as import("../../maieutics-frontend/frontendProtocol.ts").SessionProfile;
@@ -414,12 +422,14 @@ void request<
     history?: boolean;
     management?: boolean;
     context?: import("../../maieutics-frontend/frontendProtocol.ts").ContextUsage;
+    usage?: import("../../maieutics-frontend/frontendProtocol.ts").UsageSummary;
   } | null
 >("ready").then((readyState) => {
   state.admissionUnknown = readyState?.admissionUnknown === true;
   state.historyEnabled = readyState?.history === true;
   state.managementEnabled = readyState?.management === true;
   if (readyState?.context) state.contextText = formatContext(readyState.context);
+  state.usageText = usageIndicator(readyState?.usage)?.text ?? "";
 }).catch((error) => {
   if (owner.signal.aborted) return;
   state.status = localize(messages.interrupted);

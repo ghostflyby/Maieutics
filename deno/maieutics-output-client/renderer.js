@@ -84,6 +84,30 @@ function formatTokens(value) {
   return `${(value / 1000000).toFixed(1)}M`;
 }
 
+/** Sub-cent estimates need more precision than a two-decimal currency format. */
+function formatCost(value) {
+  if (typeof value !== "number" || value < 0) return "";
+  if (value === 0) return "0";
+  if (value >= 0.01) return value.toFixed(2);
+  return value.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+/** Compact token, cache, and cost metadata shared by turn headers and receipts. */
+function usageMeta(usage, t) {
+  if (!usage || typeof usage !== "object") return [];
+  const parts = [];
+  const input = formatTokens(usage.inputTokens);
+  const output = formatTokens(usage.outputTokens);
+  if (input !== "" || output !== "") parts.push(t(messages.tokens, input, output));
+  if (typeof usage.cachedInputTokens === "number") {
+    parts.push(t(messages.cachedTokens, formatTokens(usage.cachedInputTokens)));
+  }
+  if (typeof usage.estimatedCostUsd === "number") {
+    parts.push(t(messages.estimatedCost, formatCost(usage.estimatedCostUsd)));
+  }
+  return parts;
+}
+
 function formatDuration(ms) {
   if (typeof ms !== "number") return "";
   if (ms < 1000) return `${ms}ms`;
@@ -278,9 +302,7 @@ function renderExpanded(turn, markdownToHtml = plainMarkdown, t = formatOutputMe
     meta.push(`<code>${escapeHtml(turn.model.provider)}/${escapeHtml(turn.model.model)}</code>`);
   }
   if (turn.usage && typeof turn.usage === "object") {
-    const input = formatTokens(turn.usage.inputTokens);
-    const output = formatTokens(turn.usage.outputTokens);
-    if (input !== "" || output !== "") meta.push(escapeHtml(t(messages.tokens, input, output)));
+    for (const part of usageMeta(turn.usage, t)) meta.push(escapeHtml(part));
   }
   if (meta.length > 0) parts.push(`<div class="meta">${meta.join(" \u00b7 ")}</div>`);
   return parts.length > 0 ? parts.join("\n") : `<em>${escapeHtml(t(messages.empty))}</em>`;
@@ -375,15 +397,7 @@ function render(turn, markdownToHtml = plainMarkdown, t = formatOutputMessage) {
       : `✅ ${t(messages.completed)}`;
     const meta = [];
     if (turn.model) meta.push(`${turn.model.provider}/${turn.model.model}`);
-    if (turn.usage) {
-      meta.push(
-        t(
-          messages.tokens,
-          formatTokens(turn.usage.inputTokens),
-          formatTokens(turn.usage.outputTokens),
-        ),
-      );
-    }
+    if (turn.usage) meta.push(...usageMeta(turn.usage, t));
     if (turn.timelineTruncated) meta.push(`⚠️ ${t(messages.timelineTruncated)}`);
     if (turn.subagentsOverflow) meta.push(`⚠️ ${t(messages.childrenOverflow)}`);
     const body = (turn.input

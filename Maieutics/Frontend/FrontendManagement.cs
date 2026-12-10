@@ -346,6 +346,134 @@ internal sealed class FrontendManagement(
         }
     }
 
+    internal FrontendCheckpointSummary[] ReadCheckpoints(string sessionId, string? runId)
+    {
+        AgentRunId? run = null;
+        if (runId is not null)
+        {
+            if (!Guid.TryParseExact(runId, "N", out var parsed) || parsed == Guid.Empty)
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid run id.");
+            run = new AgentRunId(parsed);
+        }
+        var id = ResolveSession(sessionId);
+        return edits.Checkpoints.ReadSummaries(id, run)
+            .Where(summary => summary.SessionId == id || sessions.HasCommittedRun(sessionId, summary.RunId))
+            .Select(ToCheckpoint)
+            .ToArray();
+    }
+
+    internal async Task<FrontendCheckpointReview> ReviewCheckpointAsync(
+        string sessionId,
+        Guid checkpointId,
+        CancellationToken cancellationToken)
+    {
+        var (_, review) = ResolveCheckpoint(sessionId, checkpointId);
+        var workspace = status.Capture().Workspace;
+        var git = await WorkspaceGitProbe.InspectAsync(workspace,
+            review.Files.Select(static file => file.PhysicalPath).ToArray(), cancellationToken)
+            .ConfigureAwait(false);
+        return new FrontendCheckpointReview(
+            ToCheckpoint(review.Summary),
+            review.Files.Select(ToCheckpointFile).ToArray(),
+            ToGit(git));
+    }
+
+    internal async Task<FrontendCheckpointRestoreResponse> RestoreCheckpointAsync(
+        string sessionId,
+        Guid checkpointId,
+        string expectedRevision,
+        CancellationToken cancellationToken)
+    {
+        var (id, review) = ResolveCheckpoint(sessionId, checkpointId);
+        if (sessions.IsRunInProgress(sessionId) ||
+            sessions.IsRunInProgress(review.Summary.SessionId.Value.ToString("N")))
+            throw new FrontendFailureException(FrontendErrors.Busy,
+                "A run is active in this session; wait for it to settle before restoring a checkpoint.");
+        WorkspaceCheckpointReview restored;
+        try
+        {
+            restored = await edits.RestoreCheckpointAsync(id, checkpointId, expectedRevision, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (WorkspaceException exception)
+        {
+            throw new FrontendFailureException(exception.Code, exception.Message);
+        }
+        catch (AgentToolException exception)
+        {
+            throw new FrontendFailureException(exception.Code, exception.Message);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FrontendFailureException("workspace_checkpoint_restore_failed",
+                "The workspace checkpoint could not be restored.");
+        }
+
+        var workspace = status.Capture().Workspace;
+        var git = await WorkspaceGitProbe.InspectAsync(workspace,
+            restored.Files.Select(static file => file.PhysicalPath).ToArray(), cancellationToken)
+            .ConfigureAwait(false);
+        return new FrontendCheckpointRestoreResponse(ToCheckpoint(restored.Summary), ToGit(git));
+    }
+
+    internal async Task<FrontendGitStatus> WorkspaceGitStatusAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        _ = ResolveSession(sessionId);
+        var workspace = status.Capture().Workspace;
+        var git = await WorkspaceGitProbe.InspectAsync(workspace, [], cancellationToken).ConfigureAwait(false);
+        return ToGit(git);
+    }
+
+    private (AgentSessionId Session, WorkspaceCheckpointReview Review) ResolveCheckpoint(
+        string sessionId, Guid checkpointId)
+    {
+        var id = ResolveSession(sessionId);
+        var review = edits.Checkpoints.Read(checkpointId) ??
+            throw new FrontendFailureException(FrontendErrors.NotFound,
+                "This workspace checkpoint is no longer retained.");
+        if (review.Summary.SessionId != id && !sessions.HasCommittedRun(sessionId, review.Summary.RunId))
+            throw new FrontendFailureException(FrontendErrors.NotFound,
+                "This workspace checkpoint does not belong to the addressed session.");
+        return (id, review);
+    }
+
+    private static FrontendCheckpointSummary ToCheckpoint(WorkspaceCheckpointSummary checkpoint) => new(
+        checkpoint.Id.ToString("N"),
+        checkpoint.RunId.ToString(),
+        checkpoint.CreatedAt.ToString("O"),
+        checkpoint.Complete,
+        checkpoint.IncompleteReason,
+        checkpoint.FileCount,
+        checkpoint.TotalBytes,
+        checkpoint.Restored,
+        checkpoint.Revision);
+
+    private static FrontendCheckpointFile ToCheckpointFile(WorkspaceCheckpointFile file) => new(
+        file.Path,
+        file.BeforeRevision,
+        file.AfterRevision,
+        file.CanRestore,
+        file.Diff,
+        file.DiffTruncated,
+        file.BeforePreview,
+        file.AfterPreview,
+        file.PreviewTruncated);
+
+    private static FrontendGitStatus ToGit(WorkspaceGitStatus status) => new(
+        status.Available,
+        status.Detail,
+        status.Repositories.Select(static repository => new FrontendGitRepository(
+            repository.Root,
+            repository.Name,
+            repository.Clean,
+            repository.Truncated,
+            repository.Branch,
+            repository.Ahead,
+            repository.Behind,
+            repository.Affected.Select(static path => new FrontendGitPath(
+                path.Path, path.Status, path.Staged, path.Unstaged, path.Untracked, path.Conflicted)).ToArray()))
+            .ToArray());
+
     private AgentSessionId ResolveSession(string sessionId) =>
         AgentSessionId.TryParse(sessions.DescribeSession(sessionId).Id, out var id) ? id :
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid session id.");

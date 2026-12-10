@@ -63,3 +63,26 @@ Deno.test("interrupted history ending in a tool result still displays earlier as
   assertEquals(output.truncated, true);
   assertEquals(output.timeline?.length, 2);
 });
+
+Deno.test("stored turn usage joins the restored receipt", () => {
+  const output = transcriptOutput({
+    runId: "stored",
+    truncated: false,
+    usage: {
+      inputTokens: 900,
+      outputTokens: 120,
+      cachedInputTokens: 640,
+      estimatedCostUsd: 0.0025,
+    },
+    messages: [
+      { role: "user", parts: [{ kind: "text", text: "Question" }] },
+      { role: "assistant", parts: [{ kind: "text", text: "Answer" }] },
+    ],
+  });
+  assertEquals(output.usage, {
+    inputTokens: 900,
+    outputTokens: 120,
+    cachedInputTokens: 640,
+    estimatedCostUsd: 0.0025,
+  });
+});

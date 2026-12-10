@@ -394,6 +394,13 @@
     font-weight: 500;
     color: var(--mui-accent);
   }
+  .mui-usage {
+    margin-inline-start: auto;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--mui-muted);
+    white-space: nowrap;
+  }
   .mui-writing::before {
     content: "";
     inline-size: 6px;

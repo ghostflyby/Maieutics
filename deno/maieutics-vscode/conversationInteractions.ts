@@ -14,6 +14,7 @@ interface SessionView {
   visible(): boolean;
   title(value: string): void;
   contextChanged?(usage: import("../maieutics-frontend/frontendProtocol.ts").ContextUsage): void;
+  usageChanged?(usage?: import("../maieutics-frontend/frontendProtocol.ts").UsageSummary): void;
   profilesChanged?(client: FrontendClient): void;
 }
 
@@ -154,6 +155,7 @@ export class ConversationInteractions {
         if (frame.type === "hello") {
           ready();
           if (frame.session?.context) this.view?.contextChanged?.(frame.session.context);
+          this.view?.usageChanged?.(frame.session?.usage);
           this.view?.profilesChanged?.(client);
         }
         if (frame.type === "history.compacted" || frame.type === "history.trimmed") {
@@ -171,8 +173,20 @@ export class ConversationInteractions {
         if (frame.type === "session.updated" && frame.session?.id === this.sessionId) {
           this.view?.title(frame.session.title || "Maieutics");
           if (frame.session.context) this.view?.contextChanged?.(frame.session.context);
+          this.view?.usageChanged?.(frame.session.usage);
         }
         this.handleRun(frame);
+        if (frame.type === "run.completed" && typeof client.sessionInfo === "function") {
+          // The terminal frame carries this run's usage; the session description is the
+          // authoritative session total after the turn committed. Older/embedded clients may
+          // expose only the stream surface, so the refresh is best-effort.
+          void client.sessionInfo(this.sessionId, signal).then(
+            (info) => this.view?.usageChanged?.(info.usage),
+            (error) => {
+              if (!signal.aborted) this.log(`Session usage refresh failed: ${String(error)}`);
+            },
+          );
+        }
         // Older peers can replay input from an already settled run without marking its start active.
         if (frame.type === "run.status" && frame.state === "idle" && !this.runId && this.inputs) {
           this.retireInput();

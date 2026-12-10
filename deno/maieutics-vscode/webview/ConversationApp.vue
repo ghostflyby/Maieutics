@@ -23,6 +23,7 @@ defineProps<{
   onSearchHistory: () => void;
   onExportHistory: () => void;
   onFileChanges: () => void;
+  onCheckpoints: () => void;
   onSubmit: (submission: ConversationSubmission) => void;
 }>();
 </script>
@@ -35,6 +36,11 @@ defineProps<{
       id="context-usage"
       class="conversation-context"
     >{{ state.contextText }}</span>
+    <span
+      v-if="state.usageText"
+      id="session-usage"
+      class="conversation-context"
+    >{{ state.usageText }}</span>
     <template v-if="!state.readonly" #actions>
       <div class="conversation-actions" role="group" :aria-label="labels.actions">
         <UiButton
@@ -57,6 +63,13 @@ defineProps<{
           :hidden="!state.managementEnabled"
           @click="onFileChanges"
         >Review file changes</UiButton>
+        <UiButton
+          id="checkpoints"
+          variant="ghost"
+          icon="diff"
+          :hidden="!state.managementEnabled"
+          @click="onCheckpoints"
+        >Workspace checkpoints</UiButton>
         <UiButton
           id="reload"
           variant="ghost"

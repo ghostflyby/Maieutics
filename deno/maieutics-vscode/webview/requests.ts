@@ -82,6 +82,7 @@ export class ViewRequests {
           "search",
           "exportHistory",
           "fileChanges",
+          "checkpoints",
         ].includes(method)
       ) {
         cancelTimer = this.schedule(() =>

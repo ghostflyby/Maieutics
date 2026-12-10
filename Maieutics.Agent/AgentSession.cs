@@ -185,7 +185,8 @@ public sealed class AgentSession : IAgentSession
                 turn.Messages,
                 turn.Truncated,
                 turn.AuthoredInput,
-                turn.IsSummary));
+                turn.IsSummary,
+                turn.Usage));
         }
 
         return builder.ToImmutable();
@@ -509,11 +510,13 @@ public sealed class AgentSession : IAgentSession
             new(ChatRole.User, "[Conversation summary of earlier turns]\n\n" + summary),
             new(ChatRole.Assistant, "I will continue from the summary and the retained turns.")
         };
+        var summaryUsage = AgentTurnUsage.FromDetails(response.Usage);
         var summaryTurn = AgentTranscriptCodec.DetachPrivateTurn(
             AgentRunId.Create(),
             profile.ModelIdentity,
             summaryMessages,
-            summary: true);
+            summary: true,
+            usage: summaryUsage);
         AgentTranscriptState committed;
         lock (_transcriptGate)
         {
@@ -529,7 +532,8 @@ public sealed class AgentSession : IAgentSession
                         summaryTurn.RunId,
                         summaryTurn.Messages,
                         profile.ModelIdentity,
-                        summary: true),
+                        summary: true,
+                        usage: summaryUsage),
                     AgentTranscriptCodec.CollectObjectReferences(summaryTurn.Messages));
 
             var builder = ImmutableArray.CreateBuilder<AgentTranscriptStateTurn>(
@@ -689,6 +693,7 @@ public sealed class AgentSession : IAgentSession
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
+            run.InterruptedUsage = toolState.BuildUsage();
             throw;
         }
         catch (AgentException)
@@ -715,6 +720,7 @@ public sealed class AgentSession : IAgentSession
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
+            run.InterruptedUsage = toolState.BuildUsage();
             throw;
         }
     }
@@ -725,10 +731,11 @@ public sealed class AgentSession : IAgentSession
         AgentSessionOptions options,
         AgentModelIdentity? modelIdentity,
         bool truncated,
-        AgentAuthoredInput? authoredInput)
+        AgentAuthoredInput? authoredInput,
+        AgentTurnUsage? usage = null)
     {
         var detachedTurn = AgentTranscriptCodec.DetachPrivateTurn(runId, modelIdentity, turnMessages, truncated,
-            authoredInput);
+            authoredInput, usage: usage);
         AgentTranscriptState committed;
         int evictedTurns;
         lock (_transcriptGate)
@@ -738,7 +745,7 @@ public sealed class AgentSession : IAgentSession
             if (_transcriptStore is not null)
                 _transcriptStore.AppendTurn(
                     Id,
-                    new AgentTranscriptTurn(runId, detachedTurn.Messages, modelIdentity, truncated)
+                    new AgentTranscriptTurn(runId, detachedTurn.Messages, modelIdentity, truncated, usage: usage)
                     {
                         AuthoredInput = authoredInput
                     },
@@ -795,7 +802,8 @@ public sealed class AgentSession : IAgentSession
             run.Profile.Options,
             modelIdentity,
             prepared.Truncated,
-            run.AuthoredInput);
+            run.AuthoredInput,
+            AgentTurnUsage.FromDetails(prepared.Usage));
         PublishTrimEvent(commit);
         return new AgentRunResult(
             run.Id,
@@ -1045,33 +1053,59 @@ public sealed class AgentSession : IAgentSession
         private int _responseCharacters;
         private int _toolCallCount;
         private int _deferredIteration = -1;
-        private long _usageInputTokens;
-        private long _usageOutputTokens;
-        private long _usageTotalTokens;
+        private UsageDetails? _usage;
 
         /// <summary>Accumulates the provider-reported token usage. Usage chunks carry no
         /// text, so this must run before the text fast-path in the update observer.</summary>
         private void AccumulateUsage(ChatResponseUpdate update)
         {
             foreach (var usage in update.Contents.OfType<UsageContent>())
-            {
-                _usageInputTokens += usage.Details.InputTokenCount ?? 0;
-                _usageOutputTokens += usage.Details.OutputTokenCount ?? 0;
-                _usageTotalTokens += usage.Details.TotalTokenCount ?? 0;
-            }
+                _usage = Accumulate(_usage, usage.Details);
         }
+
+        /// <summary>Sums two usage reports; a counter neither report observed stays unknown
+        /// instead of becoming an authoritative zero.</summary>
+        private static UsageDetails Accumulate(UsageDetails? total, UsageDetails reported)
+        {
+            AdditionalPropertiesDictionary<long>? counts = null;
+            if (total?.AdditionalCounts is { Count: > 0 } previous)
+            {
+                counts = [];
+                foreach (var (name, count) in previous) counts[name] = count;
+            }
+
+            if (reported.AdditionalCounts is { Count: > 0 } additional)
+            {
+                counts ??= [];
+                foreach (var (name, count) in additional)
+                    counts[name] = (counts.TryGetValue(name, out var existing) ? existing : 0) + count;
+            }
+
+            return new UsageDetails
+            {
+                InputTokenCount = Sum(total?.InputTokenCount, reported.InputTokenCount),
+                OutputTokenCount = Sum(total?.OutputTokenCount, reported.OutputTokenCount),
+                TotalTokenCount = Sum(total?.TotalTokenCount, reported.TotalTokenCount),
+                CachedInputTokenCount = Sum(total?.CachedInputTokenCount, reported.CachedInputTokenCount),
+                ReasoningTokenCount = Sum(total?.ReasoningTokenCount, reported.ReasoningTokenCount),
+                AdditionalCounts = counts
+            };
+        }
+
+        private static long? Sum(long? total, long? reported) =>
+            total is null && reported is null ? null : (total ?? 0) + (reported ?? 0);
 
         /// <summary>The run's summed token usage, or <see langword="null" /> when the
         /// provider reported none.</summary>
-        internal UsageDetails? BuildUsage() =>
-            _usageInputTokens == 0 && _usageOutputTokens == 0 && _usageTotalTokens == 0
-                ? null
-                : new UsageDetails
-                {
-                    InputTokenCount = _usageInputTokens,
-                    OutputTokenCount = _usageOutputTokens,
-                    TotalTokenCount = _usageTotalTokens
-                };
+        internal UsageDetails? BuildUsage()
+        {
+            var usage = _usage;
+            return usage is null || usage.InputTokenCount is null && usage.OutputTokenCount is null &&
+                usage.TotalTokenCount is null && usage.CachedInputTokenCount is null &&
+                usage.ReasoningTokenCount is null && usage.AdditionalCounts is not { Count: > 0 }
+                    ? null
+                    : usage;
+        }
 
         internal async ValueTask<object?> InvokeAsync(
             FunctionInvocationContext invocation,
@@ -1821,6 +1855,8 @@ public sealed class AgentSession : IAgentSession
 
         internal IReadOnlyList<ChatMessage> InterruptedTurnMessages { get; set; } = [userMessage];
 
+        internal UsageDetails? InterruptedUsage { get; set; }
+
         internal AgentRunProfile Profile { get; } = profile;
 
         internal ImmutableDictionary<string, AIFunction> Tools { get; } = tools;
@@ -1964,7 +2000,8 @@ public sealed class AgentSession : IAgentSession
                     try
                     {
                         var commit = owner.CommitTurn(Id, InterruptedTurnMessages, Profile.Options,
-                            Profile.ModelIdentity, truncated: true, AuthoredInput);
+                            Profile.ModelIdentity, truncated: true, AuthoredInput,
+                            AgentTurnUsage.FromDetails(InterruptedUsage));
                         owner.PublishTrimEvent(commit);
                     }
                     catch (Exception exception)

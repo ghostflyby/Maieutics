@@ -745,6 +745,15 @@ export function callCapability<T = unknown>(
   });
 }
 
+/** The read-only IDE tools addressable through the kernel's `ide.query` capability. */
+export type IdeQueryToolName =
+  | "ide_diagnostics"
+  | "ide_hover"
+  | "ide_navigate"
+  | "ide_document_symbols"
+  | "ide_workspace_symbols"
+  | "ide_request";
+
 /**
  * The kernel capability surface available to plugin workers. Every entry maps
  * to one catalogued capability; the kernel remains the sole grant authority.
@@ -755,6 +764,14 @@ export const capabilities: {
     args?: Record<string, unknown>,
     options?: { timeoutMs?: number },
   ): Promise<T>;
+  ide: {
+    /** Invokes a read-only IDE tool. Requires the `ide.query` manifest capability. */
+    query<T = unknown>(
+      name: IdeQueryToolName,
+      args?: Record<string, unknown>,
+      options?: { timeoutMs?: number },
+    ): Promise<T>;
+  };
   skills: {
     publish(
       entries: SkillGeneration[],
@@ -771,6 +788,16 @@ export const capabilities: {
     options?: { timeoutMs?: number },
   ): Promise<T> {
     return callCapability<T>("tools.invoke", { tool: name, arguments: args ?? {} }, options);
+  },
+
+  ide: {
+    query<T = unknown>(
+      name: IdeQueryToolName,
+      args?: Record<string, unknown>,
+      options?: { timeoutMs?: number },
+    ): Promise<T> {
+      return callCapability<T>("ide.query", { tool: name, arguments: args ?? {} }, options);
+    },
   },
 
   skills: {

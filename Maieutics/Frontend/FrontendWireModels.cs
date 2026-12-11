@@ -268,7 +268,11 @@ internal sealed record FrontendViewEntry(string Id, int Ordinal, string Interact
     [property: JsonPropertyName("statusKey")] string? StatusKey = null,
     [property: JsonPropertyName("truncated")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    bool Truncated = false);
+    bool Truncated = false,
+    FrontendFetchDiagnostics? Fetch = null);
+
+internal sealed record FrontendFetchDiagnostics(
+    string ContentType, bool Truncated, bool BodyTruncated, bool ContentTruncated);
 
 internal sealed record FrontendBranchTarget(string RunId, int KeepCount, bool HasAuthoredInput,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

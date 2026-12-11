@@ -6,23 +6,25 @@ This document maps the current state of model providers and provider-specific bu
 
 Four `IConfiguredChatClientFactory` implementations exist (`OpenAiChatClientFactory`, `AnthropicChatClientFactory`, `GeminiChatClientFactory`, and `PluginModelProviderFactory`). Key gaps and regressions identified in the codebase:
 
-| Capability / Built-In Tool | OpenAI Responses | OpenAI ChatCompletions | Anthropic Messages | OpenAI-Compatible Gateways | Gemini / Azure OpenAI |
-|---|---|---|---|---|---|
-| Streaming + Function Calling | Implemented | Implemented | Implemented (NativeAOT HTTP/SSE) | Implemented | Implemented (NativeAOT REST/SSE; Azure over the OpenAI adapters) |
-| Model Discovery (`/v1/models`) | Manual (`%model available`) | Manual | Manual | Manual | Implemented (`/v1beta/models`; Azure deployments are configured) |
-| Hosted `WebSearch` | Default on `api.openai.com` | Missing | `web_search_20250305` + citations | Off unless configured | `googleSearch` grounding + citations |
-| Native `apply_patch` | **Unconditionally attached** (bypasses `CapabilityRegistry`) | Hidden (`write_text`/`edit_text`) | Hidden (`write_text`/`edit_text`) | **Breaks incompatible Responses gateways** | Missing |
-| Local `Shell` (`terminal_*`) | **Bug: omitted from defaults** | **Bug: omitted from defaults** | **Bug: omitted from defaults** | Manual `Endpoints` only | Missing |
-| Native `ImageInput` | Implemented | Implemented | Implemented | Manual `Endpoints` only | Implemented (inline image/PDF parts) |
-| Reasoning / Thinking | Boolean summary only; stripped on persistence | Not supported | Implemented (`thinking` / `signature_delta`) | Missing | Implemented (`thinkingConfig`; Azure over OpenAI) |
-| Prompt Caching | Missing | Missing | Implemented (`cache_control` & cache tokens) | Missing | Cached-content token accounting (`cachedContent`) |
-| `MaxOutputTokens` / Sampling | Profile controls | Profile controls | Profile controls (default 8192) | Profile controls | Profile controls (Gemini default 8192) |
-| Document / PDF input | Missing | Missing | Implemented (`application/pdf`) | Missing | Implemented (inline PDF) |
-| Local `WebFetch` fallback | When no hosted `WebSearch` | When no hosted `WebSearch` | When no hosted `WebSearch` | When no hosted `WebSearch` | When no hosted `WebSearch` |
+| Capability / Built-In Tool     | OpenAI Responses                                             | OpenAI ChatCompletions            | Anthropic Messages                           | OpenAI-Compatible Gateways                 | Gemini / Azure OpenAI                                            |
+| ------------------------------ | ------------------------------------------------------------ | --------------------------------- | -------------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------- |
+| Streaming + Function Calling   | Implemented                                                  | Implemented                       | Implemented (NativeAOT HTTP/SSE)             | Implemented                                | Implemented (NativeAOT REST/SSE; Azure over the OpenAI adapters) |
+| Model Discovery (`/v1/models`) | Manual (`%model available`)                                  | Manual                            | Manual                                       | Manual                                     | Implemented (`/v1beta/models`; Azure deployments are configured) |
+| Hosted `WebSearch`             | Default on `api.openai.com`                                  | Missing                           | `web_search_20250305` + citations            | Off unless configured                      | `googleSearch` grounding + citations                             |
+| Native `apply_patch`           | **Unconditionally attached** (bypasses `CapabilityRegistry`) | Hidden (`write_text`/`edit_text`) | Hidden (`write_text`/`edit_text`)            | **Breaks incompatible Responses gateways** | Missing                                                          |
+| Local `Shell` (`terminal_*`)   | **Bug: omitted from defaults**                               | **Bug: omitted from defaults**    | **Bug: omitted from defaults**               | Manual `Endpoints` only                    | Missing                                                          |
+| Native `ImageInput`            | Implemented                                                  | Implemented                       | Implemented                                  | Manual `Endpoints` only                    | Implemented (inline image/PDF parts)                             |
+| Reasoning / Thinking           | Boolean summary only; stripped on persistence                | Not supported                     | Implemented (`thinking` / `signature_delta`) | Missing                                    | Implemented (`thinkingConfig`; Azure over OpenAI)                |
+| Prompt Caching                 | Missing                                                      | Missing                           | Implemented (`cache_control` & cache tokens) | Missing                                    | Cached-content token accounting (`cachedContent`)                |
+| `MaxOutputTokens` / Sampling   | Profile controls                                             | Profile controls                  | Profile controls (default 8192)              | Profile controls                           | Profile controls (Gemini default 8192)                           |
+| Document / PDF input           | Missing                                                      | Missing                           | Implemented (`application/pdf`)              | Missing                                    | Implemented (inline PDF)                                         |
+| Local `WebFetch` fallback      | When no hosted `WebSearch`                                   | When no hosted `WebSearch`        | When no hosted `WebSearch`                   | When no hosted `WebSearch`                 | When no hosted `WebSearch`                                       |
 
 ### Local web fallback
 
 `HostedToolCatalog` still maps only provider-hosted `WebSearch`. A run without that hosted capability receives the built-in `web_fetch` function instead: each redirect hop is re-authorized and re-resolved, private and metadata addresses are rejected, the connection is pinned to the validated address, and the decoded body is bounded before HTML-to-Markdown extraction. A plugin or MCP tool named `web_search` is the search fallback while it is connected; it is removed when the endpoint hosts `WebSearch` so the model never sees duplicate search tools. Because `web_fetch` is local egress, it requires an explicit `net` grant (`AllowAll` or a matching host allowlist); an empty network policy denies the call.
+
+The Web and VS Code tool rows display the response media type and distinguish byte truncation from extracted-text truncation.
 
 ## 2. Immediate Fixes on Existing Providers
 
@@ -105,10 +107,12 @@ Today, no runtime capability probing exists: `%model available` runs `GET /v1/mo
 Replace static guesswork with a **three-tier capability resolution & probing pipeline**:
 
 ### Tier 1 — Authoritative Static & Declarative Metadata
+
 - Built-in vendor catalogs (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`, Azure OpenAI) and plugin-declared provider manifests provide accurate baseline capabilities.
 - Explicit user overrides in `maieutics.json` (`Endpoints` / `Vendors`) always win.
 
 ### Tier 2 — Metadata-Rich Discovery & On-Demand Endpoint Probing
+
 - **Rich model discovery**: Parse extended model metadata when returned by `/v1/models` or `/v1beta/models` (context window, max output tokens, input modalities, supported generation methods — common on Gemini, OpenRouter, LiteLLM, vLLM, and Ollama).
 - **GUI & API discovery trigger**: Add `POST /v1/model/sources/{sourceId}/discover` and `POST /v1/model/sources/{sourceId}/probe` so users can refresh models and probe a custom gateway from Web UI and VS Code (not just `%model available`).
 - **On-demand lightweight endpoint probe**:
@@ -121,6 +125,7 @@ Replace static guesswork with a **three-tier capability resolution & probing pip
   - Persists probe results with endpoint URL + model ID + timestamp in `<DataRoot>/endpoint-probes.json` (TTL-bound, inspectable and clearable from GUI).
 
 ### Tier 3 — Runtime Graceful Degradation
+
 - When an active run encounters a deterministic capability rejection from an endpoint (e.g., HTTP 400 indicating `apply_patch` tool type unsupported, `reasoning` parameter rejected, or `Responses` route returning 404/405):
   - Record a scoped negative capability entry in the probe cache for that `(endpoint, model)` pair.
   - Automatically downgrade and retry once on the safe fallback path when safe to do so (for example, falling back from Responses `apply_patch` to standard `write_text` / `edit_text`), surfacing a concise non-fatal diagnostic notice to the user.

@@ -172,6 +172,17 @@ const textValue = computed(() => {
   if (collapsed.value) return current.preview;
   return content.value?.text;
 });
+const fetchDetails = computed(() => {
+  const fetch = entry.value?.fetch;
+  if (!fetch) return;
+  const details = [fetch.contentType];
+  if (fetch.bodyTruncated) details.push(localize(messages.fetchBodyLimit));
+  if (fetch.contentTruncated) details.push(localize(messages.fetchCharacterLimit));
+  if (fetch.truncated && !fetch.bodyTruncated && !fetch.contentTruncated) {
+    details.push(localize(messages.fetchTruncated));
+  }
+  return details.join(" · ");
+});
 const showHeading = computed(() => !props.joinsPreviousTool || activity.value || writing.value);
 const usage = computed(() => usageIndicator(entry.value?.usage));
 const navigation = computed(() => entry.value?.branch?.navigation);
@@ -287,6 +298,7 @@ const measureRef = (element: unknown) => {
       >{{ localize(messages.writing) }}</span>
       <span v-if="usage" class="mui-usage" :title="usage.title">{{ usage.text }}</span>
     </header>
+    <p v-if="fetchDetails" class="mui-truncated">{{ fetchDetails }}</p>
     <div v-if="rich" ref="body" class="mui-rendered" />
     <div
       v-else-if="textValue !== undefined"

@@ -257,6 +257,35 @@ public sealed class WorkspaceCheckpointTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task MidRestoreFailureRemovesADeletedFileTheRestoreRecreated()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        var deletedPath = Path.Combine(workspace.Path, "deleted.txt");
+        await File.WriteAllTextAsync(deletedPath, "restored\n", token);
+        var snapshot = Workspace.Create(workspace.Path, workspace.Path).Capture();
+        var edits = new WorkspaceEditFunctions(
+            Workspace.Create(workspace.Path, workspace.Path),
+            bridge: new FailingRestoreBridge("after bridge\n"));
+        var session = AgentSessionId.Create();
+        var run = AgentRunId.Create();
+        var arguments = ArgumentContext(session, run);
+        edits.Changes.Record(arguments, snapshot, "workspace://local/deleted.txt", "deleted.txt",
+            ["deleted.txt"], Encoding.UTF8.GetBytes("restored\n"), after: null, diff: null);
+        edits.Changes.Record(arguments, snapshot, "workspace://local/bridged.txt", "bridged.txt",
+            ["bridged.txt"], Encoding.UTF8.GetBytes("before bridge\n"),
+            Encoding.UTF8.GetBytes("after bridge\n"), diff: null, bridged: true);
+        File.Delete(deletedPath);
+
+        var checkpoint = Assert.Single(edits.Checkpoints.ReadSummaries(session, run));
+        var failure = await Assert.ThrowsAsync<WorkspaceException>(() =>
+            edits.RestoreCheckpointAsync(session, checkpoint.Id, checkpoint.Revision, token));
+
+        Assert.Equal("workspace_checkpoint_conflict", failure.Code);
+        Assert.False(File.Exists(deletedPath));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task UnreversibleCaptureStaysInspectableButCannotRestore()
     {
         using var workspace = TemporaryWorkspace.Create();
@@ -308,6 +337,41 @@ public sealed class WorkspaceCheckpointTests
         Assert.True(modifiedEntry.Unstaged);
         Assert.Equal("tracked.txt", modifiedEntry.Path);
         ClearReadOnlyAttributes(workspace.Path);
+    }
+
+    private sealed class FailingRestoreBridge(string afterText) : IWorkspaceIoBridge
+    {
+        public WorkspaceBridgeChannel Acquire(string? sessionId) => new FailingChannel(afterText);
+
+        private sealed class FailingChannel(string afterText) : WorkspaceBridgeChannel
+        {
+            public override Task<string> ReadTextAsync(IReadOnlyList<string> segments, int maximumBytes,
+                CancellationToken cancellationToken) => Task.FromResult(afterText);
+
+            public override ValueTask<WorkspaceBridgeListing> ListAsync(IReadOnlyList<string> segments,
+                int maximumEntries, CancellationToken cancellationToken) =>
+                throw new NotSupportedException();
+
+            public override Task WriteAsync(IReadOnlyList<string> segments, string content,
+                string? expectedContentHash, bool createExclusive, CancellationToken cancellationToken) =>
+                throw new NotSupportedException();
+
+            public override Task DeleteAsync(IReadOnlyList<string> segments,
+                CancellationToken cancellationToken) => throw new NotSupportedException();
+
+            public override Task EnsureCleanAsync(IReadOnlyList<string> segments,
+                CancellationToken cancellationToken) => Task.CompletedTask;
+
+            public override Task<WorkspaceBridgeSearch?> SearchAsync(IReadOnlyList<string> segments,
+                string query, bool regex, bool caseSensitive, int maximumMatches,
+                IReadOnlyList<string>? include, IReadOnlyList<string>? exclude, bool respectIgnore,
+                CancellationToken cancellationToken) => throw new NotSupportedException();
+
+            internal override Task RestoreAsync(IReadOnlyList<string> segments, string? content,
+                string expectedRevision, CancellationToken cancellationToken) =>
+                Task.FromException(new WorkspaceException("workspace_write_conflict",
+                    "The test forces a mid-restore failure."));
+        }
     }
 
     private static void ClearReadOnlyAttributes(string root)

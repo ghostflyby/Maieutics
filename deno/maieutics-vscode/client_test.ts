@@ -107,6 +107,18 @@ function startMockServer(): Promise<{
         });
       }
 
+      if (
+        url.pathname === "/v1/model/sources/vendor%2Fcustom/probe" && request.method === "POST"
+      ) {
+        const body = await request.json() as { model?: string };
+        return json(200, { model: body.model ?? "default", functionCalling: true });
+      }
+
+      if (url.pathname === "/v1/model/probes") {
+        if (request.method === "GET") return json(200, [{ model: "chosen" }]);
+        if (request.method === "DELETE") return new Response(null, { status: 204 });
+      }
+
       if (url.pathname === "/v1/agent/sessions") {
         return json(200, [{
           id: "a".repeat(32),
@@ -343,6 +355,21 @@ Deno.test("client builds from a discovery object", async () => {
     assertEquals(client.baseUrl, url);
     const capabilities = await client.capabilities();
     assertEquals(capabilities.protocolVersion, ProtocolVersion);
+  } finally {
+    await shutdown();
+  }
+});
+
+Deno.test("model endpoint probes encode source IDs, forward model selection, and manage the cache", async () => {
+  const { discovery, shutdown } = await startMockServer();
+  try {
+    const client = FrontendClient.fromDiscovery(discovery);
+    assertEquals((await client.probeModelEndpoint("vendor/custom")).model, "default");
+    const result = await client.probeModelEndpoint("vendor/custom", "chosen");
+    assertEquals(result.model, "chosen");
+    assert(result.functionCalling);
+    assertEquals((await client.endpointProbes()).map((probe) => probe.model), ["chosen"]);
+    await client.clearEndpointProbes();
   } finally {
     await shutdown();
   }

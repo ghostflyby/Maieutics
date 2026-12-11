@@ -23,10 +23,24 @@ internal sealed class ToolApprovalWaitTimeout(TimeSpan initial)
         Interlocked.Exchange(ref _ticks, value.Ticks);
     }
 
-    /// <summary>Reads the configured budget, falling back to the presenter's default.</summary>
+    /// <summary>Reads the configured budget, falling back to the presenter's default when the
+    /// value is missing, non-positive, or cannot be converted to a duration. The bind failure
+    /// is contained here so an invalid value cannot reject an otherwise valid configuration
+    /// reload; the documented contract is a default fallback, not a startup/reload failure.</summary>
     internal static TimeSpan Read(IConfiguration configuration)
     {
-        var configured = configuration.GetValue<TimeSpan?>("Maieutics:Agent:ToolApproval:WaitTimeout");
+        TimeSpan? configured;
+        try
+        {
+            configured = configuration.GetValue<TimeSpan?>("Maieutics:Agent:ToolApproval:WaitTimeout");
+        }
+        catch (Exception exception) when (
+            exception is InvalidOperationException or FormatException or ArgumentException or
+                NotSupportedException or OverflowException)
+        {
+            return FrontendToolApprovalPresenter.DefaultWaitTimeout;
+        }
+
         return configured is { } value && value > TimeSpan.Zero
             ? value
             : FrontendToolApprovalPresenter.DefaultWaitTimeout;

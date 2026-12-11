@@ -786,6 +786,9 @@ internal sealed record FrontendModelIdentity(
     string Provider,
     [property: JsonPropertyName("model")] string Model);
 
+/// <summary>The canonical turns replaced and retained by this compaction.</summary>
+internal sealed record FrontendSummaryCoverage(string[] ReplacedRunIds, string[] RetainedRunIds);
+
 /// <summary>One committed transcript turn.</summary>
 internal sealed record FrontendTranscriptTurn(
     [property: JsonPropertyName("runId")] string RunId,
@@ -796,7 +799,8 @@ internal sealed record FrontendTranscriptTurn(
     IReadOnlyList<FrontendMessage> Messages,
     FrontendStructuredInput? AuthoredInput = null,
     bool Summary = false,
-    FrontendUsage? Usage = null);
+    FrontendUsage? Usage = null,
+    FrontendSummaryCoverage? SummaryCoverage = null);
 
 /// <summary>The authoritative committed history of one session.</summary>
 internal sealed record FrontendTranscript(

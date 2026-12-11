@@ -141,6 +141,20 @@ function startMockServer(): Promise<{
         return json(200, { markdown: "**View** ensured 4 object link(s)" });
       }
 
+      if (url.pathname === "/v1/agent/sessions/session%2Fmemory/memory") {
+        if (request.method === "GET") return json(200, { notes: [] });
+        if (request.method === "POST") {
+          const note = await request.json();
+          return json(200, { note: { ...note, id: note.id ?? "note-id" } });
+        }
+      }
+      if (
+        url.pathname === "/v1/agent/sessions/session%2Fmemory/memory/note-id" &&
+        request.method === "DELETE"
+      ) {
+        return json(200, { deleted: url.searchParams.get("scope") === "project" });
+      }
+
       // The session task plane: list, single read, cancel by URI. The mock
       // mirrors the planned Frontend routes (`/v1/agent/sessions/{sid}/tasks…`)
       // and the control channel's error mapping (task_forbidden → 403).
@@ -410,6 +424,22 @@ Deno.test("rename over the cap surfaces the typed invalid request", async () => 
       .then(() => null, (error: unknown) => error);
     assert(failure instanceof FrontendError);
     assertEquals(failure.code, "invalid_request");
+  } finally {
+    await shutdown();
+  }
+});
+
+Deno.test("memory reads and mutates notes in the addressed session and scope", async () => {
+  const { discovery, shutdown } = await startMockServer();
+  try {
+    const client = FrontendClient.fromDiscovery(discovery);
+    const memory = client.memory("session/memory", AbortSignal.timeout(5000));
+    assertEquals((await memory.list()).notes, []);
+    const { note } = await memory.write({ scope: "project", text: "one\ntwo" });
+    assertEquals(note.text, "one\ntwo");
+    const edited = await memory.write({ scope: note.scope, id: note.id, text: "edited" });
+    assertEquals(edited.note.id, note.id);
+    assertEquals((await memory.remove(edited.note)).deleted, true);
   } finally {
     await shutdown();
   }

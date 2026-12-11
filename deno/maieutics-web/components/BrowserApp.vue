@@ -199,7 +199,6 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
           :key="model.management.sessionId"
           :session-id="model.management.sessionId"
           :request="model.management.request"
-          :memory-enabled="model.management.memoryEnabled"
           mode="status"
           :localize="model.localize"
         />
@@ -366,6 +365,7 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
         :artifact-list="model.inspector.artifactList"
         :artifact-preview="model.inspector.artifactPreview"
         :tasks="model.inspector.tasks"
+        :memory="model.inspector.memory"
         :terminal-plane="model.inspector.terminalPlane"
         :terminal-available="model.inspector.terminalAvailable"
         :on-select-tab="model.inspector.onSelectTab"

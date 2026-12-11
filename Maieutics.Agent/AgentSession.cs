@@ -104,7 +104,7 @@ public sealed class AgentSession : IAgentSession
             objectStore: objectStore,
             sessionId);
         var turns = RestoreTurns(transcript.Turns);
-        restored.InitializeRestoredState(new AgentTranscriptState(sessionId, turns.Length, turns));
+        restored.InitializeRestoredState(new AgentTranscriptState(sessionId, transcript.Version, turns));
         return restored;
     }
 
@@ -148,7 +148,7 @@ public sealed class AgentSession : IAgentSession
             objectStore: objectStore,
             forkId);
         var turns = RestoreTurns(transcript.Turns.Take(forkPointSeq).ToArray());
-        forked.InitializeRestoredState(new AgentTranscriptState(forkId, turns.Length, turns));
+        forked.InitializeRestoredState(new AgentTranscriptState(forkId, forkPointSeq, turns));
         return forked;
     }
 
@@ -161,36 +161,63 @@ public sealed class AgentSession : IAgentSession
         }
     }
 
-    /// <summary>Projects stored turns onto the replayed canonical state. A stored summary turn
-    /// is the boundary: the raw turns before it were replaced by that summary and stay in the
-    /// store for audit and export, not in the model-visible history.</summary>
+    /// <summary>Restores the latest summary followed by its retained turns and any turns
+    /// committed after it. Superseded summaries and replaced raw turns remain in storage.</summary>
     private static ImmutableArray<AgentTranscriptStateTurn> RestoreTurns(
         IReadOnlyList<AgentTranscriptTurn> turns)
     {
-        var start = 0;
+        var summaryIndex = -1;
         for (var index = turns.Count - 1; index >= 0; index--)
             if (turns[index].IsSummary)
             {
-                start = index;
+                summaryIndex = index;
                 break;
             }
 
-        var builder = ImmutableArray.CreateBuilder<AgentTranscriptStateTurn>(turns.Count - start);
-        for (var index = start; index < turns.Count; index++)
+        var builder = ImmutableArray.CreateBuilder<AgentTranscriptStateTurn>();
+        var start = 0;
+        if (summaryIndex >= 0)
         {
-            var turn = turns[index];
-            builder.Add(AgentTranscriptCodec.DetachPrivateTurn(
-                turn.RunId,
-                turn.ModelIdentity,
-                turn.Messages,
-                turn.Truncated,
-                turn.AuthoredInput,
-                turn.IsSummary,
-                turn.Usage));
+            var summary = turns[summaryIndex];
+            builder.Add(RestoreTurn(summary));
+            start = summaryIndex + 1;
+            if (summary.SummaryCoverage is { } coverage)
+            {
+                var retained = coverage.RetainedRunIds.ToHashSet();
+                for (var index = 0; index < summaryIndex; index++)
+                    if (retained.Contains(turns[index].RunId.Value))
+                        builder.Add(RestoreTurn(turns[index]));
+            }
+            else
+            {
+                var remaining = summary.SummaryRetainedTurns;
+                for (var index = summaryIndex - 1; index >= 0 && remaining > 0; index--)
+                {
+                    if (turns[index].IsSummary) continue;
+                    start = index;
+                    remaining--;
+                }
+            }
         }
+
+        for (var index = start; index < turns.Count; index++)
+            if (!turns[index].IsSummary)
+                builder.Add(RestoreTurn(turns[index]));
 
         return builder.ToImmutable();
     }
+
+    private static AgentTranscriptStateTurn RestoreTurn(AgentTranscriptTurn turn) =>
+        AgentTranscriptCodec.DetachPrivateTurn(
+            turn.RunId,
+            turn.ModelIdentity,
+            turn.Messages,
+            turn.Truncated,
+            turn.AuthoredInput,
+            turn.IsSummary,
+            turn.Usage,
+            turn.SummaryRetainedTurns,
+            turn.SummaryCoverage);
 
     /// <inheritdoc />
     public AgentSessionId Id { get; }
@@ -511,12 +538,17 @@ public sealed class AgentSession : IAgentSession
             new(ChatRole.Assistant, "I will continue from the summary and the retained turns.")
         };
         var summaryUsage = AgentTurnUsage.FromDetails(response.Usage);
+        var coverage = new AgentSummaryCoverage(
+            snapshot.Turns.Take(cutoff).Select(static turn => turn.RunId.Value).ToImmutableArray(),
+            snapshot.Turns.Skip(cutoff).Select(static turn => turn.RunId.Value).ToImmutableArray());
         var summaryTurn = AgentTranscriptCodec.DetachPrivateTurn(
             AgentRunId.Create(),
             profile.ModelIdentity,
             summaryMessages,
             summary: true,
-            usage: summaryUsage);
+            usage: summaryUsage,
+            summaryRetainedTurns: coverage.RetainedRunIds.Length,
+            summaryCoverage: coverage);
         AgentTranscriptState committed;
         lock (_transcriptGate)
         {
@@ -533,7 +565,11 @@ public sealed class AgentSession : IAgentSession
                         summaryTurn.Messages,
                         profile.ModelIdentity,
                         summary: true,
-                        usage: summaryUsage),
+                        usage: summaryUsage)
+                    {
+                        SummaryRetainedTurns = summaryTurn.SummaryRetainedTurns,
+                        SummaryCoverage = coverage
+                    },
                     AgentTranscriptCodec.CollectObjectReferences(summaryTurn.Messages));
 
             var builder = ImmutableArray.CreateBuilder<AgentTranscriptStateTurn>(

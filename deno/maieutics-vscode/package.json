@@ -49,6 +49,7 @@
     "onCommand:maieutics.refreshModelDiscovery",
     "onCommand:maieutics.mountProject",
     "onCommand:maieutics.unmountProject",
+    "onCommand:maieutics.manageMemory",
     "onCommand:maieutics.reloadMcpServers"
   ],
   "contributes": {
@@ -225,6 +226,11 @@
         "title": "Unmount Project",
         "category": "Maieutics",
         "icon": "$(folder-closed)"
+      },
+      {
+        "command": "maieutics.manageMemory",
+        "title": "Manage Persistent Memory",
+        "category": "Maieutics"
       },
       {
         "command": "maieutics.reloadMcpServers",

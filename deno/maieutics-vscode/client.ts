@@ -1,5 +1,6 @@
 import type { CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
 import { managementClient } from "../maieutics-frontend/frontendManagement.ts";
+import { memoryClient } from "../maieutics-frontend/frontendMemory.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
 import { readRenderedMarkdown } from "../maieutics-output-client/renderProtocol.ts";
 import { readRenderDiagnostics } from "./protocol.ts";
@@ -974,6 +975,19 @@ export class FrontendClient {
     const response = await this.fetchJson("GET", path, undefined, signal);
     if (!response.ok) throw await this.errorOf(response);
     return await response.json() as T;
+  }
+
+  memory(sessionId: string, signal: AbortSignal) {
+    return memoryClient(
+      <T>(path: string, owner: AbortSignal, method?: "POST" | "PUT" | "DELETE", body?: unknown) =>
+        method === "POST"
+          ? this.post<T>(path, body, owner)
+          : method === "DELETE"
+          ? this.delete<T>(path, owner)
+          : this.get<T>(path, owner),
+      sessionId,
+      signal,
+    );
   }
 
   management(sessionId: string, signal: AbortSignal) {

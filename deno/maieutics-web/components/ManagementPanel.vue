@@ -17,7 +17,6 @@ import {
   type PluginDeclaration,
   type SandboxStatus,
 } from "../../maieutics-frontend/frontendManagement.ts";
-import { memoryClient, type MemoryNote } from "../../maieutics-frontend/frontendMemory.ts";
 import {
   type BrowserMessage,
   defaultLocalizer,
@@ -31,7 +30,6 @@ const props = defineProps<{
   request: ManagementRequest;
   mode: "status" | "changes";
   runId?: string;
-  memoryEnabled?: boolean;
   localize?: Localizer;
 }>();
 
@@ -40,7 +38,6 @@ const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key,
 const owner = new AbortController();
 onScopeDispose(() => owner.abort());
 const client = () => managementClient(props.request, props.sessionId, owner.signal);
-const memoryApi = () => memoryClient(props.request, props.sessionId, owner.signal);
 
 const snapshot = shallowRef<ManagementSnapshot>();
 const permissions = shallowRef<PermissionReport>();
@@ -52,9 +49,6 @@ const allowPattern = ref("");
 const denyKind = ref("write");
 const denyPattern = ref("");
 const plugin = shallowRef<PluginDeclaration>();
-const memory = shallowRef<MemoryNote[]>();
-const memoryText = ref("");
-const memoryScope = ref<"user" | "project">("project");
 const files = shallowRef<FileChange[]>();
 const file = shallowRef<FileReview>();
 const checkpoints = shallowRef<CheckpointSummary[]>();
@@ -107,7 +101,6 @@ const reload = () => {
       presetDraft.value = report.preset;
       approvals.value = remembered.approvals;
       sandbox.value = sandboxStatus;
-      memory.value = props.memoryEnabled ? (await memoryApi().list()).notes : undefined;
       sources.value = await props.request<string[]>("/v1/model/sources", owner.signal);
       if (!sources.value.includes(discoverySource.value)) {
         discoverySource.value = sources.value[0] ?? "";
@@ -260,24 +253,6 @@ const restoreCheckpoint = (review: CheckpointReview) => {
     checkpoints.value = checkpoints.value?.map((entry) =>
       entry.id === restored.checkpoint.id ? restored.checkpoint : entry
     );
-  });
-};
-
-const addMemory = () => {
-  const text = memoryText.value.trim();
-  if (text.length === 0) return;
-  void run(async () => {
-    const written = await memoryApi().write({ scope: memoryScope.value, text });
-    memory.value = [...(memory.value ?? []), written.note];
-    memoryText.value = "";
-  });
-};
-
-const removeMemory = (note: MemoryNote) => {
-  if (!confirm(t("confirmDeleteMemory"))) return;
-  void run(async () => {
-    await memoryApi().remove(note);
-    memory.value = memory.value?.filter((entry) => entry.id !== note.id);
   });
 };
 </script>
@@ -523,41 +498,6 @@ const removeMemory = (note: MemoryNote) => {
             >{{ t("revokePluginApproval") }}</button>
           </li>
         </ul>
-      </section>
-
-      <section v-if="memoryEnabled" class="mweb-management-group">
-        <h3>{{ t("memory") }}</h3>
-        <ul v-if="memory?.length" class="mweb-memory-list">
-          <li v-for="note in memory" :key="`${note.scope}-${note.id}`">
-            <span>{{ `${note.scope} · ${note.text}` }}</span>
-            <button
-              type="button"
-              class="mweb-ghost"
-              :disabled="busy"
-              @click="removeMemory(note)"
-            >{{ t("memoryDelete") }}</button>
-          </li>
-        </ul>
-        <p v-else class="mweb-muted">{{ t("none") }}</p>
-        <label class="mweb-memory-scope">
-          {{ t("memoryScope") }}
-          <select v-model="memoryScope">
-            <option value="project">{{ t("memoryProject") }}</option>
-            <option value="user">{{ t("memoryUser") }}</option>
-          </select>
-        </label>
-        <textarea
-          v-model="memoryText"
-          maxlength="4000"
-          :placeholder="t('memoryPlaceholder')"
-          :disabled="busy"
-        />
-        <button
-          type="button"
-          class="mweb-primary"
-          :disabled="busy || memoryText.trim().length === 0"
-          @click="addMemory"
-        >{{ t("memoryAdd") }}</button>
       </section>
     </template>
 

@@ -17,7 +17,8 @@ import ArtifactList from "./ArtifactList.vue";
 import ArtifactPreview from "./ArtifactPreview.vue";
 import TerminalDrawer from "./TerminalDrawer.vue";
 
-export type InspectorTab = "run" | "queue" | "artifacts" | "tasks" | "terminals";
+import MemoryInspector from "./MemoryInspector.vue";
+import type { BrowserMemoryInspectorModel, InspectorTab } from "../appModel.ts";
 
 const props = defineProps<{
   localize?: Localizer;
@@ -29,6 +30,7 @@ const props = defineProps<{
   artifactList: ArtifactListModel;
   artifactPreview?: ArtifactPreviewModel;
   tasks: TaskPlaneModel;
+  memory?: BrowserMemoryInspectorModel;
   terminalPlane: TerminalPlaneModel;
   terminalAvailable: boolean;
   onSelectTab: (tab: InspectorTab) => void;
@@ -91,6 +93,13 @@ const { onKeydown } = useFocusTrap(root, toRef(props, "modal"), () => props.onCl
         :data-active="tab === 'terminals' ? 'true' : undefined"
         @click="onSelectTab('terminals')"
       >{{ t("terminals") }}</button>
+      <button
+        v-if="memory"
+        type="button"
+        :aria-pressed="tab === 'memory'"
+        :data-active="tab === 'memory' ? 'true' : undefined"
+        @click="onSelectTab('memory')"
+      >{{ t("memory") }}</button>
     </nav>
     <RunDetails v-if="tab === 'run'" :localize="t" :model="runDetails" />
     <QueuePanel v-else-if="tab === 'queue'" :localize="t" :model="queueModel" />
@@ -103,6 +112,12 @@ const { onKeydown } = useFocusTrap(root, toRef(props, "modal"), () => props.onCl
       v-else-if="tab === 'terminals'"
       :localize="t"
       :model="terminalPlane"
+    />
+    <MemoryInspector
+      v-else-if="tab === 'memory' && memory"
+      :key="memory.sessionId"
+      :localize="t"
+      :model="memory"
     />
     <template v-else>
       <ArtifactList :localize="t" :model="artifactList" />

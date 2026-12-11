@@ -126,19 +126,25 @@ export interface BrowserComposerSectionModel {
   readonly contextPicker?: BrowserContextPickerModel;
 }
 
+export type InspectorTab = "run" | "queue" | "artifacts" | "tasks" | "terminals" | "memory";
+
+export interface BrowserMemoryInspectorModel {
+  readonly sessionId: string;
+  readonly request: ManagementRequest;
+}
+
 export interface BrowserInspectorSectionModel {
-  readonly tab: "run" | "queue" | "artifacts" | "tasks" | "terminals";
+  readonly tab: InspectorTab;
   readonly modal: boolean;
   readonly runDetails: RunDetailsModel;
   readonly queueModel: QueueModel;
   readonly artifactList: ArtifactListModel;
   readonly artifactPreview: ArtifactPreviewModel;
   readonly tasks: TaskPlaneModel;
+  readonly memory?: BrowserMemoryInspectorModel;
   readonly terminalPlane: TerminalPlaneModel;
   readonly terminalAvailable: boolean;
-  readonly onSelectTab: (
-    tab: "run" | "queue" | "artifacts" | "tasks" | "terminals",
-  ) => void;
+  readonly onSelectTab: (tab: InspectorTab) => void;
   readonly onClose: () => void;
 }
 
@@ -179,7 +185,6 @@ export interface BrowserConnectedShellModel {
   readonly management?: {
     readonly sessionId: string;
     readonly request: ManagementRequest;
-    readonly memoryEnabled: boolean;
   };
   readonly pluginNotice?: {
     readonly count: number;

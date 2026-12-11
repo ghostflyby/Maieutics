@@ -151,6 +151,8 @@ export interface TranscriptTurn {
   truncated: boolean;
   /** A durable summary turn that replaced older turns in the replayed history. */
   summary?: boolean;
+  /** Exact canonical coverage when available for a stored summary. */
+  summaryCoverage?: { replacedRunIds: string[]; retainedRunIds: string[] };
   model?: { profileId: string; provider: string; model: string };
   messages: TranscriptMessage[];
   authoredInput?: import("./frontendInput.ts").StructuredInput;

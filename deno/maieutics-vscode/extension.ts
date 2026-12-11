@@ -23,6 +23,7 @@ import {
   trustedPermissionUpdate,
 } from "./managementViews.ts";
 import { TerminalViews } from "./terminalView.ts";
+import { showMemoryInspector } from "./memoryInspector.ts";
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
@@ -401,6 +402,17 @@ export function activate(context: vscode.ExtensionContext): void {
       } finally {
         owner.abort();
       }
+    }),
+    vscode.commands.registerCommand("maieutics.manageMemory", async () => {
+      const client = await clientOf();
+      const capabilities = await client.capabilities();
+      if (capabilities.memory?.version !== 1) {
+        await vscode.window.showInformationMessage(
+          "Maieutics: this kernel has no memory inspector.",
+        );
+        return;
+      }
+      await showMemoryInspector(client, conversations?.activeSessionId ?? capabilities.session.id);
     }),
     vscode.commands.registerCommand("maieutics.mountProject", async () => {
       const client = await clientOf();

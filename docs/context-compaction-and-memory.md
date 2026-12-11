@@ -66,8 +66,8 @@ description remains the authoritative state.
   `memory://project/<id>` resource plane with catalog entries.
 - The frontend capability `memory` advertises the inspector. The session-addressed routes
   `GET/POST /v1/agent/sessions/{sid}/memory` and `DELETE /v1/agent/sessions/{sid}/memory/{id}?scope=` serve the
-  shared wire model; the Web management panel lists, adds, and deletes notes. The VS Code client understands the
-  routes but exposes no memory editor in this change.
+  shared wire model. The Web management panel lists, adds, and deletes notes. In VS Code, **Manage Persistent
+  Memory** opens the addressed session's notes for inspection, creation, editing, and deletion.
 - A corrupt memory document does not block sessions: the next write replaces it instead of failing a turn.
 
 ## Deferred
@@ -76,5 +76,4 @@ description remains the authoritative state.
   separate roadmap item (2.4).
 - Compaction preserves the raw history in SQLite but does not yet store a link from the summary to the exact raw
   turn range in the wire projection; consumers can infer it from the stored turn order.
-- The VS Code memory inspector and a dedicated inspector tab (rather than the management status section) are
-  follow-ups.
+- A dedicated Web memory inspector tab is a follow-up.

@@ -1262,6 +1262,13 @@ export class BrowserApplication {
               sessionId: current.state.info.id,
               runId: this.fileReview.runId,
               request: this.managementRequest,
+              onFork: this.capabilities?.management?.checkpointFork &&
+                  current.state.info.persistenceEnabled
+                ? (id: string) => {
+                  this.fileReview = undefined;
+                  this.act(() => this.navigate(`/ui/sessions/${id}`));
+                }
+                : undefined,
               onClose: () => {
                 this.fileReview = undefined;
                 this.changed();

@@ -1,7 +1,7 @@
 import { assertEquals } from "@std/assert";
 import { managementClient } from "../../maieutics-frontend/frontendManagement.ts";
 
-Deno.test("management client targets the permission, approval, sandbox and plugin routes", async () => {
+Deno.test("management client routes reviewed mutations to the addressed session", async () => {
   const calls: { path: string; method: string; body?: unknown }[] = [];
   const signal = new AbortController().signal;
   const client = managementClient(
@@ -28,6 +28,16 @@ Deno.test("management client targets the permission, approval, sandbox and plugi
   await client.mountProject("/tmp/project", "alias");
   await client.unmountProject("project name");
   await client.reloadMcp();
+  await client.forkCheckpoint({
+    id: "checkpoint-id",
+    runId: "run-id",
+    createdAt: "2026-01-01T00:00:00Z",
+    complete: true,
+    fileCount: 1,
+    totalBytes: 2,
+    restored: false,
+    revision: "reviewed-revision",
+  });
 
   assertEquals(calls, [
     { path: "/v1/agent/sessions/session-1/permissions", method: "GET", body: undefined },
@@ -56,5 +66,13 @@ Deno.test("management client targets the permission, approval, sandbox and plugi
       body: undefined,
     },
     { path: "/v1/agent/sessions/session-1/mcp/reload", method: "POST", body: undefined },
+    {
+      path: "/v1/agent/sessions/session-1/fork",
+      method: "POST",
+      body: {
+        runId: "run-id",
+        checkpoint: { id: "checkpoint-id", expectedRevision: "reviewed-revision" },
+      },
+    },
   ]);
 });

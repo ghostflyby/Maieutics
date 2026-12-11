@@ -253,6 +253,11 @@ export function managementClient(
         "POST",
         { expectedRevision: checkpoint.revision },
       ),
+    forkCheckpoint: (checkpoint: CheckpointSummary) =>
+      request<{ id: string; title?: string }>(`${session}/fork`, signal, "POST", {
+        runId: checkpoint.runId,
+        checkpoint: { id: checkpoint.id, expectedRevision: checkpoint.revision },
+      }),
     gitStatus: () => request<GitStatus>(`${session}/workspace/git`, signal),
   };
 }

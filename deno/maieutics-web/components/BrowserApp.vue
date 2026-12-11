@@ -307,6 +307,7 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
             :session-id="model.composer.fileReviewDialog.sessionId"
             :run-id="model.composer.fileReviewDialog.runId"
             :request="model.composer.fileReviewDialog.request"
+            :on-fork="model.composer.fileReviewDialog.onFork"
             :on-close="model.composer.fileReviewDialog.onClose"
           />
           <ConversationContextPicker

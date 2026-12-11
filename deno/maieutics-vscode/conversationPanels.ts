@@ -270,6 +270,7 @@ export class ConversationPanel {
   private profileRead = 0;
   private typedProfile = false;
   private typedManagement = false;
+  private checkpointFork = false;
   private branchUnknown = false;
   private branching = false;
   private presentation: ConversationPresentation | undefined;
@@ -508,6 +509,8 @@ export class ConversationPanel {
       }
       const session = await client.sessionInfo(this.sessionId, signal);
       signal.throwIfAborted();
+      this.checkpointFork = capabilities.management?.checkpointFork === true &&
+        session.persistenceEnabled && this.openBranch !== undefined;
       this.panel.title = session.title || "Maieutics";
       if (this.typedProfile) await this.postProfile(session, this.address);
       await this.post({ ...this.address, event: "draft", value: this.draft });
@@ -796,7 +799,12 @@ export class ConversationPanel {
       [
         { label: "Open checkpoint diff", action: "diff" },
         ...(review.checkpoint.complete && !review.checkpoint.restored
-          ? [{ label: "Restore workspace to this checkpoint", action: "restore" }]
+          ? [
+            { label: "Restore workspace to this checkpoint", action: "restore" },
+            ...(this.checkpointFork
+              ? [{ label: "Restore checkpoint and fork", action: "fork" }]
+              : []),
+          ]
           : []),
       ],
       {
@@ -817,16 +825,24 @@ export class ConversationPanel {
     );
     if (decision?.action === "diff") {
       await this.showCheckpointDiff(review);
-    } else if (decision?.action === "restore") {
+    } else if (decision?.action === "restore" || decision?.action === "fork") {
+      const fork = decision.action === "fork";
+      const label = fork ? "Restore and Fork" : "Restore";
+      const runLabel = review.checkpoint.runId.slice(0, 8);
       const confirm = await vscode.window.showWarningMessage(
-        `Restore the workspace to before run ${
-          review.checkpoint.runId.slice(0, 8)
-        }? Files changed since the checkpoint stay untouched.`,
+        fork
+          ? `Restore the files in this checkpoint and fork before run ${runLabel}?`
+          : `Restore the files in this checkpoint to before run ${runLabel}?`,
         { modal: true },
-        "Restore",
+        label,
       );
-      if (confirm !== "Restore") return;
+      if (confirm !== label) return;
       signal.throwIfAborted();
+      if (fork) {
+        const created = await management.forkCheckpoint(review.checkpoint);
+        if (!signal.aborted) this.openBranch?.(created.id);
+        return;
+      }
       const restored = await management.restoreCheckpoint(review.checkpoint);
       void vscode.window.showInformationMessage(
         `Restored ${restored.checkpoint.fileCount} file(s) from the workspace checkpoint.`,

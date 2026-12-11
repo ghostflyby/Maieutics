@@ -83,7 +83,7 @@ internal sealed record FrontendTerminalResizeRequest(
 }
 
 
-internal sealed record FrontendManagementCapability(int Version);
+internal sealed record FrontendManagementCapability(int Version, bool CheckpointFork = true);
 
 internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, string ReloadOutcome, long ReloadAttempt,
     FrontendSessionProfile Profile, string WorkspaceRoot, FrontendProject[] Projects, FrontendMcpStatus[] Mcp,
@@ -496,12 +496,18 @@ internal sealed record FrontendRenameResponse(
 /// <summary>A fork request body: exactly one of <c>runId</c> (a committed turn of the source
 /// the fork rewinds to — the fork re-runs from that point) or <c>seq</c> (the number of the
 /// source's committed turns the fork keeps, zero-based count), plus an optional
-/// <c>profileId</c> that switches the model profile before the fork's first turn.</summary>
+/// <c>profileId</c> that switches the model profile before the fork's first turn. When
+/// <c>checkpoint</c> is supplied, the matching committed run is required and the fork is
+/// published only after its reviewed file revisions have been restored.</summary>
 internal sealed record FrontendForkRequest(
     [property: JsonPropertyName("runId")] string? RunId = null,
     [property: JsonPropertyName("seq")] int? Seq = null,
     [property: JsonPropertyName("profileId")]
-    string? ProfileId = null);
+    string? ProfileId = null,
+    FrontendCheckpointForkRequest? Checkpoint = null);
+
+/// <summary>Names the checkpoint and its reviewed revision for a fork before its run.</summary>
+internal sealed record FrontendCheckpointForkRequest(Guid Id, string ExpectedRevision);
 
 /// <summary>A fork answer carrying the new head's identity and stored title.</summary>
 internal sealed record FrontendForkResponse(

@@ -2106,6 +2106,76 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task CheckpointForkRestoresFilesOnlyWhenTheBranchCanBeCommitted()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        await using var harness = await FrontendHarness.StartAsync(token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: Answer),
+            hanging: false);
+        var sourceId = await harness.GetSessionIdAsync(token);
+        var id = new AgentSessionId(Guid.ParseExact(sourceId, "N"));
+        var settled = await harness.SubmitTurnAsync(sourceId, "change two files", token);
+        await harness.WaitForTurnCommittedAsync(sourceId, token, settled);
+        var source = harness.SessionManager.Resolve(id).GetTranscriptSnapshot();
+        var turn = Assert.Single(source.Turns);
+
+        var root = Assert.IsType<string>(harness.SessionService.WorkspaceRoot);
+        var existing = Path.Combine(root, "existing.txt");
+        var created = Path.Combine(root, "created.txt");
+        var unrelated = Path.Combine(root, "unrelated.txt");
+        await File.WriteAllTextAsync(existing, "previous", token);
+        await File.WriteAllTextAsync(unrelated, "untouched", token);
+        var arguments = new AIFunctionArguments
+        {
+            Context = new Dictionary<object, object?>
+            {
+                [typeof(AgentToolContext)] = new AgentToolContext(id, turn.RunId, AgentToolCallId.Create(),
+                    static (_, _) => ValueTask.CompletedTask)
+            }
+        };
+        await harness.WorkspaceEdits.ApplyComputedContentAsync("workspace://local/existing.txt", "updated", arguments, token);
+        await harness.WorkspaceEdits.ApplyComputedContentAsync("workspace://local/created.txt", "new", arguments, token);
+
+        var checkpoint = Assert.Single(harness.WorkspaceEdits.Checkpoints.ReadSummaries(id, turn.RunId));
+        var selection = new { id = checkpoint.Id, expectedRevision = checkpoint.Revision };
+        var route = $"/v1/agent/sessions/{sourceId}/fork";
+
+        using (harness.SessionManager.ReserveMutation(id))
+        {
+            using var busy = await harness.Client.PostAsJsonAsync(route,
+                new { runId = turn.RunId.ToString(), checkpoint = selection }, token);
+            Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
+            var error = await busy.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.Equal("agent_busy", error.GetProperty("code").GetString());
+        }
+
+        using var rejected = await harness.Client.PostAsJsonAsync(route,
+            new { runId = turn.RunId.ToString(), checkpoint = selection, profileId = "unknown-profile" }, token);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Equal("updated", await File.ReadAllTextAsync(existing, token));
+        Assert.Equal("new", await File.ReadAllTextAsync(created, token));
+        Assert.False(Assert.Single(harness.WorkspaceEdits.Checkpoints.ReadSummaries(id, turn.RunId)).Restored);
+        Assert.Single(harness.SessionManager.ListStoredSessions());
+
+        var request = new { runId = turn.RunId.ToString(), checkpoint = selection };
+        using var accepted = await harness.Client.PostAsJsonAsync(route, request, token);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        var forkId = (await accepted.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("id").GetString();
+        Assert.True(AgentSessionId.TryParse(forkId, out var fork));
+        Assert.Empty(harness.SessionManager.Resolve(fork).GetTranscriptSnapshot().Turns);
+        Assert.Single(harness.SessionManager.Resolve(id).GetTranscriptSnapshot().Turns);
+        Assert.Equal("previous", await File.ReadAllTextAsync(existing, token));
+        Assert.False(File.Exists(created));
+        Assert.Equal("untouched", await File.ReadAllTextAsync(unrelated, token));
+
+        using var retry = await harness.Client.PostAsJsonAsync(route, request, token);
+        Assert.Equal(HttpStatusCode.Conflict, retry.StatusCode);
+        Assert.Equal(2, harness.SessionManager.ListStoredSessions().Count);
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task ForkRewindsToACommittedTurnAndActivatesTheNewHead()
     {
         // Two committed turns need two provider requests; the fake server serves exactly

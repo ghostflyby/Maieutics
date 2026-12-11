@@ -677,7 +677,8 @@ internal sealed class WorkspaceEditFunctions
         AgentSessionId sessionId,
         Guid checkpointId,
         string expectedRevision,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? commit = null)
     {
         using var pin = Checkpoints.Pin(checkpointId);
         var review = Checkpoints.Read(checkpointId) ??
@@ -746,21 +747,8 @@ internal sealed class WorkspaceEditFunctions
             }
 
             var target = snapshot.ResolveWriteTarget(file.Uri);
-            byte[]? currentBytes = null;
-            if (file.AfterRevision == "missing")
-            {
-                if (target.Exists) throw CheckpointConflict();
-            }
-            else
-            {
-                if (!target.Exists) throw CheckpointConflict();
-                var read = await snapshot.ReadAsync(target.FullPath, target.Segments, maximumRead, cancellationToken)
-                    .ConfigureAwait(false);
-                if (read.ExceededLimit) throw CheckpointConflict();
-                currentBytes = read.Bytes;
-                if (!string.Equals(WorkspaceCheckpointStore.Revision(currentBytes), file.AfterRevision, StringComparison.Ordinal))
-                    throw CheckpointConflict();
-            }
+            var currentBytes = await ReadCheckpointRevisionAsync(snapshot, target, file.AfterRevision,
+                maximumRead, cancellationToken).ConfigureAwait(false);
             plans.Add(new CheckpointPlan(file, logical, target, before, currentBytes, null, null, null));
         }
 
@@ -772,30 +760,29 @@ internal sealed class WorkspaceEditFunctions
             .Order(StringComparer.Ordinal)
             .Select(DiskGate)
             .ToArray();
-        foreach (var gate in gates) await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var acquired = 0;
         try
         {
-            // The workspace may have changed while the gates were being acquired.
+            foreach (var gate in gates)
+            {
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                acquired++;
+            }
+
             for (var index = 0; index < plans.Count; index++)
             {
                 var plan = plans[index];
-                if (plan.Target is not { } target) continue;
+                if (plan.Target is null) continue;
                 cancellationToken.ThrowIfCancellationRequested();
-                if (plan.File.AfterRevision == "missing")
-                {
-                    if (target.Exists) throw CheckpointConflict();
-                    continue;
-                }
-                if (!target.Exists) throw CheckpointConflict();
-                var recheck = await snapshot.ReadAsync(target.FullPath, target.Segments, maximumRead, cancellationToken)
-                    .ConfigureAwait(false);
-                if (recheck.ExceededLimit ||
-                    !string.Equals(WorkspaceCheckpointStore.Revision(recheck.Bytes), plan.File.AfterRevision, StringComparison.Ordinal))
+                var target = snapshot.ResolveWriteTarget(plan.File.Uri);
+                if (!string.Equals(target.FullPath, plan.File.PhysicalPath, StringComparison.Ordinal))
                     throw CheckpointConflict();
-                plans[index] = plan with { CurrentBytes = recheck.Bytes };
+                var current = await ReadCheckpointRevisionAsync(snapshot, target, plan.File.AfterRevision,
+                    maximumRead, cancellationToken).ConfigureAwait(false);
+                plans[index] = plan with { Target = target, CurrentBytes = current };
             }
 
-            var written = new List<CheckpointPlan>(plans.Count);
+            var written = new List<(CheckpointPlan Plan, bool Complete)>(plans.Count);
             try
             {
                 foreach (var plan in plans)
@@ -805,24 +792,29 @@ internal sealed class WorkspaceEditFunctions
                     {
                         await channel.RestoreAsync(plan.Logical.Segments, plan.BeforeText, plan.File.AfterRevision,
                             cancellationToken).ConfigureAwait(false);
+                        written.Add((plan, true));
                     }
                     else if (plan.Before is { } before)
                     {
                         if (plan.Target is not { } target) throw CheckpointConflict();
                         if (!target.Exists) WorkspaceSnapshot.EnsureParentDirectories(target);
-                        await WriteFileAsync(snapshot, target, before, create: !target.Exists, cancellationToken)
-                            .ConfigureAwait(false);
+                        await WriteFileAsync(snapshot, target, before, create: !target.Exists, cancellationToken,
+                            () => written.Add((plan, false))).ConfigureAwait(false);
+                        written[^1] = (plan, true);
                     }
                     else if (plan.Target is { Exists: true } target)
                     {
                         snapshot.DeleteFile(target);
+                        written.Add((plan, true));
                     }
-                    written.Add(plan);
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                commit?.Invoke();
             }
             catch (Exception failure)
             {
-                await RollBackCheckpointAsync(written).ConfigureAwait(false);
+                await RollBackCheckpointAsync(written, maximumRead).ConfigureAwait(false);
                 if (failure is WorkspaceException { Code: "workspace_write_conflict" }) throw CheckpointConflict();
                 throw;
             }
@@ -839,48 +831,75 @@ internal sealed class WorkspaceEditFunctions
         }
         finally
         {
-            foreach (var gate in gates) gate.Release();
+            for (var index = acquired - 1; index >= 0; index--)
+                gates[index].Release();
         }
     }
 
-    private async Task RollBackCheckpointAsync(List<CheckpointPlan> written)
+    private static async Task<byte[]?> ReadCheckpointRevisionAsync(
+        WorkspaceSnapshot snapshot,
+        WorkspaceWriteTarget target,
+        string expectedRevision,
+        int maximumRead,
+        CancellationToken cancellationToken)
     {
+        if (!target.Exists)
+            return expectedRevision == "missing" ? null : throw CheckpointConflict();
+        if (expectedRevision == "missing") throw CheckpointConflict();
+
+        var read = await snapshot.ReadAsync(target.FullPath, target.Segments, maximumRead, cancellationToken)
+            .ConfigureAwait(false);
+        if (read.ExceededLimit ||
+            !string.Equals(WorkspaceCheckpointStore.Revision(read.Bytes), expectedRevision, StringComparison.Ordinal))
+            throw CheckpointConflict();
+        return read.Bytes;
+    }
+
+    private async Task RollBackCheckpointAsync(
+        List<(CheckpointPlan Plan, bool Complete)> written,
+        int maximumRead)
+    {
+        var failed = false;
         for (var index = written.Count - 1; index >= 0; index--)
         {
-            var plan = written[index];
+            var (plan, complete) = written[index];
             try
             {
-                var current = _workspace.Capture();
                 if (plan.Bridge is { } channel)
                 {
-                    // The bridge just accepted this checkpoint's before image; its revision is
-                    // the precondition for undoing that write.
                     await channel.RestoreAsync(plan.Logical.Segments, plan.CurrentText,
                         plan.File.BeforeRevision, CancellationToken.None).ConfigureAwait(false);
+                    continue;
                 }
-                else if (plan.CurrentBytes is { } bytes)
+
+                var current = _workspace.Capture();
+                var target = current.ResolveWriteTarget(plan.File.Uri);
+                if (!string.Equals(target.FullPath, plan.File.PhysicalPath, StringComparison.Ordinal))
+                    throw CheckpointConflict();
+                if (complete)
+                    await ReadCheckpointRevisionAsync(current, target, plan.File.BeforeRevision,
+                        maximumRead, CancellationToken.None).ConfigureAwait(false);
+                if (plan.CurrentBytes is { } bytes)
                 {
-                    if (plan.Target is not { } target) continue;
                     if (!target.Exists) WorkspaceSnapshot.EnsureParentDirectories(target);
                     await WriteFileAsync(current, target, bytes, create: !target.Exists,
                         CancellationToken.None).ConfigureAwait(false);
                 }
-                else if (plan.File.AfterRevision == "missing" && plan.Target is { } target &&
-                         File.Exists(target.FullPath))
+                else if (target.Exists)
                 {
-                    // The run deleted this file and the restore recreated its before image.
-                    // Target.Exists was captured before that write, so rollback must consult
-                    // the live filesystem instead of the stale pre-restore flag.
                     current.DeleteFile(target);
                 }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
                                                   WorkspaceException)
             {
-                throw new WorkspaceException("workspace_checkpoint_restore_failed",
-                    "The checkpoint could not be restored and an already-restored file could not be rolled back.");
+                failed = true;
             }
         }
+
+        if (failed)
+            throw new WorkspaceException("workspace_checkpoint_restore_failed",
+                "The checkpoint could not be restored and at least one file could not be rolled back.");
     }
 
     private static WorkspaceException CheckpointConflict() =>
@@ -1480,11 +1499,13 @@ internal sealed class WorkspaceEditFunctions
         WorkspaceWriteTarget target,
         byte[] bytes,
         bool create,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? opened = null)
     {
         var stream = snapshot.OpenWrite(target, create);
         await using (stream.ConfigureAwait(false))
         {
+            opened?.Invoke();
             await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
             await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
         }

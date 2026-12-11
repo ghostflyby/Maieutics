@@ -31,6 +31,7 @@ const props = defineProps<{
   request: ManagementRequest;
   mode: "status" | "changes";
   runId?: string;
+  onFork?: (id: string) => void;
   memoryEnabled?: boolean;
   localize?: Localizer;
 }>();
@@ -252,9 +253,21 @@ const openCheckpoint = (id: string) => {
   });
 };
 
-const restoreCheckpoint = (review: CheckpointReview) => {
-  if (!confirm(t("confirmRestoreCheckpoint", review.checkpoint.runId.slice(0, 8)))) return;
+const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
+  const openFork = props.onFork;
+  if (fork && !openFork) return;
+  if (
+    !confirm(t(
+      fork ? "confirmRestoreCheckpointAndFork" : "confirmRestoreCheckpoint",
+      review.checkpoint.runId.slice(0, 8),
+    ))
+  ) return;
   void run(async (activeClient) => {
+    if (fork) {
+      const created = await activeClient.forkCheckpoint(review.checkpoint);
+      if (!owner.signal.aborted) openFork?.(created.id);
+      return;
+    }
     const restored = await activeClient.restoreCheckpoint(review.checkpoint);
     checkpoint.value = { ...review, checkpoint: restored.checkpoint, git: restored.git };
     checkpoints.value = checkpoints.value?.map((entry) =>
@@ -671,6 +684,13 @@ const removeMemory = (note: MemoryNote) => {
         :disabled="busy"
         @click="restoreCheckpoint(checkpoint)"
       >{{ t("restoreCheckpoint") }}</button>
+      <button
+        v-if="onFork && checkpoint.checkpoint.complete && !checkpoint.checkpoint.restored"
+        type="button"
+        class="mweb-stop"
+        :disabled="busy"
+        @click="restoreCheckpoint(checkpoint, true)"
+      >{{ t("restoreCheckpointAndFork") }}</button>
     </section>
 
     <section v-if="file" class="mweb-management-review" :aria-label="t('fileChangeReview')">

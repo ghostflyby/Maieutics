@@ -54,6 +54,32 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.False(reopened.TrySetTitleState(id, pending, pending with { Title = "Stale result", Revision = pending.Revision + 1 }));
     }
 
+    [Fact]
+    public void SummaryRetentionRoundTripsAcrossReopenAndFork()
+    {
+        var root = AgentSessionId.Create();
+        var fork = AgentSessionId.Create();
+        using (var store = new SqliteTranscriptStore(_databasePath))
+        {
+            var first = Turn("a", null, false, ("user", "first"), ("assistant", "answer"));
+            var retained = Turn("b", null, false, ("user", "retained"), ("assistant", "answer"));
+            var summary = new AgentTranscriptTurn(AgentRunId.Create(),
+                [new ChatMessage(ChatRole.User, "summary"), new ChatMessage(ChatRole.Assistant, "ack")],
+                summary: true)
+            { SummaryRetainedTurns = 1 };
+            store.AppendTurn(root, first, []);
+            store.AppendTurn(root, retained, []);
+            store.AppendTurn(root, summary, []);
+            store.CreateForkSession(fork, root, forkPointSeq: 3, title: null);
+        }
+
+        using var reopened = new SqliteTranscriptStore(_databasePath);
+        var turns = Assert.IsType<AgentTranscript>(reopened.LoadTranscript(fork)).Turns;
+        Assert.Equal(["first", "retained", "summary"], turns.Select(static turn => turn.Messages[0].Text));
+        var restored = Assert.Single(turns, static turn => turn.IsSummary);
+        Assert.Equal(1, restored.SummaryRetainedTurns);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -212,7 +238,34 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         check.Open();
         using var version = check.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(10, Convert.ToInt32(version.ExecuteScalar()));
+        Assert.Equal(11, Convert.ToInt32(version.ExecuteScalar()));
+    }
+
+    [Fact]
+    public void MigratesVersionTenWithoutReapplyingSessionColumns()
+    {
+        var id = AgentSessionId.Create();
+        using (var store = new SqliteTranscriptStore(_databasePath))
+        {
+            store.SetTitle(id, "existing");
+            store.AppendTurn(id, new AgentTranscriptTurn(AgentRunId.Create(),
+                [new ChatMessage(ChatRole.User, "summary"), new ChatMessage(ChatRole.Assistant, "ack")],
+                summary: true), []);
+        }
+
+        using (var legacy = new SqliteConnection($"Data Source={_databasePath};Pooling=False"))
+        {
+            legacy.Open();
+            using var script = legacy.CreateCommand();
+            script.CommandText = "ALTER TABLE turns DROP COLUMN summary_retained_turns; PRAGMA user_version=10;";
+            script.ExecuteNonQuery();
+        }
+
+        using var reopened = new SqliteTranscriptStore(_databasePath);
+        Assert.Equal("existing", Assert.Single(reopened.ListSessions()).Title);
+        var summary = Assert.Single(Assert.IsType<AgentTranscript>(reopened.LoadTranscript(id)).Turns);
+        Assert.True(summary.IsSummary);
+        Assert.Equal(0, summary.SummaryRetainedTurns);
     }
 
     [Fact]

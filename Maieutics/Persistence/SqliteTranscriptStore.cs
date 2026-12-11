@@ -22,7 +22,7 @@ internal sealed record StoredTurnUsage(AgentModelIdentity? Model, AgentTurnUsage
 /// </summary>
 internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
 {
-    private const int CurrentSchemaVersion = 10;
+    private const int CurrentSchemaVersion = 11;
 
     /// <summary>Bounded display metadata: the preview (first user text) and the title cap at
     /// this many characters.</summary>
@@ -115,7 +115,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             append.Transaction = transaction;
             append.CommandText = """
                 INSERT INTO turns(session_id, seq, run_id, truncated, profile_id, model_provider,
-                                  model_name, messages, byte_count, created_at, authored_input, summary, usage)
+                                  model_name, messages, byte_count, created_at, authored_input, summary, usage,
+                                  summary_retained_turns)
                 VALUES(
                     $id,
                     (SELECT COALESCE(MAX(seq), -1) + 1 FROM turns WHERE session_id = $id),
@@ -129,7 +130,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     $now,
                     $authoredInput,
                     $summary,
-                    $usage);
+                    $usage,
+                    $summaryRetainedTurns);
                 UPDATE sessions
                 SET last_activity_at = $now, turn_count = turn_count + 1
                 WHERE id = $id;
@@ -146,6 +148,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             append.Parameters.AddWithValue("$authoredInput", (object?)authoredInput ?? DBNull.Value);
             append.Parameters.AddWithValue("$summary", turn.IsSummary ? 1L : 0L);
             append.Parameters.AddWithValue("$usage", (object?)EncodeUsage(turn.Usage) ?? DBNull.Value);
+            append.Parameters.AddWithValue("$summaryRetainedTurns", turn.SummaryRetainedTurns);
             append.ExecuteNonQuery();
 
             if (objectReferences.Count > 0)
@@ -498,7 +501,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     {
         using var turns = _connection.CreateCommand();
         turns.CommandText = """
-            SELECT seq, run_id, truncated, profile_id, model_provider, model_name, messages, authored_input, summary, usage
+            SELECT seq, run_id, truncated, profile_id, model_provider, model_name, messages, authored_input,
+                   summary, usage, summary_retained_turns
             FROM turns
             WHERE session_id = $id AND seq >= $start AND seq < $end
             ORDER BY seq;
@@ -523,7 +527,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             var usage = DecodeUsage(reader.GetValue(9));
             builder.Add(new AgentTranscriptTurn(runId, messages, identity, truncated, summary, usage)
             {
-                AuthoredInput = authoredInput
+                AuthoredInput = authoredInput,
+                SummaryRetainedTurns = reader.GetInt32(10)
             });
         }
     }
@@ -861,13 +866,21 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     """;
             }
 
-            // Any surviving version is below the current one: a newer database was refused
-            // above and the current version returned early, so the archive columns always apply.
-            script += """
-                ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
-                ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
-                ALTER TABLE sessions ADD COLUMN deleted_at TEXT;
-                """;
+            if (current < 10)
+            {
+                script += """
+                    ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE sessions ADD COLUMN deleted_at TEXT;
+                    """;
+            }
+
+            if (current < 11)
+            {
+                script += """
+                    ALTER TABLE turns ADD COLUMN summary_retained_turns INTEGER NOT NULL DEFAULT 0;
+                    """;
+            }
 
             script += $"PRAGMA user_version={CurrentSchemaVersion};";
             migrate.CommandText = script;

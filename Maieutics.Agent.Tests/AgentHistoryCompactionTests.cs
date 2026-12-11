@@ -46,13 +46,28 @@ public sealed class AgentHistoryCompactionTests
         Assert.Equal(4, stored.Turns.Length);
         Assert.Single(stored.Turns.Where(static turn => turn.IsSummary));
 
-        // The next provider request replays the summary plus the retained turn, not the
-        // replaced raw turns.
-        await CompleteTurnAsync(session, "four", token);
+        var resumed = AgentSession.Resume(
+            new FixedProfileProvider(new AgentRunProfile(client,
+                new AgentSessionOptions { CompactionRetainTurns = 2 })),
+            store,
+            session.Id);
+        Assert.Equal(snapshot.Turns.Select(static turn => turn.RunId),
+            resumed.GetTranscriptSnapshot().Turns.Select(static turn => turn.RunId));
+        await CompleteTurnAsync(resumed, "four", token);
         var requestTexts = client.LastStreamingRequest.Select(static message => message.Text).ToArray();
         Assert.Contains(requestTexts, text => text.Contains("earlier work was summarized", StringComparison.Ordinal));
         Assert.DoesNotContain("one", requestTexts);
         Assert.DoesNotContain("two", requestTexts);
+        Assert.Contains("three", requestTexts);
+
+        await resumed.CompactHistoryAsync("test", token);
+        var fork = AgentSession.Fork(new FixedProfileProvider(client), store, session.Id,
+            AgentSessionId.Create(), forkPointSeq: 6);
+        var forked = fork.GetTranscriptSnapshot();
+        Assert.Equal(resumed.GetTranscriptSnapshot().Turns.Select(static turn => turn.RunId),
+            forked.Turns.Select(static turn => turn.RunId));
+        Assert.Equal("three", forked.Turns[1].Messages[0].Text);
+        Assert.Equal("four", forked.Turns[2].Messages[0].Text);
     }
 
     [Fact(Timeout = 30_000)]

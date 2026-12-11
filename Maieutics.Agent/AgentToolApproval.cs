@@ -355,8 +355,10 @@ public sealed record AgentToolApprovalPolicy
     /// enable it.</summary>
     public bool RequireForMutating { get; init; }
 
-    /// <summary>Gets whether a tool the producer declared read-only is exempt even when its
-    /// name matches <see cref="Require" />. Defaults to true — a hint in the widening direction.</summary>
+    /// <summary>Gets whether a tool the producer declared read-only is always exempt from
+    /// approval, even when its name matches <see cref="Require" />. Defaults to true, so an
+    /// explicit requirement glob never overrides a read-only declaration; setting it to false
+    /// is the opt-in that lets <see cref="Require" /> apply to read-only tools.</summary>
     public bool ExemptReadOnly { get; init; } = true;
 
     /// <summary>Whether the given tool needs a decision, and why.</summary>

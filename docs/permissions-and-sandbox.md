@@ -30,7 +30,9 @@ Replace ad-hoc manual rule authoring as the primary user-facing concept with thr
 |---|---|---|---|---|
 | **Read-Only** | Read `<DataRoot>/workspaces` + mounted `projects/<name>`; all writes denied | Read-only / inspection commands sandboxed; writes denied | Denied | Prompt for any write, destructive action, or outside-sandbox execution |
 | **Workspace-Write (Default)** | Read & write `<DataRoot>/workspaces` + mounted `projects/<name>` (excluding `.git`, `AGENTS.md`, `.agents/**`) | Sandboxed with writable mounts for `<DataRoot>/workspaces`, mounted `projects/<name>`, and private temp dir | Off in sandbox by default; interactive prompt or explicit grant to enable | Prompt for destructive/high-risk operations (deletes, outside-workspace writes, outside-sandbox commands, destructive MCP/plugin tools) |
-| **Full-Access** | Read & write workspace + mounted projects + configured host paths | Unsandboxed or full-write sandbox according to platform setting | Allowed | Only explicit `ToolApproval:Require` globs and plugin declaration approvals prompt |
+| **Full-Access** | Read & write workspace + mounted projects + configured host paths | Unsandboxed or full-write sandbox according to platform setting | Allowed | Only explicit `ToolApproval:Require` globs (read-only tools remain exempt) and plugin declaration approvals prompt |
+
+Read-only tools are always exempt from approval prompts under every preset, including when an explicit `ToolApproval:Require` glob matches their name. The exemption is controlled by `Maieutics:Agent:ToolApproval:ExemptReadOnly` (default `true`); setting it to `false` is the opt-in that makes explicit `Require` rules apply to read-only tools too. `RequireForDestructive` defaults to `true`, and `RequireForMutating` defaults to `false`.
 
 Preset switching applies cleanly across **workspace tools, Deno REPL (`fs_bridge` + broker baseline), and process sandbox**, eliminating the current asymmetry where `write_text` can write files that `Deno.writeTextFile` cannot.
 
@@ -42,6 +44,7 @@ Preset switching applies cleanly across **workspace tools, Deno REPL (`fs_bridge
      - Mutating: `write_text`, `edit_text`, `ide_apply_edit`, `ide_save_all`, `ide_rename`, `ide_format_document`, `repl_execute`, sandboxed `terminal_*`; `web_fetch` is non-read-only so an approval rule can name the only built-in egress the model initiates; its host must be explicitly granted by the `net` policy (an empty policy denies).
      - Destructive: `apply_patch` file deletions, outside-workspace operations, `outsideSandbox` execution, `ide_debug_*` state-mutating calls.
    - Map MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`) in `McpServerGeneration` directly onto `AgentToolClassification` (defaulting unannotated MCP tools conservatively to `Destructive: true`, matching plugin tools).
+   - The approval gate applies the read-only exemption before any name rule: a tool declaring `ReadOnly: true, Destructive: false` never prompts, even when an explicit `ToolApproval:Require` glob matches. `Maieutics:Agent:ToolApproval:ExemptReadOnly` defaults to `true`; set it to `false` to make explicit `Require` rules apply to read-only tools as well. `RequireForDestructive` defaults to `true` and `RequireForMutating` to `false`.
 2. **Scoped "Allow for session" rules**:
    - Extend `AgentToolApprovalMemory` beyond bare `(session, toolName, classification)` to support safe scoped keys (e.g., command prefix or target path prefix for process approvals) and expose inspection/revocation of remembered allowances.
 3. **Pause turn duration clock during human wait**:

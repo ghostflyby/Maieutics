@@ -11,13 +11,13 @@ The task plane is the session-scoped view of running work a session spawned (ADR
 A session address is resolved before any task logic runs, so an unknown session is the usual typed
 `404 not_found` and another session's task is `403 task_forbidden` on cancel.
 
-| Route                                            | Semantics                                                                                                                                                             |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/agent/sessions/{sid}/tasks`             | Lists the addressed session's live tasks (`terminal` one-shots and `agent` child runs).                                                                               |
-| `GET /v1/agent/sessions/{sid}/tasks/{taskId}`    | Reads one fresh task snapshot from its path identifier; unknown is `404 resource_not_found` and an identifier shared by two live authorities is `409 task_ambiguous`. |
-| `POST /v1/agent/sessions/{sid}/tasks/{taskId}`   | Cancels one task from its path identifier and answers its terminal snapshot; an already-terminal task answers unchanged (idempotent).                                 |
-| `GET /v1/agent/sessions/{sid}/tasks/{kind}/{id}` | Reads one fresh task snapshot by explicit authority and path id; a task that left the plane is `404 resource_not_found`.                                              |
-| `POST /v1/agent/sessions/{sid}/tasks/cancel`     | Cancels one task by URI; an already-terminal task answers unchanged (idempotent).                                                                                     |
+| Route | Semantics |
+| --- | --- |
+| `GET /v1/agent/sessions/{sid}/tasks` | Lists the addressed session's live tasks (`terminal` one-shots and `agent` child runs). |
+| `GET /v1/agent/sessions/{sid}/tasks/{taskId}` | Reads one fresh task snapshot from its path identifier; unknown is `404 resource_not_found` and an identifier shared by two live authorities is `409 task_ambiguous`. |
+| `POST /v1/agent/sessions/{sid}/tasks/{taskId}` | Cancels one task from its path identifier and answers its terminal snapshot; an already-terminal task answers unchanged (idempotent). |
+| `GET /v1/agent/sessions/{sid}/tasks/{kind}/{id}` | Reads one fresh task snapshot by explicit authority and path id; a task that left the plane is `404 resource_not_found`. |
+| `POST /v1/agent/sessions/{sid}/tasks/cancel` | Cancels one task by URI; an already-terminal task answers unchanged (idempotent). |
 
 The `{taskId}` form is the child run id for an `agent` task and the terminal session id for a
 `terminal` task. It is resolved inside the addressed session only, so a task owned by another session
@@ -27,8 +27,7 @@ callers that must be unambiguous.
 `FrontendConversationView` projects each child run into one bounded `child-run` row. The shared
 `maieutics-ui` conversation surface renders those rows as collapsible activity cards in both hosts, so
 child transcripts never enter the parent conversation and a child's token stream cannot grow or seal
-the parent's rows. A settled child activity row includes a bounded final report and token usage.
-The Web inspector's Tasks tab reuses the shared `ConversationTasks` component and
+the parent's rows. The Web inspector's Tasks tab reuses the shared `ConversationTasks` component and
 `core/taskPlane.ts` presentation helpers; VS Code keeps its quick-pick surface over the same helpers.
 Task reads are pull-only by design (the plane has no push); the clients refresh on run/tool lifecycle
 edges and on explicit demand.
@@ -39,13 +38,13 @@ A terminal is owned by exactly one Agent session and addressed through that sess
 keys terminals by owner session, so a terminal id from another session is indistinguishable from a
 missing one and never crosses the session boundary.
 
-| Route                                                            | Semantics                                                                                                             |
-| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/agent/sessions/{sid}/terminals`                         | Lists the session's live persistent shells and timed-out one-shots.                                                   |
-| `GET /v1/agent/sessions/{sid}/terminals/{terminalId}/stream`     | Half-duplex WebSocket of bounded screen frames.                                                                       |
-| `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/input`     | Writes viewer text verbatim as UTF-8 and answers the resulting snapshot.                                              |
-| `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/interrupt` | Sends the terminal key path's interrupt and answers the resulting snapshot.                                           |
-| `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/resize`    | Applies bounded character-cell dimensions to the child's pseudo-terminal and the emulator, and answers a full redraw. |
+| Route | Semantics |
+| --- | --- |
+| `GET /v1/agent/sessions/{sid}/terminals` | Lists the session's live persistent shells and timed-out one-shots. |
+| `GET /v1/agent/sessions/{sid}/terminals/{terminalId}/stream` | Half-duplex WebSocket of bounded screen frames. |
+| `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/input` | Writes viewer text verbatim as UTF-8 and answers the resulting snapshot. |
+| `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/interrupt` | Sends the terminal key path's interrupt and answers the resulting snapshot. |
+| `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/resize` | Applies bounded character-cell dimensions to the child's pseudo-terminal and the emulator, and answers a full redraw. |
 
 ### Frame model
 
@@ -94,8 +93,8 @@ than receiving synthesized input.
 
 ## Change map
 
-| Change                                                   | Files                                                                                                                                                                                                      |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Terminal stream, list, input, interrupt, and wire models | `Maieutics/Execution/TerminalSession.cs`, `TerminalRegistry.cs`, `Maieutics/Frontend/FrontendHost.cs`, `FrontendWireModels.cs`, `Maieutics.Product.Tests/FrontendTerminalViewTests.cs`                     |
-| Shared task presentation and Web task/terminal surfaces  | `deno/maieutics-ui/core/taskPlane.ts`, `deno/maieutics-ui/vue/ConversationTasks.vue`, `deno/maieutics-web/session.ts`, `application.ts`, `components/InspectorDrawer.vue`, `components/TerminalDrawer.vue` |
-| VS Code pseudoterminal                                   | `deno/maieutics-vscode/terminalView.ts`, `terminalScreen.ts`, `client.ts`, `extension.ts`, `package.json`                                                                                                  |
+| Change | Files |
+| --- | --- |
+| Terminal stream, list, input, interrupt, and wire models | `Maieutics/Execution/TerminalSession.cs`, `TerminalRegistry.cs`, `Maieutics/Frontend/FrontendHost.cs`, `FrontendWireModels.cs`, `Maieutics.Product.Tests/FrontendTerminalViewTests.cs` |
+| Shared task presentation and Web task/terminal surfaces | `deno/maieutics-ui/core/taskPlane.ts`, `deno/maieutics-ui/vue/ConversationTasks.vue`, `deno/maieutics-web/session.ts`, `application.ts`, `components/InspectorDrawer.vue`, `components/TerminalDrawer.vue` |
+| VS Code pseudoterminal | `deno/maieutics-vscode/terminalView.ts`, `terminalScreen.ts`, `client.ts`, `extension.ts`, `package.json` |

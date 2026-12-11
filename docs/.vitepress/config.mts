@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { defineConfig } from "vitepress";
+import { buildSdkReference } from "./sdk-reference.mts";
 
 const docsPages = [
   { text: "GUI Agent Core Roadmap", link: "/gui-agent-roadmap" },
@@ -24,6 +25,7 @@ export default defineConfig({
       { text: "Documentation", link: "/" },
       { text: "Architecture and Roadmap", items: docsPages },
     ],
+    nav: [{ text: "Plugin SDK API", link: "/plugin-sdk/index.html", target: "_blank" }],
     socialLinks: [{ icon: "github", link: "https://github.com/ghostflyby/Maieutics" }],
   },
   async buildEnd({ srcDir, outDir, site }) {
@@ -35,6 +37,7 @@ export default defineConfig({
       const content = await readFile(resolve(srcDir, page.source), "utf8");
       await writeFile(resolve(outDir, page.link.slice(1) + ".md"), content);
     }));
+    await buildSdkReference(srcDir, outDir);
     const index = pages.map((page) => `- [${page.text}](${site.base}${page.link.slice(1)}.md)`);
     await writeFile(
       resolve(outDir, "llms.txt"),
@@ -46,6 +49,7 @@ export default defineConfig({
         "## Documentation",
         "",
         ...index,
+        `- [Plugin SDK API](${site.base}llms-plugin-sdk.txt)`,
         "",
       ].join("\n"),
     );

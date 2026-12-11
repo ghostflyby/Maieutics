@@ -47,6 +47,7 @@
     "onCommand:maieutics.archiveSession",
     "onCommand:maieutics.deleteSession",
     "onCommand:maieutics.refreshModelDiscovery",
+    "onCommand:maieutics.manageMemory",
     "onCommand:maieutics.mountProject",
     "onCommand:maieutics.unmountProject",
     "onCommand:maieutics.reloadMcpServers"
@@ -213,6 +214,11 @@
         "title": "Refresh Model Discovery",
         "category": "Maieutics",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "maieutics.manageMemory",
+        "title": "Manage Persistent Memory",
+        "category": "Maieutics"
       },
       {
         "command": "maieutics.mountProject",

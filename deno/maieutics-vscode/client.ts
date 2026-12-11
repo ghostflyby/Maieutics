@@ -29,6 +29,7 @@ import type {
   CommFrame,
   CommHello,
   CommMessage,
+  EndpointProbe,
   EventFrame,
   PluginsResponse,
   QueueState,
@@ -587,6 +588,24 @@ export class FrontendClient {
       signal,
     );
   }
+  async probeModelEndpoint(
+    sourceId: string,
+    model?: string,
+    signal?: AbortSignal,
+  ): Promise<EndpointProbe> {
+    return await this.post(
+      `/v1/model/sources/${encodeURIComponent(sourceId)}/probe`,
+      { model },
+      signal,
+    );
+  }
+  async endpointProbes(signal?: AbortSignal): Promise<EndpointProbe[]> {
+    return await this.get("/v1/model/probes", signal);
+  }
+  async clearEndpointProbes(signal?: AbortSignal): Promise<void> {
+    return await this.delete("/v1/model/probes", signal);
+  }
+
   async selectProfile(
     sessionId: string,
     profileId: string | null,

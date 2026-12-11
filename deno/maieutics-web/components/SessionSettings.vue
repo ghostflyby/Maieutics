@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { defaultLocalizer, type Localizer } from "../localize.ts";
-import type { EndpointProbeView, SettingsModel } from "../contracts.ts";
+import type { EndpointProbe } from "../../maieutics-frontend/frontendProtocol.ts";
+import type { SettingsModel } from "../contracts.ts";
 import ModelProfileSelect from "./ModelProfileSelect.vue";
 
 const props = defineProps<{
@@ -12,7 +13,7 @@ const props = defineProps<{
 const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key, ...args);
 const selectedSource = ref("");
 const sourceName = () => selectedSource.value || props.model.sources?.[0] || "";
-const probeSummary = (probe: EndpointProbeView) => {
+const probeSummary = (probe: EndpointProbe) => {
   const supported = [
     probe.responses ? "Responses" : "",
     probe.chatCompletions ? "ChatCompletions" : "",

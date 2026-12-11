@@ -18,6 +18,7 @@ import {
 } from "./localize.ts";
 import type {
   Capabilities,
+  EndpointProbe,
   PluginsResponse,
   SessionInfo,
 } from "../maieutics-frontend/frontendProtocol.ts";
@@ -37,7 +38,7 @@ import type {
   BrowserBranchDialogModel,
   BrowserHistoryDialogModel,
 } from "./appModel.ts";
-import type { Artifact, ArtifactPreviewModel, EndpointProbeView } from "./contracts.ts";
+import type { Artifact, ArtifactPreviewModel } from "./contracts.ts";
 import type { ManagementRequest } from "../maieutics-frontend/frontendManagement.ts";
 import type { BranchTarget, CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
 import type { HistoryHit, HistorySearchPage } from "../maieutics-frontend/frontendConversation.ts";
@@ -94,7 +95,7 @@ export class BrowserApplication {
   private capabilities: Capabilities | undefined;
   private profiles: { id: string; provider: string; model: string }[] = [];
   private modelSources: string[] = [];
-  private endpointProbes: EndpointProbeView[] = [];
+  private endpointProbes: EndpointProbe[] = [];
   private discoveryNotice = "";
   private viewModel: ShallowRef<BrowserAppModel> | undefined;
   private app: App | undefined;
@@ -349,17 +350,7 @@ export class BrowserApplication {
     this.discoveryNotice = this.localize("probingEndpoint", sourceId);
     this.changed();
     try {
-      const probe = await this.connection.request<{
-        responses: boolean;
-        chatCompletions: boolean;
-        functionCalling: boolean;
-        strictSchema: boolean;
-        applyPatch: boolean;
-        imageInput: boolean;
-        reasoning: boolean;
-        promptCaching: boolean;
-        detail?: string | null;
-      }>(
+      const probe = await this.connection.request<EndpointProbe>(
         `/v1/model/sources/${encodeURIComponent(sourceId)}/probe`,
         this.owner.signal,
         "POST",
@@ -386,7 +377,7 @@ export class BrowserApplication {
   private async refreshProbes() {
     if (!this.connection) return;
     try {
-      const probes = await this.connection.request<EndpointProbeView[]>(
+      const probes = await this.connection.request<EndpointProbe[]>(
         "/v1/model/probes",
         this.owner.signal,
       );

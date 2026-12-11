@@ -47,6 +47,7 @@
     "onCommand:maieutics.archiveSession",
     "onCommand:maieutics.deleteSession",
     "onCommand:maieutics.refreshModelDiscovery",
+    "onCommand:maieutics.manageModelProbes",
     "onCommand:maieutics.mountProject",
     "onCommand:maieutics.unmountProject",
     "onCommand:maieutics.reloadMcpServers"
@@ -213,6 +214,11 @@
         "title": "Refresh Model Discovery",
         "category": "Maieutics",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "maieutics.manageModelProbes",
+        "title": "Manage Model Endpoint Probes",
+        "category": "Maieutics"
       },
       {
         "command": "maieutics.mountProject",

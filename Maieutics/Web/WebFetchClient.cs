@@ -318,8 +318,12 @@ internal sealed class WebFetchClient : IDisposable
         if (extended is not null)
         {
             var separator = extended.IndexOf("''", StringComparison.Ordinal);
-            if (separator >= 0 && separator + 2 < extended.Length)
-                extended = Uri.UnescapeDataString(extended[(separator + 2)..]);
+            if (separator >= 0)
+            {
+                if (separator + 2 >= extended.Length) return null;
+                extended = TryUnescape(extended[(separator + 2)..]);
+                if (extended is null) return null;
+            }
         }
 
         var candidate = extended ?? FindParameter(contentDisposition, "filename");
@@ -334,6 +338,31 @@ internal sealed class WebFetchClient : IDisposable
                 builder.Append(current);
         var result = builder.ToString().Trim();
         return result.Length == 0 ? null : result[..Math.Min(result.Length, 128)];
+    }
+
+    /// <summary>Decodes an RFC 5987 value without letting a malformed percent escape abort the
+    /// fetch. A malformed value yields no filename rather than an unhandled
+    /// <see cref="UriFormatException" />.</summary>
+    private static string? TryUnescape(string value)
+    {
+        for (var index = 0; index < value.Length; index++)
+        {
+            if (value[index] != '%') continue;
+            if (index + 2 >= value.Length ||
+                !char.IsAsciiHexDigit(value[index + 1]) ||
+                !char.IsAsciiHexDigit(value[index + 2]))
+                return null;
+            index += 2;
+        }
+
+        try
+        {
+            return Uri.UnescapeDataString(value);
+        }
+        catch (UriFormatException)
+        {
+            return null;
+        }
     }
 
     private static string? FindParameter(string header, string name)

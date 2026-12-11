@@ -40,6 +40,8 @@ internal static class WorkspacePermissionSurface
         };
         if (preset != PermissionPreset.ReadOnly)
             kinds[PermissionKind.Write] = new() { Allow = [.. read] };
+        if (PermissionPresets.NetGrant(preset) is { } net)
+            kinds[PermissionKind.Net] = net;
 
         return new PermissionLayer { Kinds = kinds };
     }

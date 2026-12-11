@@ -2,6 +2,7 @@ using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Permissions;
+using Maieutics.Web;
 using Microsoft.Extensions.AI;
 
 namespace Maieutics.Product.Tests;
@@ -192,6 +193,20 @@ public sealed class WorkspacePermissionSurfaceTests : IDisposable
             .Acquire(WorkspacePermissionSurface.ModelToolBaseline(missing, PermissionPreset.WorkspaceWrite));
         Assert.False(WorkspacePermissionSurface.IsAllowed(missingPolicy, PermissionKind.Read, project));
         Assert.False(WorkspacePermissionSurface.IsAllowed(missingPolicy, PermissionKind.Write, project));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public void FullAccessBaselineGrantsTheDocumentedNetworkRule()
+    {
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        var snapshot = CreateWorkspace().Capture();
+        var fullAccess = TestPermissionPolicies.Unconfigured(PermissionPreset.FullAccess)
+            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot, PermissionPreset.FullAccess));
+        var workspaceWrite = TestPermissionPolicies.Unconfigured()
+            .Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot, PermissionPreset.WorkspaceWrite));
+
+        Assert.True(WebPermissionSurface.IsAllowed(fullAccess, new Uri("https://example.com/")));
+        Assert.False(WebPermissionSurface.IsAllowed(workspaceWrite, new Uri("https://example.com/")));
     }
 
     [Fact(Timeout = 30_000)]

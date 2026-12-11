@@ -64,4 +64,11 @@ internal static class PermissionPresets
             "permission_preset_invalid",
             $"The permission preset '{value}' is not recognized; use read-only, workspace-write, or full-access.");
     }
+
+    /// <summary>The network rule a model-tool baseline contributes for one preset.
+    /// <see cref="PermissionPreset.FullAccess"/> documents network as allowed, so its baseline
+    /// explicitly grants every host; the tighter presets leave network to explicit
+    /// configuration and therefore contribute nothing.</summary>
+    internal static PermissionKindRules? NetGrant(PermissionPreset preset) =>
+        preset == PermissionPreset.FullAccess ? new() { AllowAll = true } : null;
 }

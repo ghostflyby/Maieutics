@@ -1,10 +1,11 @@
 # Maieutics Documentation
 
-This directory holds the active architecture plans and development targets for turning Maieutics into a daily-usable, extensible GUI Agent across the local browser frontend (`maieutics --web`) and the VS Code extension.
+This directory describes Maieutics's GUI agent capabilities and architecture for the local browser application (`maieutics --web`) and the VS Code extension.
 
 ## Active Architecture & Roadmap Documents
 
-- [GUI Agent Core Roadmap](gui-agent-roadmap.md) — baseline functional blockers and end-to-end GUI Agent capability goals (compaction, memory, checkpoints, usage, subagents, terminal UI, web fetch, UX parity).
+- [GUI Agent Core Roadmap](gui-agent-roadmap.md) — shared workspace, conversation, model, tool, and management capabilities across both frontends.
+- [Context Compaction, Window Visibility, and Persistent Memory](context-compaction-and-memory.md) — canonical replay, workspace instructions, and user and project memory.
 - [Frontend Task and Terminal Surfaces](frontend-task-and-terminal-surfaces.md) — task-plane and terminal-view routes, frame semantics, ownership, and host surfaces.
 - [Permissions & Sandbox Model](permissions-and-sandbox.md) — tiered workspace permission presets, default-on persistence, unified tool approval classification, cross-platform sandbox ergonomics, and GUI permission controls.
 - [Plugin Architecture & Frontend Isolation](plugin-architecture-and-frontend-isolation.md) — HTTP/WS frontend communication boundary, Kestrel-proxied plugin UI isolation, shared worker component sandboxing, and core extension points including Model Providers.

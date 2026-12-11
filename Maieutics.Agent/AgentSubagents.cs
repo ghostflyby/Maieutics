@@ -108,6 +108,21 @@ public interface IAgentSubagentLifecycleSink
         AgentRunId childRunId,
         AgentSubagentStatus status,
         CancellationToken cancellationToken);
+
+    /// <summary>Notifies a sink of a settled child and its final report and token usage.
+    /// Sinks that consume only the terminal status can keep implementing
+    /// <see cref="OnSubagentSettledAsync" />.</summary>
+    /// <param name="ownerSessionId">The session whose stream displays the child.</param>
+    /// <param name="ownerRunId">The outermost spawning run, or null for a detached child.</param>
+    /// <param name="result">The settled child's result.</param>
+    /// <param name="cancellationToken">Cancels the notification; the child run is unaffected.</param>
+    ValueTask OnSubagentResultAsync(
+        AgentSessionId ownerSessionId,
+        AgentRunId? ownerRunId,
+        AgentSubagentResult result,
+        CancellationToken cancellationToken) =>
+        OnSubagentSettledAsync(ownerSessionId, ownerRunId, result.SessionId, result.RunId, result.Status,
+            cancellationToken);
 }
 
 /// <summary>Describes one child run to spawn. The child inherits the parent run's model client
@@ -937,7 +952,7 @@ internal sealed class AgentSubagentHost(
                 // settled and its result observed either way.
                 var result = await Completion.ConfigureAwait(false);
                 await lifecycle
-                    .OnSubagentSettledAsync(OwnerSessionId, OwnerRunId, SessionId, RunId, result.Status, CancellationToken.None)
+                    .OnSubagentResultAsync(OwnerSessionId, OwnerRunId, result, CancellationToken.None)
                     .ConfigureAwait(false);
             }
         }

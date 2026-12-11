@@ -278,6 +278,7 @@ internal sealed class FrontendConversationView(string sessionId)
                 break;
             case "run.completed":
                 summary.Outcome = "completed";
+                if (frame.Truncated is true) summary.Outcome = "truncated";
                 terminal = true;
                 break;
             case "run.failed":
@@ -290,8 +291,11 @@ internal sealed class FrontendConversationView(string sessionId)
         }
 
         var operations = new List<FrontendViewOperation>();
-        PutLocked($"{childRunId}:child-run", childRunId, "child-run", DescribeChildRun(summary),
-            terminal ? "sealed" : "open", operations);
+        var text = DescribeChildRun(summary);
+        if (frame.Type == "run.completed" && frame.Text is { Length: > 0 } report)
+            text = string.Concat(text, "\n\n", report);
+        PutLocked($"{childRunId}:child-run", childRunId, "child-run", text,
+            terminal ? "sealed" : "open", operations, usage: frame.Usage);
         if (terminal) _childRuns.Remove(childRunId);
         else _childRuns[childRunId] = summary;
         if (operations.Count > 0) PublishLocked(operations);
@@ -320,6 +324,7 @@ internal sealed class FrontendConversationView(string sessionId)
         {
             null => "Subagent run in progress",
             "completed" => "Subagent run completed",
+            "truncated" => "Subagent run completed with truncated output",
             "cancelled" => "Subagent run cancelled",
             "interrupted" => "Subagent run interrupted",
             _ => "Subagent run failed"

@@ -330,6 +330,8 @@
   "endTerminal": "End terminal",
   "confirmEndTerminal": "End this terminal and stop its process?",
   "terminalScreen": "Terminal screen",
+  "terminalEnded": "Terminal ended",
+  "terminalExited": "Terminal exited with code {0}",
   "pinSession": "Pin session",
   "unpinSession": "Unpin session",
   "archiveSession": "Archive session",

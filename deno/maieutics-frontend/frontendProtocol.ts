@@ -319,9 +319,8 @@ export interface TerminalRow {
 }
 
 /** A bounded terminal screen frame. `terminal.snapshot` opens a connection,
- * `terminal.frame` redraws it, and `terminal.closed` ends the session. Frames
- * are full bounded redraws; a reconnect starts from a new snapshot rather than
- * a frame log. */
+ * `terminal.frame` redraws it, and `terminal.closed` carries the final screen
+ * and exit result. A reconnect receives a new bounded full snapshot. */
 export interface TerminalFrame {
   type: "terminal.snapshot" | "terminal.frame" | "terminal.closed";
   sessionId: string;

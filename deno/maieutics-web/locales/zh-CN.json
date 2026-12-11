@@ -330,6 +330,8 @@
   "endTerminal": "结束终端",
   "confirmEndTerminal": "结束此终端并停止其进程？",
   "terminalScreen": "终端屏幕",
+  "terminalEnded": "终端已结束",
+  "terminalExited": "终端已退出，退出码为 {0}",
   "pinSession": "置顶会话",
   "unpinSession": "取消置顶",
   "archiveSession": "归档会话",

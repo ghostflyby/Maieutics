@@ -473,11 +473,6 @@ export class BrowserSession {
       const terminals = await this.connection.terminals(this.state.info.id, signal);
       if (signal.aborted || read !== this.terminalsRead) return;
       this.state.terminals = terminals;
-      if (
-        this.state.terminal && !terminals.some((item) => item.sessionId === this.state.terminal?.id)
-      ) {
-        this.closeTerminal();
-      }
     } catch (error) {
       if (signal.aborted || read !== this.terminalsRead) return;
       this.state.notice = safeError(error);
@@ -541,7 +536,10 @@ export class BrowserSession {
         ) continue;
         this.state.terminal = { ...this.state.terminal, id, frame, busy: false };
         this.changed();
-        if (frame.type === "terminal.closed") return;
+        if (frame.type === "terminal.closed") {
+          await this.refreshTerminals(signal);
+          return;
+        }
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -558,28 +556,32 @@ export class BrowserSession {
   }
   async sendTerminalInput(text: string) {
     const current = this.state.terminal;
-    if (!current) return;
+    const viewer = this.terminalOwner;
+    if (!current || !viewer || current.frame?.type === "terminal.closed") return;
     const frame = await this.connection.terminalInput(
       this.state.info.id,
       current.id,
       text,
       this.owner.signal,
     );
-    if (this.state.terminal?.id === current.id) {
-      this.state.terminal = { ...this.state.terminal, frame, busy: false };
+    const active = this.state.terminal;
+    if (this.terminalOwner === viewer && active && active.frame?.type !== "terminal.closed") {
+      this.state.terminal = { ...active, frame, busy: false };
       this.changed();
     }
   }
   async interruptTerminal() {
     const current = this.state.terminal;
-    if (!current) return;
+    const viewer = this.terminalOwner;
+    if (!current || !viewer || current.frame?.type === "terminal.closed") return;
     const frame = await this.connection.terminalInterrupt(
       this.state.info.id,
       current.id,
       this.owner.signal,
     );
-    if (this.state.terminal?.id === current.id) {
-      this.state.terminal = { ...this.state.terminal, frame, busy: false };
+    const active = this.state.terminal;
+    if (this.terminalOwner === viewer && active && active.frame?.type !== "terminal.closed") {
+      this.state.terminal = { ...active, frame, busy: false };
       this.changed();
     }
   }

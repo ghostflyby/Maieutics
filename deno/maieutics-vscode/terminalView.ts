@@ -79,6 +79,7 @@ export class SessionTerminal implements vscode.Pseudoterminal, vscode.Disposable
   }
 
   private async pump(): Promise<void> {
+    let exitCode = 0;
     try {
       for await (
         const frame of this.client.terminalFrames(
@@ -89,7 +90,10 @@ export class SessionTerminal implements vscode.Pseudoterminal, vscode.Disposable
       ) {
         if (this.closed) return;
         this.writes.fire(renderTerminalFrame(frame));
-        if (frame.type === "terminal.closed") return;
+        if (frame.type === "terminal.closed") {
+          exitCode = frame.exitCode ?? 0;
+          return;
+        }
       }
     } catch (error) {
       if (!this.owner.signal.aborted) {
@@ -98,7 +102,7 @@ export class SessionTerminal implements vscode.Pseudoterminal, vscode.Disposable
     } finally {
       if (!this.closed) {
         this.closed = true;
-        this.closes.fire(0);
+        this.closes.fire(exitCode);
       }
     }
   }

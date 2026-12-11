@@ -56,8 +56,8 @@ internal sealed record FrontendTerminalRow(int Row, string Text);
 
 /// <summary>A bounded terminal view frame. <c>type</c> is <c>terminal.snapshot</c> for the
 /// first frame of a connection, <c>terminal.frame</c> for later redraws, and
-/// <c>terminal.closed</c> when the session left the registry; a reconnect starts from a new
-/// bounded full snapshot rather than a frame log.</summary>
+/// <c>terminal.closed</c> for the final screen and exit result. A reconnect receives a new
+/// bounded full snapshot.</summary>
 internal sealed record FrontendTerminalFrame(string Type, string SessionId, string State, int? ExitCode,
     long Version, int Columns, int Rows, FrontendTerminalCursor Cursor, bool AlternateBuffer,
     FrontendTerminalRow[] Lines, bool Full, bool Truncated, int OmittedCharacters);

@@ -1118,11 +1118,11 @@ internal sealed class FrontendHost : IAsyncDisposable
             return;
         }
 
-        AgentSessionId owner;
+        TerminalSession terminal;
         try
         {
-            owner = _service.ResolveSessionId(sessionId);
-            _ = RequireTerminals().Find(owner, terminalId) ?? throw TerminalMissing(terminalId);
+            var owner = _service.ResolveSessionId(sessionId);
+            terminal = RequireTerminals().Find(owner, terminalId) ?? throw TerminalMissing(terminalId);
         }
         catch (FrontendFailureException exception)
         {
@@ -1136,60 +1136,40 @@ internal sealed class FrontendHost : IAsyncDisposable
             _lifetime.Token);
         var drain = DrainReceiveAsync(socket, peer.Token);
         var first = true;
-        TerminalInfo? last = null;
         try
         {
             while (!peer.IsCancellationRequested && !drain.IsCompleted)
             {
-                TerminalSession current;
-                try
+                var stateVersion = terminal.StateVersion;
+                var info = terminal.GetSnapshot();
+                var ended = info.State == "closed" ||
+                            (terminal.HasExited && info.State is ("completed" or "faulted"));
+                if (ended && info.State != "closed")
                 {
-                    current = RequireTerminals().Find(owner, terminalId) ?? throw TerminalMissing(terminalId);
+                    await terminal.WaitForOutputDrainAsync(peer.Token).ConfigureAwait(false);
+                    info = terminal.GetSnapshot();
                 }
-                catch (FrontendFailureException)
+
+                var frame = terminal.CaptureViewFrame();
+                if (first || !ended)
                 {
-                    await SendTerminalFrameAsync(socket, ClosedTerminalFrame(terminalId, last), peer.Token)
-                        .ConfigureAwait(false);
+                    await SendTerminalFrameAsync(
+                        socket,
+                        ProjectTerminalFrame(first ? "terminal.snapshot" : "terminal.frame", info, frame),
+                        peer.Token).ConfigureAwait(false);
+                    first = false;
+                }
+
+                if (ended)
+                {
+                    await SendTerminalFrameAsync(
+                        socket,
+                        ProjectTerminalFrame("terminal.closed", info with { State = "closed" }, frame),
+                        peer.Token).ConfigureAwait(false);
                     break;
                 }
 
-                TerminalInfo info;
-                TerminalFrame frame;
-                long stateVersion;
-                try
-                {
-                    // Read the state version before the snapshot: a transition that lands
-                    // between the read and the wait still differs from the captured version
-                    // and wakes the loop instead of being treated as already observed.
-                    stateVersion = current.StateVersion;
-                    info = current.GetSnapshot();
-                    frame = current.CaptureViewFrame();
-                }
-                catch (ObjectDisposedException)
-                {
-                    await SendTerminalFrameAsync(socket, ClosedTerminalFrame(terminalId, last), peer.Token)
-                        .ConfigureAwait(false);
-                    break;
-                }
-
-                last = info;
-                await SendTerminalFrameAsync(
-                    socket,
-                    ProjectTerminalFrame(first ? "terminal.snapshot" : "terminal.frame", info, frame),
-                    peer.Token).ConfigureAwait(false);
-                first = false;
-
-                // A closed session has no further transitions: publish the terminal closed
-                // frame now instead of waiting for a registry removal that races this loop.
-                if (info.State == "closed")
-                {
-                    await SendTerminalFrameAsync(socket, ClosedTerminalFrame(terminalId, last), peer.Token)
-                        .ConfigureAwait(false);
-                    break;
-                }
-
-                var change = current.WaitForViewChangeAsync(
-                    frame.Version, stateVersion, peer.Token);
+                var change = terminal.WaitForViewChangeAsync(frame.Version, stateVersion, peer.Token);
                 var settled = await Task.WhenAny(change, drain).ConfigureAwait(false);
                 if (ReferenceEquals(settled, drain)) break;
                 await change.ConfigureAwait(false);
@@ -1411,24 +1391,6 @@ internal sealed class FrontendHost : IAsyncDisposable
             frame.Full,
             frame.Truncated,
             frame.OmittedCharacters);
-    }
-
-    private static FrontendTerminalFrame ClosedTerminalFrame(string terminalId, TerminalInfo? last)
-    {
-        return new FrontendTerminalFrame(
-            "terminal.closed",
-            terminalId,
-            "closed",
-            last?.ExitCode,
-            0,
-            0,
-            0,
-            new FrontendTerminalCursor(0, 0, false, "block", false, "", "", false),
-            false,
-            [],
-            true,
-            false,
-            0);
     }
 
     private static async Task SendTerminalFrameAsync(

@@ -40,6 +40,7 @@ internal sealed class TerminalSession : IAsyncDisposable
     private readonly Terminal _terminal;
     private readonly TerminalKeyEncoder _keyEncoder;
     private readonly TaskCompletionSource _exitCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _outputCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly UTF8Encoding _utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
     private bool _cursorBlink;
     private CursorStyle _cursorStyle = CursorStyle.Block;
@@ -125,6 +126,8 @@ internal sealed class TerminalSession : IAsyncDisposable
 
     internal bool IsApprovedOutsideSandbox => _launch is { AllowsTerminalInput: false };
 
+    internal bool HasExited => _exitCompletion.Task.IsCompleted;
+
     /// <summary>The number of terminal screen writes the pump has applied; tests wait on it to observe
     /// emitted output without consuming frame state.</summary>
     internal long ScreenVersion => Volatile.Read(ref _screenVersion);
@@ -140,6 +143,18 @@ internal sealed class TerminalSession : IAsyncDisposable
     internal TerminalFrame CaptureViewFrame()
     {
         return CaptureFrame(new TerminalSnapshotRequest(Full: true), trackBaseline: false);
+    }
+
+    internal async Task WaitForOutputDrainAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _outputCompleted.Task.WaitAsync(_options.SettleTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Descendants can keep the slave PTY open after the reaper reports the child's exit.
+        }
     }
 
     /// <summary>Reads the most recent text that scrolled out of the active screen, in display order.</summary>
@@ -732,7 +747,6 @@ internal sealed class TerminalSession : IAsyncDisposable
                 SetState(TerminalSessionState.Closing);
                 await StopPumpAsync().ConfigureAwait(false);
                 var current = _process;
-                _process = null;
                 if (current is not null)
                     try
                     {
@@ -746,6 +760,10 @@ internal sealed class TerminalSession : IAsyncDisposable
                             "Could not dispose terminal session {SessionId} cleanly.",
                             SessionId);
                     }
+                    finally
+                    {
+                        Volatile.Write(ref _process, null);
+                    }
 
                 if (_processStart is { } processStart)
                 {
@@ -753,14 +771,15 @@ internal sealed class TerminalSession : IAsyncDisposable
                     _processStart = null;
                 }
 
-                // Clearing the process field above detaches the reaper's Exited event, so this path
-                // must settle the one-shot's exit signal itself: a waiter armed on the session's exit
-                // (the task plane's wait, ADR 0030 decision 5) has to observe the close instead of
-                // blocking to its own timeout, and an already-terminal session's signal is untouched.
-                if (_kind == TerminalSessionKind.OneShot)
+                lock (_stateGate)
+                {
+                    _exitCode ??= current?.ExitCode;
+                    _state = TerminalSessionState.Closed;
                     _exitCompletion.TrySetResult();
+                    PublishStateLocked();
+                }
 
-                SetState(TerminalSessionState.Closed);
+                NotifyViewChanged();
             }
             finally
             {
@@ -788,47 +807,30 @@ internal sealed class TerminalSession : IAsyncDisposable
         if (Interlocked.Exchange(ref _exitObserved, 1) != 0) return;
         _processStart?.ReleaseParent();
 
+        bool closing;
         lock (_stateGate)
         {
-            // The state guard suppresses the state transition only, never the exit signal below:
-            // a close in flight owns the terminal state, but an exit observed while it is in
-            // flight is still a real child exit, and a waiter armed on the one-shot's task
-            // resource must not be left to its own timeout (ADR 0030 decision 5).
-            if (_state is TerminalSessionState.Closing or TerminalSessionState.Closed)
-            {
-                if (_kind == TerminalSessionKind.OneShot)
-                    _exitCompletion.TrySetResult();
+            if (_state == TerminalSessionState.Closed) return;
 
-                return;
-            }
+            _exitCode = exited.ExitCode;
+            closing = _state == TerminalSessionState.Closing;
+            if (!closing)
+                _state = _kind == TerminalSessionKind.OneShot
+                    ? TerminalSessionState.Completed
+                    : TerminalSessionState.Faulted;
 
-            if (_kind == TerminalSessionKind.OneShot)
-            {
-                if (_state != TerminalSessionState.Completed)
-                {
-                    _state = TerminalSessionState.Completed;
-                    _exitCode = exited.ExitCode;
-                }
-            }
-            else
-            {
-                _state = TerminalSessionState.Faulted;
-            }
-
+            _exitCompletion.TrySetResult();
             PublishStateLocked();
         }
 
-        if (exited.TerminationSignal is { } signal)
+        if (!closing && exited.TerminationSignal is { } signal)
             _logger.LogWarning(
                 "Terminal session {SessionId} child was terminated by signal {Signal}.",
                 SessionId,
                 signal);
 
-        if (_kind == TerminalSessionKind.OneShot)
-            _exitCompletion.TrySetResult();
-
         NotifyScreenChanged();
-        if (_kind == TerminalSessionKind.Persistent)
+        if (!closing && _kind == TerminalSessionKind.Persistent)
             _logger.LogWarning("Terminal session {SessionId} child exited unexpectedly.", SessionId);
     }
 
@@ -896,6 +898,10 @@ internal sealed class TerminalSession : IAsyncDisposable
         {
             MarkFaulted();
             _logger.LogWarning(exception, "Terminal session {SessionId} output pump failed.", SessionId);
+        }
+        finally
+        {
+            _outputCompleted.TrySetResult();
         }
     }
 
@@ -1209,7 +1215,8 @@ internal sealed class TerminalSession : IAsyncDisposable
     {
         lock (_stateGate)
         {
-            if (_state is TerminalSessionState.Closing or TerminalSessionState.Closed) return;
+            if (_state is TerminalSessionState.Completed or TerminalSessionState.Closing or TerminalSessionState.Closed)
+                return;
             _state = TerminalSessionState.Faulted;
             PublishStateLocked();
         }

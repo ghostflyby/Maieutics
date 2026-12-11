@@ -39,7 +39,7 @@ A connected plugin or MCP `web_search` provides search when hosted search is una
 Hosted search suppresses duplicate search functions. Local `web_fetch` requires network access
 under the active permission policy. Each redirect receives a fresh authorization and address
 check. The connection uses the validated address, excludes private and metadata destinations
-and bounds the decoded response before extracting Markdown.
+and bounds the decoded response before extracting Markdown. The Web and VS Code tool rows display the response media type and distinguish byte truncation from extracted-text truncation.
 
 ## Provider sources
 

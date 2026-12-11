@@ -162,6 +162,22 @@ public sealed class MaieuticsConfigurationTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task HostConstructionLeavesTheProcessFileWatcherSettingIntact()
+    {
+        using var environment = new EnvironmentVariableScope(new Dictionary<string, string?>
+        {
+            ["DOTNET_USE_POLLING_FILE_WATCHER"] = null
+        });
+        await using var root = TempArea.Create("configuration-watcher-host");
+        var path = Path.Combine(root.Path, "maieutics.json");
+        await File.WriteAllTextAsync(path, "{}", TestContext.Current.CancellationToken);
+
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", path]);
+        await using var host = builder.Build();
+        Assert.Null(Environment.GetEnvironmentVariable("DOTNET_USE_POLLING_FILE_WATCHER"));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task PollingChangeTokenFiresWhenContentChangesEvenIfMetadataStampIsRestored()
     {
         // Deterministic regression for the Windows-only flake in

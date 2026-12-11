@@ -379,6 +379,9 @@ public sealed record AgentTranscriptTurn
     /// still follow it in model replay. Zero also represents summaries stored without this metadata.</summary>
     public int SummaryRetainedTurns { get; init; }
 
+    /// <summary>Gets the exact turns replaced and retained by this summary when the store records them.</summary>
+    public AgentSummaryCoverage? SummaryCoverage { get; init; }
+
     /// <summary>Gets the provider-reported token usage of the turn, when the provider reported
     /// any.</summary>
     public AgentTurnUsage? Usage { get; }

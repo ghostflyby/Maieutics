@@ -22,7 +22,7 @@ internal sealed record StoredTurnUsage(AgentModelIdentity? Model, AgentTurnUsage
 /// </summary>
 internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
 {
-    private const int CurrentSchemaVersion = 11;
+    private const int CurrentSchemaVersion = 12;
 
     /// <summary>Bounded display metadata: the preview (first user text) and the title cap at
     /// this many characters.</summary>
@@ -116,7 +116,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             append.CommandText = """
                 INSERT INTO turns(session_id, seq, run_id, truncated, profile_id, model_provider,
                                   model_name, messages, byte_count, created_at, authored_input, summary, usage,
-                                  summary_retained_turns)
+                                  summary_retained_turns, summary_coverage)
                 VALUES(
                     $id,
                     (SELECT COALESCE(MAX(seq), -1) + 1 FROM turns WHERE session_id = $id),
@@ -131,7 +131,8 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     $authoredInput,
                     $summary,
                     $usage,
-                    $summaryRetainedTurns);
+                    $summaryRetainedTurns,
+                    $summaryCoverage);
                 UPDATE sessions
                 SET last_activity_at = $now, turn_count = turn_count + 1
                 WHERE id = $id;
@@ -149,6 +150,9 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             append.Parameters.AddWithValue("$summary", turn.IsSummary ? 1L : 0L);
             append.Parameters.AddWithValue("$usage", (object?)EncodeUsage(turn.Usage) ?? DBNull.Value);
             append.Parameters.AddWithValue("$summaryRetainedTurns", turn.SummaryRetainedTurns);
+            append.Parameters.AddWithValue("$summaryCoverage", turn.SummaryCoverage is { } coverage
+                ? JsonSerializer.Serialize(coverage, SummaryCoverageJsonContext.Default.AgentSummaryCoverage)
+                : DBNull.Value);
             append.ExecuteNonQuery();
 
             if (objectReferences.Count > 0)
@@ -502,7 +506,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
         using var turns = _connection.CreateCommand();
         turns.CommandText = """
             SELECT seq, run_id, truncated, profile_id, model_provider, model_name, messages, authored_input,
-                   summary, usage, summary_retained_turns
+                   summary, usage, summary_retained_turns, summary_coverage
             FROM turns
             WHERE session_id = $id AND seq >= $start AND seq < $end
             ORDER BY seq;
@@ -528,8 +532,25 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             builder.Add(new AgentTranscriptTurn(runId, messages, identity, truncated, summary, usage)
             {
                 AuthoredInput = authoredInput,
-                SummaryRetainedTurns = reader.GetInt32(10)
+                SummaryRetainedTurns = reader.GetInt32(10),
+                SummaryCoverage = ReadSummaryCoverage(reader, 11)
             });
+        }
+    }
+
+    private static AgentSummaryCoverage? ReadSummaryCoverage(SqliteDataReader reader, int ordinal)
+    {
+        if (reader.IsDBNull(ordinal)) return null;
+
+        try
+        {
+            var coverage = JsonSerializer.Deserialize(
+                reader.GetString(ordinal), SummaryCoverageJsonContext.Default.AgentSummaryCoverage);
+            return coverage is { ReplacedRunIds.IsDefaultOrEmpty: false, RetainedRunIds.IsDefault: false } ? coverage : null;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -882,7 +903,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     """;
             }
 
-            script += $"PRAGMA user_version={CurrentSchemaVersion};";
+            script += $"""
+                ALTER TABLE turns ADD COLUMN summary_coverage TEXT;
+                PRAGMA user_version={CurrentSchemaVersion};
+                """;
             migrate.CommandText = script;
             migrate.ExecuteNonQuery();
             using var recoverPending = _connection.CreateCommand();

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using Maieutics.Agent;
+using Maieutics.Frontend;
 using Maieutics.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.AI;
@@ -66,7 +67,10 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
             var summary = new AgentTranscriptTurn(AgentRunId.Create(),
                 [new ChatMessage(ChatRole.User, "summary"), new ChatMessage(ChatRole.Assistant, "ack")],
                 summary: true)
-            { SummaryRetainedTurns = 1 };
+            {
+                SummaryRetainedTurns = 1,
+                SummaryCoverage = new AgentSummaryCoverage([first.RunId.Value], [retained.RunId.Value])
+            };
             store.AppendTurn(root, first, []);
             store.AppendTurn(root, retained, []);
             store.AppendTurn(root, summary, []);
@@ -78,6 +82,13 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Equal(["first", "retained", "summary"], turns.Select(static turn => turn.Messages[0].Text));
         var restored = Assert.Single(turns, static turn => turn.IsSummary);
         Assert.Equal(1, restored.SummaryRetainedTurns);
+        var coverage = Assert.IsType<AgentSummaryCoverage>(restored.SummaryCoverage);
+        Assert.Equal([turns[0].RunId.Value], coverage.ReplacedRunIds);
+        Assert.Equal([turns[1].RunId.Value], coverage.RetainedRunIds);
+        var wire = FrontendTranscriptMapper.ToTurn(restored);
+        var wireCoverage = Assert.IsType<FrontendSummaryCoverage>(wire.SummaryCoverage);
+        Assert.Equal([turns[0].RunId.ToString()], wireCoverage.ReplacedRunIds);
+        Assert.Equal([turns[1].RunId.ToString()], wireCoverage.RetainedRunIds);
     }
 
     [Theory]
@@ -238,11 +249,13 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         check.Open();
         using var version = check.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(11, Convert.ToInt32(version.ExecuteScalar()));
+        Assert.Equal(12, Convert.ToInt32(version.ExecuteScalar()));
     }
 
-    [Fact]
-    public void MigratesVersionTenWithoutReapplyingSessionColumns()
+    [Theory]
+    [InlineData(10)]
+    [InlineData(11)]
+    public void MigratesPriorSummaryRowsWithoutGuessingTheirCoverage(int version)
     {
         var id = AgentSessionId.Create();
         using (var store = new SqliteTranscriptStore(_databasePath))
@@ -250,14 +263,18 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
             store.SetTitle(id, "existing");
             store.AppendTurn(id, new AgentTranscriptTurn(AgentRunId.Create(),
                 [new ChatMessage(ChatRole.User, "summary"), new ChatMessage(ChatRole.Assistant, "ack")],
-                summary: true), []);
+                summary: true)
+            { SummaryRetainedTurns = 1 }, []);
         }
 
         using (var legacy = new SqliteConnection($"Data Source={_databasePath};Pooling=False"))
         {
             legacy.Open();
             using var script = legacy.CreateCommand();
-            script.CommandText = "ALTER TABLE turns DROP COLUMN summary_retained_turns; PRAGMA user_version=10;";
+            script.CommandText = "ALTER TABLE turns DROP COLUMN summary_coverage;";
+            if (version == 10)
+                script.CommandText += "ALTER TABLE turns DROP COLUMN summary_retained_turns;";
+            script.CommandText += $"PRAGMA user_version={version};";
             script.ExecuteNonQuery();
         }
 
@@ -265,7 +282,8 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Equal("existing", Assert.Single(reopened.ListSessions()).Title);
         var summary = Assert.Single(Assert.IsType<AgentTranscript>(reopened.LoadTranscript(id)).Turns);
         Assert.True(summary.IsSummary);
-        Assert.Equal(0, summary.SummaryRetainedTurns);
+        Assert.Equal(version == 10 ? 0 : 1, summary.SummaryRetainedTurns);
+        Assert.Null(summary.SummaryCoverage);
     }
 
     [Fact]

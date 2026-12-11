@@ -27,7 +27,7 @@ remains for callers that must be unambiguous.
 `FrontendConversationView` projects each child run into one bounded `child-run` row. The shared
 `maieutics-ui` conversation surface renders those rows as collapsible activity cards in both hosts,
 so child transcripts never enter the parent conversation and a child's token stream cannot grow or
-seal the parent's rows. The Web inspector's Tasks tab reuses the shared `ConversationTasks`
+seal the parent's rows. A settled child activity row includes a bounded final report and token usage. The Web inspector's Tasks tab reuses the shared `ConversationTasks`
 component and `core/taskPlane.ts` presentation helpers; VS Code keeps its quick-pick surface over
 the same helpers. Task reads are pull-only by design (the plane has no push); the clients refresh on
 run/tool lifecycle edges and on explicit demand.

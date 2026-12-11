@@ -87,7 +87,7 @@ public sealed class MaieuticsAgentSessionManagerTests : IAsyncDisposable
         Assert.Equal("completed", Assert.Single(plans.Get(next)?.Steps ?? []).Status);
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task ForgettingASessionWakesItsPlanWaiters()
     {
         var plans = new AgentPlanStore();

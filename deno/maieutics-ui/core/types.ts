@@ -20,6 +20,7 @@ export interface ConversationEntry {
   readonly state: "open" | "sealed";
   readonly statusKey?: string;
   readonly truncated?: boolean;
+  readonly fetch?: import("../../maieutics-frontend/frontendConversation.ts").FetchDiagnostics;
   readonly branch?: import("../../maieutics-frontend/frontendConversation.ts").BranchTarget;
   /** The settled turn's usage, when the server attached it to this row. */
   readonly usage?: import("../../maieutics-frontend/frontendProtocol.ts").UsageSummary;

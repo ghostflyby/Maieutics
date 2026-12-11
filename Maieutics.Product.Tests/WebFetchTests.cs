@@ -193,8 +193,26 @@ public sealed class WebFetchTests
             TestContext.Current.CancellationToken);
 
         Assert.True(result.Truncated);
+        Assert.True(result.BodyTruncated);
+        Assert.False(result.ContentTruncated);
         Assert.Equal(32, result.Bytes);
         Assert.Equal(32, Content(result).Length);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TextCharacterLimitIsReportedSeparatelyFromBodyBytes()
+    {
+        var resolver = new SequenceResolver([PublicAddress]);
+        var transport = new ScriptedTransport(new WebFetchTransportResponse(
+            200, null, "text/plain", null, Encoding.UTF8.GetBytes("a long response"), false));
+        using var client = new WebFetchClient(new WebFetchOptions(), resolver, transport);
+
+        var result = await client.FetchAsync(new Uri("https://public.example/"), null, 5,
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.Truncated);
+        Assert.True(result.ContentTruncated);
+        Assert.False(result.BodyTruncated);
     }
 
     [Fact(Timeout = 30_000)]

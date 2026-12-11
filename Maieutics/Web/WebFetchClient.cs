@@ -185,11 +185,11 @@ internal sealed class WebFetchClient : IDisposable
         int maximumCharacters)
     {
         var body = response.Body;
-        var truncated = response.BodyTruncated;
+        var bodyTruncated = response.BodyTruncated;
         if (body.Length > _options.MaximumResponseBytes)
         {
             body = body[.._options.MaximumResponseBytes];
-            truncated = true;
+            bodyTruncated = true;
         }
 
         var (mediaType, charset) = ParseContentType(response.ContentType);
@@ -206,10 +206,12 @@ internal sealed class WebFetchClient : IDisposable
                 "markdown",
                 document.Title,
                 document.Content,
-                truncated || document.Truncated,
+                bodyTruncated || document.Truncated,
                 body.Length,
                 redirects,
-                fileName);
+                fileName,
+                bodyTruncated,
+                document.Truncated);
         }
 
         if (IsText(mediaType) || (mediaType is "application/octet-stream" or "" && !LooksBinary(body)))
@@ -224,10 +226,12 @@ internal sealed class WebFetchClient : IDisposable
                 "text",
                 null,
                 text,
-                truncated || truncatedText,
+                bodyTruncated || truncatedText,
                 body.Length,
                 redirects,
-                fileName);
+                fileName,
+                bodyTruncated,
+                truncatedText);
         }
 
         var summary = $"Binary response ({mediaType}, {body.Length} bytes) was not decoded.";
@@ -239,10 +243,11 @@ internal sealed class WebFetchClient : IDisposable
             "binary",
             null,
             summary,
-            truncated,
+            bodyTruncated,
             body.Length,
             redirects,
-            fileName);
+            fileName,
+            bodyTruncated);
     }
 
     private static bool IsRedirect(int statusCode) => statusCode is 301 or 302 or 303 or 307 or 308;

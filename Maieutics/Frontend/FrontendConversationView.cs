@@ -434,7 +434,7 @@ internal sealed class FrontendConversationView(string sessionId)
         return true;
     }
 
-    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null, FrontendUsage? usage = null, string? statusKey = null)
+    private void PutLocked(string id, string run, string kind, string text, string state, List<FrontendViewOperation> operations, FrontendViewPresentation? presentation = null, FrontendBranchTarget? branch = null, FrontendUsage? usage = null, string? statusKey = null, FrontendFetchDiagnostics? fetch = null)
     {
         var row = _byId.GetValueOrDefault(id);
         if (row is null && _rows.Count >= MaximumEntries - 1)
@@ -459,7 +459,8 @@ internal sealed class FrontendConversationView(string sessionId)
         var contentRevision = Revision(++_revision);
         var entry = new FrontendViewEntry(id, row?.Entry.Ordinal ?? _rows.Count, run, kind,
             contentRevision, text[..Math.Min(text.Length, 240)], state,
-            kind == "input" ? branch : null, usage ?? row?.Entry.Usage, statusKey, truncated);
+            kind == "input" ? branch : null, usage ?? row?.Entry.Usage, statusKey, truncated,
+            kind == "tool" ? fetch : null);
         _retainedCharacters += text.Length + presentationSize - (row?.Size ?? 0);
         if (row is null) { row = new Row(entry, text, truncated, presentation, text.Length + presentationSize); _rows.Add(row); _byId.Add(id, row); }
         else { row.Entry = entry; row.TextBuilder = new StringBuilder(text); row.Truncated = truncated; row.Presentation = presentation; row.Size = text.Length + presentationSize; }
@@ -488,10 +489,28 @@ internal sealed class FrontendConversationView(string sessionId)
         }
         PutLocked(id, run, "tool", $"{tool.Tool}\n{tool.Arguments}\n{tool.Progress}\n{tool.Result}",
             tool.Status == "running" ? "open" : "sealed", operations,
-            new FrontendViewPresentation(1, "tool", JsonSerializer.SerializeToElement(tool, FrontendJsonContext.Default.FrontendViewTool)));
+            new FrontendViewPresentation(1, "tool", JsonSerializer.SerializeToElement(tool, FrontendJsonContext.Default.FrontendViewTool)),
+            fetch: ReadFetchDiagnostics(tool));
     }
 
+    private static FrontendFetchDiagnostics? ReadFetchDiagnostics(FrontendViewTool tool)
+    {
+        if (tool.Tool != "web_fetch" || tool.Status != "ok" ||
+            tool.Result is not { ValueKind: JsonValueKind.Object } result ||
+            !result.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Object ||
+            !value.TryGetProperty("contentType", out var type) || type.ValueKind != JsonValueKind.String ||
+            type.GetString() is not { Length: > 0 and <= 128 } contentType)
+            return null;
+
+        return new FrontendFetchDiagnostics(contentType, ReadTrue(value, "truncated"),
+            ReadTrue(value, "bodyTruncated"), ReadTrue(value, "contentTruncated"));
+    }
+
+    private static bool ReadTrue(JsonElement value, string name) =>
+        value.TryGetProperty(name, out var flag) && flag.ValueKind == JsonValueKind.True;
+
     private long _publishedRevision;
+
     private void PublishLocked(List<FrontendViewOperation> operations)
     {
         // Empty transactions still deliver busy/idle state under a distinct watermark.

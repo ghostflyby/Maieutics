@@ -22,6 +22,14 @@ export interface ViewEntry {
   branch?: BranchTarget;
   /** The completed turn's usage, attached once the run settles. */
   usage?: import("./frontendProtocol.ts").UsageSummary;
+  fetch?: FetchDiagnostics;
+}
+
+export interface FetchDiagnostics {
+  contentType: string;
+  truncated: boolean;
+  bodyTruncated: boolean;
+  contentTruncated: boolean;
 }
 export interface ViewPage {
   sessionId: string;

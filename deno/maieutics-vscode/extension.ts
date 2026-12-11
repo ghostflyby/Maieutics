@@ -11,6 +11,7 @@ import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import { MaieuticsSessionsViewProvider, type SidebarEnvironment } from "./sessionsView.ts";
 import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPicks.ts";
 import { pluginPageUrl, type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
+import { showMemoryInspector } from "./memoryInspector.ts";
 import { emptyNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import { MaieuticsFileSystemProvider, type SessionLens, VfsScheme } from "./vfs.ts";
 import { attachTrustedConnection } from "./workspaceTrust.ts";
@@ -23,7 +24,6 @@ import {
   trustedPermissionUpdate,
 } from "./managementViews.ts";
 import { TerminalViews } from "./terminalView.ts";
-import { showMemoryInspector } from "./memoryInspector.ts";
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
@@ -357,6 +357,17 @@ export function activate(context: vscode.ExtensionContext): void {
         owner.abort();
       }
     }),
+    vscode.commands.registerCommand("maieutics.manageMemory", async () => {
+      const client = await clientOf();
+      const capabilities = await client.capabilities();
+      if (capabilities.memory?.version !== 1) {
+        await vscode.window.showInformationMessage(
+          "Maieutics: this kernel has no memory inspector.",
+        );
+        return;
+      }
+      await showMemoryInspector(client, conversations?.activeSessionId ?? capabilities.session.id);
+    }),
     vscode.commands.registerCommand("maieutics.sandboxStatus", async () => {
       const client = await clientOf();
       const owner = new AbortController();
@@ -402,17 +413,6 @@ export function activate(context: vscode.ExtensionContext): void {
       } finally {
         owner.abort();
       }
-    }),
-    vscode.commands.registerCommand("maieutics.manageMemory", async () => {
-      const client = await clientOf();
-      const capabilities = await client.capabilities();
-      if (capabilities.memory?.version !== 1) {
-        await vscode.window.showInformationMessage(
-          "Maieutics: this kernel has no memory inspector.",
-        );
-        return;
-      }
-      await showMemoryInspector(client, conversations?.activeSessionId ?? capabilities.session.id);
     }),
     vscode.commands.registerCommand("maieutics.mountProject", async () => {
       const client = await clientOf();

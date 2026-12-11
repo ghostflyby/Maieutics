@@ -1348,6 +1348,13 @@ export class BrowserApplication {
             onInput: (text: string) => this.act(() => current.sendTerminalInput(text)),
             onInterrupt: () => this.act(() => current.interruptTerminal()),
             onClose: () => current.closeTerminal(),
+            onEnd: this.capabilities?.terminal?.close === true
+              ? (id: string) => {
+                if (confirm(this.localize("confirmEndTerminal"))) {
+                  this.act(() => current.endTerminal(id));
+                }
+              }
+              : undefined,
           },
           terminalAvailable: this.capabilities?.terminal?.version === 1,
           onSelectTab: (tab: InspectorTab) => {

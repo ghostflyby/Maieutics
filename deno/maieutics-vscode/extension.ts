@@ -573,6 +573,37 @@ export function activate(context: vscode.ExtensionContext): void {
       );
       if (picked) await terminalViews?.show(sessionId, picked.terminal);
     }),
+    vscode.commands.registerCommand("maieutics.endTerminal", async () => {
+      const client = await clientOf();
+      const capabilities = await client.capabilities();
+      if (capabilities.terminal?.close !== true) {
+        await vscode.window.showInformationMessage(
+          "Maieutics: this kernel cannot end session terminals.",
+        );
+        return;
+      }
+      const sessionId = conversations?.activeSessionId ?? (await client.session()).id;
+      const terminals = await client.listTerminals(sessionId);
+      if (terminals.length === 0) {
+        await vscode.window.showInformationMessage("Maieutics: no live terminals.");
+        return;
+      }
+      const picked = await quickInputs.pick(
+        terminals.map((terminal) => ({
+          label: `$(terminal) ${terminal.kind} ${terminal.sessionId.slice(-8)}`,
+          description: terminal.state,
+          id: terminal.sessionId,
+        })),
+        { title: "End a session terminal" },
+      );
+      if (!picked) return;
+      const choice = await vscode.window.showWarningMessage(
+        `End terminal ${picked.id.slice(-8)} and stop its process?`,
+        { modal: true },
+        "End Terminal",
+      );
+      if (choice === "End Terminal") await client.terminalClose(sessionId, picked.id);
+    }),
     vscode.commands.registerCommand("maieutics.listTasks", async () => {
       const client = await clientOf();
       await runTaskQuickPick(

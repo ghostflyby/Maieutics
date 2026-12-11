@@ -246,6 +246,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         frontend.MapGet("/v1/agent/sessions/{sessionId}/tasks/{kind}/{id}", HandleReadTask);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/tasks/cancel", HandleCancelTask);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/terminals", HandleListTerminals);
+        frontend.MapDelete("/v1/agent/sessions/{sessionId}/terminals/{terminalId}", HandleTerminalClose);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/stream", HandleTerminalStream)
             .WithMetadata(FrontendQueryTokenMetadata.Instance);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/input", HandleTerminalInput);
@@ -1349,6 +1350,25 @@ internal sealed class FrontendHost : IAsyncDisposable
             }
         });
     }
+
+    private Task HandleTerminalClose(HttpContext context, string sessionId, string terminalId) =>
+        GuardAsync(context, async () =>
+        {
+            var owner = _service.ResolveSessionId(sessionId);
+            try
+            {
+                await RequireTerminals().CloseAsync(owner, terminalId, context.RequestAborted).ConfigureAwait(false);
+                return Results.NoContent();
+            }
+            catch (AgentToolException exception)
+            {
+                throw new FrontendFailureException(exception.Code, exception.Message);
+            }
+            catch (ArgumentException)
+            {
+                throw TerminalMissing(terminalId);
+            }
+        });
 
     private static FrontendFailureException TerminalMissing(string terminalId) =>
         new("terminal_session_not_found",

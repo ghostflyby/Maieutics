@@ -499,6 +499,16 @@ export class BrowserSession {
     this.state.terminal = undefined;
     this.changed();
   }
+  async endTerminal(id: string) {
+    await this.connection.request<void>(
+      `/v1/agent/sessions/${encodeURIComponent(this.state.info.id)}/terminals/${
+        encodeURIComponent(id)
+      }`,
+      this.owner.signal,
+      "DELETE",
+    );
+    await this.refreshTerminals();
+  }
   private async pumpTerminal(id: string, owner: AbortController) {
     const signal = AbortSignal.any([this.owner.signal, this.lifetime.signal, owner.signal]);
     try {

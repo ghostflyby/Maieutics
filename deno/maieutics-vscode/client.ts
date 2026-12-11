@@ -413,6 +413,15 @@ export class FrontendClient {
 
   /** Resizes one terminal's pseudo-terminal and emulator to the requested
    * character-cell dimensions; the response is the resulting full redraw. */
+  async terminalClose(sessionId: string, terminalId: string, signal?: AbortSignal): Promise<void> {
+    return await this.delete(
+      `/v1/agent/sessions/${encodeURIComponent(sessionId)}/terminals/${
+        encodeURIComponent(terminalId)
+      }`,
+      signal,
+    );
+  }
+
   async terminalResize(
     sessionId: string,
     terminalId: string,

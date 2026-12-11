@@ -25,6 +25,7 @@
     "onCommand:maieutics.listSessions",
     "onCommand:maieutics.listTasks",
     "onCommand:maieutics.openTerminal",
+    "onCommand:maieutics.endTerminal",
     "onCommand:maieutics.listPlugins",
     "onCommand:maieutics.renameSession",
     "onCommand:maieutics.copySessionId",
@@ -91,6 +92,12 @@
         "title": "Attach to Session Terminal",
         "category": "Maieutics",
         "icon": "$(terminal)"
+      },
+      {
+        "command": "maieutics.endTerminal",
+        "title": "End Session Terminal",
+        "category": "Maieutics",
+        "icon": "$(debug-stop)"
       },
       {
         "command": "maieutics.listPlugins",

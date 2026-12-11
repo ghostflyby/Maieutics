@@ -65,6 +65,7 @@ export interface TerminalPlaneModel {
   onInput(text: string): void;
   onInterrupt(): void;
   onClose(): void;
+  onEnd?(id: string): void;
 }
 export interface RunDetailsModel extends RunSummary {
   disabled?: boolean;

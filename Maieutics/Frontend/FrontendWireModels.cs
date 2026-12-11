@@ -39,7 +39,7 @@ internal sealed record FrontendCapabilities(
 
 /// <summary>Advertises the session-owned terminal view surface: list, streaming screen
 /// frames, input, interrupt, and resize.</summary>
-internal sealed record FrontendTerminalCapability(int Version, bool Resize = true);
+internal sealed record FrontendTerminalCapability(int Version, bool Resize = true, bool Close = true);
 
 /// <summary>One terminal session owned by the addressed Agent session.</summary>
 internal sealed record FrontendTerminalInfo(string SessionId, string State, string Kind, int? ExitCode);

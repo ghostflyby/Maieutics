@@ -110,7 +110,17 @@ public sealed class FrontendTerminalViewTests
         var first = await ReceiveAsync(socket, token);
         Assert.Equal("terminal.snapshot", first.GetProperty("type").GetString());
 
-        await fixture.Terminals.CloseAsync(owner, run.SessionId, token);
+        var other = fixture.Manager.StartNew();
+        using var foreign = await fixture.Client.DeleteAsync(
+            $"/v1/agent/sessions/{other.Value:N}/terminals/{run.SessionId}", token);
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal("terminal_session_not_found", await ErrorCodeAsync(foreign, token));
+
+        var path = $"/v1/agent/sessions/{owner.Value:N}/terminals/{run.SessionId}";
+        using var answer = await fixture.Client.DeleteAsync(path, token);
+        Assert.Equal(HttpStatusCode.NoContent, answer.StatusCode);
+        using var gone = await fixture.Client.DeleteAsync(path, token);
+        Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
         var closed = await fixture.ReceiveUntilAsync(
             socket,
             body => body.GetProperty("type").GetString() == "terminal.closed",

@@ -81,6 +81,13 @@ const send = () => {
           :disabled="model.disabled"
           @click="model.onInterrupt"
         >{{ t("interruptTerminal") }}</button>
+        <button
+          v-if="model.onEnd && model.selectedId && model.terminal.frame?.type !== 'terminal.closed'"
+          type="button"
+          class="mweb-stop"
+          :disabled="model.disabled"
+          @click="model.onEnd?.(model.terminal.id)"
+        >{{ t("endTerminal") }}</button>
         <button type="button" class="mweb-ghost" @click="model.onClose">
           {{ t("closeTerminal") }}
         </button>

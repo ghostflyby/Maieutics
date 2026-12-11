@@ -47,9 +47,6 @@ public static class MaieuticsHost
             "--ephemeral" => "--Maieutics:Agent:Persistence:Enabled=false",
             _ => argument
         }).ToArray();
-        // The default JSON configuration sources use FSEvents-backed file watching, which can block
-        // in constrained sandboxes. Polling is deterministic and matches the executable's config provider.
-        Environment.SetEnvironmentVariable("DOTNET_USE_POLLING_FILE_WATCHER", "1");
         var environmentName = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? Environments.Production;
         var startupCurrentDirectory = Directory.GetCurrentDirectory();
         var configurationFile = MaieuticsConfigurationFile.Resolve(
@@ -60,12 +57,14 @@ public static class MaieuticsHost
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
         ValidateInitialConfigurationFile(configurationFile);
 
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        // The application installs its own configuration sources below. Disable reload for the
+        // temporary ASP.NET Core defaults so they never start filesystem watchers.
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
             ApplicationName = typeof(MaieuticsHost).Assembly.GetName().Name,
             ContentRootPath = AppContext.BaseDirectory,
             EnvironmentName = environmentName,
-            Args = args
+            Args = [.. args, "--hostBuilder:reloadConfigOnChange=false"]
         });
         builder.Configuration.Sources.Clear();
         builder.Logging.ClearProviders();

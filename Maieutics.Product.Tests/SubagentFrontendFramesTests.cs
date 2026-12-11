@@ -16,6 +16,46 @@ namespace Maieutics.Product.Tests;
 public sealed class SubagentFrontendFramesTests
 {
     [Fact(Timeout = 30_000)]
+    public async Task ChildResultCarriesBoundedReportAndUsageWithoutAddingMessages()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        var parentReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = CreateHarness(postToolParentResponse: "done", parentRelease: parentReleased.Task);
+        try
+        {
+            var session = harness.Manager.Id;
+            _ = await harness.Service.StartTurnAsync(session.ToString(), "Spawn", token);
+            harness.ParentReady.TrySetResult();
+            await harness.HandleSource.Task.WaitAsync(token);
+            using var reservation = harness.Service.OpenConversation(session.ToString());
+            var child = AgentRunId.Create();
+            var childSession = AgentSessionId.Create();
+            await harness.Buffer.OnSubagentStartedAsync(session, null, childSession, child, token);
+            var report = "Child result " + new string('r', 3_000);
+            await harness.Buffer.OnSubagentResultAsync(session, null, new AgentSubagentResult(childSession,
+                child, AgentSubagentStatus.Completed, report, false,
+                new UsageDetails { InputTokenCount = 8, OutputTokenCount = 5, TotalTokenCount = 13 }, null),
+                token);
+
+            var page = reservation.View.Page(null, 80, null);
+            var row = Assert.Single(page.Entries, entry => entry.InteractionId == child.ToString());
+            Assert.Equal("child-run", row.Kind);
+            Assert.Equal("sealed", row.State);
+            Assert.Equal(13, row.Usage?.TotalTokens);
+            var text = reservation.View.Content(row.Id, row.ContentRevision, page.Epoch).Text;
+            Assert.Contains("Child result", text);
+            Assert.EndsWith("…", text);
+            Assert.True(text.Length < report.Length);
+        }
+        finally
+        {
+            parentReleased.TrySetResult();
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task ChildFramesFlowOnTheParentStreamUnderTheChildRunId()
     {
         await using var harness = CreateHarness(postToolParentResponse: "done", useTaskWait: true);

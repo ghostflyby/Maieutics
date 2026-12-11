@@ -15,6 +15,7 @@ internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubag
 {
     private const int EventsPerChildCapacity = 512;
     private const int RetainedChildCapacity = 32;
+    private const int MaximumReportCharacters = 2_000;
 
     private readonly Lock _gate = new();
     private int _settledNotifications;
@@ -135,6 +136,34 @@ internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubag
         AgentSubagentStatus status,
         CancellationToken cancellationToken)
     {
+        PublishSettlement(ownerSessionId, ownerRunId, childRunId, status);
+        return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public ValueTask OnSubagentResultAsync(
+        AgentSessionId ownerSessionId,
+        AgentRunId? ownerRunId,
+        AgentSubagentResult result,
+        CancellationToken cancellationToken)
+    {
+        var report = result.Report is { Length: > MaximumReportCharacters } text
+            ? string.Concat(text.AsSpan(0, MaximumReportCharacters - 1), "…")
+            : result.Report;
+        PublishSettlement(ownerSessionId, ownerRunId, result.RunId, result.Status, report,
+            FrontendTranscriptMapper.ToUsage(result.Usage, null), result.Truncated);
+        return ValueTask.CompletedTask;
+    }
+
+    private void PublishSettlement(
+        AgentSessionId ownerSessionId,
+        AgentRunId? ownerRunId,
+        AgentRunId childRunId,
+        AgentSubagentStatus status,
+        string? report = null,
+        FrontendUsage? usage = null,
+        bool truncated = false)
+    {
         FrontendRunStream? target;
         lock (_gate)
         {
@@ -146,14 +175,14 @@ internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubag
         // A child's terminal frame carries no sequence, mirroring the parent stream's
         // lifecycle frames; a cancelled child is a normal outcome, not a failure code.
         var terminalFrame = status == AgentSubagentStatus.Completed
-            ? new FrontendEventFrame("run.completed", RunId: childRunId.Value.ToString("N"))
+            ? new FrontendEventFrame("run.completed", RunId: childRunId.Value.ToString("N"),
+                Text: report, Usage: usage, Truncated: truncated ? true : null)
             : new FrontendEventFrame(
                 "run.failed",
                 RunId: childRunId.Value.ToString("N"),
                 Code: status == AgentSubagentStatus.Cancelled ? "cancelled" : "task_failed",
                 Message: $"The subagent run settled as {status}.");
         target?.PublishChildFrame(terminalFrame);
-        return ValueTask.CompletedTask;
     }
 
     /// <summary>Resolves the owning session's attached stream for one child, or null when the

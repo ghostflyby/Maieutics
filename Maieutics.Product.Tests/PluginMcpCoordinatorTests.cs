@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Maieutics.Control;
 using Maieutics.Mcp;
@@ -82,6 +83,50 @@ public sealed class PluginMcpCoordinatorTests
         await replacementLease.DisposeAsync();
         await replacementRetirement.WaitAsync(deadline.Token);
     }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ContributionGateHidesDynamicMcpGenerationsUntilReenabled()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The simulated plugin host uses a Unix-shaped control channel.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(deadline.Token);
+        await using var generationFactory = new TestGenerationFactory();
+        var discovery = PluginMcpDiscoveryResult.Success([CreateDefinition("one")]);
+        await using var coordinator = new PluginMcpCoordinator(
+            (_, cancellationToken) =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return Task.FromResult(discovery);
+            },
+            generationFactory.CreateAsync,
+            NullLogger<PluginHostManager>.Instance);
+        coordinator.Start();
+        Assert.True(await coordinator.PublishRegistryAsync([Registration]).WaitAsync(deadline.Token));
+        Assert.Single(coordinator.SnapshotGenerations());
+
+        var previous = DynamicMcpCoordinator(harness.Manager);
+        DynamicMcpCoordinator(harness.Manager) = coordinator;
+        try
+        {
+            Assert.Single(harness.Manager.SnapshotDynamicMcpGenerations());
+
+            harness.Manager.SetContributionsEnabled(false);
+            Assert.Empty(harness.Manager.SnapshotDynamicMcpGenerations());
+
+            harness.Manager.SetContributionsEnabled(true);
+            Assert.Single(harness.Manager.SnapshotDynamicMcpGenerations());
+        }
+        finally
+        {
+            DynamicMcpCoordinator(harness.Manager) = previous;
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_dynamicMcpCoordinator")]
+    private static extern ref PluginMcpCoordinator? DynamicMcpCoordinator(PluginHostManager manager);
 
     [Fact(Timeout = 30_000)]
     public async Task RefreshRediscoveryReconnectsUnchangedGenerations()

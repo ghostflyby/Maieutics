@@ -509,6 +509,24 @@ export class BrowserSession {
     );
     await this.refreshTerminals();
   }
+  async loadTerminalScrollback() {
+    const current = this.state.terminal;
+    const viewer = this.terminalOwner;
+    if (!current || !viewer) return;
+    const signal = AbortSignal.any([this.owner.signal, this.lifetime.signal, viewer.signal]);
+    const history = await this.connection.request<{ lines: readonly string[] }>(
+      `/v1/agent/sessions/${encodeURIComponent(this.state.info.id)}/terminals/${
+        encodeURIComponent(current.id)
+      }/scrollback`,
+      signal,
+    ).catch((error) => {
+      if (!signal.aborted) throw error;
+    });
+    if (history && !signal.aborted && this.state.terminal?.id === current.id) {
+      this.state.terminal = { ...this.state.terminal, scrollback: history.lines };
+      this.changed();
+    }
+  }
   private async pumpTerminal(id: string, owner: AbortController) {
     const signal = AbortSignal.any([this.owner.signal, this.lifetime.signal, owner.signal]);
     try {
@@ -521,7 +539,7 @@ export class BrowserSession {
           frame.type !== "terminal.snapshot" && frame.type !== "terminal.frame" &&
           frame.type !== "terminal.closed"
         ) continue;
-        this.state.terminal = { id, frame, busy: false };
+        this.state.terminal = { ...this.state.terminal, id, frame, busy: false };
         this.changed();
         if (frame.type === "terminal.closed") return;
       }
@@ -548,7 +566,7 @@ export class BrowserSession {
       this.owner.signal,
     );
     if (this.state.terminal?.id === current.id) {
-      this.state.terminal = { id: current.id, frame, busy: false };
+      this.state.terminal = { ...this.state.terminal, frame, busy: false };
       this.changed();
     }
   }
@@ -561,7 +579,7 @@ export class BrowserSession {
       this.owner.signal,
     );
     if (this.state.terminal?.id === current.id) {
-      this.state.terminal = { id: current.id, frame, busy: false };
+      this.state.terminal = { ...this.state.terminal, frame, busy: false };
       this.changed();
     }
   }

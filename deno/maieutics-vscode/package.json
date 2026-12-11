@@ -26,6 +26,7 @@
     "onCommand:maieutics.listTasks",
     "onCommand:maieutics.openTerminal",
     "onCommand:maieutics.endTerminal",
+    "onCommand:maieutics.terminalScrollback",
     "onCommand:maieutics.listPlugins",
     "onCommand:maieutics.renameSession",
     "onCommand:maieutics.copySessionId",
@@ -98,6 +99,11 @@
         "title": "End Session Terminal",
         "category": "Maieutics",
         "icon": "$(debug-stop)"
+      },
+      {
+        "command": "maieutics.terminalScrollback",
+        "title": "Show Session Terminal Scrollback",
+        "category": "Maieutics"
       },
       {
         "command": "maieutics.listPlugins",

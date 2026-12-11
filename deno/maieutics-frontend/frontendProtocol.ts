@@ -20,7 +20,7 @@ export interface Capabilities {
   memory?: { version: number };
   context?: { version: number };
   /** Session-owned terminal list, streaming screen frames, input, interrupt, and resize. */
-  terminal?: { version: number; resize?: boolean; close?: boolean };
+  terminal?: { version: number; resize?: boolean; close?: boolean; scrollback?: boolean };
   structuredInput?: { version: number; maxContextItems: number };
   protocolVersion: number;
   serverVersion: string;

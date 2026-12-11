@@ -99,7 +99,7 @@ internal sealed class TerminalSession : IAsyncDisposable
         {
             Cols = _columns,
             Rows = _rows,
-            Scrollback = 0
+            Scrollback = ScrollbackLines
         });
         // The emulator has no cursor-style getter; it only raises CursorStyleChanged (DECSCUSR). The pump
         // raises it inside terminalGate while applying output, so the handlers need no further locking.
@@ -114,6 +114,8 @@ internal sealed class TerminalSession : IAsyncDisposable
         _cursorStyle = args.Style;
         _cursorBlink = args.Blink;
     }
+
+    internal const int ScrollbackLines = 200;
 
     internal string SessionId { get; }
 
@@ -138,6 +140,27 @@ internal sealed class TerminalSession : IAsyncDisposable
     internal TerminalFrame CaptureViewFrame()
     {
         return CaptureFrame(new TerminalSnapshotRequest(Full: true), trackBaseline: false);
+    }
+
+    /// <summary>Reads the most recent text that scrolled out of the active screen, in display order.</summary>
+    internal string[] CaptureScrollback()
+    {
+        lock (_terminalGate)
+        {
+            var buffer = _terminal.Buffer;
+            var remaining = _options.MaxSnapshotCharacters;
+            var history = new List<string>();
+            for (var row = buffer.YBase - 1; row >= 0 && remaining > 0; row--)
+            {
+                var line = buffer.GetLine(row);
+                var text = line?.TranslateToString(trimRight: true) ?? string.Empty;
+                if (text.Length > remaining) text = text[^remaining..];
+                history.Add(text);
+                remaining -= text.Length + 1;
+            }
+            history.Reverse();
+            return history.ToArray();
+        }
     }
 
     /// <summary>Waits until either the screen or the session state changes past the supplied

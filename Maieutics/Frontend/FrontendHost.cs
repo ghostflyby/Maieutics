@@ -247,6 +247,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/agent/sessions/{sessionId}/tasks/cancel", HandleCancelTask);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/terminals", HandleListTerminals);
         frontend.MapDelete("/v1/agent/sessions/{sessionId}/terminals/{terminalId}", HandleTerminalClose);
+        frontend.MapGet("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/scrollback", HandleTerminalScrollback);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/stream", HandleTerminalStream)
             .WithMetadata(FrontendQueryTokenMetadata.Instance);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/terminals/{terminalId}/input", HandleTerminalInput);
@@ -1350,6 +1351,15 @@ internal sealed class FrontendHost : IAsyncDisposable
             }
         });
     }
+
+    private Task HandleTerminalScrollback(HttpContext context, string sessionId, string terminalId) =>
+        GuardAsync(context, () =>
+        {
+            var owner = _service.ResolveSessionId(sessionId);
+            var session = RequireTerminals().Find(owner, terminalId) ?? throw TerminalMissing(terminalId);
+            return Task.FromResult(Results.Json(new FrontendTerminalScrollback(session.CaptureScrollback()),
+                FrontendJsonContext.Default.FrontendTerminalScrollback));
+        });
 
     private Task HandleTerminalClose(HttpContext context, string sessionId, string terminalId) =>
         GuardAsync(context, async () =>

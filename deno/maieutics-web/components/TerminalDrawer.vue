@@ -62,6 +62,20 @@ const send = () => {
       <p v-if="model.terminal.error" class="mweb-detail-note" role="alert">
         {{ formatMessage(t, model.terminal.error) }}
       </p>
+      <button
+        v-if="model.onLoadScrollback && model.terminal.frame?.type !== 'terminal.closed'"
+        type="button"
+        class="mweb-ghost"
+        :disabled="model.disabled"
+        @click="model.onLoadScrollback"
+      >{{ t("loadTerminalScrollback") }}</button>
+      <pre
+        v-if="model.terminal.scrollback?.length"
+        class="mweb-terminal-screen"
+        :aria-label="t('terminalScrollback')"
+      >{{ model.terminal.scrollback.join("\n") }}</pre>
+      <p v-else-if="model.terminal.scrollback"
+        class="mweb-muted">{{ t("noTerminalScrollback") }}</p>
       <pre class="mweb-terminal-screen" :aria-label="t('terminalScreen')">{{ screen }}</pre>
       <form class="mweb-terminal-input" @submit.prevent="send">
         <input

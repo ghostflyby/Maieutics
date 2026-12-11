@@ -47,6 +47,10 @@ missing one and never crosses the session boundary.
 | `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/interrupt` | Sends the terminal key path's interrupt and answers the resulting snapshot.                                           |
 | `POST /v1/agent/sessions/{sid}/terminals/{terminalId}/resize`    | Applies bounded character-cell dimensions to the child's pseudo-terminal and the emulator, and answers a full redraw. |
 
+Read earlier output with `GET /v1/agent/sessions/{sid}/terminals/{terminalId}/scrollback`. It returns
+up to 200 lines above the active screen within the snapshot text budget. In Web, select **Load earlier output**.
+In VS Code, use **Show Session Terminal Scrollback**. Scrollback lasts for the lifetime of the terminal.
+
 ### Frame model
 
 The first frame of a connection is `terminal.snapshot`; later redraws are `terminal.frame`; a session
@@ -85,7 +89,6 @@ terminal rejects viewer input (`terminal_input_denied`) and interrupt closes the
 
 ## Deferred
 
-- Scrollback beyond the emulator's screen; the frame is the current screen only.
 - Task transcripts or reports after a parent run joins its children; the plane stays bounded to live
   tasks and preview detail.
 

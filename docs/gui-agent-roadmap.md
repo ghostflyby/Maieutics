@@ -55,9 +55,8 @@ Before expanding higher-level features, five concrete baseline issues must be fi
 
 ### 2.6 Interactive Terminal / PTY Surface
 
-- **Current state**: `/v1/agent/sessions/{sid}/terminals` lists the session-owned terminals, `/terminals/{terminalId}/stream` publishes bounded full-screen frames over a half-duplex WebSocket, and `/terminals/{terminalId}/input`, `/interrupt`, and `/resize` carry viewer writes and dimensions. The Web inspector has a terminal viewer/takeover drawer; VS Code has an integrated pseudoterminal opened by "Attach to Session Terminal". Both show long-running commands live and can end an addressed terminal through its REST route. See `docs/frontend-task-and-terminal-surfaces.md`.
+- **Current state**: `/v1/agent/sessions/{sid}/terminals` lists the session-owned terminals, `/terminals/{terminalId}/stream` publishes bounded full-screen frames over a half-duplex WebSocket, and `/terminals/{terminalId}/input`, `/interrupt`, and `/resize` carry viewer writes and dimensions. The Web inspector has a terminal viewer/takeover drawer; VS Code has an integrated pseudoterminal opened by "Attach to Session Terminal". Both show live commands, offer bounded scrollback, and can end an addressed terminal. See `docs/frontend-task-and-terminal-surfaces.md`.
 - **Target**:
-  - Add bounded scrollback beyond the emulator screen.
   - Keep the terminal stream half-duplex: input, interrupt, and resize stay on REST routes, never on the screen socket.
 
 ### 2.7 Provider-Independent Web Fetch & Search Fallback

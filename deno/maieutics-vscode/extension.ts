@@ -604,6 +604,38 @@ export function activate(context: vscode.ExtensionContext): void {
       );
       if (choice === "End Terminal") await client.terminalClose(sessionId, picked.id);
     }),
+    vscode.commands.registerCommand("maieutics.terminalScrollback", async () => {
+      const client = await clientOf();
+      const capabilities = await client.capabilities();
+      if (capabilities.terminal?.scrollback !== true) {
+        await vscode.window.showInformationMessage(
+          "Maieutics: this kernel has no terminal scrollback.",
+        );
+        return;
+      }
+      const sessionId = conversations?.activeSessionId ?? capabilities.session.id;
+      const terminals = await client.listTerminals(sessionId);
+      if (terminals.length === 0) {
+        await vscode.window.showInformationMessage("Maieutics: no live terminals.");
+        return;
+      }
+      const picked = await quickInputs.pick(
+        terminals.map((terminal) => ({
+          label: `$(terminal) ${terminal.kind} ${terminal.sessionId.slice(-8)}`,
+          description: terminal.state,
+          id: terminal.sessionId,
+        })),
+        { title: "Show session terminal scrollback" },
+      );
+      if (!picked) return;
+      const { lines } = await client.terminalScrollback(sessionId, picked.id);
+      if (lines.length === 0) {
+        await vscode.window.showInformationMessage("Maieutics: no earlier terminal output.");
+        return;
+      }
+      const document = await vscode.workspace.openTextDocument({ content: lines.join("\n") });
+      await vscode.window.showTextDocument(document, { preview: true });
+    }),
     vscode.commands.registerCommand("maieutics.listTasks", async () => {
       const client = await clientOf();
       await runTaskQuickPick(

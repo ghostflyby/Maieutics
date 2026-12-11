@@ -158,6 +158,40 @@ public sealed class FrontendTerminalViewTests
         Assert.Equal("terminal_session_not_found", await ErrorCodeAsync(foreign, token));
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task ViewerScrollbackKeepsOnlyBoundedOutputAboveItsScreen()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        await using var fixture = await TerminalViewFixture.StartAsync(token);
+        var owner = fixture.Manager.Id;
+        var other = fixture.Manager.StartNew();
+        var run = await fixture.StartPersistentAsync(owner, token);
+        using var socket = await fixture.ConnectAsync(owner, run.SessionId, token);
+        var screen = await ReceiveAsync(socket, token);
+        var height = screen.GetProperty("rows").GetInt32();
+        var total = height + TerminalSession.ScrollbackLines + 5;
+        fixture.Process.Emit(string.Join("\r\n", Enumerable.Range(0, total).Select(static i => $"line {i}")));
+        await fixture.ReceiveUntilAsync(socket,
+            body => body.GetProperty("lines").EnumerateArray()
+                .Any(row => row.GetProperty("text").GetString() == $"line {total - 1}"),
+            token);
+
+        using var foreign = await fixture.Client.GetAsync(
+            $"/v1/agent/sessions/{other.Value:N}/terminals/{run.SessionId}/scrollback", token);
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal("terminal_session_not_found", await ErrorCodeAsync(foreign, token));
+
+        using var response = await fixture.Client.GetAsync(
+            $"/v1/agent/sessions/{owner.Value:N}/terminals/{run.SessionId}/scrollback", token);
+        response.EnsureSuccessStatusCode();
+        var history = await response.Content.ReadFromJsonAsync<JsonElement>(token);
+        var lines = history.GetProperty("lines").EnumerateArray().Select(static line => line.GetString());
+        Assert.Equal(Enumerable.Range(5, TerminalSession.ScrollbackLines).Select(static i => $"line {i}"),
+            lines);
+    }
+
     private static async Task<string?> ErrorCodeAsync(HttpResponseMessage response, CancellationToken token)
     {
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(token);

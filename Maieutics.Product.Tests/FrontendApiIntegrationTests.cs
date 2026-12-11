@@ -1435,7 +1435,7 @@ public sealed class FrontendApiIntegrationTests
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(50));
         var token = deadline.Token;
-        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Gated, answer: Answer);
+        var provider = new GatedModelProvider(answer: Answer);
         await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
         var sessionId = await harness.GetSessionIdAsync(token);
 

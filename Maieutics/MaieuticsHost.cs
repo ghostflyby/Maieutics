@@ -686,9 +686,9 @@ public static class MaieuticsHost
                 // the construction cycle without changing the registration.
                 services.GetService<IAgentChildScopeRegistry>,
                 services.GetRequiredService<AgentRequestRegistry>()));
-        builder.Services.AddSingleton<Execution.AgentPlanStore>();
+        builder.Services.AddSingleton<AgentPlanStore>();
         builder.Services.AddSingleton(static services =>
-            new PlanFunctions(services.GetRequiredService<Execution.AgentPlanStore>()));
+            new PlanFunctions(services.GetRequiredService<AgentPlanStore>()));
         builder.Services.AddSingleton<IReadOnlyList<AIFunction>>(static services =>
         [
             .. services.GetRequiredService<WorkspaceFunctions>().Functions,
@@ -862,7 +862,7 @@ public static class MaieuticsHost
             services.GetService<Skills.SkillCatalog>(),
             () => services.GetService<IMcpPromptServerSource>()?.GetPromptServers() ?? [],
             services.GetService<MemoryStore>(),
-            services.GetService<Execution.AgentPlanStore>());
+            services.GetService<AgentPlanStore>());
     }
 
     private static MaieuticsAgentSessionManager CreateAgentSessionManager(IServiceProvider services)
@@ -918,7 +918,7 @@ public static class MaieuticsHost
             services.GetRequiredService<WorkspaceInstructions>(),
             services.GetRequiredService<MemoryStore>(),
             services.GetRequiredService<WorkspaceCheckpointStore>(),
-            plans: services.GetService<Execution.AgentPlanStore>());
+            plans: services.GetService<AgentPlanStore>());
     }
 
     /// <summary>Reads the composition-root subagent configuration (ADR 0030). Enabled by

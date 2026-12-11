@@ -64,11 +64,11 @@ internal sealed class AgentPlanStore
         var normalized = new AgentPlanStep[steps.Count];
         for (var index = 0; index < steps.Count; index++)
         {
-            var step = steps[index]?.Step?.Trim();
+            var step = steps[index].Step.Trim();
             if (string.IsNullOrEmpty(step) || step.Length > MaximumStepLength)
                 throw new ArgumentOutOfRangeException(nameof(steps),
                     $"Every plan step needs between 1 and {MaximumStepLength} characters.");
-            var status = steps[index]!.Status;
+            var status = steps[index].Status;
             if (!Statuses.Contains(status, StringComparer.Ordinal))
                 throw new ArgumentOutOfRangeException(nameof(steps),
                     "A plan step status must be pending, in_progress, or completed.");
@@ -212,7 +212,7 @@ internal sealed class PlanFunctions
 
         var steps = new AgentPlanStep[plan.Length];
         for (var index = 0; index < plan.Length; index++)
-            steps[index] = new AgentPlanStep(plan[index]?.Step ?? "", plan[index]?.Status ?? "");
+            steps[index] = new AgentPlanStep(plan[index].Step ?? "", plan[index].Status ?? "");
         try
         {
             var updated = _plans.Update(context.SessionId, explanation, steps);

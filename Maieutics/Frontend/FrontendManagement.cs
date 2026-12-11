@@ -4,6 +4,7 @@ using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.Execution;
+using Maieutics.Mcp;
 using Maieutics.Permissions;
 using Maieutics.Processes;
 
@@ -19,8 +20,8 @@ internal sealed class FrontendManagement(
     PermissionOverrideRegistry overrides,
     IProcessSandboxPolicy sandboxPolicy,
     AgentToolApprovalMemory approvalMemory,
-    Workspace workspace,
-    Maieutics.Mcp.IMaieuticsMcpController mcp)
+    Workspace workspaceState,
+    IMaieuticsMcpController mcp)
 {
     internal FrontendManagementSnapshot Capture(string sessionId)
     {
@@ -59,7 +60,7 @@ internal sealed class FrontendManagement(
         _ = sessions.DescribeSession(sessionId);
         try
         {
-            workspace.OpenLink(path, alias);
+            workspaceState.OpenLink(path, alias);
         }
         catch (Exception exception) when (
             exception is ArgumentException or DirectoryNotFoundException or InvalidOperationException)
@@ -83,7 +84,7 @@ internal sealed class FrontendManagement(
         _ = sessions.DescribeSession(sessionId);
         try
         {
-            workspace.CloseLink(name);
+            workspaceState.CloseLink(name);
         }
         catch (ArgumentException exception)
         {

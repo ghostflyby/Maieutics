@@ -861,14 +861,13 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     """;
             }
 
-            if (current < 10)
-            {
-                script += """
-                    ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
-                    ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
-                    ALTER TABLE sessions ADD COLUMN deleted_at TEXT;
-                    """;
-            }
+            // Any surviving version is below the current one: a newer database was refused
+            // above and the current version returned early, so the archive columns always apply.
+            script += """
+                ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE sessions ADD COLUMN deleted_at TEXT;
+                """;
 
             script += $"PRAGMA user_version={CurrentSchemaVersion};";
             migrate.CommandText = script;

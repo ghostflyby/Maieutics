@@ -274,8 +274,14 @@ export class FrontendClient {
     return await this.get(`/v1/agent/sessions/${sessionId}`, signal);
   }
 
-  async listSessions(signal?: AbortSignal): Promise<StoredSession[]> {
-    return await this.get("/v1/agent/sessions", signal);
+  async listSessions(
+    signal?: AbortSignal,
+    includeArchived = false,
+  ): Promise<StoredSession[]> {
+    return await this.get(
+      `/v1/agent/sessions${includeArchived ? "?includeArchived=1" : ""}`,
+      signal,
+    );
   }
 
   async newSession(signal?: AbortSignal): Promise<SessionInfo> {

@@ -1073,6 +1073,15 @@ public sealed class FrontendApiIntegrationTests
         var runId = await harness.SubmitTurnAsync(sessionId, "root turn", token);
         await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
 
+        foreach (var route in new[] { "archive", "pin" })
+        {
+            using var missing = await harness.Client.PostAsJsonAsync(
+                   $"/v1/agent/sessions/{sessionId}/{route}", new { }, token);
+            Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+            Assert.Equal("invalid_request",
+                (await missing.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
+        }
+
         using (var archive = await harness.Client.PostAsJsonAsync(
                    $"/v1/agent/sessions/{sessionId}/archive", new { archived = true }, token))
         {
@@ -1091,7 +1100,11 @@ public sealed class FrontendApiIntegrationTests
             Assert.True(updated.GetProperty("archived").GetBoolean());
         }
 
-        var catalog = await harness.Client.GetFromJsonAsync<JsonElement>("/v1/agent/sessions", token);
+        // Archive hides a session from the default conversation list; the archive view opts back in.
+        var activeCatalog = await harness.Client.GetFromJsonAsync<JsonElement>("/v1/agent/sessions", token);
+        Assert.Empty(activeCatalog.EnumerateArray());
+        var catalog = await harness.Client.GetFromJsonAsync<JsonElement>(
+            "/v1/agent/sessions?includeArchived=1", token);
         var listed = Assert.Single(catalog.EnumerateArray());
         Assert.Equal(sessionId, listed.GetProperty("id").GetString());
         Assert.True(listed.GetProperty("archived").GetBoolean());
@@ -1414,6 +1427,61 @@ public sealed class FrontendApiIntegrationTests
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
         var fresh = await created.Content.ReadFromJsonAsync<JsonElement>(token);
         Assert.False(fresh.TryGetProperty("plan", out _), "a plan is session-scoped, not process-wide");
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ContinueCannotAppendAfterAConcurrentlyAdmittedTurn()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Gated, answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+
+        var interrupted = await harness.SubmitTurnAsync(sessionId, "first turn", token);
+        await provider.WaitForParkedAsync(token);
+        using (var cancel = await harness.Client.PostAsync(
+                   $"/v1/agent/runs/{interrupted}/cancel", content: null, token))
+            Assert.Equal(HttpStatusCode.OK, cancel.StatusCode);
+        provider.ReleaseNext();
+        await harness.WaitForTurnCommittedAsync(sessionId, token, interrupted);
+
+        // A second turn is admitted but has not committed. Continue must not wait out the run and
+        // then append behind it: the guarded admission rejects immediately as busy.
+        var second = await harness.SubmitTurnAsync(sessionId, "second turn", token);
+        await provider.WaitForParkedAsync(token);
+        using (var busy = await harness.Client.PostAsync(
+                   $"/v1/agent/sessions/{sessionId}/turns/{interrupted}/continue",
+                   content: null,
+                   token))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
+            Assert.Equal("agent_busy",
+                (await busy.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
+        }
+
+        var during = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{sessionId}/transcript", token);
+        Assert.Single(during.GetProperty("turns").EnumerateArray());
+
+        provider.ReleaseNext();
+        await harness.WaitForTurnCommittedAsync(sessionId, token, second);
+        using (var stale = await harness.Client.PostAsync(
+                   $"/v1/agent/sessions/{sessionId}/turns/{interrupted}/continue",
+                   content: null,
+                   token))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+            Assert.Equal("turn_not_latest",
+                (await stale.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("code").GetString());
+        }
+
+        var after = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{sessionId}/transcript", token);
+        var turns = after.GetProperty("turns").EnumerateArray().ToArray();
+        Assert.Equal(2, turns.Length);
+        Assert.Equal(second, turns[^1].GetProperty("runId").GetString());
     }
 
     [Fact(Timeout = 60_000)]

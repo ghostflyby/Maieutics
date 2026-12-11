@@ -19,6 +19,8 @@ const props = defineProps<{
   onNew: () => void;
   onSelect: (id: string, stored: boolean) => void;
   onToggleCurrentOnly: () => void;
+  includeArchived: boolean;
+  onToggleArchived: () => void;
   onRefresh: () => void;
   onOpenTasks: () => void;
   onOpenPlugins: () => void;
@@ -132,9 +134,10 @@ const handleSelect = (item: SessionExplorerItem) => {
     @update:filter="onFilter"
     @toggle-group="handleToggleGroup"
   >
-    <template v-if="state.workspaceRoot || (state.error && groups.length > 0)" #toolbar>
-      <div v-if="state.workspaceRoot" class="vscode-sidebar-filters">
+    <template #toolbar>
+      <div class="vscode-sidebar-filters">
         <UiButton
+          v-if="state.workspaceRoot"
           variant="composer"
           icon="filter"
           class="vscode-filter-pill"
@@ -142,6 +145,14 @@ const handleSelect = (item: SessionExplorerItem) => {
           :data-active="state.currentOnly ? 'true' : undefined"
           @click="onToggleCurrentOnly"
         >Current workspace</UiButton>
+        <UiButton
+          variant="composer"
+          icon="archive"
+          class="vscode-filter-pill"
+          :aria-pressed="includeArchived"
+          :data-active="includeArchived ? 'true' : undefined"
+          @click="onToggleArchived"
+        >Archived</UiButton>
       </div>
       <div v-if="state.error && groups.length > 0" class="vscode-sidebar-alert" role="alert">
         <span class="vscode-sidebar-error">{{ state.error }}</span>

@@ -97,6 +97,16 @@ const handleMenuAction = (item: SessionExplorerItem, actionId: string) => {
     @create="model.onCreate"
     @select="model.onSelect($event.id)"
   >
+    <template v-if="model.onToggleArchived" #toolbar>
+      <UiButton
+        variant="ghost"
+        icon="archive"
+        :icon-size="13"
+        class="mweb-session-utility"
+        :aria-pressed="model.showArchived === true"
+        @click="model.onToggleArchived?.()"
+      >{{ model.showArchived ? t("hideArchivedSessions") : t("showArchivedSessions") }}</UiButton>
+    </template>
     <template #item-actions="{ item }">
       <UiActionMenu
         :label="t('sessionActions')"

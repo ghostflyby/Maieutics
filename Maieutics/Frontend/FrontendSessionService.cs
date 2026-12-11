@@ -50,6 +50,13 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private readonly Execution.AgentPlanStore? _plans;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<string, SessionRunHub> _hubs = new(StringComparer.Ordinal);
+    // Admissions are serialized per striped shard: the session's single-run gate is claimed
+    // inside StartTurnAsync, but a guarded admission must observe the same transcript the run
+    // will append to. The stripes bound the gate count without a per-session dictionary.
+    private readonly SemaphoreSlim[] _admissionStripes = Enumerable
+        .Range(0, 32)
+        .Select(static _ => new SemaphoreSlim(1, 1))
+        .ToArray();
     private readonly Lock _viewsGate = new();
     private readonly Dictionary<string, FrontendConversationView> _views = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _viewlessAdmissions = new(StringComparer.Ordinal);
@@ -465,10 +472,12 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// that outlive one request's view projection.</summary>
     internal AgentSessionId ResolveSessionId(string sessionId) => ResolveSession(sessionId).Id;
 
-    /// <summary>Lists stored sessions across family databases.</summary>
-    public IReadOnlyList<FrontendStoredSession> ListStoredSessions()
+    /// <summary>Lists stored sessions across family databases. Archived sessions are hidden
+    /// from the default conversation list; the archive view opts back in.</summary>
+    public IReadOnlyList<FrontendStoredSession> ListStoredSessions(bool includeArchived = false)
     {
         return _sessionManager.ListStoredSessions()
+            .Where(session => includeArchived || !session.Archived)
             .Select(session => new FrontendStoredSession(
                 session.Id.Value.ToString("N"),
                 session.TurnCount,
@@ -976,11 +985,15 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         CancellationToken cancellationToken) =>
         StartSubmissionAsync(sessionId, FrontendTurnSubmission.Create(text, null), cancellationToken);
 
-    /// <summary>Starts one captured legacy or structured submission through the same session gate.</summary>
+    /// <summary>Starts one captured legacy or structured submission through the same session gate.
+    /// <paramref name="admit" />, when supplied, observes the session under the same admission
+    /// serialization that starts the run, so a guarded append can never target a transcript that
+    /// a concurrently admitted turn moved out from under it.</summary>
     public async Task<FrontendTurnAccepted> StartSubmissionAsync(
         string sessionId,
         FrontendTurnSubmission submission,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<IAgentSession, bool>? admit = null)
     {
         var session = ResolveSession(sessionId);
         ValidateTurnConfiguration();
@@ -988,9 +1001,16 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         // Pin before starting the producer: even a turn completing immediately cannot fall
         // between transcript seeding and the run's synchronous frontend projection tap.
         using var admission = ReserveConversationForRun(session);
+        var stripe = _admissionStripes[
+            (int)((uint)session.Id.Value.GetHashCode() % (uint)_admissionStripes.Length)];
+        await stripe.WaitAsync(cancellationToken).ConfigureAwait(false);
         IAgentRun run;
         try
         {
+            if (admit is not null && !admit(session))
+                throw new FrontendFailureException(
+                    "turn_not_latest",
+                    "The interrupted turn stopped being the latest turn before the continuation was admitted.");
             run = await session
                 .StartTurnAsync(turn, cancellationToken)
                 .ConfigureAwait(false);
@@ -1016,6 +1036,10 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 sessionId,
                 code);
             throw new FrontendFailureException(code, exception.Message);
+        }
+        finally
+        {
+            stripe.Release();
         }
 
         var stream = FrontendRunStream.Create(session.Id, run, _presentationRouter, _logger);
@@ -1113,8 +1137,18 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         return await StartSubmissionAsync(
                 sessionId,
                 FrontendTurnSubmission.Create(ContinueInstruction, null),
-                cancellationToken)
+                cancellationToken,
+                admit: candidate => IsLatestTruncated(candidate, run))
             .ConfigureAwait(false);
+    }
+
+    /// <summary>Whether <paramref name="run" /> is the session's latest committed turn and that
+    /// turn is interrupted. Read under the admission serialization so the continuation appends
+    /// to the transcript it validated.</summary>
+    private static bool IsLatestTruncated(IAgentSession session, AgentRunId run)
+    {
+        var turns = session.GetTranscriptSnapshot().Turns;
+        return turns.Length > 0 && turns[^1].RunId == run && turns[^1].Truncated;
     }
 
     /// <summary>The largest object payload the ingest endpoint accepts. Large enough for

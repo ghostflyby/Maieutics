@@ -118,6 +118,9 @@ export interface SessionListModel {
   onPin?(id: string, pinned: boolean): void;
   onArchive?(id: string, archived: boolean): void;
   onDelete?(id: string): void;
+  /** Whether the list currently includes archived sessions. */
+  showArchived?: boolean;
+  onToggleArchived?(): void;
   busy?: boolean;
 }
 export interface RunControlsModel {

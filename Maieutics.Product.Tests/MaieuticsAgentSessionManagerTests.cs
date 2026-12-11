@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Maieutics.Agent;
 using Maieutics.Commands;
+using Maieutics.Execution;
 using Maieutics.Persistence;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -64,6 +65,42 @@ public sealed class MaieuticsAgentSessionManagerTests : IAsyncDisposable
         // A zero grace period sweeps everything unreferenced.
         Assert.Equal(1, manager.PruneObjects(TimeSpan.Zero));
         Assert.False(objectStore.Exists(freshOrphan.Sha256));
+    }
+
+    [Fact]
+    public void DeletingASessionForgetsItsPlan()
+    {
+        var plans = new AgentPlanStore();
+        using var manager = new MaieuticsAgentSessionManager(
+            new FixedProfileProvider(), familiesRoot: null, storeFactory: null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance, plans: plans);
+        var sessionId = manager.StartNew();
+        plans.Update(sessionId, "initial", [new AgentPlanStep("inspect", "in_progress")]);
+        Assert.NotNull(plans.Get(sessionId));
+
+        Assert.Equal(SessionDeleteOutcome.Deleted, manager.DeleteSession(sessionId));
+        Assert.Null(plans.Get(sessionId));
+
+        var next = manager.StartNew();
+        plans.Update(next, "replacement", [new AgentPlanStep("implement", "completed")]);
+        Assert.Equal("replacement", plans.Get(next)?.Explanation);
+        Assert.Equal("completed", Assert.Single(plans.Get(next)?.Steps ?? []).Status);
+    }
+
+    [Fact]
+    public async Task ForgettingASessionWakesItsPlanWaiters()
+    {
+        var plans = new AgentPlanStore();
+        var sessionId = AgentSessionId.Create();
+        var plan = plans.Update(sessionId, null, [new AgentPlanStep("inspect", "pending")]);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var waiting = plans.WaitForChangeAsync(sessionId, plan.Revision, deadline.Token);
+        Assert.False(waiting.IsCompleted);
+
+        plans.Forget(sessionId);
+        await waiting.WaitAsync(deadline.Token);
+        Assert.Null(plans.Get(sessionId));
     }
 
     [Fact]

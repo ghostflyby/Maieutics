@@ -23,6 +23,8 @@ export interface SessionsSnapshotGroup {
 export interface SessionsSnapshot {
   workspaceRoot?: string;
   currentOnly: boolean;
+  /** Whether archived sessions are included in this snapshot. */
+  includeArchived: boolean;
   loading: boolean;
   error?: string;
   groups: SessionsSnapshotGroup[];
@@ -48,6 +50,7 @@ export type SessionsMethod =
   | "rename"
   | "copyId"
   | "toggleCurrentOnly"
+  | "toggleArchived"
   | "refresh"
   | "openTasks"
   | "openPlugins"
@@ -71,6 +74,7 @@ const allowedMethods = new Set<SessionsMethod>([
   "rename",
   "copyId",
   "toggleCurrentOnly",
+  "toggleArchived",
   "refresh",
   "openTasks",
   "openPlugins",

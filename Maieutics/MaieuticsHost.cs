@@ -917,7 +917,8 @@ public static class MaieuticsHost
             services.GetRequiredService<WorkspaceFunctions>().Functions.Single(static tool => tool.Name == "read_text"),
             services.GetRequiredService<WorkspaceInstructions>(),
             services.GetRequiredService<MemoryStore>(),
-            services.GetRequiredService<WorkspaceCheckpointStore>());
+            services.GetRequiredService<WorkspaceCheckpointStore>(),
+            plans: services.GetService<Execution.AgentPlanStore>());
     }
 
     /// <summary>Reads the composition-root subagent configuration (ADR 0030). Enabled by

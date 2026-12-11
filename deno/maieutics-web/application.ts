@@ -88,6 +88,7 @@ export class BrowserApplication {
     finish(selected?: boolean): void;
   } | undefined;
   private catalog: SessionInfo[] = [];
+  private showArchived = false;
   private selected: string | undefined;
   private connection: BrowserConnection | undefined;
   private capabilities: Capabilities | undefined;
@@ -640,7 +641,7 @@ export class BrowserApplication {
   }
   private async refreshSessionCatalog() {
     const result = await this.connection?.request<SessionInfo[]>(
-      "/v1/agent/sessions",
+      `/v1/agent/sessions${this.showArchived ? "?includeArchived=1" : ""}`,
       this.owner.signal,
     );
     if (!result || result.length > 2000) {
@@ -1018,6 +1019,11 @@ export class BrowserApplication {
           onDelete: (id: string) => {
             if (!confirm(this.localize("confirmDeleteSession"))) return;
             this.act(() => this.deleteSession(id));
+          },
+          showArchived: this.showArchived,
+          onToggleArchived: () => {
+            this.showArchived = !this.showArchived;
+            this.act(() => this.refreshSessionCatalog());
           },
         },
       },

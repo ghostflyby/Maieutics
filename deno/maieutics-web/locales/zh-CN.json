@@ -341,5 +341,7 @@
   "unmountProject": "卸载",
   "confirmUnmountProject": "卸载项目 {0}？磁盘文件保留；工作区链接及其权限授权将被移除。",
   "reloadMcpServers": "重新加载 MCP 服务器",
-  "modelDiscovery": "模型发现"
+  "modelDiscovery": "模型发现",
+  "showArchivedSessions": "显示已归档",
+  "hideArchivedSessions": "隐藏已归档"
 }

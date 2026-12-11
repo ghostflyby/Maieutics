@@ -59,6 +59,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly IAgentObjectStore? _objectStore;
     private readonly IObjectReclaimer? _reclaimer;
     private readonly Execution.WorkspaceCheckpointStore? _checkpoints;
+    private readonly Execution.AgentPlanStore? _plans;
     private readonly string? _viewSessionsRoot;
     private readonly string? _objectsRoot;
     private readonly ILogger<MaieuticsAgentSessionManager> _logger;
@@ -91,7 +92,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AIFunction? readTextTool = null,
         Execution.WorkspaceInstructions? instructions = null,
         Memory.MemoryStore? memory = null,
-        Execution.WorkspaceCheckpointStore? checkpoints = null)
+        Execution.WorkspaceCheckpointStore? checkpoints = null,
+        Execution.AgentPlanStore? plans = null)
     {
         _profileProvider = profileProvider ?? throw new ArgumentNullException(nameof(profileProvider));
         _runtimeConfiguration = runtimeConfiguration;
@@ -100,6 +102,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _objectStore = objectStore;
         _reclaimer = reclaimer;
         _checkpoints = checkpoints;
+        _plans = plans;
         _viewSessionsRoot = viewSessionsRoot;
         _objectsRoot = objectsRoot;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -632,6 +635,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         }
 
         if (wasForeground) StartNew();
+        _plans?.Forget(sessionId);
         _logger.LogInformation("Deleted session {SessionId}.", sessionId.Value.ToString("N"));
         return SessionDeleteOutcome.Deleted;
     }

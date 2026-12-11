@@ -341,5 +341,7 @@
   "unmountProject": "Unmount",
   "confirmUnmountProject": "Unmount the project {0}? Its files stay on disk; the workspace link and its permission grant are removed.",
   "reloadMcpServers": "Reload MCP servers",
-  "modelDiscovery": "Model discovery"
+  "modelDiscovery": "Model discovery",
+  "showArchivedSessions": "Show archived",
+  "hideArchivedSessions": "Hide archived"
 }

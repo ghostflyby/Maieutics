@@ -28,11 +28,17 @@ internal sealed class AgentPlanStore
     internal const int MaximumSteps = 64;
     internal const int MaximumStepLength = 200;
     internal const int MaximumExplanationLength = 2000;
+    /// <summary>Retained checklists are bounded: the least recently updated plan is dropped
+    /// once the process holds this many, so abandoned sessions cannot grow the store forever.</summary>
+    internal const int MaximumRetainedPlans = 256;
     private static readonly string[] Statuses = ["pending", "in_progress", "completed"];
     private readonly Lock _gate = new();
     private readonly Dictionary<AgentSessionId, AgentPlanState> _plans = [];
     private readonly Dictionary<AgentSessionId, TaskCompletionSource> _signals = [];
     private long _revision;
+    // Orders "forgotten" against a waiter's snapshot: a waiter that observed this value before
+    // its plan disappeared returns instead of parking forever on a session that no longer plans.
+    private long _forgetEpoch;
 
     /// <summary>Gets one session's current checklist, or null when the model never planned.</summary>
     internal AgentPlanState? Get(AgentSessionId sessionId)
@@ -71,6 +77,7 @@ internal sealed class AgentPlanStore
 
         AgentPlanState plan;
         TaskCompletionSource? signal = null;
+        List<TaskCompletionSource> signals = [];
         lock (_gate)
         {
             plan = new AgentPlanState(++_revision, explanation?.Trim() is { Length: > 0 } trimmed
@@ -82,25 +89,58 @@ internal sealed class AgentPlanStore
                 signal = pending;
                 _signals[sessionId] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             }
+
+            if (_plans.Count > MaximumRetainedPlans)
+            {
+                var oldest = _plans.MinBy(static pair => pair.Value.Revision);
+                if (oldest.Key != sessionId)
+                {
+                    // Capacity eviction is not deletion: keep the session's waiter parked so a
+                    // later plan update still reaches it; only an explicit Forget ends the wait.
+                    _plans.Remove(oldest.Key);
+                    if (_signals.Remove(oldest.Key, out var forgottenSignal))
+                        signals.Add(forgottenSignal);
+                }
+            }
         }
 
         signal?.TrySetResult();
+        foreach (var forgotten in signals) forgotten.TrySetResult();
         return plan;
     }
 
-    /// <summary>Completes once the session's plan revision is newer than the caller's, or the
-    /// token is cancelled. A session without a plan parks until its first update.</summary>
+    /// <summary>Drops one session's checklist and wakes its waiters. Deleting a session calls
+    /// this so the store never retains a deleted session's state.</summary>
+    internal void Forget(AgentSessionId sessionId)
+    {
+        TaskCompletionSource? signal = null;
+        lock (_gate)
+        {
+            _plans.Remove(sessionId);
+            _forgetEpoch++;
+            if (_signals.Remove(sessionId, out var pending)) signal = pending;
+        }
+
+        signal?.TrySetResult();
+    }
+
+    /// <summary>Completes once the session's plan revision is newer than the caller's, the
+    /// session's plan was forgotten after the wait began, or the token is cancelled. A session
+    /// without a plan parks until its first update.</summary>
     internal async Task WaitForChangeAsync(
         AgentSessionId sessionId,
         long revision,
         CancellationToken cancellationToken)
     {
+        long epoch;
+        lock (_gate) epoch = _forgetEpoch;
         while (true)
         {
             Task signal;
             lock (_gate)
             {
                 if (_plans.GetValueOrDefault(sessionId) is { } current && current.Revision > revision) return;
+                if (!_plans.ContainsKey(sessionId) && _forgetEpoch > epoch) return;
                 if (!_signals.TryGetValue(sessionId, out var pending))
                 {
                     pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

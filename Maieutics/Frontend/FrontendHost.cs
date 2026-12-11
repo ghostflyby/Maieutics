@@ -673,9 +673,12 @@ internal sealed class FrontendHost : IAsyncDisposable
         return Results.Json(_service.StartNew(), FrontendJsonContext.Default.FrontendSessionInfo);
     }
 
-    private IResult HandleListSessions()
+    private IResult HandleListSessions(HttpContext context)
     {
-        return Results.Json(_service.ListStoredSessions(), FrontendJsonContext.Default.FrontendStoredSessionArray);
+        var includeArchived = context.Request.Query.TryGetValue("includeArchived", out var raw) &&
+                              (raw == "1" || string.Equals(raw.ToString(), "true", StringComparison.OrdinalIgnoreCase));
+        return Results.Json(_service.ListStoredSessions(includeArchived),
+            FrontendJsonContext.Default.FrontendStoredSessionArray);
     }
 
     private async Task HandleResumeSession(HttpContext context, string sessionId)

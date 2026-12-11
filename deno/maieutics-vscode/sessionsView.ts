@@ -26,6 +26,8 @@ export interface SidebarEnvironment {
   caseInsensitive: boolean;
   /** Whether the "current workspace only" filter is engaged. */
   currentOnly: boolean;
+  /** Whether archived sessions are listed. */
+  includeArchived: boolean;
 }
 
 export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider {
@@ -36,6 +38,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
   private refreshSequence = 0;
   private lastSnapshot: SessionsSnapshot = {
     currentOnly: false,
+    includeArchived: false,
     loading: true,
     groups: [],
   };
@@ -99,6 +102,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       const snapshot: SessionsSnapshot = {
         workspaceRoot: env.workspaceRoot,
         currentOnly: env.currentOnly,
+        includeArchived: env.includeArchived,
         loading: false,
         error: error instanceof Error ? error.message : String(error),
         groups: [],
@@ -173,6 +177,9 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       case "toggleCurrentOnly":
         this.runCommand("maieutics.toggleCurrentWorkspaceFilter");
         break;
+      case "toggleArchived":
+        this.runCommand("maieutics.toggleArchivedSessions");
+        break;
       case "refresh":
         this.refresh();
         break;
@@ -221,6 +228,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       return {
         workspaceRoot: env.workspaceRoot,
         currentOnly: env.currentOnly,
+        includeArchived: env.includeArchived,
         loading: false,
         error: error instanceof Error ? error.message : String(error),
         groups: [],
@@ -230,6 +238,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       return {
         workspaceRoot: env.workspaceRoot,
         currentOnly: env.currentOnly,
+        includeArchived: env.includeArchived,
         loading: false,
         groups: [],
       };
@@ -237,12 +246,13 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
 
     const [activeResult, storedResult] = await Promise.allSettled([
       client.session(signal),
-      client.listSessions(signal),
+      client.listSessions(signal, env.includeArchived),
     ]);
     if (signal.aborted) {
       return {
         workspaceRoot: env.workspaceRoot,
         currentOnly: env.currentOnly,
+        includeArchived: env.includeArchived,
         loading: false,
         groups: [],
       };
@@ -265,6 +275,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       return {
         workspaceRoot: env.workspaceRoot,
         currentOnly: env.currentOnly,
+        includeArchived: env.includeArchived,
         loading: false,
         ...(error !== undefined ? { error } : {}),
         groups: [],
@@ -348,6 +359,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     return {
       workspaceRoot: env.workspaceRoot,
       currentOnly: env.currentOnly,
+      includeArchived: env.includeArchived,
       loading: false,
       ...(error !== undefined ? { error } : {}),
       groups,

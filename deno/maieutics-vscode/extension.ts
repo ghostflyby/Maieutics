@@ -28,6 +28,8 @@ export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
 /** Workspace-state key for the current-workspace-only tree filter. */
 const CurrentOnlyStateKey = "maieutics.currentOnlySessions";
+/** Workspace-state key for listing archived sessions in the tree. */
+const ArchivedStateKey = "maieutics.archivedSessions";
 
 let output: vscode.OutputChannel | undefined;
 let connection: Connection | undefined;
@@ -41,6 +43,7 @@ let treeRefresh: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
   caseInsensitive: false,
   currentOnly: false,
+  includeArchived: false,
 };
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -112,6 +115,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   treeEnvironment.currentOnly = context.workspaceState.get(CurrentOnlyStateKey, false);
+  treeEnvironment.includeArchived = context.workspaceState.get(ArchivedStateKey, false);
   // Reflect the persisted filter in `when` clauses from the start.
   void vscode.commands.executeCommand(
     "setContext",
@@ -158,6 +162,13 @@ export function activate(context: vscode.ExtensionContext): void {
   }));
 
   context.subscriptions.push(
+    vscode.commands.registerCommand("maieutics.toggleArchivedSessions", () => {
+      treeEnvironment.includeArchived = !treeEnvironment.includeArchived;
+      void context.workspaceState.update(ArchivedStateKey, treeEnvironment.includeArchived)
+        .then(() => treeProvider.refresh(), (error) => {
+          output?.appendLine(`Archived-session filter could not persist: ${String(error)}`);
+        });
+    }),
     vscode.commands.registerCommand("maieutics.newSession", async () => {
       const client = await clientOf();
       const session = await client.newSession();

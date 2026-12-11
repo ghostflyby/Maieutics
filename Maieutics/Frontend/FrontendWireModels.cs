@@ -457,11 +457,15 @@ internal sealed record FrontendProjectMountRequest(
 
 /// <summary>An archive flag change.</summary>
 internal sealed record FrontendSessionArchiveRequest(
-    [property: JsonPropertyName("archived")] bool Archived);
+    [property: JsonPropertyName("archived")]
+    [property: JsonRequired]
+    bool Archived);
 
 /// <summary>A pin flag change.</summary>
 internal sealed record FrontendSessionPinRequest(
-    [property: JsonPropertyName("pinned")] bool Pinned);
+    [property: JsonPropertyName("pinned")]
+    [property: JsonRequired]
+    bool Pinned);
 
 /// <summary>The answer to deleting a session: the new foreground description when the deleted
 /// session was current, otherwise none.</summary>

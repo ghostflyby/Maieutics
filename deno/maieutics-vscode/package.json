@@ -33,6 +33,7 @@
     "onCommand:maieutics.restartServer",
     "onCommand:maieutics.mountSessionsFolder",
     "onCommand:maieutics.toggleCurrentWorkspaceFilter",
+    "onCommand:maieutics.toggleArchivedSessions",
     "onFileSystem:maieutics",
     "onView:maieutics.sessions",
     "onCommand:maieutics.switchBranch",
@@ -230,6 +231,12 @@
         "title": "Reload MCP Servers",
         "category": "Maieutics",
         "icon": "$(plug)"
+      },
+      {
+        "command": "maieutics.toggleArchivedSessions",
+        "title": "Toggle Archived Sessions",
+        "category": "Maieutics",
+        "icon": "$(archive)"
       }
     ],
     "configuration": {
@@ -275,6 +282,11 @@
         },
         {
           "command": "maieutics.toggleCurrentWorkspaceFilter",
+          "group": "navigation",
+          "when": "view == maieutics.sessions"
+        },
+        {
+          "command": "maieutics.toggleArchivedSessions",
           "group": "navigation",
           "when": "view == maieutics.sessions"
         },

@@ -5,11 +5,17 @@ on:
     paths:
       - "docs/**"
       - ".github/workflows/docs.yml"
+      - "deno/deno.json"
+      - "deno/deno.lock"
+      - "deno/maieutics-plugin-sdk/**"
   push:
     branches: [main]
     paths:
       - "docs/**"
       - ".github/workflows/docs.yml"
+      - "deno/deno.json"
+      - "deno/deno.lock"
+      - "deno/maieutics-plugin-sdk/**"
   workflow_dispatch:
 
 permissions:
@@ -25,6 +31,10 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: docs/package-lock.json
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.9.6
+          cache: true
       - run: npm ci --prefix docs
       - run: npm run build --prefix docs
         env:

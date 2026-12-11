@@ -19,4 +19,4 @@ All prior design documents, migration plans, and Architecture Decision Records (
 
 ## Build the documentation
 
-Run `npm ci --prefix docs` and `npm run build --prefix docs` from the repository root. The build writes the site, Markdown mirrors, and `llms.txt` to `docs/.vitepress/dist/`. Run `npm run preview --prefix docs` to preview the production build.
+With Node.js 24 and Deno 2.9 installed, run `npm ci --prefix docs` and `npm run build --prefix docs` from the repository root. The build writes the site, SDK API reference, Markdown mirrors, `llms.txt`, and `llms-plugin-sdk.txt` to `docs/.vitepress/dist/`. Run `npm run preview --prefix docs` to preview the production build.

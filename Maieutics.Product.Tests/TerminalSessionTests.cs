@@ -824,6 +824,8 @@ internal sealed class FakeTerminalProcess : ITerminalProcess
 
     public bool Disposed { get; private set; }
 
+    internal int? ExitCodeOnDispose { get; set; }
+
     /// <summary>Completes when the session disposes this process, so the late-spawn reclaim
     /// can be awaited instead of polled.</summary>
     internal Task DisposedSignal => _disposed.Task;
@@ -855,6 +857,7 @@ internal sealed class FakeTerminalProcess : ITerminalProcess
     public ValueTask DisposeAsync()
     {
         Disposed = true;
+        if (ExitCodeOnDispose is { } code) RaiseExited(code);
         _disposed.TrySetResult();
         return ValueTask.CompletedTask;
     }

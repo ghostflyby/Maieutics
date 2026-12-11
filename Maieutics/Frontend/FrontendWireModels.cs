@@ -39,7 +39,7 @@ internal sealed record FrontendCapabilities(
 
 /// <summary>Advertises the session-owned terminal view surface: list, streaming screen
 /// frames, input, interrupt, and resize.</summary>
-internal sealed record FrontendTerminalCapability(int Version, bool Resize = true);
+internal sealed record FrontendTerminalCapability(int Version, bool Resize = true, bool Close = true, bool Scrollback = true);
 
 /// <summary>One terminal session owned by the addressed Agent session.</summary>
 internal sealed record FrontendTerminalInfo(string SessionId, string State, string Kind, int? ExitCode);
@@ -56,11 +56,14 @@ internal sealed record FrontendTerminalRow(int Row, string Text);
 
 /// <summary>A bounded terminal view frame. <c>type</c> is <c>terminal.snapshot</c> for the
 /// first frame of a connection, <c>terminal.frame</c> for later redraws, and
-/// <c>terminal.closed</c> when the session left the registry; a reconnect starts from a new
-/// bounded full snapshot rather than a frame log.</summary>
+/// <c>terminal.closed</c> for the final screen and exit result. A reconnect receives a new
+/// bounded full snapshot.</summary>
 internal sealed record FrontendTerminalFrame(string Type, string SessionId, string State, int? ExitCode,
     long Version, int Columns, int Rows, FrontendTerminalCursor Cursor, bool AlternateBuffer,
     FrontendTerminalRow[] Lines, bool Full, bool Truncated, int OmittedCharacters);
+
+/// <summary>The bounded lines that scrolled out of the current terminal screen.</summary>
+internal sealed record FrontendTerminalScrollback(string[] Lines);
 
 /// <summary>Viewer input for one terminal session; the text is written verbatim as UTF-8.</summary>
 internal sealed record FrontendTerminalInputRequest([property: JsonRequired] string? Text)
@@ -992,6 +995,7 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendTerminalInfo[]))]
 [JsonSerializable(typeof(FrontendTerminalList))]
 [JsonSerializable(typeof(FrontendTerminalFrame))]
+[JsonSerializable(typeof(FrontendTerminalScrollback))]
 [JsonSerializable(typeof(FrontendTerminalInputRequest))]
 [JsonSerializable(typeof(FrontendTerminalResizeRequest))]
 [JsonSerializable(typeof(FrontendRenameRequest))]

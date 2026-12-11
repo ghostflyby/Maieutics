@@ -473,11 +473,6 @@ export class BrowserSession {
       const terminals = await this.connection.terminals(this.state.info.id, signal);
       if (signal.aborted || read !== this.terminalsRead) return;
       this.state.terminals = terminals;
-      if (
-        this.state.terminal && !terminals.some((item) => item.sessionId === this.state.terminal?.id)
-      ) {
-        this.closeTerminal();
-      }
     } catch (error) {
       if (signal.aborted || read !== this.terminalsRead) return;
       this.state.notice = safeError(error);
@@ -499,6 +494,34 @@ export class BrowserSession {
     this.state.terminal = undefined;
     this.changed();
   }
+  async endTerminal(id: string) {
+    await this.connection.request<void>(
+      `/v1/agent/sessions/${encodeURIComponent(this.state.info.id)}/terminals/${
+        encodeURIComponent(id)
+      }`,
+      this.owner.signal,
+      "DELETE",
+    );
+    await this.refreshTerminals();
+  }
+  async loadTerminalScrollback() {
+    const current = this.state.terminal;
+    const viewer = this.terminalOwner;
+    if (!current || !viewer) return;
+    const signal = AbortSignal.any([this.owner.signal, this.lifetime.signal, viewer.signal]);
+    const history = await this.connection.request<{ lines: readonly string[] }>(
+      `/v1/agent/sessions/${encodeURIComponent(this.state.info.id)}/terminals/${
+        encodeURIComponent(current.id)
+      }/scrollback`,
+      signal,
+    ).catch((error) => {
+      if (!signal.aborted) throw error;
+    });
+    if (history && !signal.aborted && this.state.terminal?.id === current.id) {
+      this.state.terminal = { ...this.state.terminal, scrollback: history.lines };
+      this.changed();
+    }
+  }
   private async pumpTerminal(id: string, owner: AbortController) {
     const signal = AbortSignal.any([this.owner.signal, this.lifetime.signal, owner.signal]);
     try {
@@ -511,9 +534,12 @@ export class BrowserSession {
           frame.type !== "terminal.snapshot" && frame.type !== "terminal.frame" &&
           frame.type !== "terminal.closed"
         ) continue;
-        this.state.terminal = { id, frame, busy: false };
+        this.state.terminal = { ...this.state.terminal, id, frame, busy: false };
         this.changed();
-        if (frame.type === "terminal.closed") return;
+        if (frame.type === "terminal.closed") {
+          await this.refreshTerminals(signal);
+          return;
+        }
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -530,28 +556,32 @@ export class BrowserSession {
   }
   async sendTerminalInput(text: string) {
     const current = this.state.terminal;
-    if (!current) return;
+    const viewer = this.terminalOwner;
+    if (!current || !viewer || current.frame?.type === "terminal.closed") return;
     const frame = await this.connection.terminalInput(
       this.state.info.id,
       current.id,
       text,
       this.owner.signal,
     );
-    if (this.state.terminal?.id === current.id) {
-      this.state.terminal = { id: current.id, frame, busy: false };
+    const active = this.state.terminal;
+    if (this.terminalOwner === viewer && active && active.frame?.type !== "terminal.closed") {
+      this.state.terminal = { ...active, frame, busy: false };
       this.changed();
     }
   }
   async interruptTerminal() {
     const current = this.state.terminal;
-    if (!current) return;
+    const viewer = this.terminalOwner;
+    if (!current || !viewer || current.frame?.type === "terminal.closed") return;
     const frame = await this.connection.terminalInterrupt(
       this.state.info.id,
       current.id,
       this.owner.signal,
     );
-    if (this.state.terminal?.id === current.id) {
-      this.state.terminal = { id: current.id, frame, busy: false };
+    const active = this.state.terminal;
+    if (this.terminalOwner === viewer && active && active.frame?.type !== "terminal.closed") {
+      this.state.terminal = { ...active, frame, busy: false };
       this.changed();
     }
   }

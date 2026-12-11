@@ -52,6 +52,7 @@ export interface RunSummary {
 export interface TerminalViewState {
   id: string;
   frame?: TerminalFrame;
+  scrollback?: readonly string[];
   error?: BrowserMessage;
   busy: boolean;
 }
@@ -65,6 +66,8 @@ export interface TerminalPlaneModel {
   onInput(text: string): void;
   onInterrupt(): void;
   onClose(): void;
+  onEnd?(id: string): void;
+  onLoadScrollback?(): void;
 }
 export interface RunDetailsModel extends RunSummary {
   disabled?: boolean;

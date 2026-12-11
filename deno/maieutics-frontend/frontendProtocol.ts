@@ -68,6 +68,19 @@ export interface HistoryEvent {
   context?: ContextUsage;
 }
 
+/** One pinned checklist step recorded by the model's plan tool. */
+export interface PlanStep {
+  step: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+/** The session-scoped plan and the revision that orders its updates. */
+export interface PlanState {
+  revision: number;
+  explanation?: string;
+  steps: PlanStep[];
+}
+
 export interface SessionInfo {
   id: string;
   turns: number;
@@ -87,6 +100,12 @@ export interface SessionInfo {
   context?: ContextUsage;
   /** Session-total token, cache, and estimated-cost usage across visible turns. */
   usage?: UsageSummary;
+  /** The user archived this session; it stays resumable. */
+  archived?: boolean;
+  /** The user pinned this session to the top of the session list. */
+  pinned?: boolean;
+  /** The model's current task checklist, absent before it plans. */
+  plan?: PlanState;
 }
 
 export interface StoredSession {
@@ -108,6 +127,10 @@ export interface StoredSession {
   /** How many of the parent's turns the fork keeps as its prefix; absent for
    * root sessions. */
   forkPointSeq?: number;
+  /** The user archived this session; it stays resumable. */
+  archived?: boolean;
+  /** The user pinned this session to the top of the session list. */
+  pinned?: boolean;
 }
 
 export interface TranscriptMessagePart {

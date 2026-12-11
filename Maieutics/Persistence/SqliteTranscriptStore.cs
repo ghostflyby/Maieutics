@@ -22,7 +22,7 @@ internal sealed record StoredTurnUsage(AgentModelIdentity? Model, AgentTurnUsage
 /// </summary>
 internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
 {
-    private const int CurrentSchemaVersion = 9;
+    private const int CurrentSchemaVersion = 10;
 
     /// <summary>Bounded display metadata: the preview (first user text) and the title cap at
     /// this many characters.</summary>
@@ -606,9 +606,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             using var query = _connection.CreateCommand();
             query.CommandText = """
                 SELECT id, created_at, last_activity_at, turn_count, title, preview, workspace_root,
-                       parent_session_id, fork_point_seq
+                       parent_session_id, fork_point_seq, archived, pinned
                 FROM sessions
-                ORDER BY last_activity_at DESC;
+                WHERE deleted_at IS NULL
+                ORDER BY pinned DESC, last_activity_at DESC;
                 """;
             using var reader = query.ExecuteReader();
             var sessions = new List<AgentSessionDescriptor>();
@@ -625,10 +626,76 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     reader.IsDBNull(7)
                         ? null
                         : new AgentSessionId(Guid.ParseExact(reader.GetString(7), "N")),
-                    reader.IsDBNull(8) ? null : reader.GetInt32(8)));
+                    reader.IsDBNull(8) ? null : reader.GetInt32(8),
+                    reader.GetInt64(9) != 0,
+                    reader.GetInt64(10) != 0));
             }
 
             return sessions;
+        }
+    }
+
+    /// <inheritdoc />
+    public bool SetSessionRetention(AgentSessionId sessionId, bool? archived = null, bool? pinned = null)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                UPDATE sessions
+                SET archived = COALESCE($archived, archived), pinned = COALESCE($pinned, pinned)
+                WHERE id = $id AND deleted_at IS NULL;
+                """;
+            command.Parameters.AddWithValue("$id", sessionId.Value.ToString("N"));
+            command.Parameters.AddWithValue("$archived",
+                archived is { } a ? (a ? 1L : 0L) : DBNull.Value);
+            command.Parameters.AddWithValue("$pinned",
+                pinned is { } p ? (p ? 1L : 0L) : DBNull.Value);
+            return command.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <inheritdoc />
+    public bool DeleteSession(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                UPDATE sessions SET deleted_at = $now
+                WHERE id = $id AND deleted_at IS NULL;
+                """;
+            command.Parameters.AddWithValue("$id", sessionId.Value.ToString("N"));
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            return command.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <inheritdoc />
+    public bool HasChildSessions(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT 1 FROM sessions
+                WHERE parent_session_id = $id AND deleted_at IS NULL
+                LIMIT 1;
+                """;
+            command.Parameters.AddWithValue("$id", sessionId.Value.ToString("N"));
+            return command.ExecuteScalar() is not null;
+        }
+    }
+
+    /// <inheritdoc />
+    public bool IsSessionDeleted(AgentSessionId sessionId)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT deleted_at IS NOT NULL FROM sessions WHERE id = $id;";
+            command.Parameters.AddWithValue("$id", sessionId.Value.ToString("N"));
+            return command.ExecuteScalar() is 1L;
         }
     }
 
@@ -787,9 +854,19 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     """;
             }
 
-            // Reaches only versions below 9: a current-version database returns above.
+            if (current < 9)
+            {
+                script += """
+                    ALTER TABLE turns ADD COLUMN usage TEXT;
+                    """;
+            }
+
+            // Any surviving version is below the current one: a newer database was refused
+            // above and the current version returned early, so the archive columns always apply.
             script += """
-                ALTER TABLE turns ADD COLUMN usage TEXT;
+                ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE sessions ADD COLUMN deleted_at TEXT;
                 """;
 
             script += $"PRAGMA user_version={CurrentSchemaVersion};";

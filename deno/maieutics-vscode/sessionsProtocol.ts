@@ -7,6 +7,8 @@ export interface SessionsSnapshotItem {
   busy: boolean;
   branch: boolean;
   stored: boolean;
+  pinned?: boolean;
+  archived?: boolean;
   workspaceRoot?: string;
 }
 
@@ -21,6 +23,8 @@ export interface SessionsSnapshotGroup {
 export interface SessionsSnapshot {
   workspaceRoot?: string;
   currentOnly: boolean;
+  /** Whether archived sessions are included in this snapshot. */
+  includeArchived: boolean;
   loading: boolean;
   error?: string;
   groups: SessionsSnapshotGroup[];
@@ -46,9 +50,13 @@ export type SessionsMethod =
   | "rename"
   | "copyId"
   | "toggleCurrentOnly"
+  | "toggleArchived"
   | "refresh"
   | "openTasks"
   | "openPlugins"
+  | "pin"
+  | "archive"
+  | "delete"
   | "mountFolder";
 
 export interface SessionsRequest {
@@ -66,13 +74,25 @@ const allowedMethods = new Set<SessionsMethod>([
   "rename",
   "copyId",
   "toggleCurrentOnly",
+  "toggleArchived",
   "refresh",
   "openTasks",
   "openPlugins",
+  "pin",
+  "archive",
+  "delete",
   "mountFolder",
 ]);
 
-const sessionScopedMethods = new Set<SessionsMethod>(["open", "resume", "rename", "copyId"]);
+const sessionScopedMethods = new Set<SessionsMethod>([
+  "open",
+  "resume",
+  "rename",
+  "copyId",
+  "pin",
+  "archive",
+  "delete",
+]);
 
 /** Validate a message posted from the sessions sidebar webview against the active generation. */
 export function readSessionsRequest(

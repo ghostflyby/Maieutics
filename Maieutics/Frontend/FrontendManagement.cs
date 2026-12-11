@@ -4,6 +4,7 @@ using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.Execution;
+using Maieutics.Mcp;
 using Maieutics.Permissions;
 using Maieutics.Processes;
 
@@ -18,7 +19,9 @@ internal sealed class FrontendManagement(
     IMaieuticsRuntimeConfiguration runtime,
     PermissionOverrideRegistry overrides,
     IProcessSandboxPolicy sandboxPolicy,
-    AgentToolApprovalMemory approvalMemory)
+    AgentToolApprovalMemory approvalMemory,
+    Workspace workspaceState,
+    IMaieuticsMcpController mcp)
 {
     internal FrontendManagementSnapshot Capture(string sessionId)
     {
@@ -45,6 +48,69 @@ internal sealed class FrontendManagement(
             snapshot.Plugins.State.ToString(),
             plugins.GetStatus(),
             ToSandbox(sandboxPolicy.GetStatus()));
+    }
+
+    /// <summary>Mounts one external directory as a managed project link and answers the
+    /// refreshed management snapshot.</summary>
+    /// <exception cref="FrontendFailureException">The session id is unknown
+    /// (<c>not_found</c>) or the target is invalid, missing, or already bound to a
+    /// different project (<c>invalid_request</c>).</exception>
+    internal FrontendManagementSnapshot MountProject(string sessionId, string path, string? alias)
+    {
+        _ = sessions.DescribeSession(sessionId);
+        try
+        {
+            workspaceState.OpenLink(path, alias);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or DirectoryNotFoundException or InvalidOperationException)
+        {
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FrontendFailureException("workspace_write_forbidden", exception.Message);
+        }
+
+        return Capture(sessionId);
+    }
+
+    /// <summary>Removes one managed project link by name and answers the refreshed
+    /// management snapshot.</summary>
+    /// <exception cref="FrontendFailureException">The session id or project name is unknown
+    /// (<c>not_found</c>) or the link cannot be removed (<c>workspace_write_forbidden</c>).</exception>
+    internal FrontendManagementSnapshot UnmountProject(string sessionId, string name)
+    {
+        _ = sessions.DescribeSession(sessionId);
+        try
+        {
+            workspaceState.CloseLink(name);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new FrontendFailureException(FrontendErrors.NotFound, exception.Message);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FrontendFailureException("workspace_write_forbidden", exception.Message);
+        }
+
+        return Capture(sessionId);
+    }
+
+    /// <summary>Re-runs plugin MCP discovery and reconnects every server, then answers the
+    /// refreshed management snapshot.</summary>
+    /// <exception cref="FrontendFailureException">The session id is unknown or no plugin host
+    /// serves MCP in this process (<c>mcp_reload_unavailable</c>).</exception>
+    internal async Task<FrontendManagementSnapshot> ReloadMcpAsync(
+        string sessionId,
+        CancellationToken cancellationToken)
+    {
+        _ = sessions.DescribeSession(sessionId);
+        if (!await mcp.ReloadMcpServersAsync(cancellationToken).ConfigureAwait(false))
+            throw new FrontendFailureException(
+                "mcp_reload_unavailable", "No plugin host serves MCP servers in this process.");
+        return Capture(sessionId);
     }
 
     internal FrontendPluginDeclaration Review(string pluginId)

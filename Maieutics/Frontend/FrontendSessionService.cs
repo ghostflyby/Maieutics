@@ -47,8 +47,16 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private readonly SkillCatalog? _skillCatalog;
     private readonly Func<IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
     private readonly MemoryStore? _memory;
+    private readonly Execution.AgentPlanStore? _plans;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<string, SessionRunHub> _hubs = new(StringComparer.Ordinal);
+    // Admissions are serialized per striped shard: the session's single-run gate is claimed
+    // inside StartTurnAsync, but a guarded admission must observe the same transcript the run
+    // will append to. The stripes bound the gate count without a per-session dictionary.
+    private readonly SemaphoreSlim[] _admissionStripes = Enumerable
+        .Range(0, 32)
+        .Select(static _ => new SemaphoreSlim(1, 1))
+        .ToArray();
     private readonly Lock _viewsGate = new();
     private readonly Dictionary<string, FrontendConversationView> _views = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _viewlessAdmissions = new(StringComparer.Ordinal);
@@ -76,12 +84,18 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             var boundaries = _sessionManager.FindCommittedTurnBoundaries(
                 session.Id, snapshot.Turns.Select(static turn => turn.RunId).ToArray());
             var targets = new Dictionary<string, FrontendBranchTarget>(boundaries.Count, StringComparer.Ordinal);
+            var branchIndex = BuildBranchIndex();
             foreach (var turn in snapshot.Turns)
             {
                 if (boundaries.TryGetValue(turn.RunId, out var keepCount))
                 {
                     var runId = turn.RunId.ToString();
-                    targets.TryAdd(runId, new FrontendBranchTarget(runId, keepCount, turn.AuthoredInput is not null));
+                    var last = snapshot.Turns[^1].RunId;
+                    targets.TryAdd(runId, new FrontendBranchTarget(runId, keepCount,
+                        turn.AuthoredInput is not null,
+                        Truncated: turn.Truncated && turn.RunId == last,
+                        CanContinue: turn.Truncated && turn.RunId == last,
+                        Navigation: branchIndex?.NavigationFor(session.Id, keepCount)));
                 }
             }
             var candidate = new FrontendConversationView(sessionId);
@@ -142,7 +156,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         SubagentEventBuffer? subagentEvents = null,
         SkillCatalog? skillCatalog = null,
         Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null,
-        MemoryStore? memory = null)
+        MemoryStore? memory = null,
+        Execution.AgentPlanStore? plans = null)
     {
         History = new FrontendCommittedHistory(sessionManager);
         _sessionManager = sessionManager;
@@ -156,7 +171,28 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         _skillCatalog = skillCatalog;
         _promptServersAccessor = promptServersAccessor;
         _memory = memory;
+        _plans = plans;
     }
+
+    /// <summary>Whether this host exposes the session plan tool and its header projection.</summary>
+    internal bool HasPlan => _plans is not null;
+
+    /// <summary>Projects one session's checklist for the wire, or null when it never planned.</summary>
+    internal FrontendPlanState? DescribePlan(string sessionId) =>
+        ToPlan(_plans?.Get(ResolveSession(sessionId).Id));
+
+    /// <summary>Waits until the addressed session's plan revision is newer than the caller's.</summary>
+    internal Task WaitForPlanChangeAsync(string sessionId, long revision, CancellationToken cancellationToken) =>
+        _plans is { } plans
+            ? plans.WaitForChangeAsync(ResolveSession(sessionId).Id, revision, cancellationToken)
+            : Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+
+    private static FrontendPlanState? ToPlan(Execution.AgentPlanState? plan) => plan is null
+        ? null
+        : new FrontendPlanState(
+            plan.Revision,
+            plan.Explanation,
+            [.. plan.Steps.Select(static step => new FrontendPlanStep(step.Step, step.Status))]);
 
     /// <summary>Executes a Maieutics command cell and returns its markdown answer plus
     /// whether this execution moved the foreground session. The addressing session scopes
@@ -211,13 +247,16 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var (id, turns) = _sessionManager.ForegroundInfo;
         var title = _sessionManager.GetTitleState(id);
         var profile = DescribeProfile(id);
+        var retention = _sessionManager.GetSessionRetention(id);
         return new FrontendSessionInfo(
             id.Value.ToString("N"),
             turns,
             _sessionManager.PersistenceEnabled,
             title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
             profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId,
-            DescribeContextUsage(_sessionManager, profile));
+            DescribeContextUsage(_sessionManager, profile),
+            Archived: retention.Archived, Pinned: retention.Pinned,
+            Plan: DescribePlan(id.Value.ToString("N")));
     }
 
     /// <summary>Whether a session currently holds its single-run gate, so a workspace restore
@@ -249,6 +288,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var session = ResolveSession(sessionId);
         var title = _sessionManager.GetTitleState(session.Id);
         var profile = DescribeProfile(session.Id);
+        var retention = _sessionManager.GetSessionRetention(session.Id);
         return new FrontendSessionInfo(
             session.Id.Value.ToString("N"),
             session.GetTranscriptSnapshot().Turns.Length,
@@ -256,7 +296,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             title.Title, title.Revision, _sessionManager.Titles.Mode(title), title.Manual, title.Source,
             profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId,
             DescribeContextUsage(session, profile),
-            FrontendTranscriptMapper.ToSessionUsage(_sessionManager.ReadSessionTurnUsages(session.Id)));
+            FrontendTranscriptMapper.ToSessionUsage(_sessionManager.ReadSessionTurnUsages(session.Id)),
+            retention.Archived, retention.Pinned,
+            DescribePlan(session.Id.Value.ToString("N")));
     }
 
     /// <summary>Subscribes one socket to the session's typed history notifications. The session
@@ -430,10 +472,12 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// that outlive one request's view projection.</summary>
     internal AgentSessionId ResolveSessionId(string sessionId) => ResolveSession(sessionId).Id;
 
-    /// <summary>Lists stored sessions across family databases.</summary>
-    public IReadOnlyList<FrontendStoredSession> ListStoredSessions()
+    /// <summary>Lists stored sessions across family databases. Archived sessions are hidden
+    /// from the default conversation list; the archive view opts back in.</summary>
+    public IReadOnlyList<FrontendStoredSession> ListStoredSessions(bool includeArchived = false)
     {
         return _sessionManager.ListStoredSessions()
+            .Where(session => includeArchived || !session.Archived)
             .Select(session => new FrontendStoredSession(
                 session.Id.Value.ToString("N"),
                 session.TurnCount,
@@ -443,7 +487,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 session.Preview,
                 session.WorkspaceRoot,
                 session.ParentSessionId?.Value.ToString("N"),
-                session.ForkPointSeq))
+                session.ForkPointSeq,
+                session.Archived,
+                session.Pinned))
             .ToArray();
     }
 
@@ -465,6 +511,85 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         }
 
         return new FrontendRenameResponse(id.Value.ToString("N"), stored);
+    }
+
+    /// <summary>Sets or clears one session's archive flag. Metadata-only: the history and
+    /// resumability are unchanged. Not active-session-gated — the session tree archives old
+    /// conversations.</summary>
+    /// <exception cref="FrontendFailureException">The session id is invalid or unknown.</exception>
+    public FrontendSessionInfo SetArchived(string sessionId, bool archived)
+    {
+        var id = ResolveSession(sessionId).Id;
+        if (!_sessionManager.SetSessionRetention(id, archived: archived))
+            throw new FrontendFailureException(
+                FrontendErrors.NotFound, $"No stored session matches '{sessionId}'.");
+        return DescribeSession(id.Value.ToString("N"));
+    }
+
+    /// <summary>Sets or clears one session's pin flag. Metadata-only and not
+    /// active-session-gated.</summary>
+    /// <exception cref="FrontendFailureException">The session id is invalid or unknown.</exception>
+    public FrontendSessionInfo SetPinned(string sessionId, bool pinned)
+    {
+        var id = ResolveSession(sessionId).Id;
+        if (!_sessionManager.SetSessionRetention(id, pinned: pinned))
+            throw new FrontendFailureException(
+                FrontendErrors.NotFound, $"No stored session matches '{sessionId}'.");
+        return DescribeSession(id.Value.ToString("N"));
+    }
+
+    /// <summary>Deletes one stored session from the recovery surface. The transcript rows stay
+    /// as a fork parent's lineage, so a session that other sessions fork from is refused with
+    /// a typed conflict instead of silently breaking them. Deleting the current session
+    /// starts and returns a fresh foreground.</summary>
+    /// <exception cref="FrontendFailureException">The session id is invalid or unknown
+    /// (<c>not_found</c>), has forks (<c>session_has_children</c>), or is running
+    /// (<c>session_busy</c>).</exception>
+    public FrontendSessionDeleteResponse Delete(string sessionId)
+    {
+        var session = ResolveSession(sessionId);
+        var id = session.Id;
+        if (session.IsRunInProgress)
+            throw new FrontendFailureException(
+                "session_busy", "The session is running; stop it before deleting it.");
+        var wasForeground = _sessionManager.Id == id;
+        var outcome = _sessionManager.DeleteSession(id);
+        switch (outcome)
+        {
+            case SessionDeleteOutcome.Deleted:
+                break;
+            case SessionDeleteOutcome.HasChildren:
+                throw new FrontendFailureException(
+                    "session_has_children",
+                    "Another session forks from this one, so its history must stay.");
+            case SessionDeleteOutcome.Busy:
+                throw new FrontendFailureException(
+                    "session_busy", "The session is running; stop it before deleting it.");
+            default:
+                throw new FrontendFailureException(
+                    FrontendErrors.NotFound, $"No stored session matches '{sessionId}'.");
+        }
+
+        var key = id.Value.ToString("N");
+        var replacement = wasForeground ? DescribeSession() : null;
+        ForgetSessionState(key);
+        return new FrontendSessionDeleteResponse(key, replacement);
+    }
+
+    /// <summary>Drops one deleted session's cached projection and settled run hub so the bounded
+    /// caches do not retain a session that can no longer be addressed. A view still holding
+    /// reservations or subscribers is left for its own lifecycle.</summary>
+    private void ForgetSessionState(string key)
+    {
+        lock (_viewsGate)
+        {
+            if (_views.TryGetValue(key, out var view) && (view.CanEvict || !_sessionManager.IsLive(
+                    new AgentSessionId(Guid.ParseExact(key, "N")))))
+                _views.Remove(key);
+        }
+
+        if (_hubs.TryGetValue(key, out var hub) && hub.Latest is null or { Settled.IsCompleted: true })
+            _hubs.TryRemove(key, out _);
     }
 
     /// <summary>Starts a new session and makes it the foreground. The returned
@@ -495,6 +620,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             cancellationToken.ThrowIfCancellationRequested();
             var forkId = _sessionManager.Fork(id, forkPointSeq, profileId: request.ProfileId);
             var title = _sessionManager.FindDescriptor(forkId)?.Title;
+            RefreshCachedBranchNavigation();
             return new FrontendForkResponse(forkId.Value.ToString("N"), title);
         }
         catch (AgentSessionNotFoundException)
@@ -509,6 +635,31 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         catch (ArgumentException exception)
         {
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+        }
+    }
+
+    /// <summary>Recomputes inline sibling navigation for every cached projection after a fork
+    /// changed the branch graph. The branch index is built once; each view updates only its own
+    /// boundaries, and an unchanged target produces no operation.</summary>
+    private void RefreshCachedBranchNavigation()
+    {
+        var index = BuildBranchIndex();
+        if (index is null) return;
+        List<(FrontendConversationView View, AgentSessionId Id)> views = [];
+        lock (_viewsGate)
+        {
+            foreach (var (key, view) in _views)
+                if (Guid.TryParseExact(key, "N", out var parsed))
+                    views.Add((view, new AgentSessionId(parsed)));
+        }
+
+        foreach (var (view, id) in views)
+        {
+            view.RefreshBranchNavigation(target =>
+            {
+                var navigation = index.NavigationFor(id, target.KeepCount);
+                return navigation == target.Navigation ? target : target with { Navigation = navigation };
+            });
         }
     }
 
@@ -640,10 +791,95 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             $"No committed turn of '{id.Value.ToString("N")}' matches run '{request.RunId}'.");
     }
 
-    private FrontendBranchTarget? FindBranchTarget(AgentSessionId id, AgentRunId run) =>
-        _sessionManager.FindCommittedTurn(id, run) is { } target
-            ? new FrontendBranchTarget(run.ToString(), target.KeepCount, target.Input is not null)
-            : null;
+    /// <summary>Snapshots the stored session descriptors that decide which sessions share a fork
+    /// point. Null when persistence is off, because forks cannot exist without stored history.</summary>
+    private BranchIndex? BuildBranchIndex()
+    {
+        if (!_sessionManager.PersistenceEnabled) return null;
+        var descriptors = _sessionManager.ListStoredSessions();
+        if (descriptors.Count == 0) return null;
+        var byId = new Dictionary<string, AgentSessionDescriptor>(descriptors.Count, StringComparer.Ordinal);
+        foreach (var descriptor in descriptors)
+            byId[descriptor.Id.Value.ToString("N")] = descriptor;
+        return new BranchIndex(byId);
+    }
+
+    /// <summary>Resolves inline sibling-branch navigation from the stored descriptor graph: a
+    /// turn boundary belongs to the lineage member that owns its last turn, and the sessions
+    /// forking from that member at the same boundary are its siblings.</summary>
+    private sealed class BranchIndex(IReadOnlyDictionary<string, AgentSessionDescriptor> byId)
+    {
+        private const int MaximumBranches = 32;
+        private const int MaximumChainDepth = 64;
+
+        /// <summary>Describes the branch point after <paramref name="keepCount" /> committed
+        /// turns, or null when the boundary is unknown, unbranched, or over the bound.</summary>
+        internal FrontendBranchNavigation? NavigationFor(AgentSessionId sessionId, int keepCount)
+        {
+            if (keepCount <= 0) return null;
+            var key = sessionId.Value.ToString("N");
+            if (!byId.TryGetValue(key, out var addressed)) return null;
+
+            var owner = addressed;
+            for (var depth = 0; depth < MaximumChainDepth; depth++)
+            {
+                if (owner.ForkPointSeq is not { } forkPoint || keepCount > forkPoint) break;
+                if (owner.ParentSessionId is not { } parentId ||
+                    !byId.TryGetValue(parentId.Value.ToString("N"), out var parent)) return null;
+                owner = parent;
+            }
+
+            var options = new List<FrontendBranchSibling>(2) { ToSibling(owner) };
+            foreach (var child in byId.Values
+                         .Where(candidate =>
+                             candidate.ParentSessionId == owner.Id && candidate.ForkPointSeq == keepCount)
+                         .OrderBy(static candidate => candidate.CreatedAt)
+                         .ThenBy(static candidate => candidate.Id.Value.ToString("N"), StringComparer.Ordinal))
+                options.Add(ToSibling(child));
+            if (options.Count is 1 || options.Count > MaximumBranches) return null;
+
+            var selected = -1;
+            string? cursor = key;
+            for (var depth = 0; depth < MaximumChainDepth && cursor is not null; depth++)
+            {
+                var index = options.FindIndex(option =>
+                    string.Equals(option.SessionId, cursor, StringComparison.Ordinal));
+                if (index >= 0)
+                {
+                    selected = index;
+                    break;
+                }
+
+                cursor = byId.TryGetValue(cursor, out var descriptor) &&
+                         descriptor.ParentSessionId is { } parent
+                    ? parent.Value.ToString("N")
+                    : null;
+            }
+            if (selected < 0) return null;
+
+            var marked = options
+                .Select((option, index) => option with { Current = index == selected })
+                .ToArray();
+            return new FrontendBranchNavigation(selected + 1, marked.Length, marked);
+        }
+
+        private static FrontendBranchSibling ToSibling(AgentSessionDescriptor descriptor)
+        {
+            var id = descriptor.Id.Value.ToString("N");
+            return new FrontendBranchSibling(id, descriptor.Title ?? descriptor.Preview ?? id[..8], Current: false);
+        }
+    }
+
+    private FrontendBranchTarget? FindBranchTarget(AgentSessionId id, AgentRunId run)
+    {
+        if (_sessionManager.FindCommittedTurn(id, run) is not { } target) return null;
+        var turns = _sessionManager.Resolve(id).GetTranscriptSnapshot().Turns;
+        var latestTruncated = turns.Length > 0 && turns[^1].RunId == run && turns[^1].Truncated;
+        return new FrontendBranchTarget(run.ToString(), target.KeepCount, target.Input is not null,
+            Truncated: latestTruncated,
+            CanContinue: latestTruncated,
+            Navigation: BuildBranchIndex()?.NavigationFor(id, target.KeepCount));
+    }
 
     internal FrontendCommittedInput GetCommittedInput(string sessionId, string runId)
     {
@@ -652,7 +888,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid run id.");
         if (_sessionManager.FindCommittedTurn(id, new AgentRunId(parsed)) is not { } target)
             throw new FrontendFailureException(FrontendErrors.NotFound, "No eligible committed turn matches the run.");
-        return new(new FrontendBranchTarget(parsed.ToString("N"), target.KeepCount, target.Input is not null),
+        return new(new FrontendBranchTarget(parsed.ToString("N"), target.KeepCount, target.Input is not null,
+                Navigation: BuildBranchIndex()?.NavigationFor(id, target.KeepCount)),
             target.Input is { } input ? FrontendTranscriptMapper.ToInput(input) : null);
     }
 
@@ -748,11 +985,15 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         CancellationToken cancellationToken) =>
         StartSubmissionAsync(sessionId, FrontendTurnSubmission.Create(text, null), cancellationToken);
 
-    /// <summary>Starts one captured legacy or structured submission through the same session gate.</summary>
+    /// <summary>Starts one captured legacy or structured submission through the same session gate.
+    /// <paramref name="admit" />, when supplied, observes the session under the same admission
+    /// serialization that starts the run, so a guarded append can never target a transcript that
+    /// a concurrently admitted turn moved out from under it.</summary>
     public async Task<FrontendTurnAccepted> StartSubmissionAsync(
         string sessionId,
         FrontendTurnSubmission submission,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<IAgentSession, bool>? admit = null)
     {
         var session = ResolveSession(sessionId);
         ValidateTurnConfiguration();
@@ -760,9 +1001,16 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         // Pin before starting the producer: even a turn completing immediately cannot fall
         // between transcript seeding and the run's synchronous frontend projection tap.
         using var admission = ReserveConversationForRun(session);
+        var stripe = _admissionStripes[
+            (int)((uint)session.Id.Value.GetHashCode() % (uint)_admissionStripes.Length)];
+        await stripe.WaitAsync(cancellationToken).ConfigureAwait(false);
         IAgentRun run;
         try
         {
+            if (admit is not null && !admit(session))
+                throw new FrontendFailureException(
+                    "turn_not_latest",
+                    "The interrupted turn stopped being the latest turn before the continuation was admitted.");
             run = await session
                 .StartTurnAsync(turn, cancellationToken)
                 .ConfigureAwait(false);
@@ -788,6 +1036,10 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 sessionId,
                 code);
             throw new FrontendFailureException(code, exception.Message);
+        }
+        finally
+        {
+            stripe.Release();
         }
 
         var stream = FrontendRunStream.Create(session.Id, run, _presentationRouter, _logger);
@@ -841,6 +1093,62 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
         HubFor(session.Id).Announce(stream);
         return new FrontendTurnAccepted(run.Id.Value.ToString("N"));
+    }
+
+    /// <summary>The model-facing input a one-click continue submits. The truncated turn itself
+    /// stays the canonical history: the continuation is an ordinary new user turn whose
+    /// provider request is replayed from the committed transcript, never from provider state.</summary>
+    internal const string ContinueInstruction = "Continue from where you stopped.";
+
+    /// <summary>Continues the session's latest truncated turn with one new user turn. The
+    /// interrupted turn is not rewritten or rolled back; the continuation appends to the
+    /// canonical history and replays provider-neutrally from it.</summary>
+    /// <exception cref="FrontendFailureException">The run id is invalid or unknown
+    /// (<c>not_found</c>), the turn is not interrupted (<c>turn_not_truncated</c>), it is not
+    /// the latest turn (<c>turn_not_latest</c>), or the session's single-run gate is busy
+    /// (<c>agent_busy</c>).</exception>
+    public async Task<FrontendTurnAccepted> ContinueTurnAsync(
+        string sessionId,
+        string runId,
+        CancellationToken cancellationToken)
+    {
+        var session = ResolveSession(sessionId);
+        if (!Guid.TryParse(runId, out var parsed) || parsed == Guid.Empty)
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid run id.");
+        var run = new AgentRunId(parsed);
+        var turns = session.GetTranscriptSnapshot().Turns;
+        var index = -1;
+        for (var candidate = 0; candidate < turns.Length; candidate++)
+            if (turns[candidate].RunId == run)
+            {
+                index = candidate;
+                break;
+            }
+
+        if (index < 0)
+            throw new FrontendFailureException(
+                FrontendErrors.NotFound, $"No committed turn of this session matches run '{runId}'.");
+        if (!turns[index].Truncated)
+            throw new FrontendFailureException(
+                "turn_not_truncated", "Only an interrupted turn can be continued.");
+        if (index != turns.Length - 1)
+            throw new FrontendFailureException(
+                "turn_not_latest", "Only the latest interrupted turn can be continued.");
+        return await StartSubmissionAsync(
+                sessionId,
+                FrontendTurnSubmission.Create(ContinueInstruction, null),
+                cancellationToken,
+                admit: candidate => IsLatestTruncated(candidate, run))
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Whether <paramref name="run" /> is the session's latest committed turn and that
+    /// turn is interrupted. Read under the admission serialization so the continuation appends
+    /// to the transcript it validated.</summary>
+    private static bool IsLatestTruncated(IAgentSession session, AgentRunId run)
+    {
+        var turns = session.GetTranscriptSnapshot().Turns;
+        return turns.Length > 0 && turns[^1].RunId == run && turns[^1].Truncated;
     }
 
     /// <summary>The largest object payload the ingest endpoint accepts. Large enough for

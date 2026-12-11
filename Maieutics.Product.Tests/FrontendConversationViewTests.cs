@@ -303,7 +303,7 @@ public sealed class FrontendConversationViewTests
         var entry = Assert.Single(page.Entries);
         var body = view.Content(entry.Id, entry.ContentRevision, page.Epoch).Text;
         Assert.Equal(64_000, body.Length);
-        Assert.Contains("有界正文预览", body, StringComparison.Ordinal);
+        Assert.True(entry.Truncated);
         Assert.Equal(240, entry.Preview.Length);
     }
     [Fact]
@@ -362,7 +362,9 @@ public sealed class FrontendConversationViewTests
         var entry = page.Entries[^1];
         var content = view.Content(entry.Id, entry.ContentRevision, page.Epoch);
         Assert.Null(content.Presentation);
-        Assert.Contains("有界正文预览", content.Text, StringComparison.Ordinal);
+        Assert.Equal("", content.Text);
+        Assert.Equal("richContent", entry.StatusKey);
+        Assert.True(entry.Truncated);
     }
 
     [Theory]
@@ -387,7 +389,7 @@ public sealed class FrontendConversationViewTests
         Assert.Null(before.Presentation);
         Assert.Contains("read_known_file", before.Text, StringComparison.Ordinal);
         Assert.Contains("retained-", before.Text, StringComparison.Ordinal);
-        Assert.Contains("有界正文预览", before.Text, StringComparison.Ordinal);
+        Assert.True(entry.Truncated);
 
         using var result = JsonDocument.Parse("""{"status":"ok","value":"finished"}""");
         view.Publish(new FrontendEventFrame(terminal, RunId: "run", CallId: "call", Result: result.RootElement, Code: "cancelled"));
@@ -524,7 +526,8 @@ public sealed class FrontendConversationViewTests
         view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: new string('b', 12)));
         Assert.True(view.RetainedCharacters <= 4_000_000, "the append path exceeded the shared retention budget");
         var entry = view.Page(null, 80, null).Entries[^1];
-        Assert.Equal("unavailable", entry.Kind);
+        Assert.Equal("message", entry.Kind);
+        Assert.True(entry.Truncated, "the bounded replacement must flag its truncation");
     }
 
     [Fact]
@@ -545,7 +548,7 @@ public sealed class FrontendConversationViewTests
             var entry = Assert.IsType<FrontendViewEntry>(operation.Entry);
             var body = view.Content(entry.Id, entry.ContentRevision, epoch);
             Assert.Equal(64_000, body.Text.Length);
-            Assert.Contains("有界正文预览", body.Text, StringComparison.Ordinal);
+            Assert.True(entry.Truncated);
             view.Publish(new FrontendEventFrame("text.delta", RunId: "run", MessageId: "answer", Text: "ignored"));
             Assert.False(channel.Reader.TryRead(out _));
         }
@@ -575,7 +578,7 @@ public sealed class FrontendConversationViewTests
             Assert.Equal("upsert", operation.Type);
             var entry = Assert.IsType<FrontendViewEntry>(operation.Entry);
             var body = view.Content(entry.Id, entry.ContentRevision, epoch);
-            Assert.Contains("有界正文预览", body.Text, StringComparison.Ordinal);
+            Assert.True(entry.Truncated);
             Assert.True(body.Text.Length < 32_000, "The shared budget must bound the retained body, not the dropped delta.");
         }
         finally { view.Unsubscribe(channel); }

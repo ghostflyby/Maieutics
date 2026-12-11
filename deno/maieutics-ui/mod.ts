@@ -2,6 +2,7 @@
 /** Standalone conversation component and framework-neutral runtime. Importing opens no I/O. */
 export { default as ConversationView } from "./vue/ConversationView.vue";
 export { default as ConversationHistory } from "./vue/ConversationHistory.vue";
+export { default as ConversationPlan } from "./vue/ConversationPlan.vue";
 export { default as ConversationComposer } from "./vue/ConversationComposer.vue";
 export { default as ConversationContextPicker } from "./vue/ConversationContextPicker.vue";
 export { default as ConversationDock } from "./vue/ConversationDock.vue";
@@ -36,6 +37,8 @@ export type {
   ConversationComposerBinding,
   ConversationHistoryBinding,
 } from "./vue/mount.ts";
+export { branchNeighbors } from "./core/branches.ts";
+export type { BranchNeighbors } from "./core/branches.ts";
 export { ConversationRuntime, ConversationViewState } from "./core/runtime.ts";
 export { ConversationDraft, QueueDraftRecovery, snapshotFromInput } from "./core/draft.ts";
 export type { DraftItem, DraftSnapshot } from "./core/draft.ts";

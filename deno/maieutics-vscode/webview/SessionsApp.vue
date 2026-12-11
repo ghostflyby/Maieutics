@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import {
+  type ActionMenuItem,
   SessionExplorer,
   type SessionExplorerGroup,
   type SessionExplorerItem,
+  UiActionMenu,
   UiButton,
 } from "../../maieutics-ui/mod.ts";
 import type { SessionsSnapshot } from "../sessionsProtocol.ts";
@@ -17,10 +19,27 @@ const props = defineProps<{
   onNew: () => void;
   onSelect: (id: string, stored: boolean) => void;
   onToggleCurrentOnly: () => void;
+  includeArchived: boolean;
+  onToggleArchived: () => void;
   onRefresh: () => void;
   onOpenTasks: () => void;
   onOpenPlugins: () => void;
+  onPin: (id: string) => void;
+  onArchive: (id: string) => void;
+  onDelete: (id: string) => void;
 }>();
+
+const openMenuId = ref<string | null>(null);
+const menuItems = (item: SessionExplorerItem): ActionMenuItem[] => [
+  { id: "pin", label: item.pinned ? "Unpin session" : "Pin session", icon: "pin" },
+  { id: "archive", label: item.archived ? "Unarchive session" : "Archive session", icon: "archive" },
+  { id: "delete", label: "Delete session", icon: "trash" },
+];
+const handleMenuAction = (item: SessionExplorerItem, actionId: string) => {
+  if (actionId === "pin") props.onPin(item.id);
+  else if (actionId === "archive") props.onArchive(item.id);
+  else if (actionId === "delete") props.onDelete(item.id);
+};
 
 const needle = computed(() => props.filter.trim().toLowerCase());
 
@@ -51,6 +70,8 @@ const groups = computed<SessionExplorerGroup[]>(() => {
       active: item.active,
       busy: item.busy,
       branch: item.branch,
+      pinned: item.pinned,
+      archived: item.archived,
       context: JSON.stringify({
         webviewSection: "session",
         sessionId: item.id,
@@ -113,9 +134,10 @@ const handleSelect = (item: SessionExplorerItem) => {
     @update:filter="onFilter"
     @toggle-group="handleToggleGroup"
   >
-    <template v-if="state.workspaceRoot || (state.error && groups.length > 0)" #toolbar>
-      <div v-if="state.workspaceRoot" class="vscode-sidebar-filters">
+    <template #toolbar>
+      <div class="vscode-sidebar-filters">
         <UiButton
+          v-if="state.workspaceRoot"
           variant="composer"
           icon="filter"
           class="vscode-filter-pill"
@@ -123,11 +145,29 @@ const handleSelect = (item: SessionExplorerItem) => {
           :data-active="state.currentOnly ? 'true' : undefined"
           @click="onToggleCurrentOnly"
         >Current workspace</UiButton>
+        <UiButton
+          variant="composer"
+          icon="archive"
+          class="vscode-filter-pill"
+          :aria-pressed="includeArchived"
+          :data-active="includeArchived ? 'true' : undefined"
+          @click="onToggleArchived"
+        >Archived</UiButton>
       </div>
       <div v-if="state.error && groups.length > 0" class="vscode-sidebar-alert" role="alert">
         <span class="vscode-sidebar-error">{{ state.error }}</span>
         <UiButton variant="ghost" icon="refresh" :icon-size="12" @click="onRefresh">Retry</UiButton>
       </div>
+    </template>
+    <template #item-actions="{ item }">
+      <UiActionMenu
+        :label="`Actions for ${item.title}`"
+        :items="menuItems(item)"
+        :open="openMenuId === item.id"
+        @update:open="(open) =>
+          openMenuId = open ? item.id : openMenuId === item.id ? null : openMenuId"
+        @select="(actionId) => handleMenuAction(item, actionId)"
+      />
     </template>
     <template #empty>
       <template v-if="state.loading">

@@ -314,6 +314,9 @@ export class ConversationPanel {
         usageChanged: (usage) => {
           void this.post({ ...this.address, event: "usage", value: usage ?? null }).catch(() => {});
         },
+        planChanged: (plan) => {
+          void this.post({ ...this.address, event: "plan", value: plan ?? null }).catch(() => {});
+        },
         profilesChanged: (client) => {
           if (this.typedProfile && !this.owner.signal.aborted) {
             this.track(this.refreshProfile(client, this.address, this.owner.signal), this.address);
@@ -517,6 +520,7 @@ export class ConversationPanel {
         management: this.typedManagement && this.showFileDiff !== undefined,
         context: session.context,
         usage: session.usage,
+        plan: session.plan,
       };
     }
     if (!this.epoch) {
@@ -694,6 +698,12 @@ export class ConversationPanel {
     if (request.method === "queue") return await this.showQueue(client, signal);
     if (request.method === "branch") {
       return await this.branch(client, text(params.runId, 32), signal);
+    }
+    if (request.method === "switchBranch") {
+      return await this.switchBranch(client, text(params.sessionId, 32), signal);
+    }
+    if (request.method === "continueTurn") {
+      return await this.continueTurn(client, text(params.runId, 32), signal);
     }
     if (request.method === "profile") return await this.pickProfile(client, signal);
     if (request.method === "search") return await this.searchHistory(client, signal);
@@ -1008,6 +1018,30 @@ export class ConversationPanel {
     if (!selected) return;
     await client.selectProfile(this.sessionId, selected.profileId, signal);
     await this.refreshProfile(client, this.address, signal);
+  }
+
+  /** Resumes and opens one sibling branch picked by the inline switcher. */
+  private async switchBranch(
+    client: FrontendClient,
+    sessionId: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!this.openBranch || !/^[a-f0-9]{32}$/.test(sessionId) || sessionId === this.sessionId) {
+      return;
+    }
+    await client.resumeSession(sessionId, signal);
+    signal.throwIfAborted();
+    this.openBranch(sessionId);
+  }
+
+  /** Appends a continuation turn after the latest interrupted run. */
+  private async continueTurn(
+    client: FrontendClient,
+    runId: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!/^[a-f0-9]{32}$/.test(runId)) return;
+    await client.continueTurn(this.sessionId, runId, signal);
   }
 
   private async branch(client: FrontendClient, runId: string, signal: AbortSignal): Promise<void> {

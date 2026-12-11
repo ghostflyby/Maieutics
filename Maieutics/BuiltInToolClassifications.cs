@@ -52,6 +52,10 @@ internal static class BuiltInToolClassifications
             ["memory_write"] = Mutating,
             ["memory_delete"] = Destructive,
 
+            // Session presentation state: the model replaces its checklist; no workspace or
+            // machine state changes.
+            ["update_plan"] = Mutating,
+
             // Virtual resource and stored-object reads.
             ["list_resources"] = ReadOnly,
             ["object_fetch"] = ReadOnly,

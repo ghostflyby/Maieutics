@@ -71,5 +71,18 @@
   "cancelTask": "Cancel task",
   "taskDetail": "Task detail",
   "closeTaskDetail": "Close detail",
-  "tasksLoading": "Loading tasks…"
+  "tasksLoading": "Loading tasks…",
+  "boundedPreview": "Only a bounded preview of this content is shown.",
+  "richContent": "Rich content",
+  "outputCleared": "Output was cleared",
+  "historyCapacity": "This session reached its history index capacity.",
+  "contentCapacity": "The content exceeds the view cache capacity.",
+  "toolCall": "Tool call",
+  "toolResult": "Tool result",
+  "branches": "Sibling branches",
+  "previousBranch": "Previous branch",
+  "nextBranch": "Next branch",
+  "continueTurn": "Continue",
+  "planProgress": "Plan {0}/{1}",
+  "planSteps": "Task plan"
 }

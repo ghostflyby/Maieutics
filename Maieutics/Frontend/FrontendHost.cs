@@ -188,6 +188,9 @@ internal sealed class FrontendHost : IAsyncDisposable
                 _service.ChangeProfile(sessionId, request.ProfileId), FrontendJsonContext.Default.FrontendSessionProfile)));
         });
         frontend.MapPost("/v1/agent/sessions/{sessionId}/rename", HandleRenameSession);
+        frontend.MapDelete("/v1/agent/sessions/{sessionId}", HandleDeleteSession);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/archive", HandleArchiveSession);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/pin", HandlePinSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/title-policy", async (HttpContext context, string sessionId) =>
         {
             var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendTitlePolicyRequest);
@@ -227,6 +230,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/agent/sessions/{sessionId}/gc", HandleGcSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/repair", HandleRepairSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/turns", HandleTurn);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/turns/{runId}/continue", HandleContinueTurn);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/objects", HandleIngestObject);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/queue", HandleGetQueue);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/queue", HandleEnqueueTurns);
@@ -295,6 +299,24 @@ internal sealed class FrontendHost : IAsyncDisposable
                     Results.Json(management.UpdatePermissions(sessionId, request),
                         FrontendJsonContext.Default.FrontendPermissionReport)));
             });
+            frontend.MapPost("/v1/agent/sessions/{sessionId}/projects/mount",
+                async (HttpContext context, string sessionId) =>
+                {
+                    var request = await ReadJsonAsync(context,
+                        FrontendJsonContext.Default.FrontendProjectMountRequest);
+                    if (request is null) return;
+                    await GuardAsync(context, () => Task.FromResult(Results.Json(
+                        management.MountProject(sessionId, request.Path, request.Alias),
+                        FrontendJsonContext.Default.FrontendManagementSnapshot)));
+                });
+            frontend.MapPost("/v1/agent/sessions/{sessionId}/projects/{name}/unmount",
+                (HttpContext context, string sessionId, string name) => GuardAsync(context, () =>
+                    Task.FromResult(Results.Json(management.UnmountProject(sessionId, name),
+                        FrontendJsonContext.Default.FrontendManagementSnapshot))));
+            frontend.MapPost("/v1/agent/sessions/{sessionId}/mcp/reload",
+                (HttpContext context, string sessionId) => GuardAsync(context, async () =>
+                    Results.Json(await management.ReloadMcpAsync(sessionId, context.RequestAborted),
+                        FrontendJsonContext.Default.FrontendManagementSnapshot)));
             frontend.MapGet("/v1/agent/sessions/{sessionId}/approvals",
                 (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.Approvals(sessionId),
@@ -651,9 +673,12 @@ internal sealed class FrontendHost : IAsyncDisposable
         return Results.Json(_service.StartNew(), FrontendJsonContext.Default.FrontendSessionInfo);
     }
 
-    private IResult HandleListSessions()
+    private IResult HandleListSessions(HttpContext context)
     {
-        return Results.Json(_service.ListStoredSessions(), FrontendJsonContext.Default.FrontendStoredSessionArray);
+        var includeArchived = context.Request.Query.TryGetValue("includeArchived", out var raw) &&
+                              (raw == "1" || string.Equals(raw.ToString(), "true", StringComparison.OrdinalIgnoreCase));
+        return Results.Json(_service.ListStoredSessions(includeArchived),
+            FrontendJsonContext.Default.FrontendStoredSessionArray);
     }
 
     private async Task HandleResumeSession(HttpContext context, string sessionId)
@@ -670,6 +695,34 @@ internal sealed class FrontendHost : IAsyncDisposable
 
         await GuardAsync(context, () => Task.FromResult(
             Results.Json(_service.Rename(sessionId, request.Title), FrontendJsonContext.Default.FrontendRenameResponse)));
+    }
+
+    private async Task HandleDeleteSession(HttpContext context, string sessionId)
+    {
+        await GuardAsync(context, () => Task.FromResult(Results.Json(
+            _service.Delete(sessionId), FrontendJsonContext.Default.FrontendSessionDeleteResponse)));
+    }
+
+    private async Task HandleArchiveSession(HttpContext context, string sessionId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendSessionArchiveRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, () => Task.FromResult(Results.Json(
+            _service.SetArchived(sessionId, request.Archived),
+            FrontendJsonContext.Default.FrontendSessionInfo)));
+    }
+
+    private async Task HandlePinSession(HttpContext context, string sessionId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendSessionPinRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, () => Task.FromResult(Results.Json(
+            _service.SetPinned(sessionId, request.Pinned),
+            FrontendJsonContext.Default.FrontendSessionInfo)));
     }
 
     private async Task HandleForkSession(HttpContext context, string sessionId)
@@ -839,6 +892,18 @@ internal sealed class FrontendHost : IAsyncDisposable
         {
             await WriteErrorAsync(context, exception.Code, exception.Message);
         }
+    }
+
+    private async Task HandleContinueTurn(HttpContext context, string sessionId, string runId)
+    {
+        await GuardAsync(context, async () =>
+        {
+            var accepted = await _service
+                .ContinueTurnAsync(sessionId, runId, context.RequestAborted)
+                .ConfigureAwait(false);
+            return Results.Json(accepted, FrontendJsonContext.Default.FrontendTurnAccepted,
+                statusCode: StatusCodes.Status202Accepted);
+        });
     }
 
     /// <summary>Ingests attachment bytes (raw body, never base64) into the session's object
@@ -1858,6 +1923,27 @@ internal sealed class FrontendHost : IAsyncDisposable
                 await peer.CancelAsync().ConfigureAwait(false);
             }
         }
+        async Task PumpPlanMetadataAsync()
+        {
+            var revision = helloSession.Plan?.Revision ?? 0;
+            try
+            {
+                while (!metadataLifetime.IsCancellationRequested)
+                {
+                    await _service.WaitForPlanChangeAsync(sessionId, revision, metadataLifetime.Token).ConfigureAwait(false);
+                    var metadata = _service.DescribeSession(sessionId);
+                    revision = metadata.Plan?.Revision ?? revision;
+                    await SendAsync(() => SendFrameAsync(socket,
+                        new FrontendEventFrame("session.updated", Session: metadata), metadataLifetime.Token), metadataLifetime.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (metadataLifetime.IsCancellationRequested) { }
+            catch (Exception exception)
+            {
+                _logger.LogWarning("Session plan socket failed for {SessionId} ({FailureType}).", sessionId, exception.GetType().Name);
+                await peer.CancelAsync().ConfigureAwait(false);
+            }
+        }
         // History notifications are session-level and independent of the run a socket may be
         // serving: compaction and retention can happen between runs, so they ride this socket's
         // metadata path rather than any run's sequence.
@@ -1916,6 +2002,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         }
 
         var metadataPump = singleRunId is null ? PumpTitleMetadataAsync() : Task.CompletedTask;
+        var planPump = singleRunId is null && _service.HasPlan ? PumpPlanMetadataAsync() : Task.CompletedTask;
         var profilePump = singleRunId is null && _service.HasProfileSelection ? PumpProfileMetadataAsync() : Task.CompletedTask;
         var inputPump = inputs is null ? Task.CompletedTask : PumpInputsAsync(inputs);
         var historyPump = historyFrames is null ? Task.CompletedTask : PumpHistoryAsync(historyFrames);
@@ -2063,7 +2150,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         {
             await serving.CancelAsync().ConfigureAwait(false);
             await metadataLifetime.CancelAsync().ConfigureAwait(false);
-            await Task.WhenAll(metadataPump, profilePump, inputPump, historyPump).ConfigureAwait(false);
+            await Task.WhenAll(metadataPump, planPump, profilePump, inputPump, historyPump).ConfigureAwait(false);
             if (ideRegistration is { } registration) _ideSockets?.Withdraw(sessionId, registration);
             try
             {
@@ -2613,7 +2700,8 @@ internal sealed class FrontendHost : IAsyncDisposable
         context.Response.StatusCode = code switch
         {
             FrontendErrors.Busy or FrontendErrors.SessionNotActive or FrontendErrors.ConfigurationError
-                or FrontendErrors.QueueFull or FrontendErrors.ItemRunning
+                or FrontendErrors.QueueFull or FrontendErrors.ItemRunning or
+                "session_busy" or "session_has_children" or "turn_not_latest"
                 => StatusCodes.Status409Conflict,
             FrontendErrors.NotFound or "request_not_pending" or "resource_not_found" or
                 "workspace_checkpoint_not_found" => StatusCodes.Status404NotFound,
@@ -2632,6 +2720,7 @@ internal sealed class FrontendHost : IAsyncDisposable
             FrontendErrors.SkillBudgetExceeded => StatusCodes.Status413PayloadTooLarge,
             "render_unavailable" => StatusCodes.Status503ServiceUnavailable,
             "view_unavailable" => StatusCodes.Status503ServiceUnavailable,
+            "mcp_reload_unavailable" => StatusCodes.Status503ServiceUnavailable,
             "render_busy" => StatusCodes.Status429TooManyRequests,
             "view_capacity" => StatusCodes.Status429TooManyRequests,
             "epoch_changed" or "content_revision_gap" or "history_snapshot_expired" or

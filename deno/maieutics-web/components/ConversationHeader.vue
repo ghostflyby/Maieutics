@@ -1,5 +1,10 @@
 <script setup lang="ts">
-import { ConversationToolbar, UiButton } from "../../maieutics-ui/mod.ts";
+import {
+  type ConversationLocalizer,
+  ConversationPlan,
+  ConversationToolbar,
+  UiButton,
+} from "../../maieutics-ui/mod.ts";
 import { defaultLocalizer, type Localizer } from "../localize.ts";
 import type { HeaderModel } from "../contracts.ts";
 import RunControls from "./RunControls.vue";
@@ -7,6 +12,7 @@ import RunControls from "./RunControls.vue";
 const props = withDefaults(
   defineProps<{
     localize?: Localizer;
+    sharedLocalize?: ConversationLocalizer;
     model: HeaderModel;
     showStop?: boolean;
   }>(),
@@ -24,6 +30,7 @@ const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key,
       <slot name="leading" />
     </template>
     <h1 class="mweb-title">{{ model.title }}</h1>
+    <ConversationPlan :plan="model.plan" :localize="sharedLocalize" />
     <span
       v-if="model.contextText"
       class="mweb-context"

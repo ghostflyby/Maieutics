@@ -32,6 +32,9 @@ export type IconName =
   | "check"
   | "alert"
   | "sparkles"
+  | "pin"
+  | "archive"
+  | "trash"
   | "arrowDown";
 
 export const iconPaths: Record<IconName, readonly string[]> = {
@@ -103,6 +106,20 @@ export const iconPaths: Record<IconName, readonly string[]> = {
   ],
   sparkles: [
     "M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z",
+  ],
+  pin: [
+    "M12 17v5",
+    "M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z",
+  ],
+  archive: [
+    "M3 4h18v4H3z",
+    "M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8",
+    "M10 12h4",
+  ],
+  trash: [
+    "M3 6h18",
+    "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2",
+    "M6 6l1 15a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-15",
   ],
   arrowDown: ["M12 5v14", "M19 12l-7 7-7-7"],
 };

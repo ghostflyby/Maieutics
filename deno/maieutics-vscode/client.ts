@@ -274,8 +274,14 @@ export class FrontendClient {
     return await this.get(`/v1/agent/sessions/${sessionId}`, signal);
   }
 
-  async listSessions(signal?: AbortSignal): Promise<StoredSession[]> {
-    return await this.get("/v1/agent/sessions", signal);
+  async listSessions(
+    signal?: AbortSignal,
+    includeArchived = false,
+  ): Promise<StoredSession[]> {
+    return await this.get(
+      `/v1/agent/sessions${includeArchived ? "?includeArchived=1" : ""}`,
+      signal,
+    );
   }
 
   async newSession(signal?: AbortSignal): Promise<SessionInfo> {
@@ -564,6 +570,23 @@ export class FrontendClient {
   async profiles(signal?: AbortSignal): Promise<{ id: string; provider: string; model: string }[]> {
     return await this.get("/v1/model/profiles", signal);
   }
+  /** The configured model sources the discovery refresh can target. */
+  async modelSources(signal?: AbortSignal): Promise<string[]> {
+    return await this.get("/v1/model/sources", signal);
+  }
+  /** Re-fetches one source's model listing, bypassing the discovery cache. */
+  async discoverModels(
+    sourceId: string,
+    signal?: AbortSignal,
+  ): Promise<
+    { sourceId: string; provider: string; failure?: string; models: { id: string }[] }[]
+  > {
+    return await this.post(
+      `/v1/model/sources/${encodeURIComponent(sourceId)}/discover`,
+      undefined,
+      signal,
+    );
+  }
   async selectProfile(
     sessionId: string,
     profileId: string | null,
@@ -575,6 +598,49 @@ export class FrontendClient {
     if (!response.ok) throw await this.errorOf(response);
     return await response.json();
   }
+  /** Sets or clears one stored session's archive flag. */
+  async archiveSession(
+    sessionId: string,
+    archived: boolean,
+    signal?: AbortSignal,
+  ): Promise<SessionInfo> {
+    return await this.post(
+      `/v1/agent/sessions/${sessionId}/archive`,
+      { archived },
+      signal,
+    );
+  }
+
+  /** Sets or clears one stored session's pin flag. */
+  async pinSession(
+    sessionId: string,
+    pinned: boolean,
+    signal?: AbortSignal,
+  ): Promise<SessionInfo> {
+    return await this.post(`/v1/agent/sessions/${sessionId}/pin`, { pinned }, signal);
+  }
+
+  /** Deletes one stored session; a deleted foreground answers its replacement. */
+  async deleteSession(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<{ deletedId: string; session?: SessionInfo }> {
+    return await this.delete(`/v1/agent/sessions/${sessionId}`, signal);
+  }
+
+  /** Appends a continuation turn after the latest interrupted turn. */
+  async continueTurn(
+    sessionId: string,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<{ runId: string }> {
+    return await this.post(
+      `/v1/agent/sessions/${sessionId}/turns/${encodeURIComponent(runId)}/continue`,
+      undefined,
+      signal,
+    );
+  }
+
   async committedInput(
     sessionId: string,
     runId: string,

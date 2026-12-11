@@ -71,5 +71,18 @@
   "cancelTask": "取消任务",
   "taskDetail": "任务详情",
   "closeTaskDetail": "关闭详情",
-  "tasksLoading": "正在加载任务…"
+  "tasksLoading": "正在加载任务…",
+  "boundedPreview": "此处仅显示有界正文预览。",
+  "richContent": "富内容",
+  "outputCleared": "输出已清除",
+  "historyCapacity": "此会话已达到历史索引容量。",
+  "contentCapacity": "正文超出视图缓存容量。",
+  "toolCall": "工具调用",
+  "toolResult": "工具结果",
+  "branches": "同级分支",
+  "previousBranch": "上一个分支",
+  "nextBranch": "下一个分支",
+  "continueTurn": "继续",
+  "planProgress": "任务计划 {0}/{1}",
+  "planSteps": "任务计划"
 }

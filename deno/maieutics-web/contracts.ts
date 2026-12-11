@@ -2,6 +2,7 @@ import type { ConversationHost, ConversationViewState } from "../maieutics-ui/mo
 import type {
   EventFrame,
   ModelIdentity,
+  PlanState,
   QueueState,
   SessionInfo,
   UsageSummary,
@@ -114,6 +115,12 @@ export interface SessionListModel {
   onSettings(): void;
   onRename?(id: string): void;
   onCopyId?(id: string): void;
+  onPin?(id: string, pinned: boolean): void;
+  onArchive?(id: string, archived: boolean): void;
+  onDelete?(id: string): void;
+  /** Whether the list currently includes archived sessions. */
+  showArchived?: boolean;
+  onToggleArchived?(): void;
   busy?: boolean;
 }
 export interface RunControlsModel {
@@ -132,6 +139,8 @@ export interface HeaderModel extends RunControlsModel {
   /** Session-total token, cache, and estimated-cost usage, already formatted. */
   usageText?: string;
   usageTitle?: string;
+  /** The model's current checklist, pinned in the header while a run progresses. */
+  plan?: PlanState;
 }
 export interface ConnectionModel {
   state: SessionView["connection"];

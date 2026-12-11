@@ -16,6 +16,9 @@ interface SessionView {
   contextChanged?(usage: import("../maieutics-frontend/frontendProtocol.ts").ContextUsage): void;
   usageChanged?(usage?: import("../maieutics-frontend/frontendProtocol.ts").UsageSummary): void;
   profilesChanged?(client: FrontendClient): void;
+  planChanged?(
+    plan: import("../maieutics-frontend/frontendProtocol.ts").PlanState | undefined,
+  ): void;
 }
 
 /** Owns the native stream across webview generations and a detached active run. */
@@ -174,6 +177,7 @@ export class ConversationInteractions {
           this.view?.title(frame.session.title || "Maieutics");
           if (frame.session.context) this.view?.contextChanged?.(frame.session.context);
           this.view?.usageChanged?.(frame.session.usage);
+          this.view?.planChanged?.(frame.session.plan);
         }
         this.handleRun(frame);
         if (frame.type === "run.completed" && typeof client.sessionInfo === "function") {

@@ -28,6 +28,8 @@ export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
 /** Workspace-state key for the current-workspace-only tree filter. */
 const CurrentOnlyStateKey = "maieutics.currentOnlySessions";
+/** Workspace-state key for listing archived sessions in the tree. */
+const ArchivedStateKey = "maieutics.archivedSessions";
 
 let output: vscode.OutputChannel | undefined;
 let connection: Connection | undefined;
@@ -41,6 +43,7 @@ let treeRefresh: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
   caseInsensitive: false,
   currentOnly: false,
+  includeArchived: false,
 };
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -112,6 +115,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   treeEnvironment.currentOnly = context.workspaceState.get(CurrentOnlyStateKey, false);
+  treeEnvironment.includeArchived = context.workspaceState.get(ArchivedStateKey, false);
   // Reflect the persisted filter in `when` clauses from the start.
   void vscode.commands.executeCommand(
     "setContext",
@@ -158,6 +162,13 @@ export function activate(context: vscode.ExtensionContext): void {
   }));
 
   context.subscriptions.push(
+    vscode.commands.registerCommand("maieutics.toggleArchivedSessions", () => {
+      treeEnvironment.includeArchived = !treeEnvironment.includeArchived;
+      void context.workspaceState.update(ArchivedStateKey, treeEnvironment.includeArchived)
+        .then(() => treeProvider.refresh(), (error) => {
+          output?.appendLine(`Archived-session filter could not persist: ${String(error)}`);
+        });
+    }),
     vscode.commands.registerCommand("maieutics.newSession", async () => {
       const client = await clientOf();
       const session = await client.newSession();
@@ -353,6 +364,129 @@ export function activate(context: vscode.ExtensionContext): void {
         const management = client.management(session.id, owner.signal);
         output?.appendLine(sandboxSummary(await management.sandbox()));
         output?.show();
+      } finally {
+        owner.abort();
+      }
+    }),
+    vscode.commands.registerCommand("maieutics.refreshModelDiscovery", async () => {
+      const client = await clientOf();
+      const owner = new AbortController();
+      try {
+        const sources = await client.modelSources(owner.signal);
+        if (sources.length === 0) {
+          await vscode.window.showInformationMessage(
+            "Maieutics: no model sources are configured.",
+          );
+          return;
+        }
+        const picked = await quickInputs.pick(
+          sources.map((source) => ({ label: source })),
+          { title: "Refresh model discovery" },
+          undefined,
+          { signal: owner.signal },
+        );
+        if (!picked) return;
+        const groups = await client.discoverModels(picked.label, owner.signal);
+        const discovered = groups.reduce((total, group) => total + group.models.length, 0);
+        output?.appendLine(
+          `Model discovery for ${picked.label}: ${discovered} model(s) across ${groups.length} source(s).`,
+        );
+        output?.show();
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
+    }),
+    vscode.commands.registerCommand("maieutics.mountProject", async () => {
+      const client = await clientOf();
+      const picked = await vscode.window.showOpenDialog({
+        canSelectFiles: false,
+        canSelectFolders: true,
+        canSelectMany: false,
+        openLabel: "Mount project",
+      });
+      if (!picked?.length) return;
+      const owner = new AbortController();
+      try {
+        const session = await client.session(owner.signal);
+        const state = await client.management(session.id, owner.signal)
+          .mountProject(picked[0].fsPath);
+        output?.appendLine(managementSummary(state));
+        output?.show();
+        treeProvider.refresh();
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
+    }),
+    vscode.commands.registerCommand("maieutics.unmountProject", async () => {
+      const client = await clientOf();
+      const owner = new AbortController();
+      try {
+        const session = await client.session(owner.signal);
+        const management = client.management(session.id, owner.signal);
+        const state = await management.status();
+        if (state.projects.length === 0) {
+          await vscode.window.showInformationMessage(
+            "Maieutics: no mounted projects.",
+          );
+          return;
+        }
+        const picked = await quickInputs.pick(
+          state.projects.map((project) => ({
+            label: project.name,
+            description: `${project.state} · ${project.path}`,
+            name: project.name,
+          })),
+          { title: "Unmount a project" },
+          undefined,
+          { signal: owner.signal },
+        );
+        if (!picked) return;
+        const confirmation = await vscode.window.showWarningMessage(
+          `Unmount the project ${picked.name}? Its files stay on disk; the workspace link and its permission grant are removed.`,
+          { modal: true },
+          "Unmount",
+        );
+        if (confirmation !== "Unmount") return;
+        output?.appendLine(managementSummary(await management.unmountProject(picked.name)));
+        output?.show();
+        treeProvider.refresh();
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } finally {
+        owner.abort();
+      }
+    }),
+    vscode.commands.registerCommand("maieutics.reloadMcpServers", async () => {
+      const client = await clientOf();
+      const owner = new AbortController();
+      try {
+        const session = await client.session(owner.signal);
+        const state = await client.management(session.id, owner.signal).reloadMcp();
+        output?.appendLine(managementSummary(state));
+        output?.show();
+        await vscode.window.showInformationMessage("Maieutics: MCP servers reloaded.");
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
       } finally {
         owner.abort();
       }
@@ -590,6 +724,81 @@ export function activate(context: vscode.ExtensionContext): void {
         if (target === undefined) return;
         await vscode.env.clipboard.writeText(target.session.id);
         await vscode.window.showInformationMessage("Maieutics: session id copied.");
+      },
+    ),
+    vscode.commands.registerCommand(
+      "maieutics.pinSession",
+      async (argument?: CommandArgument) => {
+        const client = await clientOf();
+        const target = await pickSession(
+          client,
+          unwrapSessionRef(argument),
+          "Pin a session",
+          quickInputs,
+        );
+        if (target === undefined) return;
+        const updated = await client.pinSession(target.session.id, !target.session.pinned);
+        treeProvider.refresh();
+        await vscode.window.showInformationMessage(
+          `Maieutics: ${sessionLabel(target.session)} is ${
+            updated.pinned ? "pinned" : "unpinned"
+          }.`,
+        );
+      },
+    ),
+    vscode.commands.registerCommand(
+      "maieutics.archiveSession",
+      async (argument?: CommandArgument) => {
+        const client = await clientOf();
+        const target = await pickSession(
+          client,
+          unwrapSessionRef(argument),
+          "Archive a session",
+          quickInputs,
+        );
+        if (target === undefined) return;
+        const updated = await client.archiveSession(target.session.id, !target.session.archived);
+        treeProvider.refresh();
+        await vscode.window.showInformationMessage(
+          `Maieutics: ${sessionLabel(target.session)} is ${
+            updated.archived ? "archived" : "active"
+          }.`,
+        );
+      },
+    ),
+    vscode.commands.registerCommand(
+      "maieutics.deleteSession",
+      async (argument?: CommandArgument) => {
+        const client = await clientOf();
+        const target = await pickSession(
+          client,
+          unwrapSessionRef(argument),
+          "Delete a session",
+          quickInputs,
+        );
+        if (target === undefined) return;
+        const session = target.session;
+        const choice = await vscode.window.showWarningMessage(
+          `Delete "${
+            sessionLabel(session)
+          }"? Its history leaves the session list. Sessions that fork from it must be deleted first.`,
+          { modal: true },
+          "Delete",
+        );
+        if (choice !== "Delete") return;
+        try {
+          const answer = await client.deleteSession(session.id);
+          treeProvider.refresh();
+          if (conversations?.activeSessionId === session.id && answer.session?.id) {
+            conversations.open(answer.session.id);
+          }
+        } catch (error) {
+          if (!(error instanceof DOMException && error.name === "AbortError")) {
+            void vscode.window.showErrorMessage(
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        }
       },
     ),
     vscode.commands.registerCommand("maieutics.pruneObjects", async () => {

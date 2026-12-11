@@ -94,6 +94,7 @@ const state = reactive<ConversationAppState>({
   profileText: "Model",
   contextText: "",
   usageText: "",
+  plan: undefined,
   view: undefined,
   host: undefined,
   composerActions: undefined,
@@ -251,6 +252,14 @@ async function apply(frame: ViewFrame): Promise<void> {
         const signal = view?.signal;
         if (signal) void request("branch", { runId: target.runId }, signal).catch(fail);
       },
+      switchBranch: config.readonly ? undefined : (sessionId: string) => {
+        const signal = view?.signal;
+        if (signal) void request("switchBranch", { sessionId }, signal).catch(fail);
+      },
+      continueTurn: config.readonly ? undefined : (runId: string) => {
+        const signal = view?.signal;
+        if (signal) void request("continueTurn", { runId }, signal).catch(fail);
+      },
     });
     if (!config.readonly) {
       localView.input.restore(draft);
@@ -381,6 +390,10 @@ globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewE
       message.value as import("../../maieutics-frontend/frontendProtocol.ts").UsageSummary | null ??
         undefined,
     )?.text ?? "";
+  } else if (message.event === "plan") {
+    state.plan = (message.value ?? undefined) as
+      | import("../../maieutics-frontend/frontendProtocol.ts").PlanState
+      | undefined;
   } else if (message.event === "profile") {
     const profile = message
       .value as import("../../maieutics-frontend/frontendProtocol.ts").SessionProfile;
@@ -423,6 +436,7 @@ void request<
     management?: boolean;
     context?: import("../../maieutics-frontend/frontendProtocol.ts").ContextUsage;
     usage?: import("../../maieutics-frontend/frontendProtocol.ts").UsageSummary;
+    plan?: import("../../maieutics-frontend/frontendProtocol.ts").PlanState;
   } | null
 >("ready").then((readyState) => {
   state.admissionUnknown = readyState?.admissionUnknown === true;
@@ -430,6 +444,7 @@ void request<
   state.managementEnabled = readyState?.management === true;
   if (readyState?.context) state.contextText = formatContext(readyState.context);
   state.usageText = usageIndicator(readyState?.usage)?.text ?? "";
+  state.plan = readyState?.plan ?? undefined;
 }).catch((error) => {
   if (owner.signal.aborted) return;
   state.status = localize(messages.interrupted);

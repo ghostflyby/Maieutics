@@ -125,9 +125,22 @@ internal sealed class PluginMcpCoordinator(
         return EnqueueRegistry(registrations, forcedPlugins).Completion.Task;
     }
 
+    /// <summary>Re-runs every registration's discovery and reconnects every published MCP
+    /// server, even when a definition's generation key is unchanged — the explicit reload
+    /// behind the frontend's management surface. Returns whether the refresh applied.</summary>
+    internal Task<bool> RefreshAsync(IReadOnlyList<PluginRegistration> registrations)
+    {
+        ArgumentNullException.ThrowIfNull(registrations);
+        var forced = registrations
+            .Select(static registration => registration.PluginId)
+            .ToHashSet(StringComparer.Ordinal);
+        return EnqueueRegistry(registrations, forced, recreateGenerations: true).Completion.Task;
+    }
+
     private RegistryRevision EnqueueRegistry(
         IReadOnlyList<PluginRegistration> registrations,
-        IReadOnlySet<string> forcedPlugins)
+        IReadOnlySet<string> forcedPlugins,
+        bool recreateGenerations = false)
     {
         ArgumentNullException.ThrowIfNull(registrations);
         ArgumentNullException.ThrowIfNull(forcedPlugins);
@@ -167,6 +180,8 @@ internal sealed class PluginMcpCoordinator(
                 Interlocked.Increment(ref _nextRevision),
                 normalized,
                 effectiveForced,
+                recreateGenerations || (superseded is { RecreateGenerations: true } &&
+                                        !superseded.Completion.Task.IsCompleted),
                 completion);
             _latestRevision = revision;
         }
@@ -480,7 +495,8 @@ internal sealed class PluginMcpCoordinator(
             foreach (var definition in definitions)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (previous.TryGetValue(definition.Id, out var existing) &&
+                if (!revision.RecreateGenerations &&
+                    previous.TryGetValue(definition.Id, out var existing) &&
                     string.Equals(existing.GenerationKey, definition.GenerationKey, StringComparison.Ordinal))
                 {
                     next.Add(definition.Id, existing);
@@ -606,5 +622,6 @@ internal sealed class PluginMcpCoordinator(
         long Number,
         ImmutableArray<PluginRegistration> Registrations,
         IReadOnlySet<string> ForcedPlugins,
+        bool RecreateGenerations,
         TaskCompletionSource<bool> Completion);
 }

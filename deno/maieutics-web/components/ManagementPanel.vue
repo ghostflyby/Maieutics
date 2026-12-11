@@ -59,6 +59,11 @@ const files = shallowRef<FileChange[]>();
 const file = shallowRef<FileReview>();
 const checkpoints = shallowRef<CheckpointSummary[]>();
 const checkpoint = shallowRef<CheckpointReview>();
+const sources = shallowRef<string[]>();
+const discoverySource = ref("");
+const discoveryNotice = ref("");
+const projectPath = ref("");
+const projectAlias = ref("");
 const notice = ref<BrowserMessage>("");
 const busy = ref(false);
 let operationId = 0;
@@ -103,6 +108,10 @@ const reload = () => {
       approvals.value = remembered.approvals;
       sandbox.value = sandboxStatus;
       memory.value = props.memoryEnabled ? (await memoryApi().list()).notes : undefined;
+      sources.value = await props.request<string[]>("/v1/model/sources", owner.signal);
+      if (!sources.value.includes(discoverySource.value)) {
+        discoverySource.value = sources.value[0] ?? "";
+      }
       plugin.value = undefined;
     } else {
       const [changes, checkpointList] = await Promise.all([
@@ -125,6 +134,45 @@ watch(
 
 const formatDeclaration = (entry: DeclarationItem) =>
   [entry.kind, entry.name, entry.value].filter(Boolean).join(" · ");
+
+const discoverModels = () => {
+  const source = discoverySource.value;
+  if (!source) return;
+  void run(async () => {
+    const groups = await props.request<
+      { sourceId: string; provider: string; failure?: string; models: { id: string }[] }[]
+    >(
+      `/v1/model/sources/${encodeURIComponent(source)}/discover`,
+      owner.signal,
+      "POST",
+    );
+    const discovered = groups.reduce((total, group) => total + group.models.length, 0);
+    discoveryNotice.value = t("discoveredModels", discovered);
+  });
+};
+
+const mountProject = () => {
+  const path = projectPath.value.trim();
+  if (path.length === 0) return;
+  void run(async (activeClient) => {
+    snapshot.value = await activeClient.mountProject(path, projectAlias.value.trim() || undefined);
+    projectPath.value = "";
+    projectAlias.value = "";
+  });
+};
+
+const unmountProject = (name: string) => {
+  if (!confirm(t("confirmUnmountProject", name))) return;
+  void run(async (activeClient) => {
+    snapshot.value = await activeClient.unmountProject(name);
+  });
+};
+
+const reloadMcp = () => {
+  void run(async (activeClient) => {
+    snapshot.value = await activeClient.reloadMcp();
+  });
+};
 
 const openPlugin = (id: string) => {
   void run(async (activeClient) => {
@@ -277,10 +325,33 @@ const removeMemory = (note: MemoryNote) => {
         <h3>{{ t("projects") }}</h3>
         <ul v-if="snapshot.projects.length">
           <li v-for="project in snapshot.projects" :key="project.path">
-            {{ `${project.name} · ${project.state} · ${project.path}` }}
+            <span>{{ `${project.name} · ${project.state} · ${project.path}` }}</span>
+            <button
+              type="button"
+              class="mweb-ghost"
+              :disabled="busy"
+              @click="unmountProject(project.name)"
+            >{{ t("unmountProject") }}</button>
           </li>
         </ul>
         <p v-else class="mweb-muted">{{ t("none") }}</p>
+        <div class="mweb-permission-form">
+          <input
+            v-model="projectPath"
+            :disabled="busy"
+            :placeholder="t('projectPath')"
+          />
+          <input
+            v-model="projectAlias"
+            :disabled="busy"
+            :placeholder="t('projectAlias')"
+          />
+          <button
+            type="button"
+            :disabled="busy || projectPath.trim().length === 0"
+            @click="mountProject"
+          >{{ t("mountProject") }}</button>
+        </div>
       </section>
 
       <section class="mweb-management-group">
@@ -299,6 +370,27 @@ const removeMemory = (note: MemoryNote) => {
           </li>
         </ul>
         <p v-else class="mweb-muted">{{ t("none") }}</p>
+        <button
+          type="button"
+          class="mweb-ghost"
+          :disabled="busy"
+          @click="reloadMcp"
+        >{{ t("reloadMcpServers") }}</button>
+      </section>
+
+      <section v-if="sources?.length" class="mweb-management-group">
+        <h3>{{ t("modelDiscovery") }}</h3>
+        <div class="mweb-permission-form">
+          <select v-model="discoverySource" :disabled="busy">
+            <option v-for="source in sources" :key="source" :value="source">{{ source }}</option>
+          </select>
+          <button
+            type="button"
+            :disabled="busy || !discoverySource"
+            @click="discoverModels"
+          >{{ t("discoverModels") }}</button>
+        </div>
+        <p v-if="discoveryNotice" role="status" class="mweb-muted">{{ discoveryNotice }}</p>
       </section>
 
       <section class="mweb-management-group">

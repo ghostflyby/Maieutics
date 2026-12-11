@@ -252,6 +252,11 @@ internal sealed class MaieuticsRuntimeConfiguration :
         await Task.WhenAll(retired.Concat(currentRetirements)).ConfigureAwait(false);
     }
 
+    /// <summary>Re-runs plugin MCP discovery and reconnects every server.</summary>
+    public Task<bool> ReloadMcpServersAsync(CancellationToken cancellationToken) =>
+        Volatile.Read(ref _pluginHosts)?.RefreshDynamicMcpAsync(cancellationToken) ??
+        Task.FromResult(false);
+
     /// <summary>Status of the plugin-discovered MCP servers (ADR 0033): the plugin data
     /// files are the only MCP configuration form, so server status reads flow through the
     /// active plugin host. Reconnecting servers still appear: their tool list is empty

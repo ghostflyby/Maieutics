@@ -41,6 +41,7 @@ const collapsed = ref<ReadonlySet<string>>(new Set(explicitCollapsed));
 const state = reactive<SessionsSnapshot>({
   workspaceRoot: undefined,
   currentOnly: false,
+  includeArchived: false,
   loading: true,
   error: undefined,
   groups: [],
@@ -97,9 +98,14 @@ const app = createApp({
       onNew: () => send("new"),
       onSelect: (id: string, stored: boolean) => send(stored ? "resume" : "open", id),
       onToggleCurrentOnly: () => send("toggleCurrentOnly"),
+      includeArchived: state.includeArchived,
+      onToggleArchived: () => send("toggleArchived"),
       onRefresh: () => send("refresh"),
       onOpenTasks: () => send("openTasks"),
       onOpenPlugins: () => send("openPlugins"),
+      onPin: (id: string) => send("pin", id),
+      onArchive: (id: string) => send("archive", id),
+      onDelete: (id: string) => send("delete", id),
     }),
 });
 app.mount(appRoot);
@@ -112,6 +118,7 @@ globalThis.addEventListener("message", (event: MessageEvent<SessionsViewEvent>) 
   ) return;
   state.workspaceRoot = message.state.workspaceRoot;
   state.currentOnly = message.state.currentOnly;
+  state.includeArchived = message.state.includeArchived;
   state.loading = message.state.loading;
   state.error = message.state.error;
   state.groups = message.state.groups;

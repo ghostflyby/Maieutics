@@ -9,49 +9,39 @@ namespace Maieutics.Execution;
 ///     rule). Matching is case-insensitive — the extension host's matcher uses
 ///     the same rule, so the two search surfaces agree.
 /// </summary>
-internal static partial class SearchGlobs
+internal sealed partial class SearchGlobs(IReadOnlyList<string>? include, IReadOnlyList<string>? exclude)
 {
-    public static bool Passes(
-        string relativePath,
-        string fileName,
-        IReadOnlyList<string>? include,
-        IReadOnlyList<string>? exclude)
+    private readonly (Regex Matcher, bool WholePath)[] _include = Prepare(include);
+    private readonly (Regex Matcher, bool WholePath)[] _exclude = Prepare(exclude);
+
+    internal bool Passes(string relativePath, string fileName)
     {
-        if (exclude is { Count: > 0 })
-        {
-            foreach (var pattern in exclude)
-            {
-                if (Matches(pattern, relativePath, fileName)) return false;
-            }
-        }
+        foreach (var glob in _exclude)
+            if (Matches(glob, relativePath, fileName)) return false;
 
-        if (include is { Count: > 0 })
-        {
-            foreach (var pattern in include)
-            {
-                if (Matches(pattern, relativePath, fileName)) return true;
-            }
+        if (_include.Length == 0) return true;
+        foreach (var glob in _include)
+            if (Matches(glob, relativePath, fileName)) return true;
 
-            return false;
-        }
-
-        return true;
+        return false;
     }
 
-    private static bool Matches(string pattern, string relativePath, string fileName)
+    private static (Regex Matcher, bool WholePath)[] Prepare(IReadOnlyList<string>? patterns) =>
+        patterns?.Select(static pattern => (GlobRegex(pattern), pattern.Contains('/'))).ToArray() ?? [];
+
+    private static bool Matches(
+        (Regex Matcher, bool WholePath) glob,
+        string relativePath,
+        string fileName)
     {
-        var regex = GlobRegex(pattern);
-        if (pattern.Contains('/')) return regex.IsMatch(relativePath);
+        if (glob.WholePath) return glob.Matcher.IsMatch(relativePath);
 
-        // The gitignore rule: a separator-free glob names a segment — it matches
-        // the file's own name and every ancestor directory, so `node_modules`
-        // reaches the files inside without a trailing `/**`.
-        foreach (var segment in relativePath.Split('/', '\\'))
-        {
-            if (regex.IsMatch(segment)) return true;
-        }
+        // A separator-free glob matches both the file name and each ancestor segment.
+        var path = relativePath.AsSpan();
+        foreach (var segment in path.SplitAny("/\\"))
+            if (glob.Matcher.IsMatch(path[segment])) return true;
 
-        return regex.IsMatch(fileName);
+        return glob.Matcher.IsMatch(fileName);
     }
 
     [GeneratedRegex(@"[.+^${}()|\[\]\\]")]

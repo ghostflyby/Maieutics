@@ -66,6 +66,33 @@ public sealed class OpenAiProfileControlsTests
         Assert.Equal(2048, body.GetProperty("max_completion_tokens").GetInt32());
     }
 
+    [Theory(Timeout = 30_000)]
+    [InlineData("Responses")]
+    [InlineData("ChatCompletions")]
+    public async Task DocumentInputReachesTheWireAsAnInlinePdf(string flavor)
+    {
+        var responses = flavor == "Responses";
+        await using var provider = new GatedModelProvider(
+            responses ? ModelApiFlavor.Responses : ModelApiFlavor.ChatCompletions,
+            ProviderGateMode.Scripted, model: "test-model", answer: "answer");
+        using var client = CreateClient(flavor, provider.Endpoint);
+        var token = TestContext.Current.CancellationToken;
+        var bytes = "%PDF-1.7"u8.ToArray();
+        var pdf = new DataContent(bytes, "application/pdf") { Name = "brief.pdf" };
+        await foreach (var _ in client.GetStreamingResponseAsync(
+                           [new ChatMessage(ChatRole.User, [pdf])], cancellationToken: token))
+        {
+        }
+
+        var body = await provider.RequestBodyAsync(token);
+        var part = body.GetProperty(responses ? "input" : "messages")[0].GetProperty("content")[0];
+        Assert.Equal(responses ? "input_file" : "file", part.GetProperty("type").GetString());
+        var file = responses ? part : part.GetProperty("file");
+        Assert.Equal("brief.pdf", file.GetProperty("filename").GetString());
+        Assert.Equal("data:application/pdf;base64," + Convert.ToBase64String(bytes),
+            file.GetProperty("file_data").GetString());
+    }
+
     private static IChatClient CreateClient(string flavor, Uri endpoint)
     {
         var configuration = new ConfigurationBuilder()

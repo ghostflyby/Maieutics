@@ -28,6 +28,8 @@ internal sealed record EndpointProbeEntry(
     IReadOnlyList<string> Negative,
     string? Detail = null)
 {
+    public Dictionary<string, DateTimeOffset>? RejectedAt { get; init; }
+
     internal bool IsNegative(string capability)
     {
         return Negative.Contains(capability, StringComparer.OrdinalIgnoreCase);
@@ -67,7 +69,7 @@ internal sealed class EndpointProbeStore
             var entries = LoadLocked();
             if (!entries.TryGetValue(Key(endpoint, model), out var entry)) return null;
             if (!IsExpired(entry))
-                return entry;
+                return Visible(entry);
 
             entries.Remove(Key(endpoint, model));
             return null;
@@ -81,6 +83,7 @@ internal sealed class EndpointProbeStore
         {
             var entries = LoadLocked();
             var live = entries.Values.Where(entry => !IsExpired(entry))
+                .Select(Visible)
                 .OrderByDescending(static entry => entry.ProbedAt)
                 .ToArray();
             return live;
@@ -95,16 +98,17 @@ internal sealed class EndpointProbeStore
         {
             var entries = LoadLocked();
             var key = Key(endpoint, model);
-            var negatives = entries.TryGetValue(key, out var previous) && !IsExpired(previous)
-                ? previous.Negative
-                : [];
+            var negatives = entries.TryGetValue(key, out var previous)
+                ? LiveRejections(previous)
+                : new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
             var entry = new EndpointProbeEntry(
                 endpoint,
                 model,
                 _timeProvider.GetUtcNow(),
                 report.Capabilities,
-                [.. negatives],
-                report.Detail);
+                [.. negatives.Keys],
+                report.Detail)
+            { RejectedAt = negatives };
             entries[key] = entry;
             PersistLocked(entries);
             return entry;
@@ -123,18 +127,19 @@ internal sealed class EndpointProbeStore
             var previous = entries.TryGetValue(key, out var existing) && !IsExpired(existing)
                 ? existing
                 : null;
-            var negatives = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (previous is not null)
-                foreach (var name in previous.Negative)
-                    negatives.Add(name);
-            negatives.Add(capability);
+            var negatives = previous is null
+                ? new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase)
+                : LiveRejections(previous);
+            var now = _timeProvider.GetUtcNow();
+            negatives[capability] = now;
             entries[key] = new EndpointProbeEntry(
                 endpoint,
                 model,
-                _timeProvider.GetUtcNow(),
+                previous?.ProbedAt ?? now,
                 previous?.Capabilities ?? EndpointProbeCapabilities.None,
-                [.. negatives],
-                detail);
+                [.. negatives.Keys.Order(StringComparer.OrdinalIgnoreCase)],
+                detail)
+            { RejectedAt = negatives };
             PersistLocked(entries);
         }
     }
@@ -156,7 +161,32 @@ internal sealed class EndpointProbeStore
 
     private bool IsExpired(EndpointProbeEntry entry)
     {
-        return _timeProvider.GetUtcNow() - entry.ProbedAt >= Ttl;
+        return _timeProvider.GetUtcNow() - entry.ProbedAt >= Ttl && LiveRejections(entry).Count == 0;
+    }
+
+    private Dictionary<string, DateTimeOffset> LiveRejections(EndpointProbeEntry entry)
+    {
+        var now = _timeProvider.GetUtcNow();
+        var result = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in entry.Negative)
+        {
+            var rejected = entry.RejectedAt?.GetValueOrDefault(name, entry.ProbedAt) ?? entry.ProbedAt;
+            if (now - rejected < Ttl) result[name] = rejected;
+        }
+        return result;
+    }
+
+    private EndpointProbeEntry Visible(EndpointProbeEntry entry)
+    {
+        var negatives = LiveRejections(entry);
+        return entry with
+        {
+            Negative = [.. negatives.Keys],
+            RejectedAt = negatives,
+            Capabilities = _timeProvider.GetUtcNow() - entry.ProbedAt >= Ttl
+                ? EndpointProbeCapabilities.None
+                : entry.Capabilities
+        };
     }
 
     private static string Key(string endpoint, string model)

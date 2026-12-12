@@ -319,7 +319,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
                         profile.SourceId,
                         profile.Identity.Model,
                         source,
-                        snapshot.CapabilityRegistry.Resolve(source, profile.Identity.Model)));
+                        snapshot.CapabilityRegistry.Resolve(source, profile.Identity.Model,
+                            probe: ReadProbe(source, profile.Identity.Model))));
 
             if (_sessionOverride is AutomaticProfileOverride automatic &&
                 snapshot.Sources.TryGetValue(automatic.SourceId, out var automaticSource))
@@ -327,7 +328,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     automatic.SourceId,
                     automatic.Model,
                     automaticSource,
-                    snapshot.CapabilityRegistry.Resolve(automaticSource, automatic.Model)));
+                    snapshot.CapabilityRegistry.Resolve(automaticSource, automatic.Model, automatic.Descriptor,
+                        ReadProbe(automaticSource, automatic.Model))));
 
             return new MaieuticsRuntimeStatus(
                 snapshot.Version,
@@ -583,7 +585,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 if (string.Equals(key, profileId, StringComparison.OrdinalIgnoreCase))
                     return snapshot.Profiles[key].ContextWindow;
 
-            return null;
+            if (_sessionOverride is AutomaticProfileOverride selected &&
+                string.Equals(selected.Selector, profileId, StringComparison.OrdinalIgnoreCase))
+                return selected.ContextWindow;
+            return _automaticOverrides.GetValueOrDefault(profileId)?.ContextWindow;
         }
     }
 
@@ -655,7 +660,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     !AutomaticProfileMatches(
                         snapshot,
                         source,
-                        candidate.Model,
+                        candidate.Descriptor,
                         candidate.Capabilities,
                         candidate.HostedCapabilities,
                         candidate.MaxBuiltinToolCalls))
@@ -824,7 +829,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 automatic.Capabilities,
                 automatic.HostedCapabilities,
                 automatic.MaxBuiltinToolCalls,
-                ContextWindow: null)
+                automatic.ContextWindow)
             : null;
     }
 
@@ -840,7 +845,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                AutomaticProfileMatches(
                    snapshot,
                    source,
-                   automatic.Model,
+                   automatic.Descriptor,
                    automatic.Capabilities,
                    automatic.HostedCapabilities,
                    automatic.MaxBuiltinToolCalls);
@@ -1109,7 +1114,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 if (string.IsNullOrWhiteSpace(model.Id)) continue;
 
                 var selector = MaieuticsAutomaticProfileSelector.Format(cached.Result.SourceId, model.Id);
-                var resolution = snapshot.CapabilityRegistry.Resolve(source, model.Id);
+                var resolution = snapshot.CapabilityRegistry.Resolve(source, model.Id, model, ReadProbe(source, model.Id));
                 var (capabilities, hostedCapabilities, maxBuiltinToolCalls) =
                     ResolveSourceCapabilities(source, resolution);
                 candidates.TryAdd(selector, new AutomaticProfileCandidate(
@@ -1122,7 +1127,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     hostedCapabilities,
                     maxBuiltinToolCalls,
                     resolution.Effective,
-                    source));
+                    source,
+                    model));
             }
         }
 
@@ -1469,7 +1475,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
             foreach (var profile in candidate.Profiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var resolution = candidate.CapabilityRegistry.Resolve(profile.Source, profile.Model);
+                var resolution = candidate.CapabilityRegistry.Resolve(profile.Source, profile.Model,
+                    probe: ReadProbe(profile.Source, profile.Model));
                 var (capabilities, hostedCapabilities, maxBuiltinToolCalls) =
                     ResolveSourceCapabilities(profile.Source, resolution);
                 ProfileGeneration generation;
@@ -2033,7 +2040,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 automatic.Capabilities,
                 automatic.HostedCapabilities,
                 automatic.MaxBuiltinToolCalls,
-                ContextWindow: null);
+                automatic.ContextWindow);
 
         var profileId = _sessionOverride is ConfiguredProfileOverride configured
             ? configured.ProfileId
@@ -2114,28 +2121,25 @@ internal sealed class MaieuticsRuntimeConfiguration :
         };
     }
 
-    private static bool AutomaticProfileMatches(
+    private EndpointProbeEntry? ReadProbe(IConfiguredChatClientSource source, string model) =>
+        source is IEndpointProbeSource probeSource
+            ? _endpointProbes?.TryGet(probeSource.ProbeEndpointUri.AbsoluteUri, model)
+            : null;
+
+    private bool AutomaticProfileMatches(
         RuntimeSnapshot snapshot,
         IConfiguredChatClientSource source,
-        string model,
+        AgentModelDescriptor descriptor,
         AgentModelCapabilities capabilities,
         IReadOnlyList<string> hostedCapabilities,
         int? maxBuiltinToolCalls)
     {
         var (resolvedCapabilities, resolvedHosted, resolvedMaxBuiltinToolCalls) =
-            ResolveSourceCapabilities(source, model, snapshot.CapabilityRegistry);
+            ResolveSourceCapabilities(source, snapshot.CapabilityRegistry.Resolve(
+                source, descriptor.Id, descriptor, ReadProbe(source, descriptor.Id)));
         return resolvedCapabilities == capabilities &&
                HostedCapabilitiesEqual(resolvedHosted, hostedCapabilities) &&
                resolvedMaxBuiltinToolCalls == maxBuiltinToolCalls;
-    }
-
-    private static (AgentModelCapabilities Capabilities, IReadOnlyList<string> HostedCapabilities, int? MaxBuiltinToolCalls)
-        ResolveSourceCapabilities(
-            IConfiguredChatClientSource source,
-            string model,
-            CapabilityRegistry capabilityRegistry)
-    {
-        return ResolveSourceCapabilities(source, capabilityRegistry.Resolve(source, model));
     }
 
     private static (AgentModelCapabilities Capabilities, IReadOnlyList<string> HostedCapabilities, int? MaxBuiltinToolCalls)
@@ -2398,6 +2402,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
         internal string Model { get; } = candidate.Model;
 
+        internal AgentModelDescriptor Descriptor { get; } = candidate.Descriptor;
+
+        internal long? ContextWindow => Descriptor.ContextWindow is > 0 ? Descriptor.ContextWindow : null;
+
         internal object ClientGenerationKey { get; } = candidate.ClientGenerationKey;
 
         internal AgentModelCapabilities Capabilities { get; } = candidate.Capabilities;
@@ -2419,6 +2427,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                    string.Equals(Model, other.Model, StringComparison.OrdinalIgnoreCase) &&
                    string.Equals(Provider, other.Provider, StringComparison.OrdinalIgnoreCase) &&
                    Equals(ClientGenerationKey, other.ClientGenerationKey) &&
+                   Descriptor.ContextWindow == other.Descriptor.ContextWindow &&
                    Capabilities == other.Capabilities &&
                    HostedCapabilitiesEqual(HostedCapabilities, other.HostedCapabilities) &&
                    MaxBuiltinToolCalls == other.MaxBuiltinToolCalls;
@@ -2447,7 +2456,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         IReadOnlyList<string> HostedCapabilities,
         int? MaxBuiltinToolCalls,
         IReadOnlyList<string> ResolvedCapabilities,
-        IConfiguredChatClientSource Source)
+        IConfiguredChatClientSource Source,
+        AgentModelDescriptor Descriptor)
     {
         internal MaieuticsModelProfileInfo ToProfileInfo(bool isSelected)
         {

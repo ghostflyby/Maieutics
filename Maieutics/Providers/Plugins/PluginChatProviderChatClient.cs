@@ -13,10 +13,16 @@ namespace Maieutics.Providers.Plugins;
 /// </summary>
 internal sealed class PluginChatProviderChatClient(
     string model,
-    PluginModelProviderDefinition definition,
-    string exportName,
-    PluginHostManager hosts) : IChatClient
+    Func<bool> networkGranted,
+    Func<PluginChatStreamRequest, CancellationToken, Task<PluginChatStreamResponse>> invoke) : IChatClient
 {
+    internal PluginChatProviderChatClient(
+        string model, PluginModelProviderDefinition definition, string exportName, PluginHostManager hosts)
+        : this(model, () => hosts.PluginHasNetworkAccess(definition.PluginId),
+            (request, token) => InvokeWorkerAsync(hosts, definition.PluginId, exportName, request, token))
+    {
+    }
+
     public async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,
         ChatOptions? options = null,
@@ -67,7 +73,7 @@ internal sealed class PluginChatProviderChatClient(
         }
         finally
         {
-            if (!finished)
+            if (!finished && networkGranted())
                 await CloseAsync(streamId).ConfigureAwait(false);
         }
     }
@@ -96,15 +102,23 @@ internal sealed class PluginChatProviderChatClient(
         }
     }
 
-    private async Task<PluginChatStreamResponse> InvokeAsync(
-        PluginChatStreamRequest request,
+    private Task<PluginChatStreamResponse> InvokeAsync(
+        PluginChatStreamRequest request, CancellationToken cancellationToken)
+    {
+        if (!networkGranted())
+            throw new UnauthorizedAccessException("The scriptable provider requires an active network grant.");
+        return invoke(request, cancellationToken);
+    }
+
+    private static async Task<PluginChatStreamResponse> InvokeWorkerAsync(
+        PluginHostManager hosts, string pluginId, string exportName, PluginChatStreamRequest request,
         CancellationToken cancellationToken)
     {
         var payload = JsonSerializer.SerializeToElement(
             request,
             PluginProviderJsonContext.Default.PluginChatStreamRequest);
         var outcome = await hosts.InvokeExtensionPointAsync(
-                definition.PluginId,
+                pluginId,
                 exportName,
                 ReplExtensionPointName.ChatProvider,
                 payload,

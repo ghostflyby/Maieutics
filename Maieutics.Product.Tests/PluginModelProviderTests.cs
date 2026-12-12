@@ -15,6 +15,52 @@ namespace Maieutics.Product.Tests;
 public sealed class PluginModelProviderTests
 {
     [Fact(Timeout = 10_000)]
+    public async Task RevokingNetworkAccessStopsAnExistingWorkerBeforeAnotherPull()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var granted = true;
+        var calls = new List<string>();
+        using var client = new PluginChatProviderChatClient("model", () => granted, (request, _) =>
+        {
+            calls.Add(request.Phase);
+            return Task.FromResult(request.Phase == "open"
+                ? new PluginChatStreamResponse(StreamId: "stream")
+                : new PluginChatStreamResponse(Chunk: new PluginChatChunk("text", Text: "answer")));
+        });
+        await using var stream = client.GetStreamingResponseAsync("hello", cancellationToken: token)
+            .GetAsyncEnumerator(token);
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal("answer", stream.Current.Text);
+        granted = false;
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => stream.MoveNextAsync().AsTask());
+        Assert.Equal(["open", "next"], calls);
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task DynamicCredentialsRefreshBeforeExpiryAndRejectExpiredResults()
+    {
+        var time = new FakeTimeProvider();
+        using var cache = new PluginCredentialCache(time);
+        var token = TestContext.Current.CancellationToken;
+        var calls = 0;
+        Task<PluginModelProviderAuthResult> Resolve(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            calls++;
+            return Task.FromResult(new PluginModelProviderAuthResult("fixture",
+                ExpiresAt: time.GetUtcNow().AddMinutes(calls < 3 ? 5 : -1).ToUnixTimeSeconds()));
+        }
+
+        var first = await cache.GetAsync(Resolve, token);
+        Assert.Same(first, await cache.GetAsync(Resolve, token));
+        time.Advance(TimeSpan.FromMinutes(4));
+        Assert.NotSame(first, await cache.GetAsync(Resolve, token));
+        time.Advance(TimeSpan.FromMinutes(5));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => cache.GetAsync(Resolve, token));
+        Assert.Equal(3, calls);
+    }
+
+    [Fact(Timeout = 10_000)]
     public void ReadsDeclarativeProviderManifest()
     {
         _ = TestContext.Current.CancellationToken;

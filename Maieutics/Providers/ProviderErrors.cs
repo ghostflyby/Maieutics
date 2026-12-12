@@ -55,7 +55,9 @@ internal static class ProviderErrors
             "rate_limit_exceeded" or "rate_limit_error" => AgentProviderFailureKind.RateLimited,
             "insufficient_quota" or "billing_hard_limit_reached" or "billing_error" => AgentProviderFailureKind.QuotaExceeded,
             "overloaded_error" or "server_error" or "api_error" => AgentProviderFailureKind.Unavailable,
-            "invalid_request_error" => AgentProviderFailureKind.InvalidRequest,
+            "invalid_request_error" or "unsupported_reasoning" or "unsupported_apply_patch" or
+                "unsupported_prompt_caching" or "unsupported_route" or "unsupported_strict_schema"
+                => AgentProviderFailureKind.InvalidRequest,
             _ => AgentProviderFailureKind.Unknown,
         };
         // Unknown codes and all free-form upstream text stay off the wire.
@@ -89,12 +91,36 @@ internal static class ProviderErrors
         }
     }
 
+    private static bool IsToolStrictParameter(string name)
+    {
+        if (!name.StartsWith("tools[", StringComparison.Ordinal)) return false;
+        var end = name.IndexOf(']');
+        return end > 6 && !name.AsSpan(6, end - 6).ContainsAnyExceptInRange('0', '9') &&
+               name[(end + 1)..] is ".strict" or ".function.strict";
+    }
+
     internal static string? ReadCode(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object) return null;
         if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object) root = error;
         if (root.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)
-            return code.GetString();
+        {
+            var value = code.GetString();
+            if (value is "unsupported_parameter" or "unknown_parameter" &&
+                root.TryGetProperty("param", out var parameter) && parameter.ValueKind == JsonValueKind.String)
+                return parameter.GetString() switch
+                {
+                    "reasoning" or "reasoning.effort" or "reasoning.summary" or "reasoning_effort" or
+                        "thinking" or "thinkingConfig" => "unsupported_reasoning",
+                    "apply_patch" or "tools.apply_patch" => "unsupported_apply_patch",
+                    "cache_control" => "unsupported_prompt_caching",
+                    "strict" or "tools.function.strict"
+                        => "unsupported_strict_schema",
+                    { } name when IsToolStrictParameter(name) => "unsupported_strict_schema",
+                    _ => value
+                };
+            return value;
+        }
         return root.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
             ? type.GetString() : null;
     }

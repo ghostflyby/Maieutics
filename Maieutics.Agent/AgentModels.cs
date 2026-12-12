@@ -386,6 +386,8 @@ public sealed record AgentTranscriptTurn
     /// any.</summary>
     public AgentTurnUsage? Usage { get; }
 
+    internal ImmutableArray<AgentChildRunReport> ChildReports { get; init; } = [];
+
     internal AgentAuthoredInput? AuthoredInput { get; init; }
 }
 

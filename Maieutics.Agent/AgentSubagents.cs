@@ -594,19 +594,18 @@ internal sealed class AgentSubagentHost(
     /// session's own host, so the root session descends through each live child's retained
     /// session; the display tap rolls nested frames up to the root and the cancel endpoint
     /// resolves the addressed run through this search.</summary>
-    public ChildRecord? FindChildDeep(AgentRunId childRunId)
+    public ChildRecord? FindChildDeep(AgentRunId childRunId) =>
+        EnumerateChildrenDeep().FirstOrDefault(record => record.RunId == childRunId);
+
+    internal IEnumerable<ChildRecord> EnumerateChildrenDeep()
     {
-        var pending = new Stack<ChildRecord>(ListChildren());
-        while (pending.Count > 0)
+        var pending = new Stack<ChildRecord>(ListChildren().Reverse());
+        while (pending.TryPop(out var record))
         {
-            var record = pending.Pop();
-            if (record.RunId == childRunId)
-                return record;
-            foreach (var nested in record.ChildSession.SubagentHost.ListChildren())
+            yield return record;
+            foreach (var nested in record.ChildSession.SubagentHost.ListChildren().Reverse())
                 pending.Push(nested);
         }
-
-        return null;
     }
 
     /// <summary>Enumerates every live child of this session, across all parent runs plus the
@@ -944,13 +943,14 @@ internal sealed class AgentSubagentHost(
             {
             }
 
+            var result = await Completion.ConfigureAwait(false);
+            owner.RecordResult?.Invoke(result);
             if (lifecycle is not null)
             {
                 // Fired after the event stream drained, so a surface can close its view on the
                 // terminal notification. A notification failure escapes only into the join's
                 // observation path (the pump task is awaited there); the child is already
                 // settled and its result observed either way.
-                var result = await Completion.ConfigureAwait(false);
                 await lifecycle
                     .OnSubagentResultAsync(OwnerSessionId, OwnerRunId, result, CancellationToken.None)
                     .ConfigureAwait(false);

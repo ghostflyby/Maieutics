@@ -1018,7 +1018,7 @@ internal sealed class FrontendHost : IAsyncDisposable
             Results.Json(_service.GetTranscript(sessionId), FrontendJsonContext.Default.FrontendTranscript)));
     }
 
-    /// <summary>Lists the addressed session's live task-plane snapshots (ADR 0028). The
+    /// <summary>Lists live tasks and retained reports for the addressed session. The
     /// session is resolved first, so an unknown id is the usual typed 404.</summary>
     private Task HandleListTasks(HttpContext context, string sessionId) => GuardAsync(context, async () =>
     {

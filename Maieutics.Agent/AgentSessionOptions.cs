@@ -180,4 +180,7 @@ internal sealed record AgentParentRun(
 /// <summary>Identifies the outermost session and run of a spawn chain whose frontend stream
 /// displays the spawned child. A nested child rolls its display frames up to this ancestor so
 /// one spawn tree rides one stream; a detached (session-scoped) child has no owning run.</summary>
-internal sealed record AgentSubagentOwner(AgentSessionId SessionId, AgentRunId? RunId);
+internal sealed record AgentSubagentOwner(
+    AgentSessionId SessionId,
+    AgentRunId? RunId,
+    Action<AgentSubagentResult>? RecordResult = null);

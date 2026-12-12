@@ -40,6 +40,7 @@ public sealed class AgentSession : IAgentSession
         }
     }
 
+    private readonly Queue<(AgentRunId Parent, AgentChildRunReport Report)> _childReports = new();
     private int _runInProgress;
     private AgentRun? _activeRun;
 
@@ -605,6 +606,7 @@ public sealed class AgentSession : IAgentSession
                 checked(snapshot.Version + 1),
                 builder.ToImmutable());
             _canonicalState = committed;
+            TrimChildReports();
         }
 
         PublishHistoryEvent(new AgentHistoryCompacted(
@@ -790,7 +792,8 @@ public sealed class AgentSession : IAgentSession
         AgentModelIdentity? modelIdentity,
         bool truncated,
         AgentAuthoredInput? authoredInput,
-        AgentTurnUsage? usage = null)
+        AgentTurnUsage? usage = null,
+        ImmutableArray<AgentChildRunReport> childReports = default)
     {
         var detachedTurn = AgentTranscriptCodec.DetachPrivateTurn(runId, modelIdentity, turnMessages, truncated,
             authoredInput, usage: usage);
@@ -805,9 +808,17 @@ public sealed class AgentSession : IAgentSession
                     Id,
                     new AgentTranscriptTurn(runId, detachedTurn.Messages, modelIdentity, truncated, usage: usage)
                     {
-                        AuthoredInput = authoredInput
+                        AuthoredInput = authoredInput,
+                        ChildReports = childReports.IsDefault ? [] : childReports
                     },
                     AgentTranscriptCodec.CollectObjectReferences(detachedTurn.Messages));
+
+            if (!childReports.IsDefaultOrEmpty)
+                foreach (var report in childReports)
+                {
+                    _childReports.Enqueue((runId, report));
+                    if (_childReports.Count > AgentChildRunReport.MaximumSessionReports) _childReports.Dequeue();
+                }
 
             var builder = _canonicalState.Turns.ToBuilder();
             builder.Add(detachedTurn);
@@ -827,12 +838,26 @@ public sealed class AgentSession : IAgentSession
                 checked(_canonicalState.Version + 1),
                 builder.ToImmutable());
             _canonicalState = committed;
+            if (evictedTurns > 0) TrimChildReports();
         }
 
         return new CommitOutcome(
             AgentTranscriptCodec.CreatePublicTranscript(committed),
             evictedTurns,
             committed.Turns.Length);
+    }
+
+    private void TrimChildReports()
+    {
+        if (_childReports.Count == 0) return;
+        var visible = _canonicalState.Turns.Select(static turn => turn.RunId).ToHashSet();
+        while (_childReports.TryPeek(out var first) && !visible.Contains(first.Parent))
+            _childReports.Dequeue();
+    }
+
+    internal AgentChildRunReport[] GetRecentChildReports()
+    {
+        lock (_transcriptGate) return [.. _childReports.Reverse().Select(static item => item.Report)];
     }
 
     private sealed record CommitOutcome(AgentTranscript Transcript, int EvictedTurns, int RetainedTurns);
@@ -861,7 +886,8 @@ public sealed class AgentSession : IAgentSession
             modelIdentity,
             prepared.Truncated,
             run.AuthoredInput,
-            AgentTurnUsage.FromDetails(prepared.Usage));
+            AgentTurnUsage.FromDetails(prepared.Usage),
+            run.GetChildReports());
         PublishTrimEvent(commit);
         return new AgentRunResult(
             run.Id,
@@ -1926,6 +1952,8 @@ public sealed class AgentSession : IAgentSession
         private int _started;
         private int _closing;
         private readonly AgentCapturedProfile _profileOwnership = new(profileLease);
+        private readonly Lock _childReportsGate = new();
+        private readonly Queue<AgentChildRunReport> _childReports = new();
 
         internal bool IsClosing => Volatile.Read(ref _closing) != 0 || _cancellation.IsCancellationRequested;
         internal AgentOutputMedia OutputMedia => Profile.Options.OutputTarget?.Media ??
@@ -1936,8 +1964,23 @@ public sealed class AgentSession : IAgentSession
 
         internal AgentSubagentHost.Spawner CreateSpawner() => owner.SubagentHost.CreateSpawner(
             Id,
-            owner.RootOwner ?? new AgentSubagentOwner(owner.Id, Id),
+            owner.RootOwner ?? new AgentSubagentOwner(owner.Id, Id, RecordChildResult),
             Tools, Profile.Options, () => _profileOwnership.Retain(Profile), () => IsClosing, HumanApprovalAllowed);
+
+        private void RecordChildResult(AgentSubagentResult result)
+        {
+            var report = AgentChildRunReport.FromResult(result);
+            lock (_childReportsGate)
+            {
+                _childReports.Enqueue(report);
+                if (_childReports.Count > AgentChildRunReport.MaximumReportsPerTurn) _childReports.Dequeue();
+            }
+        }
+
+        internal ImmutableArray<AgentChildRunReport> GetChildReports()
+        {
+            lock (_childReportsGate) return [.. _childReports];
+        }
 
         // Serializes every event write: sequence allocation and enqueue happen as one atomic
         // step, so concurrent producers (a tool reporting progress from several threads) cannot
@@ -2106,7 +2149,7 @@ public sealed class AgentSession : IAgentSession
                     {
                         var commit = owner.CommitTurn(Id, InterruptedTurnMessages, Profile.Options,
                             Profile.ModelIdentity, truncated: true, AuthoredInput,
-                            AgentTurnUsage.FromDetails(InterruptedUsage));
+                            AgentTurnUsage.FromDetails(InterruptedUsage), GetChildReports());
                         owner.PublishTrimEvent(commit);
                     }
                     catch (Exception exception)

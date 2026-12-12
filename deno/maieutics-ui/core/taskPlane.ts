@@ -21,6 +21,7 @@ export function shortTaskId(task: TaskListEntry | TaskSnapshot): string {
 export function taskStatusLabel(task: TaskListEntry | TaskSnapshot): string {
   const status = task.status ?? "unknown";
   const exitCode = task.terminal?.exitCode;
+  if (task.historical) return `${status} · history`;
   return exitCode === undefined ? status : `${status} · exit ${exitCode}`;
 }
 

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using Maieutics.Agent;
+using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Persistence;
 using Microsoft.Data.Sqlite;
@@ -31,6 +32,65 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await TempArea.DeleteAsync(_databaseDirectory, CancellationToken.None);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RetainedChildReportsSurviveReopenAndFollowTheForkBoundary()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = budget.Token;
+        var parent = AgentSessionId.Create();
+        var before = AgentSessionId.Create();
+        var after = AgentSessionId.Create();
+        var unrelated = AgentSessionId.Create();
+        var visibleChild = AgentRunId.Create();
+        var laterChild = AgentRunId.Create();
+        using (var store = new SqliteTranscriptStore(_databasePath))
+        {
+            var first = new AgentTranscriptTurn(AgentRunId.Create(),
+                [new ChatMessage(ChatRole.User, "first"), new ChatMessage(ChatRole.Assistant, "answer")])
+            {
+                ChildReports =
+                [
+                    new AgentChildRunReport(visibleChild.Value, AgentSubagentStatus.Completed, "settled report", true,
+                        new AgentTurnUsage(inputTokens: 3, outputTokens: 4, totalTokens: 7))
+                ]
+            };
+            var later = new AgentTranscriptTurn(AgentRunId.Create(),
+                [new ChatMessage(ChatRole.User, "second"), new ChatMessage(ChatRole.Assistant, "other")])
+            {
+                ChildReports = [new AgentChildRunReport(laterChild.Value, AgentSubagentStatus.Cancelled, null, false, null)]
+            };
+            store.AppendTurn(parent, first, []);
+            store.AppendTurn(parent, later, []);
+            store.CreateForkSession(before, parent, forkPointSeq: 0, title: null);
+            store.CreateForkSession(after, parent, forkPointSeq: 1, title: null);
+            store.SetTitle(unrelated, "standalone");
+        }
+
+        using var reopened = new SqliteTranscriptStore(_databasePath);
+        var resources = new TaskResourceProvider([new AgentTaskResourceSource(_ => null, () => [], reopened.ReadChildReports)]);
+
+        Assert.Empty(await resources.ListSnapshotsAsync(before, token));
+        Assert.Empty(await resources.ListSnapshotsAsync(unrelated, token));
+        var snapshot = Assert.Single(await resources.ListSnapshotsAsync(after, token));
+        Assert.True(snapshot.Historical);
+        Assert.Equal("complete", snapshot.Status);
+        var child = Assert.IsType<AgentSubagentDetail>(snapshot.Agent);
+        Assert.Equal(after.ToString(), child.AgentSessionId);
+        Assert.Equal(visibleChild.ToString(), child.RunId);
+        Assert.Equal("settled report", child.Report);
+        Assert.True(child.ReportTruncated);
+        Assert.Equal(7, child.Usage?.TotalTokens);
+
+        Assert.Equal(snapshot, await resources.CancelSessionTaskByIdAsync(after, visibleChild.ToString(), token));
+        var unknown = await Assert.ThrowsAnyAsync<ResourceException>(
+            () => resources.ReadSessionTaskByIdAsync(after, laterChild.ToString(), token).AsTask());
+        Assert.Equal("resource_not_found", unknown.Code);
+        var cancelled = await resources.ReadSessionTaskByIdAsync(parent, laterChild.ToString(), token);
+        Assert.Equal("cancel", cancelled.Status);
+        Assert.True(cancelled.Historical);
     }
 
     [Fact]

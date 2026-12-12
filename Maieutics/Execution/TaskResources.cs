@@ -151,7 +151,7 @@ internal sealed class TaskResourceProvider : IResourceCatalogProvider
         return new ResourceReadResult(new MemoryStream(body, writable: false), MimeType);
     }
 
-    /// <summary>Reads one live task snapshot without materializing its resource body.</summary>
+    /// <summary>Reads one task snapshot without materializing its resource body.</summary>
     internal async ValueTask<TaskResourceSnapshot?> ReadSnapshotAsync(
         string uri,
         CancellationToken cancellationToken)
@@ -544,8 +544,8 @@ internal sealed class TerminalTaskResourceSource(TerminalRegistry registry) : IT
 /// model addresses a child run it spawned by session and run identifier, with the plane's
 /// uniform wait and cancel resolving onto the child run's own lifetime. Snapshots are bounded
 /// — lifecycle status, a truncated report preview, and usage — and never carry the child
-/// transcript. Children vanish from the plane when their parent run joins them, and later
-/// turns refetch reports from the parent transcript instead.</summary>
+/// transcript. After the parent joins its children and commits, their retained reports
+/// remain visible within the session lineage.</summary>
 internal sealed class AgentTaskResourceSource : ITaskResourceSource
 {
     internal const string AgentAuthority = "agent";

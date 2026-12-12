@@ -39,7 +39,24 @@ A connected plugin or MCP `web_search` provides search when hosted search is una
 Hosted search suppresses duplicate search functions. Local `web_fetch` requires network access
 under the active permission policy. Each redirect receives a fresh authorization and address
 check. The connection uses the validated address, excludes private and metadata destinations
-and bounds the decoded response before extracting Markdown. The Web and VS Code tool rows display the response media type and distinguish byte truncation from extracted-text truncation.
+and bounds the decoded response before extracting Markdown.
+
+### Hosted tool selection
+
+`EnableCodeInterpreter` opts a profile into OpenAI code interpreter or Anthropic code execution.
+`EnableWebFetch` selects Anthropic web fetch. `FileSearchVectorStoreId` selects the OpenAI vector
+store for file search. These settings require a compatible wire format and endpoint capability.
+Web search, web fetch and execution each have a single visible declaration.
+
+`MaxBuiltinToolCalls` bounds distinct provider calls across model iterations. Responses receives
+`max_tool_calls` and Anthropic search and fetch receive `max_uses`. The runtime counts reported
+calls and stops a turn that exceeds its ceiling. Repeated updates for a single call count once.
+Gemini grounding queries and their citations accompany the answer.
+
+Local fetch allows five redirects, a 20-second overall deadline and a 2 MiB decoded body. Text
+defaults to 50,000 characters with a maximum of 200,000. Binary responses provide a summary.
+Web and VS Code show the media type and distinguish byte and text truncation alongside the
+tool's running or error state.
 
 ## Provider sources
 

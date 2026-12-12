@@ -24,6 +24,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
     private static readonly IReadOnlyList<string> CanonicalCapabilityNames =
     [
         "WebSearch",
+        "WebFetch",
         "FileSearch",
         "CodeInterpreter",
         "Shell",
@@ -53,9 +54,8 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
                     "WebSearch", "FileSearch", "CodeInterpreter", "ComputerUse", "ImageGeneration",
                     "ImageInput", "DocumentInput", "ApplyPatch", "Mcp"
                 ]),
-            // The Anthropic Messages API serves its server-executed web search tool; it has no
-            // equivalent for the other hosted names.
-            ["api.anthropic.com"] = new("anthropic", ["WebSearch", "ImageInput", "DocumentInput"]),
+            ["api.anthropic.com"] = new("anthropic",
+                ["WebSearch", "WebFetch", "CodeInterpreter", "ImageInput", "DocumentInput"]),
             ["generativelanguage.googleapis.com"] = new("google",
                 ["WebSearch", "ImageInput", "DocumentInput"])
         };

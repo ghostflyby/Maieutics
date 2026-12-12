@@ -458,8 +458,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
         // at invocation.
         if (_ideTools is { Gate.HasIdeFrontend: true } family)
             tools.AddRange(family.Tools);
-        var hostedSearch = WebToolSelection.HasHostedSearch(selection.HostedCapabilities);
-        if (!hostedSearch) tools.AddRange(_webFetchFunctions.Functions);
+        var hostedTools = HostedToolCatalog.Create(selection.HostedCapabilities, selection.Settings);
+        var hostedSearch = hostedTools.Any(static tool => tool is HostedWebSearchTool);
+        var hostedFetch = hostedTools.Any(static tool => tool is HostedWebFetchTool);
+        if (!hostedSearch && !hostedFetch) tools.AddRange(_webFetchFunctions.Functions);
         // Global exposed-name uniqueness across the whole MCP union (ADR 0034):
         // adjustment chains can rename tools into collisions that no single server
         // sees, so the union point is the only place the guard can live. The later
@@ -510,7 +512,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         var selectedTools = WebToolSelection.Compose(
             tools,
             hostedSearch,
-            _webFetchFunctions.Functions);
+            _webFetchFunctions.Functions,
+            hostedFetch);
         return new RuntimeProfileLease(
             generationLease,
             mcpLeases,
@@ -522,7 +525,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 selection.Capabilities,
                 selection.HostedCapabilities,
                 selectedTools,
-                HostedToolCatalog.Create(selection.HostedCapabilities),
+                hostedTools,
                 selection.ContextWindow));
     }
 
@@ -1616,7 +1619,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     $"A model profile named '{profileId}' is configured more than once.");
 
             ValidateKeys(profileSection, "Source", "Model", "MaxOutputTokens", "ReasoningEffort",
-                "ContextWindow");
+                "ContextWindow", "EnableWebFetch", "EnableCodeInterpreter", "FileSearchVectorStoreId");
             var contextWindow = ParseContextWindow(profileSection["ContextWindow"]);
             var sourceId = ValidateIdentifier(profileSection["Source"], "source");
             var model = profileSection["Model"];
@@ -1627,7 +1630,14 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
             var settings = new ChatClientProfileSettings(
                 BindNullableInt(profileSection, "MaxOutputTokens"),
-                profileSection["ReasoningEffort"]);
+                profileSection["ReasoningEffort"],
+                profileSection.GetValue<bool>("EnableWebFetch") &&
+                source.Source.FormatCapabilities.Contains("WebFetch", StringComparer.Ordinal),
+                profileSection.GetValue<bool>("EnableCodeInterpreter") &&
+                source.Source.FormatCapabilities.Contains("CodeInterpreter", StringComparer.Ordinal),
+                source.Source.FormatCapabilities.Contains("FileSearch", StringComparer.Ordinal)
+                    ? profileSection["FileSearchVectorStoreId"]
+                    : null);
             settings.Validate();
 
             profiles.Add(new CandidateProfile(
@@ -2024,7 +2034,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 entry.Capabilities,
                 entry.HostedCapabilities,
                 entry.MaxBuiltinToolCalls,
-                entry.ContextWindow);
+                entry.ContextWindow, entry.Key.Settings);
         }
 
         return null;
@@ -2055,7 +2065,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             entry.Capabilities,
             entry.HostedCapabilities,
             entry.MaxBuiltinToolCalls,
-            entry.ContextWindow);
+            entry.ContextWindow, entry.Key.Settings);
     }
 
     private async Task RollbackRuntimeProfileAcquisitionAsync(
@@ -2480,7 +2490,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         AgentModelCapabilities Capabilities,
         IReadOnlyList<string> HostedCapabilities,
         int? MaxBuiltinToolCalls,
-        long? ContextWindow);
+        long? ContextWindow,
+        ChatClientProfileSettings? Settings = null);
 
     private sealed class RuntimeProfileLease(
         ProfileGenerationLease generationLease,

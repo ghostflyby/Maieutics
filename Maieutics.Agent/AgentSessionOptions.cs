@@ -68,9 +68,8 @@ public sealed record AgentSessionOptions
     public int MaxToolProgressEventsPerCall { get; init; } = 256;
 
     /// <summary>Gets the maximum number of provider-side (hosted) built-in tool calls one
-    /// model request may perform, or null when no endpoint limit is configured. Anthropic
-    /// enforces the limit on the wire; other providers count the observed built-in calls and
-    /// fail the request once the ceiling is exceeded.</summary>
+    /// turn may perform, or null when no endpoint limit is configured. Providers with wire
+    /// limits also receive a request ceiling. The turn counts observed calls across iterations.</summary>
     public int? MaxBuiltinToolCalls { get; init; }
 
     /// <summary>Gets the capacity of each run's bounded event stream.</summary>

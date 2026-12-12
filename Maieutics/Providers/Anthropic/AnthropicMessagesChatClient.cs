@@ -166,6 +166,7 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         var blocks = new Dictionary<int, StreamingBlock>();
         var messageUsage = new MessageUsage();
+        var budget = new AgentBuiltinToolBudget(ReadMaxBuiltinToolCalls(options));
         // The BCL parser owns SSE framing (multi-line data, CRLF, comments, and an EOF that
         // closes the final event without a trailing blank line), so the adapter only maps each
         // event payload.
@@ -175,10 +176,13 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
             if (string.IsNullOrWhiteSpace(item.Data)) continue;
 
             foreach (var update in ProcessEvent(item.Data, blocks, messageUsage))
+            {
+                budget.Observe(update.Contents);
                 yield return update;
+            }
         }
 
-        if (blocks.Values.Any(static block => block.Kind == StreamingBlockKind.ToolCall))
+        if (blocks.Values.Any(static block => block.Kind is StreamingBlockKind.ToolCall or StreamingBlockKind.ServerToolUse))
             throw new InvalidDataException("Anthropic ended the response before a tool call was complete.");
     }
 
@@ -461,15 +465,22 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
 
     /// <summary>Builds the provider-neutral server tool call content and attaches the exact wire
     /// block, which is what a later turn replays.</summary>
-    private static WebSearchToolCallContent CreateServerToolUseContent(StreamingBlock block)
+    private static ToolCallContent CreateServerToolUseContent(StreamingBlock block)
     {
+        var arguments = ParseArguments(block.Arguments.ToString());
+        if (block.Name is "code_execution" or "bash_code_execution" or "text_editor_code_execution")
+        {
+            var execution = new CodeInterpreterToolCallContent(block.CallId);
+            ShadeWithRawBlock(execution, block.RawBlock ?? BuildServerToolUseBlock(block, arguments));
+            return execution;
+        }
+
         var content = new WebSearchToolCallContent(block.CallId)
         {
             Queries = new List<string>()
         };
-        var arguments = ParseArguments(block.Arguments.ToString());
         // ParseArguments preserves values as JsonElement, so read the text through the element.
-        if (arguments.TryGetValue("query", out var query))
+        if (arguments.TryGetValue(block.Name == "web_fetch" ? "url" : "query", out var query))
         {
             var text = query switch
             {
@@ -751,6 +762,9 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                     if (cacheLast) WriteCacheControl(writer);
                     writer.WriteEndObject();
                     break;
+                case CodeInterpreterToolCallContent or CodeInterpreterToolResultContent:
+                    if (TryWriteRawBlock(writer, content, cacheLast)) break;
+                    throw new NotSupportedException("Code execution replay requires the original server block.");
                 case WebSearchToolCallContent search:
                     // Replay the exact server_tool_use block Anthropic sent. Its input and id
                     // are what the following result block is bound to.
@@ -861,6 +875,16 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
 
                     writer.WritePropertyName("input_schema");
                     function.JsonSchema.WriteTo(writer);
+                    if (cacheLast) WriteCacheControl(writer);
+                    writer.WriteEndObject();
+                    break;
+                case HostedWebFetchTool:
+                case HostedCodeInterpreterTool:
+                    writer.WriteStartObject();
+                    var fetch = tool is HostedWebFetchTool;
+                    writer.WriteString("type", fetch ? "web_fetch_20250910" : "code_execution_20250825");
+                    writer.WriteString("name", fetch ? "web_fetch" : "code_execution");
+                    if (fetch && maxBuiltinToolCalls is { } maximum) writer.WriteNumber("max_uses", maximum);
                     if (cacheLast) WriteCacheControl(writer);
                     writer.WriteEndObject();
                     break;
@@ -1020,6 +1044,27 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
 
                 return [];
             }
+            case "code_execution_tool_result":
+            case "bash_code_execution_tool_result":
+            case "text_editor_code_execution_tool_result":
+            {
+                var id = block.GetProperty("tool_use_id").GetString()
+                         ?? throw new InvalidDataException("Missing server execution id.");
+                var result = new CodeInterpreterToolResultContent(id) { Outputs = [] };
+                if (block.TryGetProperty("content", out var output) && output.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var key in new[] { "stdout", "stderr" })
+                        if (output.TryGetProperty(key, out var text) && text.ValueKind == JsonValueKind.String &&
+                            text.GetString() is { Length: > 0 } value)
+                            result.Outputs.Add(new TextContent(value));
+                    if (output.TryGetProperty("error_code", out var error) && error.ValueKind == JsonValueKind.String)
+                        result.Outputs.Add(new ErrorContent(error.GetString()));
+                }
+                ShadeWithRawBlock(result, block.Clone());
+                blocks.Remove(index);
+                return [new ChatResponseUpdate(ChatRole.Assistant, [result])];
+            }
+            case "web_fetch_tool_result":
             case "web_search_tool_result":
             {
                 var toolUseId = block.GetProperty("tool_use_id").GetString()
@@ -1034,8 +1079,18 @@ internal sealed class AnthropicMessagesChatClient : IChatClient
                 {
                     [RawBlockProperty] = raw
                 };
-                // A failed search carries an error object instead of a result list; the
-                // provider-neutral error content keeps that visible to the transcript.
+                if (raw.TryGetProperty("content", out var payload) && payload.ValueKind == JsonValueKind.Object)
+                {
+                    if (payload.TryGetProperty("error_code", out var error) && error.ValueKind == JsonValueKind.String)
+                        content.Outputs.Add(new ErrorContent(error.GetString()));
+                    else if (payload.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String &&
+                             Uri.TryCreate(url.GetString(), UriKind.Absolute, out var address) &&
+                             address.Scheme is "https" or "http")
+                        content.Outputs.Add(new TextContent(address.AbsoluteUri)
+                        {
+                            Annotations = [new CitationAnnotation { Url = address }]
+                        });
+                }
                 if (raw.TryGetProperty("content", out var results) &&
                     results.ValueKind == JsonValueKind.Array)
                 {

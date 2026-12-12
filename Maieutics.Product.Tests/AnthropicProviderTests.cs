@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
 using Microsoft.Extensions.AI;
 
@@ -12,6 +13,51 @@ namespace Maieutics.Product.Tests;
 [Collection(ProductIntegrationCollection.Name)]
 public sealed class AnthropicProviderTests
 {
+    [Fact(Timeout = 15_000)]
+    public async Task ServerFetchAndExecutionPreserveTheirCallIdsAndResults()
+    {
+        await using var server = new FakeAnthropicServer(
+            """
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"fetch","name":"web_fetch","input":{"url":"https://example.org/"}}}
+
+            data: {"type":"content_block_stop","index":0}
+
+            data: {"type":"content_block_start","index":1,"content_block":{"type":"web_fetch_tool_result","tool_use_id":"fetch","content":{"type":"web_fetch_result","url":"https://example.org/"}}}
+
+            data: {"type":"content_block_stop","index":1}
+
+            data: {"type":"content_block_start","index":2,"content_block":{"type":"server_tool_use","id":"code","name":"bash_code_execution","input":{"command":"echo ok"}}}
+
+            data: {"type":"content_block_stop","index":2}
+
+            data: {"type":"content_block_start","index":3,"content_block":{"type":"bash_code_execution_tool_result","tool_use_id":"code","content":{"type":"bash_code_execution_result","stdout":"ok"}}}
+
+            data: {"type":"content_block_stop","index":3}
+
+            data: {"type":"message_stop"}
+
+            """);
+        using var client = new AnthropicMessagesChatClient("claude-test", "fixture", server.Endpoint);
+        var token = TestContext.Current.CancellationToken;
+        var options = new ChatOptions { Tools = [new HostedWebFetchTool(), new HostedCodeInterpreterTool()] };
+        var parts = new List<AIContent>();
+        await foreach (var update in client.GetStreamingResponseAsync("hello", options, token))
+            parts.AddRange(update.Contents);
+        var tools = (await server.Request.WaitAsync(token)).Body.GetProperty("tools");
+        Assert.Equal("web_fetch_20250910", tools[0].GetProperty("type").GetString());
+        Assert.Equal("code_execution_20250825", tools[1].GetProperty("type").GetString());
+        Assert.Equal("fetch", Assert.Single(parts.OfType<WebSearchToolCallContent>()).CallId);
+        var fetch = Assert.Single(parts.OfType<WebSearchToolResultContent>());
+        Assert.Equal("fetch", fetch.CallId);
+        Assert.NotNull(fetch.Outputs);
+        Assert.Equal("https://example.org/", Assert.IsType<TextContent>(Assert.Single(fetch.Outputs)).Text);
+        Assert.Equal("code", Assert.Single(parts.OfType<CodeInterpreterToolCallContent>()).CallId);
+        var code = Assert.Single(parts.OfType<CodeInterpreterToolResultContent>());
+        Assert.Equal("code", code.CallId);
+        Assert.NotNull(code.Outputs);
+        Assert.Equal("ok", Assert.IsType<TextContent>(Assert.Single(code.Outputs)).Text);
+    }
+
     [Fact(Timeout = 15_000)]
     public async Task StreamsTextUsingConfiguredEndpointApiKeyAndModel()
     {

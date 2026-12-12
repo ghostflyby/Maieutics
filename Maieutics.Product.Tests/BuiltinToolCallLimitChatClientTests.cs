@@ -9,6 +9,17 @@ namespace Maieutics.Product.Tests;
 /// than the configured limit, and pass everything through when no limit is configured.</summary>
 public sealed class BuiltinToolCallLimitChatClientTests
 {
+    [Fact]
+    public void RepeatedFramesCountOnceAndLaterIterationsShareTheCeiling()
+    {
+        var budget = new AgentBuiltinToolBudget(2);
+        budget.Observe([new WebSearchToolCallContent("a"), new WebSearchToolCallContent("a")], 1);
+        budget.Observe([new FunctionCallContent("local", "echo"), new CodeInterpreterToolCallContent("b")], 2);
+        var error = Assert.Throws<AgentToolLimitExceededException>(() =>
+            budget.Observe([new WebSearchToolCallContent("a")], 3));
+        Assert.Equal(2, error.Maximum);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task WithoutALimitEveryUpdateIsPassedThrough()
     {

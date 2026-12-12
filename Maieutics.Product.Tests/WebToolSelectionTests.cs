@@ -6,6 +6,15 @@ namespace Maieutics.Product.Tests;
 public sealed class WebToolSelectionTests
 {
     [Fact]
+    public void HostedFetchKeepsOnlyOneLocalSearchAndNoLocalFetch()
+    {
+        var search = Function("web_search");
+        var fetch = Function("web_fetch");
+        var tools = WebToolSelection.Compose([search, Function("web_search"), fetch], false, [fetch], true);
+        Assert.Same(search, Assert.Single(tools));
+    }
+
+    [Fact]
     public void HostedSearchSuppressesLocalSearchAndFetch()
     {
         var localSearch = Function("web_search");

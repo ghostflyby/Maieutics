@@ -638,7 +638,7 @@ public sealed class AgentSession : IAgentSession
         ValidateModelCapabilities(profile, run.Tools.Count);
         var recordingClient = new RecordingChatClient(profile.ChatClient, _objectStore,
             profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput),
-            profile.Capabilities.HasFlag(AgentModelCapabilities.DocumentInput));
+            profile.Capabilities.HasFlag(AgentModelCapabilities.DocumentInput), options.MaxBuiltinToolCalls);
         using var budget = options.MaxTurnDuration > TimeSpan.Zero
             ? new AgentTurnDurationBudget(options.MaxTurnDuration, cancellationToken, options.Clock)
             : null;
@@ -1705,8 +1705,10 @@ public sealed class AgentSession : IAgentSession
         IChatClient innerClient,
         IAgentObjectStore? objectStore,
         bool supportsImages,
-        bool supportsDocuments) : IChatClient
+        bool supportsDocuments,
+        int? maxBuiltinToolCalls) : IChatClient
     {
+        private readonly AgentBuiltinToolBudget _hostedBudget = new(maxBuiltinToolCalls);
         private readonly Lock _gate = new();
         private readonly List<RecordedIteration> _iterations = [];
         private int _iterationCount;
@@ -1724,6 +1726,7 @@ public sealed class AgentSession : IAgentSession
                     .ConfigureAwait(false), options, cancellationToken)
                 .ConfigureAwait(false);
             ValidateConversationId(response.ConversationId);
+            _hostedBudget.Observe(response.Messages.SelectMany(static message => message.Contents), iteration);
             AddIteration(iteration, request, response.Messages);
             return response;
         }
@@ -1794,6 +1797,7 @@ public sealed class AgentSession : IAgentSession
                                    .ConfigureAwait(false))
                 {
                     ValidateConversationId(update.ConversationId);
+                    _hostedBudget.Observe(update.Contents, iteration);
                     updates.Add(update.Clone());
                     var observer = _updateObserver;
                     if (observer is not null) await observer(iteration, update, cancellationToken).ConfigureAwait(false);

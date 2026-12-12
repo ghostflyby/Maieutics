@@ -9,6 +9,32 @@ namespace Maieutics.Product.Tests;
 /// <summary>Profile-level output and reasoning controls reach both OpenAI wire flavors.</summary>
 public sealed class OpenAiProfileControlsTests
 {
+    [Fact(Timeout = 30_000)]
+    public async Task ResponsesCarriesOnlyTheSelectedVectorStoreAndOneInterpreter()
+    {
+        await using var provider = new GatedModelProvider(ModelApiFlavor.Responses, ProviderGateMode.Scripted,
+            model: "test-model", answer: "answer");
+        using var client = CreateClient("Responses", provider.Endpoint);
+        var token = TestContext.Current.CancellationToken;
+        var tools = HostedToolCatalog.Create(["FileSearch", "CodeInterpreter", "FileSearch"],
+            new ChatClientProfileSettings(EnableCodeInterpreter: true, FileSearchVectorStoreId: "vs_fixture"));
+        var options = new ChatOptions
+        {
+            Tools = [.. tools],
+            AdditionalProperties = new AdditionalPropertiesDictionary { [AgentChatOptionKeys.MaxBuiltinToolCalls] = 3 }
+        };
+        await foreach (var _ in client.GetStreamingResponseAsync("hello", options, token))
+        {
+        }
+
+        var body = await provider.RequestBodyAsync(token);
+        Assert.Equal(3, body.GetProperty("max_tool_calls").GetInt32());
+        var sent = body.GetProperty("tools").EnumerateArray().ToArray();
+        var search = Assert.Single(sent, tool => tool.GetProperty("type").GetString() == "file_search");
+        Assert.Equal("vs_fixture", Assert.Single(search.GetProperty("vector_store_ids").EnumerateArray()).GetString());
+        Assert.Single(sent, tool => tool.GetProperty("type").GetString() == "code_interpreter");
+    }
+
     [Theory(Timeout = 30_000)]
     [InlineData("Responses")]
     [InlineData("ChatCompletions")]

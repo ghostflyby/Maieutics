@@ -23,7 +23,8 @@ internal sealed class BuiltinToolCallLimitChatClient(IChatClient innerClient) : 
         var response = await innerClient
             .GetResponseAsync(messages, options, cancellationToken)
             .ConfigureAwait(false);
-        AssertWithinLimit(response.Messages.SelectMany(static message => message.Contents), options);
+        new AgentBuiltinToolBudget(ReadMaxBuiltinToolCalls(options))
+            .Observe(response.Messages.SelectMany(static message => message.Contents));
         return response;
     }
 
@@ -34,18 +35,11 @@ internal sealed class BuiltinToolCallLimitChatClient(IChatClient innerClient) : 
         [System.Runtime.CompilerServices.EnumeratorCancellation]
         CancellationToken cancellationToken = default)
     {
-        var seen = 0;
-        var limit = ReadMaxBuiltinToolCalls(options);
+        var budget = new AgentBuiltinToolBudget(ReadMaxBuiltinToolCalls(options));
         await foreach (var update in innerClient.GetStreamingResponseAsync(messages, options, cancellationToken)
                            .ConfigureAwait(false))
         {
-            if (limit is { } ceiling)
-            {
-                seen += CountBuiltinCalls(update.Contents);
-                if (seen > ceiling)
-                    throw new AgentToolLimitExceededException("MaxBuiltinToolCalls", ceiling);
-            }
-
+            budget.Observe(update.Contents);
             yield return update;
         }
     }
@@ -63,26 +57,5 @@ internal sealed class BuiltinToolCallLimitChatClient(IChatClient innerClient) : 
                value is int limit
             ? limit
             : null;
-    }
-
-    private static void AssertWithinLimit(IEnumerable<AIContent> contents, ChatOptions? options)
-    {
-        if (ReadMaxBuiltinToolCalls(options) is not { } ceiling) return;
-
-        if (CountBuiltinCalls(contents) > ceiling)
-            throw new AgentToolLimitExceededException("MaxBuiltinToolCalls", ceiling);
-    }
-
-    /// <summary>Counts provider-executed tool calls. Every hosted tool content derives from
-    /// <see cref="ToolCallContent" />; the local function contract is excluded because the
-    /// runtime bounds those separately.</summary>
-    private static int CountBuiltinCalls(IEnumerable<AIContent> contents)
-    {
-        var count = 0;
-        foreach (var content in contents)
-            if (content is ToolCallContent and not FunctionCallContent)
-                count++;
-
-        return count;
     }
 }

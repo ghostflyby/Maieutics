@@ -575,7 +575,7 @@ internal sealed class PluginModelProviderSource(
             ],
             PluginModelProviderProtocol.OpenAiChat => ["ImageInput", "Shell"],
             PluginModelProviderProtocol.AnthropicMessages =>
-                ["WebSearch", "ImageInput", "DocumentInput", "Shell"],
+                ["WebSearch", "WebFetch", "CodeInterpreter", "ImageInput", "DocumentInput", "Shell"],
             PluginModelProviderProtocol.Gemini =>
                 ["WebSearch", "ImageInput", "DocumentInput", "Shell"],
             _ => []

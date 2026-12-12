@@ -6,6 +6,7 @@ import {
   formatConversationMessage,
   historyErrorMessageKey,
 } from "../localization.ts";
+import { fetchDiagnosticText } from "../core/fetchDiagnostics.ts";
 import { branchNeighbors } from "../core/branches.ts";
 import { ConversationRuntime, ConversationViewState, isActivity } from "../core/runtime.ts";
 import type { ConversationEntry, TextContent } from "../core/types.ts";
@@ -172,17 +173,7 @@ const textValue = computed(() => {
   if (collapsed.value) return current.preview;
   return content.value?.text;
 });
-const fetchDetails = computed(() => {
-  const fetch = entry.value?.fetch;
-  if (!fetch) return;
-  const details = [fetch.contentType];
-  if (fetch.bodyTruncated) details.push(localize(messages.fetchBodyLimit));
-  if (fetch.contentTruncated) details.push(localize(messages.fetchCharacterLimit));
-  if (fetch.truncated && !fetch.bodyTruncated && !fetch.contentTruncated) {
-    details.push(localize(messages.fetchTruncated));
-  }
-  return details.join(" · ");
-});
+const fetchDetails = computed(() => fetchDiagnosticText(entry.value?.fetch, localize));
 const showHeading = computed(() => !props.joinsPreviousTool || activity.value || writing.value);
 const usage = computed(() => usageIndicator(entry.value?.usage));
 const navigation = computed(() => entry.value?.branch?.navigation);

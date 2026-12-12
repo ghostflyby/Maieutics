@@ -93,7 +93,7 @@ public sealed class GeminiProviderTests
     {
         await using var server = new FakeGeminiServer(
             """
-            data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://example.com","title":"Example"}}]}}]}
+            data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"groundingMetadata":{"webSearchQueries":["example","example"],"groundingChunks":[{"web":{"uri":"https://example.com","title":"Example"}}]}}]}
 
             """);
         using var client = GeminiChatClientFactory.Create(
@@ -122,6 +122,9 @@ public sealed class GeminiProviderTests
             parts[1].GetProperty("inlineData").GetProperty("data").GetString());
         var tools = request.Body.GetProperty("tools");
         Assert.Contains(tools.EnumerateArray(), static tool => tool.TryGetProperty("googleSearch", out _));
+        var call = Assert.Single(updates.SelectMany(static update => update.Contents)
+            .OfType<WebSearchToolCallContent>());
+        Assert.Equal(["example"], call.Queries);
         var citation = Assert.Single(updates.SelectMany(static update => update.Contents)
             .OfType<TextContent>()
             .SelectMany(static content => content.Annotations ?? Array.Empty<AIAnnotation>())

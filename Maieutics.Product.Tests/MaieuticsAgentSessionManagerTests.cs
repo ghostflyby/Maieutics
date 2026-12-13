@@ -461,6 +461,38 @@ public sealed class MaieuticsAgentSessionManagerTests : IAsyncDisposable
         Assert.False(manager.IsLive(stored));
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task FamilyHandlesAreBoundedWhileLiveStoresSurviveEviction()
+    {
+        var ids = Enumerable.Range(0, 3 * MaieuticsAgentSessionManager.FamilyConnectionCapacity)
+            .Select(_ => AgentSessionId.Create()).ToArray();
+        foreach (var id in ids)
+        {
+            using var store = new SqliteTranscriptStore(FamilyPath(id));
+            store.AppendTurn(id, Turn("1", "Initial", "Answer"), []);
+        }
+        var manager = CreateManager();
+        await using (manager)
+        {
+            Assert.Equal(ids.Length, manager.ListStoredSessions().Count);
+            Assert.InRange(manager.OpenFamilyConnections, 1, MaieuticsAgentSessionManager.FamilyConnectionCapacity);
+            var token = TestContext.Current.CancellationToken;
+            await Parallel.ForEachAsync(ids, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 12 },
+                (id, _) =>
+                {
+                    manager.SetTitle(id, id.ToString());
+                    Assert.Equal(id.ToString(), Assert.Single(manager.ListFamily(id)).Title);
+                    Assert.Equal(1, manager.ReadStoredHistory(id, 0, 2, null)?.Count);
+                    Assert.InRange(manager.OpenFamilyConnections, 1, MaieuticsAgentSessionManager.FamilyConnectionCapacity);
+                    return ValueTask.CompletedTask;
+                });
+            Assert.All(manager.ListStoredSessions(), item => Assert.Equal(item.Id.ToString(), item.Title));
+        }
+        Assert.Equal(0, manager.OpenFamilyConnections);
+        using var reopened = new SqliteTranscriptStore(FamilyPath(ids[0]));
+        Assert.Equal(ids[0].ToString(), Assert.Single(reopened.ListSessions()).Title);
+    }
+
     private MaieuticsAgentSessionManager CreateManager()
     {
         return new MaieuticsAgentSessionManager(

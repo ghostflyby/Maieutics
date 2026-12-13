@@ -86,7 +86,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             var boundaries = _sessionManager.FindCommittedTurnBoundaries(
                 session.Id, snapshot.Turns.Select(static turn => turn.RunId).ToArray());
             var targets = new Dictionary<string, FrontendBranchTarget>(boundaries.Count, StringComparer.Ordinal);
-            var branchIndex = BuildBranchIndex();
+            var branchIndex = BuildBranchIndex(session.Id);
             foreach (var turn in snapshot.Turns)
             {
                 if (boundaries.TryGetValue(turn.RunId, out var keepCount))
@@ -873,10 +873,10 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
     /// <summary>Snapshots the stored session descriptors that decide which sessions share a fork
     /// point. Null when persistence is off, because forks cannot exist without stored history.</summary>
-    private BranchIndex? BuildBranchIndex()
+    private BranchIndex? BuildBranchIndex(AgentSessionId? member = null)
     {
         if (!_sessionManager.PersistenceEnabled) return null;
-        var descriptors = _sessionManager.ListStoredSessions();
+        var descriptors = member is { } id ? _sessionManager.ListFamily(id) : _sessionManager.ListStoredSessions();
         if (descriptors.Count == 0) return null;
         var byId = new Dictionary<string, AgentSessionDescriptor>(descriptors.Count, StringComparer.Ordinal);
         foreach (var descriptor in descriptors)
@@ -958,7 +958,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         return new FrontendBranchTarget(run.ToString(), target.KeepCount, target.Input is not null,
             Truncated: latestTruncated,
             CanContinue: latestTruncated,
-            Navigation: BuildBranchIndex()?.NavigationFor(id, target.KeepCount));
+            Navigation: BuildBranchIndex(id)?.NavigationFor(id, target.KeepCount));
     }
 
     internal FrontendCommittedInput GetCommittedInput(string sessionId, string runId)
@@ -969,7 +969,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         if (_sessionManager.FindCommittedTurn(id, new AgentRunId(parsed)) is not { } target)
             throw new FrontendFailureException(FrontendErrors.NotFound, "No eligible committed turn matches the run.");
         return new(new FrontendBranchTarget(parsed.ToString("N"), target.KeepCount, target.Input is not null,
-                Navigation: BuildBranchIndex()?.NavigationFor(id, target.KeepCount)),
+                Navigation: BuildBranchIndex(id)?.NavigationFor(id, target.KeepCount)),
             target.Input is { } input ? FrontendTranscriptMapper.ToInput(input) : null);
     }
 

@@ -37,8 +37,8 @@ This document covers three foundational engineering tracks: resolving concrete r
 ### 1.4 REPL Policy & SQLite Persistence Optimization
 - **REPL policy**: Cache the resolved `esbuild.wasm` path in memory and reuse the computed `DenoReplPolicy` inside `DenoReplProcess.StartAsync` instead of running `DenoReplPolicyBuilder.BuildAsync` (spawning `deno eval` + walking up to 10,000 workspace entries) 2–3 times per REPL launch.
 - **SQLite connections & history paging**:
-  - Maintain a lightweight central session catalog (or bounded LRU cache for family `SqliteConnection` instances) so `ListStoredSessions` / `ResolveFamily` never open and pin hundreds of SQLite WAL connections forever.
-  - Eliminate redundant `FindCommittedTurnBoundaries` queries on view open and single-pass serialize `FrontendCommittedHistory` pages instead of serializing twice to count bytes.
+  - A session manager opens up to eight family databases at once. Idle connections are evicted in least-recently-used order. A branch refresh reads only its family.
+  - Transcript and history reads share committed run positions with branch lookups. History pages contain up to 32 turns and count up to 6 MiB of encoded turn data. Each turn is encoded once. Durable cursors retain the original prefix across new commits.
 - **Search globs**: Cache compiled `Regex` instances in `Maieutics/Execution/SearchGlobs.cs` instead of recompiling per visited file.
 
 ---

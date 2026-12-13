@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Maieutics.Agent;
@@ -14,28 +15,50 @@ internal sealed class FrontendCommittedHistory(MaieuticsAgentSessionManager sess
     private const int CursorLifetimeSeconds = 600;
     private readonly byte[] _cursorKey = RandomNumberGenerator.GetBytes(32);
 
-    internal FrontendHistoryPage Read(string sessionId, string? cursor, int limit, long start)
+    internal ReadOnlyMemory<byte> Read(string sessionId, string? cursor, int limit, long start)
     {
         var state = Begin(sessionId, cursor, query: null, limit, start);
         var (position, turns) = Load(state, limit);
-        var page = new List<FrontendTranscriptTurn>();
-        var remaining = PageByteBudget;
+        return WritePage(position.Durable ? "durable" : "retained", position.Total, position.Offset,
+            turns.Select(turn => FrontendTranscriptMapper.ToTurn(turn, sanitize: position.Durable)),
+            next => Encode(position with { Offset = next }));
+    }
+
+    internal static ReadOnlyMemory<byte> WritePage(string coverage, long total, long offset,
+        IEnumerable<FrontendTranscriptTurn> turns, Func<long, string> cursor, int remaining = PageByteBudget)
+    {
+        var output = new ArrayBufferWriter<byte>();
+        using var writer = new Utf8JsonWriter(output);
+        writer.WriteStartObject();
+        writer.WriteString("coverage", coverage);
+        writer.WriteNumber("total", total);
+        writer.WriteNumber("offset", offset);
+        writer.WriteStartArray("turns");
+        var next = offset;
+        var scratch = new ArrayBufferWriter<byte>();
+        using var item = new Utf8JsonWriter(scratch);
         foreach (var turn in turns)
         {
-            var mapped = FrontendTranscriptMapper.ToTurn(turn, sanitize: position.Durable);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(mapped, FrontendJsonContext.Default.FrontendTranscriptTurn).Length;
-            if (bytes > remaining)
+            scratch.ResetWrittenCount();
+            item.Reset(scratch);
+            JsonSerializer.Serialize(item, turn, FrontendJsonContext.Default.FrontendTranscriptTurn);
+            item.Flush();
+            if (scratch.WrittenCount > remaining)
             {
-                if (page.Count == 0)
+                if (next == offset)
                     throw new FrontendFailureException("history_turn_too_large", "The committed turn exceeds the page byte limit. Select another range.");
                 break;
             }
-            remaining -= bytes;
-            page.Add(mapped);
+
+            writer.WriteRawValue(scratch.WrittenSpan, skipInputValidation: true);
+            remaining -= scratch.WrittenCount;
+            next++;
         }
-        var next = position.Offset + page.Count;
-        return new(position.Durable ? "durable" : "retained", position.Total,
-            position.Offset, page.ToArray(), next < position.Total ? Encode(position with { Offset = next }) : null);
+        writer.WriteEndArray();
+        if (next < total) writer.WriteString("cursor", cursor(next));
+        writer.WriteEndObject();
+        writer.Flush();
+        return output.WrittenMemory;
     }
 
     internal FrontendHistorySearchPage Search(string sessionId, string query, string? cursor, int limit)
@@ -137,7 +160,7 @@ internal sealed class FrontendCommittedHistory(MaieuticsAgentSessionManager sess
     {
         var payload = JsonSerializer.SerializeToUtf8Bytes(cursor, FrontendJsonContext.Default.FrontendHistoryCursor);
         var mac = HMACSHA256.HashData(_cursorKey, payload);
-        return Convert.ToBase64String([..mac, ..payload]).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        return Convert.ToBase64String([.. mac, .. payload]).Replace('+', '-').Replace('/', '_').TrimEnd('=');
     }
 
     private FrontendHistoryCursor Decode(string encoded)

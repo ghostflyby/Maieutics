@@ -1,27 +1,24 @@
+using Maieutics.DenoExecution;
+
 namespace Maieutics.DenoRepl;
 
-/// <summary>
-///     Materializes the Deno REPL host and script client into one per-process module root.
-/// </summary>
-internal sealed class DenoReplModule
+internal sealed class DenoReplModule(DenoModuleCache? cache = null) : IDisposable
 {
-    /// <summary>The embedded-resource root (shared with PluginHostModule): resource
-    /// names are package-relative paths batch-embedded by glob, so the materializer
-    /// enumerates the manifest instead of a hand-maintained table and can never drift
-    /// from what was embedded.</summary>
-    private const string ResourcePrefix = "Deno/";
-
-    private static readonly string[] MaterializedPackages =
-    [
-        "maieutics-deno-repl",
-        "maieutics-plugin-sdk",
-        "maieutics-runtime",
-        "shared",
-        "maieutics-repl-client"
-    ];
-
     private readonly Lazy<MaterializedModules> _modules =
-        new(Materialize, LazyThreadSafetyMode.ExecutionAndPublication);
+        new(() => Materialize((cache ?? DenoModuleCache.Default).Root));
+
+    private readonly Lock _gate = new();
+    private Task? _warmup;
+
+    internal Task StartWarmup(Func<Task> warm)
+    {
+        lock (_gate) return _warmup ??= warm();
+    }
+
+    internal Task WaitForWarmupAsync(CancellationToken token)
+    {
+        lock (_gate) return _warmup?.WaitAsync(token) ?? Task.CompletedTask;
+    }
 
     internal string ClientUrl => _modules.Value.ClientUrl;
 
@@ -36,52 +33,45 @@ internal sealed class DenoReplModule
 
     internal string ConfigFile => _modules.Value.ConfigFile;
 
-    internal string LockFile => _modules.Value.LockFile;
+    // Deno prunes the workspace lock to the standalone REPL graph on first use.
+    private readonly Lazy<string> _lockFile = new(() =>
+    {
+        var root = (cache ?? DenoModuleCache.Default).Root;
+        var folder = Directory.CreateTempSubdirectory("mc-repl-lock-");
+        var path = Path.Combine(folder.FullName, "deno.lock");
+        try
+        {
+            File.Copy(Path.Combine(root, "maieutics-deno-repl/deno.lock"), path);
+            return path;
+        }
+        catch
+        {
+            folder.Delete(true);
+            throw;
+        }
+    });
+
+    internal string LockFile => _lockFile.Value;
+
+    private int _disposed;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (_lockFile.IsValueCreated && Path.GetDirectoryName(_lockFile.Value) is { } folder)
+            Directory.Delete(folder, true);
+    }
 
     internal string ModuleDirectory => _modules.Value.ModuleDirectory;
 
-    private static MaterializedModules Materialize()
+    private static MaterializedModules Materialize(string root)
     {
-        var root = Path.Combine(Path.GetTempPath(), $"mc-repl-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(root);
-        foreach (var (resource, relativePath) in MaterializedResources())
-            WriteEmbedded(resource, Path.Combine(root, relativePath));
-
         return new MaterializedModules(
             new Uri(Path.Combine(root, "maieutics-repl-client/mod.ts")).AbsoluteUri,
             new Uri(Path.Combine(root, "maieutics-deno-repl/main.ts")).AbsoluteUri,
             new Uri(Path.Combine(root, "maieutics-deno-repl/process_main.ts")).AbsoluteUri,
             Path.Combine(root, "maieutics-deno-repl/deno.json"),
-            Path.Combine(root, "maieutics-deno-repl/deno.lock"),
             root);
-    }
-
-    private static IEnumerable<(string Resource, string RelativePath)> MaterializedResources()
-    {
-        var assembly = typeof(DenoReplModule).Assembly;
-        foreach (var name in assembly.GetManifestResourceNames())
-        {
-            if (!name.StartsWith(ResourcePrefix, StringComparison.Ordinal)) continue;
-            var relative = name[ResourcePrefix.Length..];
-            var package = relative.Contains('/')
-                ? relative[..relative.IndexOf('/', StringComparison.Ordinal)]
-                : relative;
-            if (!MaterializedPackages.Contains(package)) continue;
-            yield return (name, relative);
-        }
-    }
-
-    internal static void WriteEmbedded(string resourceName, string path)
-    {
-        using var stream = typeof(DenoReplModule).Assembly.GetManifestResourceStream(resourceName)
-                           ?? throw new InvalidOperationException(
-                               $"Missing embedded Deno module '{resourceName}'.");
-        using var reader = new StreamReader(stream);
-        var source = reader.ReadToEnd();
-        Directory.CreateDirectory(
-            Path.GetDirectoryName(path) ??
-            throw new InvalidOperationException($"Cannot resolve the directory for '{path}'."));
-        File.WriteAllText(path, source);
     }
 
     private sealed record MaterializedModules(
@@ -89,6 +79,5 @@ internal sealed class DenoReplModule
         string MainUrl,
         string ProcessMainUrl,
         string ConfigFile,
-        string LockFile,
         string ModuleDirectory);
 }

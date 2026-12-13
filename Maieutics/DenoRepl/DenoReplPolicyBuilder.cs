@@ -44,7 +44,8 @@ internal static class DenoReplPolicyBuilder
         CancellationToken cancellationToken = default,
         bool restrictNativeRun = false,
         WorkspaceSnapshot? workspaceSnapshot = null,
-        PermissionPreset? preset = null)
+        PermissionPreset? preset = null,
+        EsbuildResolution? resolution = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         ArgumentException.ThrowIfNullOrWhiteSpace(moduleDirectory);
@@ -53,14 +54,18 @@ internal static class DenoReplPolicyBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(lockFile);
         ArgumentException.ThrowIfNullOrWhiteSpace(ipcAddress);
         ArgumentNullException.ThrowIfNull(logger);
-        var esbuildWasm = await ResolveEsbuildWasmAsync(
-                executable,
-                configFile,
-                lockFile,
-                logger,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (esbuildWasm is null) return null;
+        cancellationToken.ThrowIfCancellationRequested();
+        var key = new EsbuildResolution.Key(executable, workingDirectory, configFile, lockFile,
+            Environment.GetEnvironmentVariable("DENO_DIR"), Environment.GetEnvironmentVariable("PATH"),
+            File.GetLastWriteTimeUtc(configFile), File.GetLastWriteTimeUtc(lockFile));
+        var esbuildWasm = resolution?.Find(key);
+        if (esbuildWasm is null)
+        {
+            esbuildWasm = await ResolveEsbuildWasmAsync(executable, configFile, lockFile, logger,
+                cancellationToken).ConfigureAwait(false);
+            if (esbuildWasm is null) return null;
+            resolution?.Remember(key, esbuildWasm);
+        }
         var policy = Build(moduleDirectory, workingDirectory, configFile, lockFile, ipcAddress, esbuildWasm,
             windowsPipeName, acquirer, ownerSessionId, workspaceSnapshot, preset);
         if (!restrictNativeRun) return policy;
@@ -371,4 +376,18 @@ internal static class DenoReplPolicyBuilder
         // uses its local path verbatim; no canonicalization is performed here.
         return File.Exists(wasmUrl.LocalPath) ? wasmUrl.LocalPath : null;
     }
+}
+
+internal sealed class EsbuildResolution
+{
+    internal sealed record Key(string Executable, string WorkingDirectory, string ConfigFile, string LockFile,
+        string? DenoDirectory, string? SearchPath, DateTime ConfigTime, DateTime LockTime);
+
+    private sealed record Entry(Key Key, string Path);
+    private volatile Entry? _last;
+
+    internal string? Find(Key key) =>
+        _last is { } entry && entry.Key == key && File.Exists(entry.Path) ? entry.Path : null;
+
+    internal void Remember(Key key, string path) => _last = new Entry(key, path);
 }

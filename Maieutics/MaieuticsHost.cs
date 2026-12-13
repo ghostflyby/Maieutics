@@ -490,6 +490,7 @@ public static class MaieuticsHost
                 OperatingSystem.IsWindows() ? CreateWindowsBootstrap(services) : throw new UnreachableException()
             );
 
+        builder.Services.AddSingleton<DenoModuleCache>();
         builder.Services.AddSingleton<PluginHostModule>();
         // MAIEUTICS_PLUGINS_ROOT relocates the plugin workspace and MAIEUTICS_PLUGIN_APPROVALS
         // the approval registry (portable setups and test isolation); the defaults stay under

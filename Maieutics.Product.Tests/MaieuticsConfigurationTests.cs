@@ -203,7 +203,7 @@ public sealed class MaieuticsConfigurationTests
             await File.WriteAllTextAsync(configurationFile, "one", TestContext.Current.CancellationToken);
             var initialWriteTime = new FileInfo(configurationFile).LastWriteTimeUtc;
 
-            using var provider = MaieuticsConfigurationFileProvider.Create(configurationFile);
+            using var provider = MaieuticsConfigurationFileProvider.Create(configurationFile, usePolling: true);
             var token = provider.Provider.Watch("maieutics.json");
 
             // Inject the race: the write completes and the metadata stamp is restored so a

@@ -61,6 +61,7 @@ internal sealed class LocalDenoReplSessionFactory(
     private readonly ReplControlHost _controlHost =
         controlHost ?? throw new ArgumentNullException(nameof(controlHost));
 
+    private readonly EsbuildResolution _resolution = new();
     private readonly ReplEvalWebSocketHost _evalHost =
         evalHost ?? throw new ArgumentNullException(nameof(evalHost));
 
@@ -115,6 +116,7 @@ internal sealed class LocalDenoReplSessionFactory(
             // arrives — the policy is computed here and re-uses the same esbuild-wasm resolution
             // the kernel-derived start below performs. A resolution failure only disables the
             // pre-cache for this session; the start itself is unchanged.
+            await _modules.WaitForWarmupAsync(startup.Token).ConfigureAwait(false);
             var policy = await DenoReplPolicyCache.PrepareAsync(
                 _replPolicyRegistrar,
                 _options.Executable,
@@ -131,7 +133,8 @@ internal sealed class LocalDenoReplSessionFactory(
                 startup.Token,
                 restrictNativeRun: _restrictNativeRun,
                 workspaceSnapshot: workspaceSnapshot,
-                preset: preset).ConfigureAwait(false);
+                preset: preset,
+                resolution: _resolution).ConfigureAwait(false);
             // The owner-keyed mirror of the same snapshot: the IDE workspace bridge judges a
             // script call against exactly the policy the broker holds for this session's REPL.
             if (policy is not null)
@@ -174,7 +177,8 @@ internal sealed class LocalDenoReplSessionFactory(
                     _restrictNativeRun,
                     _processSandboxMode,
                     workspaceSnapshot,
-                    preset),
+                    preset,
+                    policy),
                 _logger,
                 acquirer,
                 ownerSessionId,

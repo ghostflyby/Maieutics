@@ -59,10 +59,11 @@ public sealed class ReplControlChannelIntegrationTests
         await using (application)
         {
             var options = new DenoReplOptions();
+            using var replModules = new DenoReplModule();
             var factory = new LocalDenoReplSessionFactory(
                 options,
                 controlHost,
-                new DenoReplModule(),
+                replModules,
                 evalHost,
                 outputHost,
                 registry,
@@ -120,10 +121,11 @@ public sealed class ReplControlChannelIntegrationTests
         await using (application)
         {
             var options = new DenoReplOptions();
+            using var replModules = new DenoReplModule();
             var factory = new LocalDenoReplSessionFactory(
                 options,
                 controlHost,
-                new DenoReplModule(),
+                replModules,
                 evalHost,
                 outputHost,
                 registry,
@@ -175,10 +177,11 @@ public sealed class ReplControlChannelIntegrationTests
         await using (application)
         {
             var options = new DenoReplOptions();
+            using var replModules = new DenoReplModule();
             var factory = new LocalDenoReplSessionFactory(
                 options,
                 controlHost,
-                new DenoReplModule(),
+                replModules,
                 evalHost,
                 outputHost,
                 registry,

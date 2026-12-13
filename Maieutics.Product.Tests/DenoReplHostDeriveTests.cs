@@ -274,10 +274,11 @@ public sealed class DenoReplHostDeriveTests
         await using var harness = await CreateFactoryHarnessAsync(deadline.Token, registry, credentials);
 
         var options = new DenoReplOptions { HostDerivedRepl = true, StartupTimeout = TimeSpan.FromSeconds(30) };
+        using var replModules = new DenoReplModule();
         var factory = new LocalDenoReplSessionFactory(
             options,
             harness.ControlHost,
-            new DenoReplModule(),
+            replModules,
             harness.EvalHost,
             harness.OutputHost,
             registry,
@@ -353,10 +354,11 @@ public sealed class DenoReplHostDeriveTests
             // fast and deterministically when the graph is not already cached.
             AutoInstallModuleGraph = false
         };
+        using var replModules = new DenoReplModule();
         var factory = new LocalDenoReplSessionFactory(
             options,
             harness.ControlHost,
-            new DenoReplModule(),
+            replModules,
             harness.EvalHost,
             harness.OutputHost,
             registry,
@@ -440,7 +442,13 @@ public sealed class DenoReplHostDeriveTests
         deadline.CancelAfter(TimeSpan.FromSeconds(150));
         var registry = new ReplControlSessionRegistry();
         var credentials = new ReplControlCredentialRegistry();
-        await using var harness = await CreateRealHostHarnessAsync(deadline.Token, registry, credentials);
+        await using var area = TempArea.Create("repl-plugin");
+        await File.WriteAllTextAsync(Path.Combine(area.Path, "deno.json"),
+            """{"name":"@test/repl","version":"1.0.0"}""", deadline.Token);
+        await File.WriteAllTextAsync(Path.Combine(area.Path, "maieutics.json"),
+            """{"entrypoints":{"worker":{"main":["./mod.ts"]}}}""", deadline.Token);
+        await File.WriteAllTextAsync(Path.Combine(area.Path, "mod.ts"), "export {};", deadline.Token);
+        await using var harness = await CreateRealHostHarnessAsync(deadline.Token, registry, credentials, area.Path);
 
         var options = new DenoReplOptions
         {
@@ -449,10 +457,11 @@ public sealed class DenoReplHostDeriveTests
             ExecutionTimeout = TimeSpan.FromSeconds(60),
             AutoInstallModuleGraph = true
         };
+        using var replModules = new DenoReplModule();
         var factory = new LocalDenoReplSessionFactory(
             options,
             harness.ControlHost,
-            new DenoReplModule(),
+            replModules,
             harness.EvalHost,
             harness.OutputHost,
             registry,
@@ -492,10 +501,10 @@ public sealed class DenoReplHostDeriveTests
     private static async Task<HostHarness> CreateRealHostHarnessAsync(
         CancellationToken cancellationToken,
         ReplControlSessionRegistry registry,
-        ReplControlCredentialRegistry credentials)
+        ReplControlCredentialRegistry credentials, string pluginsRoot)
     {
         var socketPath = ReplControlHost.CreateSocketPath();
-        var manager = CreateManager(registry, broker: null, denoExecutable: null, socketPath);
+        var manager = CreateManager(registry, broker: null, denoExecutable: null, socketPath, pluginsRoot);
         var controlHost = new ReplControlHost(
             socketPath,
             registry,
@@ -693,10 +702,10 @@ public sealed class DenoReplHostDeriveTests
         ReplControlSessionRegistry registry,
         DenoPermissionBroker? broker,
         string? denoExecutable = null,
-        string? socketPath = null)
+        string? socketPath = null, string? pluginsRoot = null)
     {
         return new PluginHostManager(
-            Path.Combine(Path.GetTempPath(), $"mc-repl-derive-{Guid.NewGuid():N}"),
+            pluginsRoot ?? Path.Combine(Path.GetTempPath(), $"mc-repl-derive-{Guid.NewGuid():N}"),
             Path.Combine(Path.GetTempPath(), $"mc-plugin-data-{Guid.NewGuid():N}"),
             socketPath ?? ReplControlHost.CreateSocketPath(),
             new DenoReplOptions { Executable = denoExecutable ?? "deno" },

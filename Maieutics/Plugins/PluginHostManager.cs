@@ -812,7 +812,7 @@ internal sealed partial class PluginHostManager(
                 state is PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency);
         }
 
-        var hostProcessRequired = hostProcess is not null || pluginCount > 0;
+        var hostProcessRequired = hostProcess is not null;
         var state = startup switch
         {
             _ when _readiness.Task.IsFaulted => PluginHostState.Failed,
@@ -856,7 +856,9 @@ internal sealed partial class PluginHostManager(
             // shared runner with process startups. The slot leaves with the spawned
             // child (wired to its completion in DenoRunProcess); the catch below
             // unwinds it when the lifecycle check or the spawn itself fails first.
-            var hostSlot = await InternalDenoProcessGate.AcquireAsync(cancellationToken).ConfigureAwait(false);
+            ChildSlotLease? hostSlot = plan.Enabled.Any(plugin => plugin.Workers.Count > 0)
+                ? await InternalDenoProcessGate.AcquireAsync(cancellationToken).ConfigureAwait(false)
+                : null;
 
             try
             {
@@ -869,7 +871,7 @@ internal sealed partial class PluginHostManager(
             }
             catch
             {
-                hostSlot.Dispose();
+                hostSlot?.Dispose();
                 throw;
             }
         }
@@ -1034,7 +1036,7 @@ internal sealed partial class PluginHostManager(
         return new PluginStartupPlan(enabled, importMerge);
     }
 
-    private void Start(PluginStartupPlan plan, ChildSlotLease hostSlot)
+    private void Start(PluginStartupPlan plan, ChildSlotLease? hostSlot)
     {
         // The contribution engine exists before any generation state is published, so
         // the generation reset and the start seed below both reach it.
@@ -1085,26 +1087,29 @@ internal sealed partial class PluginHostManager(
         // generation's declarations cannot be served to a run.
         _toolCoordinator?.Reset();
 
-        // The root deno.json must exist before the host process starts: it carries the
-        // process import map (host machinery plus the merged plugin entries) that the
-        // host and every plugin worker resolve against.
-        _modules.WriteRootConfig(plan.ImportMerge.Imports);
-        _configPath = WriteConfigFile(_descriptors);
-        _process = PluginHostProcess.Start(
-            new PluginHostProcessOptions(
-                _denoOptions.Executable,
-                _modules.HostUrl,
-                socketPath,
-                _configPath,
-                HostId,
-                _modules.SdkUrl,
-                _modules.WorkerEntryUrl,
-                _modules.ConfigFile,
-                _broker),
-            _logger,
-            hostSlot);
-        _sessionRegistry.RegisterPluginHost(_process.ProcessId, HostId);
-        _processExitObservation = ObserveExitAsync(_process, _configPath);
+        if (hostSlot is { } lease)
+        {
+            // The root deno.json must exist before the host process starts: it carries the
+            // process import map (host machinery plus the merged plugin entries) that the
+            // host and every plugin worker resolve against.
+            _modules.WriteRootConfig(plan.ImportMerge.Imports);
+            _configPath = WriteConfigFile(_descriptors);
+            _process = PluginHostProcess.Start(
+                new PluginHostProcessOptions(
+                    _denoOptions.Executable,
+                    _modules.HostUrl,
+                    socketPath,
+                    _configPath,
+                    HostId,
+                    _modules.SdkUrl,
+                    _modules.WorkerEntryUrl,
+                    _modules.ConfigFile,
+                    _broker),
+                _logger,
+                lease);
+            _sessionRegistry.RegisterPluginHost(_process.ProcessId, HostId);
+            _processExitObservation = ObserveExitAsync(_process, _configPath);
+        }
         StartDynamicMcpCoordinator();
         StartPluginWatcher();
         // The MCP coordinator missed Start()'s seed (it starts later), so publish the
@@ -1532,28 +1537,29 @@ internal sealed partial class PluginHostManager(
         }
     }
 
-    /// <summary>Determines whether the local plugin set (the root project plus every local
-    /// file-import target at/under the plugins root) differs from the currently loaded
-    /// descriptors. The scan is file-only — no Deno toolchain resolution — so every debounced
-    /// watcher event can afford it; registry-installed (jsr:/npm:) plugins are not part of this
-    /// check and still require a manual host-process restart, consistent with the import-map
-    /// change they imply.</summary>
+    /// <summary>Detects project membership, registry input and worker host transitions
+    /// using only local manifests and lock metadata.</summary>
     private bool LocalPluginSetDiffers()
     {
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
-        var scannedRoots = ScanLocalPluginRoots();
+        if (!_registryInputs.SequenceEqual(RegistryImports())) return true;
+        if (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock")))
+            return true;
+        var scannedRoots = ScanLocalPluginRoots(out var scannedWorkers);
         HashSet<string> current;
+        bool localWorkers;
         lock (_gate)
         {
+            localWorkers = _descriptors.Any(plugin => plugin.Workers.Count > 0 && IsWithin(plugin.RootDirectory, pluginsRoot, comparison));
             current = _descriptors
                 .Where(descriptor => IsWithin(descriptor.RootDirectory, pluginsRoot, comparison))
                 .Select(descriptor => NormalizeRoot(descriptor.RootDirectory))
                 .ToHashSet(StringComparer.FromComparison(comparison));
         }
 
-        return !current.SetEquals(scannedRoots);
+        return localWorkers != scannedWorkers || !current.SetEquals(scannedRoots);
     }
 
     /// <summary>Import-target directories outside the plugins root, warned about once per
@@ -1568,21 +1574,25 @@ internal sealed partial class PluginHostManager(
     /// maieutics.json. Roots are normalized full paths; targets resolving outside the
     /// plugins root are skipped with a one-time warning — the watcher cannot see them and
     /// the loaded set never contains them, so they are inert for set management.</summary>
-    private HashSet<string> ScanLocalPluginRoots()
+    private HashSet<string> ScanLocalPluginRoots(out bool workers)
     {
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
         var roots = new HashSet<string>(StringComparer.FromComparison(comparison));
-        if (PluginManifest.TryLoad(pluginsRoot, manifestVariables, out _, out _))
+        workers = false;
+        if (PluginManifest.TryLoad(pluginsRoot, manifestVariables, out var project, out _))
+        {
             roots.Add(NormalizeRoot(pluginsRoot));
+            workers = project.Workers.Count > 0;
+        }
 
         foreach (var importTarget in PluginManifest.ReadLocalImportTargets(pluginsRoot))
         {
             var packageDirectory = Path.GetDirectoryName(importTarget);
             if (packageDirectory is null ||
                 !Directory.Exists(packageDirectory) ||
-                !PluginManifest.TryLoad(packageDirectory, manifestVariables, out _, out _))
+                !PluginManifest.TryLoad(packageDirectory, manifestVariables, out var package, out _))
                 continue;
 
             var normalized = NormalizeRoot(packageDirectory);
@@ -1592,6 +1602,7 @@ internal sealed partial class PluginHostManager(
                 continue;
             }
 
+            workers |= package.Workers.Count > 0;
             roots.Add(normalized);
         }
 
@@ -1664,6 +1675,8 @@ internal sealed partial class PluginHostManager(
                 // repopulated by Start(plan). The new startup task is assigned under the same
                 // lock, so GetStatus never observes the NotStarted blip between reset and
                 // start.
+                _process = null;
+                _configPath = null;
                 _starting = null;
                 _stopping = null;
                 _restart = null;
@@ -2587,6 +2600,15 @@ internal sealed partial class PluginHostManager(
         }
     }
 
+    private readonly PluginRegistryResolver _registryResolver = new();
+    private PluginImportEntry[] _registryInputs = [];
+    private DateTime _registryLock;
+
+    private PluginImportEntry[] RegistryImports() => PluginManifest.ReadImports(pluginsRoot)
+        .Where(entry => entry.Value.StartsWith("jsr:", StringComparison.Ordinal) ||
+                        entry.Value.StartsWith("npm:", StringComparison.Ordinal))
+        .ToArray();
+
     private async Task<List<PluginDescriptor>> ScanPluginsAsync(CancellationToken cancellationToken)
     {
         // The plugins root always exists (EnsurePluginsRoot ran in Start): it is
@@ -2615,35 +2637,16 @@ internal sealed partial class PluginHostManager(
             AddDescriptor(descriptor);
         }
 
-        // Registry-installed plugins: exact-version jsr: dependencies of the root
-        // project are resolved through the Deno toolchain and loaded with the same
-        // sibling manifest contract (docs/plugin-import-resolution.md §9). The
-        // toolchain queries run asynchronously: a cold-cache `deno info` performs
-        // real network fetches and must never block a thread-pool thread.
-        var diagnostics = new List<string>();
-        foreach (var import in PluginManifest.ReadImports(pluginsRoot))
+        _registryLock = File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock"));
+        var inputs = RegistryImports();
+        var resolved = await _registryResolver.ResolveAsync(inputs, _denoOptions.Executable,
+            pluginsRoot, cancellationToken).ConfigureAwait(false);
+        _registryInputs = inputs;
+        foreach (var entry in resolved)
         {
-            if (import.Value.StartsWith("jsr:", StringComparison.Ordinal))
-            {
-                var jsrDescriptor = await PluginRegistryDiscovery.TryLoadJsrAsync(
-                    import.Key,
-                    import.Value,
-                    _denoOptions.Executable,
-                    (url, token) => PluginRegistryDiscovery.DenoInfoLocalPathAsync(_denoOptions.Executable, url, token),
-                    diagnostics,
-                    cancellationToken).ConfigureAwait(false);
-                if (jsrDescriptor is not null) AddDescriptor(jsrDescriptor);
-            }
-            else if (import.Value.StartsWith("npm:", StringComparison.Ordinal))
-            {
-                var npmDescriptor = await PluginRegistryDiscovery.TryLoadNpmAsync(
-                    import.Key, import.Value, _denoOptions.Executable, diagnostics, cancellationToken).ConfigureAwait(false);
-                if (npmDescriptor is not null) AddDescriptor(npmDescriptor);
-            }
-        }
-        foreach (var diagnostic in diagnostics)
-        {
-            _logger.LogWarning("{Diagnostic}.", LogText.Escape(diagnostic));
+            if (entry.Descriptor is not null) AddDescriptor(entry.Descriptor);
+            foreach (var diagnostic in entry.Diagnostics)
+                _logger.LogWarning("{Diagnostic}.", LogText.Escape(diagnostic));
         }
         return result;
     }

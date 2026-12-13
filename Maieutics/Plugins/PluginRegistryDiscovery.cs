@@ -130,7 +130,8 @@ internal static class PluginRegistryDiscovery
         string value,
         string denoExecutable,
         List<string> diagnostics,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, string, CancellationToken, Task<NpmPackageInfo?>>? resolve = null)
     {
         if (!value.StartsWith("npm:", StringComparison.Ordinal))
         {
@@ -138,7 +139,7 @@ internal static class PluginRegistryDiscovery
             return null;
         }
 
-        var package = await NpmPackageAsync(denoExecutable, value, cancellationToken).ConfigureAwait(false);
+        var package = await (resolve ?? NpmPackageAsync)(denoExecutable, value, cancellationToken).ConfigureAwait(false);
         if (package is null)
         {
             diagnostics.Add($"Registry discovery: '{value}' could not be resolved (offline or not found).");

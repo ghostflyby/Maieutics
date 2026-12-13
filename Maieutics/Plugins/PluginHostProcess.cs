@@ -82,6 +82,7 @@ internal sealed class PluginHostProcess : IAsyncDisposable
         };
         startInfo.ArgumentList.Add("run");
         startInfo.ArgumentList.Add("--unstable-worker-options");
+        startInfo.ArgumentList.Add("--no-lock");
         startInfo.ArgumentList.Add($"--config={options.HostConfigFile}");
         // The host is trusted orchestration code and spawns permission-scoped
         // workers; it launches with every Deno permission kind granted so a

@@ -59,7 +59,8 @@ internal static class DenoReplPolicyCache
         CancellationToken cancellationToken = default,
         bool restrictNativeRun = false,
         WorkspaceSnapshot? workspaceSnapshot = null,
-        PermissionPreset? preset = null)
+        PermissionPreset? preset = null,
+        EsbuildResolution? resolution = null)
     {
         EffectivePolicy? policy;
         try
@@ -78,7 +79,8 @@ internal static class DenoReplPolicyCache
                     cancellationToken,
                     restrictNativeRun,
                     workspaceSnapshot,
-                    preset)
+                    preset,
+                    resolution)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

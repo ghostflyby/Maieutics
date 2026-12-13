@@ -135,3 +135,22 @@ Deno.test("defineChatProvider streams chunks through the pull protocol", async (
   const closed = await provider({ phase: "next", streamId: opened.streamId });
   assertEquals(closed.done, true);
 });
+
+Deno.test("Agent events have distinct typed markers from REPL tools", () => {
+  const before = defineExtensionPoint(
+    "AgentToolPreInvoke",
+    (context) => ({ allow: context.tool !== "blocked" }),
+  );
+  const after = defineExtensionPoint("AgentToolPostInvoke", {
+    handler(context) {
+      assertEquals(context.event, "tool.after");
+    },
+  });
+  const session = defineExtensionPoint("SessionLifecycle", (context) => {
+    if (context.event === "turn.completed") assert(context.status);
+  });
+  assert(ExtensionPoint.AgentToolPreInvoke in before);
+  assert(!(ExtensionPoint.ToolPreInvoke in before));
+  assert(ExtensionPoint.AgentToolPostInvoke in after);
+  assert(ExtensionPoint.SessionLifecycle in session);
+});

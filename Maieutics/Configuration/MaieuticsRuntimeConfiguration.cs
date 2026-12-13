@@ -2085,13 +2085,14 @@ internal sealed class MaieuticsRuntimeConfiguration :
         return new AgentModelProfileId($"auto-{Convert.ToHexString(hash.AsSpan(0, 12)).ToLowerInvariant()}");
     }
 
-    private static AgentSessionOptions CreateAgentOptions(
+    private AgentSessionOptions CreateAgentOptions(
         MaieuticsOptions options,
         int? maxBuiltinToolCalls,
         AgentToolApprovalOptions? toolApproval)
     {
         return new AgentSessionOptions
         {
+            Lifecycle = Volatile.Read(ref _pluginHosts)?.CaptureAgentHooks(),
             SystemPrompt = options.SystemPrompt,
             MaxRetainedTurns = options.Agent.MaxRetainedTurns,
             MaxHistoryBytes = options.Agent.MaxHistoryBytes,

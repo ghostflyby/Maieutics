@@ -115,6 +115,8 @@ export type {
   RemoteActor,
 } from "./mod.ts";
 export type {
+  AgentToolContext,
+  AgentToolResultContext,
   ChatProvider,
   ChatProviderChunk,
   ChatProviderContent,
@@ -149,6 +151,7 @@ export type {
   PluginEventInput,
   PluginEventObject,
   PluginEventObjectInput,
+  SessionLifecycleContext,
   SkillGeneration,
   Skills,
   SkillsContext,

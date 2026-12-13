@@ -669,7 +669,8 @@ internal sealed partial class PluginHostManager(
     {
         lock (_gate)
         {
-            return _hostRegistrations
+            if (!_contributionsEnabled) return null;
+            return _contributions?.ActiveExports.Select(item => item.Registration)
                 .FirstOrDefault(registration =>
                     registration.PluginId == pluginId &&
                     registration.ExtensionPoint == ReplExtensionPointName.UiEvent)
@@ -976,10 +977,8 @@ internal sealed partial class PluginHostManager(
     {
         lock (_gate)
         {
-            var active = _descriptors
-                .Where(descriptor => !IsApprovalBlockedLock(descriptor.Id))
-                .ToArray();
-            return PluginModelProviderDeclaration.Read(active);
+            return PluginModelProviderDeclaration.Read(_contributionsEnabled
+                ? _contributions?.ActiveDescriptors ?? [] : []);
         }
     }
 
@@ -1077,6 +1076,7 @@ internal sealed partial class PluginHostManager(
             // process restarts its epochs at zero, and its start seed reconciles
             // everything anyway, so no deferred force may survive the swap.
             _contributions?.Reset();
+            PublishContributionsLock();
         }
 
         // Outside the gate: Reset cancels any describe pass still awaiting the previous
@@ -2122,8 +2122,13 @@ internal sealed partial class PluginHostManager(
     /// running; tool, MCP, skill, prompt, and plugin-UI snapshots are filtered until enabled.</summary>
     internal void SetContributionsEnabled(bool enabled)
     {
-        if (_contributionsEnabled == enabled) return;
-        _contributionsEnabled = enabled;
+        lock (_gate)
+        {
+            if (_contributionsEnabled == enabled) return;
+            _contributionsEnabled = enabled;
+            if (enabled) PublishContributionsLock();
+            else _contributions?.PublishExports([], []);
+        }
         skillCatalog?.SetPluginContributionsEnabled(enabled);
         _logger.LogInformation(
             "Plugin contributions are {State}.", enabled ? "enabled" : "disabled");
@@ -2778,7 +2783,13 @@ internal sealed partial class PluginHostManager(
         }
     }
 
-    /// <summary>Creates the contribution engine and its two kind deliveries (once per
+    private void PublishContributionsLock(IReadOnlyDictionary<string, int>? epochs = null)
+    {
+        _contributions?.PublishExports(_hostRegistrations,
+            _descriptors.Where(item => !IsApprovalBlockedLock(item.Id)), epochs);
+    }
+
+    /// <summary>Creates the contribution engine and its deliveries (once per
     /// manager; restarts only reset the per-generation state). Called at the top of
     /// <see cref="Start"/> so every event point can reach the engine.</summary>
     private void EnsureContributionEngine()
@@ -2801,7 +2812,7 @@ internal sealed partial class PluginHostManager(
             manifestVariables,
             workspaceRootAccessor,
             _logger);
-        engine.Attach([_mcpDelivery, _skillsDelivery]);
+        engine.Attach([_mcpDelivery, _skillsDelivery, new ToolContributionDelivery(() => _toolCoordinator)]);
         _contributions = engine;
     }
 
@@ -2933,6 +2944,7 @@ internal sealed partial class PluginHostManager(
                 .Where(registration => !IsApprovalBlockedLock(registration.PluginId)));
             _registrations.AddRange(DeclarativeRegistrationsLock());
 
+            PublishContributionsLock();
             var blocked = BlockedIdsLock();
             transitioningPlugins = new HashSet<string>(StringComparer.Ordinal);
             // Differential skill reconcile (the former whole-set pass): only plugins
@@ -2991,15 +3003,11 @@ internal sealed partial class PluginHostManager(
             registrySnapshot = _registrations.ToArray();
         }
 
-        // Approval transitions change which tool exports are routable: a revoked plugin's
-        // definitions leave the snapshot and drop; a newly approved plugin's exports describe.
-        _toolCoordinator?.OnRegistryFrame(registrySnapshot, transitioningPlugins);
-
         if (_contributions is { } engine)
         {
             engine.PublishRegistryWide(new ContributionFrameInput(
                 registrySnapshot,
-                ContributionFrameInput.NoForcedPlugins,
+                transitioningPlugins,
                 []));
         }
 
@@ -3942,6 +3950,7 @@ internal sealed partial class PluginHostManager(
                 payload.Plugins.Count);
 
             registrySnapshot = _registrations.ToArray();
+            PublishContributionsLock(payload.ReloadEpochs);
             changedSkillPlugins = ContributionCoordinator.DiffExportSets(
                 skillsBefore,
                 ContributionCoordinator.ExportSets(_hostRegistrations, skillsPoint));
@@ -3960,11 +3969,6 @@ internal sealed partial class PluginHostManager(
         }
 
         RegistryChanges.Writer.TryWrite(registrySnapshot);
-        // Plugin tools reconcile on every frame: the describe pass owns its own
-        // single-flight drain, so this call never awaits the host and never holds the gate.
-        _toolCoordinator?.OnRegistryFrame(
-            registrySnapshot,
-            new HashSet<string>(forcedByReload, StringComparer.Ordinal));
         if (_contributions is { } engine)
         {
             // The frame the host sends after completing a requested reload carries an
@@ -4034,16 +4038,16 @@ internal sealed partial class PluginHostManager(
     private void ForceRediscoverPlugin(string pluginId)
     {
         PluginRegistration[] snapshot;
-        bool hasMcpDiscover;
+        bool hasRegistryExports;
         lock (_gate)
         {
             snapshot = _registrations.ToArray();
-            hasMcpDiscover = _mcpDelivery is { } delivery &&
-                             _registrations.Any(registration =>
-                                 registration.ExtensionPoint == delivery.ExtensionPointName);
+            hasRegistryExports = snapshot.Any(registration =>
+                registration.PluginId == pluginId &&
+                registration.ExtensionPoint is ReplExtensionPointName.McpDiscover or ReplExtensionPointName.Tool);
         }
 
-        if (hasMcpDiscover && _contributions is { } engine)
+        if (hasRegistryExports && _contributions is { } engine)
         {
             engine.PublishRegistryWide(new ContributionFrameInput(
                 snapshot,

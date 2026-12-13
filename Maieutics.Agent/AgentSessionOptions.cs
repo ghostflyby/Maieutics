@@ -17,6 +17,7 @@ public sealed record AgentSessionOptions
     public int MaxInstructionCharacters { get; init; } = 65_536;
 
     internal Func<IReadOnlyList<AIFunction>, CancellationToken, Task<ImmutableArray<string>>>? ComposeInstructions { get; init; }
+    internal AgentLifecycleHook? Lifecycle { get; init; }
     internal AIFunction? SessionTitleTool { get; init; }
 
     /// <summary>Gets the maximum number of complete turns retained in committed history.</summary>

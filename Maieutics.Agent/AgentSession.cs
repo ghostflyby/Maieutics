@@ -20,6 +20,26 @@ public sealed class AgentSession : IAgentSession
     private readonly Lock _transcriptGate = new();
     private readonly List<IAgentHistoryObserver> _historyObservers = [];
     private AgentTranscriptState _canonicalState;
+    private string? _opening = "created";
+
+    private static async Task<bool> NotifyAsync(
+        AgentLifecycleHook hook, AgentLifecycleEvent notification, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await hook(notification, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            System.Diagnostics.Trace.TraceWarning("Agent lifecycle observer failed for {0}.", notification.Event);
+            return false;
+        }
+    }
+
     private int _runInProgress;
     private AgentRun? _activeRun;
 
@@ -104,6 +124,7 @@ public sealed class AgentSession : IAgentSession
             objectStore: objectStore,
             sessionId);
         var turns = RestoreTurns(transcript.Turns);
+        restored._opening = "resumed";
         restored.InitializeRestoredState(new AgentTranscriptState(sessionId, turns.Length, turns));
         return restored;
     }
@@ -148,6 +169,7 @@ public sealed class AgentSession : IAgentSession
             objectStore: objectStore,
             forkId);
         var turns = RestoreTurns(transcript.Turns.Take(forkPointSeq).ToArray());
+        forked._opening = "forked";
         forked.InitializeRestoredState(new AgentTranscriptState(forkId, turns.Length, turns));
         return forked;
     }
@@ -1163,6 +1185,14 @@ public sealed class AgentSession : IAgentSession
                         .ConfigureAwait(false);
             }
 
+            AgentLifecycleEvent ToolEvent(string name, string? status = null, JsonElement? result = null) =>
+                new(name, owner.Id.Value, run.Id.Value, status, record.CallId.Value, function.Name, record.Arguments, result);
+
+            if (options.Lifecycle is { } before &&
+                !await NotifyAsync(before, ToolEvent("tool.before"), cancellationToken).ConfigureAwait(false))
+                return await FinishDeniedAsync(record, "Tool invocation declined by an Agent hook.", cancellationToken)
+                    .ConfigureAwait(false);
+
             var progressCount = 0;
             var context = new AgentToolContext(
                 owner.Id,
@@ -1205,7 +1235,9 @@ public sealed class AgentSession : IAgentSession
                     run.CreateSpawner();
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             JsonElement envelope;
+            JsonElement? observed = null;
             var successResult = true;
             // request_input and its task-plane siblings are human waits: the turn's work
             // budget is suspended while one of them blocks, matching the approval gate.
@@ -1221,11 +1253,13 @@ public sealed class AgentSession : IAgentSession
                         _ => throw new InvalidOperationException(
                             $"AI function results must be JsonElement or null, but '{result.GetType().Name}' was returned.")
                     };
+                    observed = envelope;
                 }
                 catch (AgentToolException exception)
                 {
                     successResult = false;
                     envelope = ToolJson.CreateFailureEnvelope(exception.Code, exception.Message);
+                    observed = envelope;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -1240,6 +1274,16 @@ public sealed class AgentSession : IAgentSession
                 {
                     await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
                     throw new AgentToolInvocationException(function.Name, exception);
+                }
+                finally
+                {
+                    if (options.Lifecycle is { } after)
+                    {
+                        var status = observed is null && cancellationToken.IsCancellationRequested
+                            ? "cancelled" : observed is not null && successResult ? "succeeded" : "failed";
+                        await NotifyAsync(after, ToolEvent("tool.after", status, observed), CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
                 }
             }
 
@@ -1943,6 +1987,13 @@ public sealed class AgentSession : IAgentSession
             var canceled = false;
             try
             {
+                var opening = Interlocked.Exchange(ref owner._opening, null);
+                if (Profile.Options.Lifecycle is { } observer)
+                {
+                    if (opening is not null)
+                        await NotifyAsync(observer, new(opening, owner.Id.Value, Id.Value), _cancellation.Token).ConfigureAwait(false);
+                    await NotifyAsync(observer, new("turn.beforeSubmit", owner.Id.Value, Id.Value), _cancellation.Token).ConfigureAwait(false);
+                }
                 prepared = await owner.ExecuteRunAsync(this, _cancellation.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
@@ -2009,7 +2060,19 @@ public sealed class AgentSession : IAgentSession
                         failure = exception;
                     }
 
-                owner.ReleaseRun();
+                try
+                {
+                    if (Profile.Options.Lifecycle is { } observer)
+                    {
+                        var status = failure is not null ? "failed" : canceled ? "cancelled" : "succeeded";
+                        await NotifyAsync(observer, new("turn.completed", owner.Id.Value, Id.Value, status),
+                            CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    owner.ReleaseRun();
+                }
             }
 
             if (failure is not null)

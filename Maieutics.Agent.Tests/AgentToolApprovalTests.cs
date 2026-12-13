@@ -11,6 +11,88 @@ namespace Maieutics.Agent.Tests;
 /// </summary>
 public sealed class AgentToolApprovalTests
 {
+    [Theory(Timeout = 30_000)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task HooksRespectApprovalAndObserveEachInvocationOnce(bool approved, bool allowed)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var events = new List<AgentLifecycleEvent>();
+        var invoked = false;
+        var gate = new RecordingGate(_ => approved
+            ? AgentToolApprovalDecision.Allow("Approved") : AgentToolApprovalDecision.Deny("Denied"));
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "guarded")),
+            (_, _) => StreamAsync("Done."),
+            (_, _) => StreamAsync("Again."));
+        var session = CreateSession(client, gate, RequireAll("guarded"), CreateTool("guarded", () => invoked = true),
+            hook: (item, _) =>
+            {
+                events.Add(item);
+                if (item.Event == "tool.after") throw new InvalidOperationException();
+                return Task.FromResult(item.Event != "tool.before" || allowed);
+            });
+        foreach (var input in new[] { "Run it.", "Continue." })
+        {
+            await using var run = await session.StartTurnAsync(AgentTurn.FromText(input), token);
+            await ReadEventsAsync(run, token);
+            await run.Completion.WaitAsync(token);
+        }
+        Assert.Equal(approved && allowed, invoked);
+        var expected = new List<string> { "created", "turn.beforeSubmit" };
+        if (approved) expected.Add("tool.before");
+        if (invoked)
+        {
+            expected.Add("tool.after");
+            Assert.Equal(events[2].CallId, events[3].CallId);
+            Assert.Equal("succeeded", events[3].Status);
+            Assert.NotNull(events[3].Result);
+        }
+        expected.AddRange(["turn.completed", "turn.beforeSubmit", "turn.completed"]);
+        Assert.Equal(expected, events.Select(item => item.Event));
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminalHooksObserveFailedAndCancelledToolCalls(bool cancel)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var events = new List<AgentLifecycleEvent>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<JsonElement> InvokeAsync(CancellationToken cancellationToken)
+        {
+            entered.TrySetResult();
+            if (cancel) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new AgentToolException("failed", "Unable to run.");
+        }
+
+        var tool = AIFunctionFactory.Create((Func<CancellationToken, Task<JsonElement>>)InvokeAsync,
+            new AIFunctionFactoryOptions { Name = "guarded", ExcludeResultSchema = true });
+        var client = new ScriptedChatClient((_, _) => StreamAsync(ToolCallUpdate("call", "guarded")),
+            (_, _) => StreamAsync("Done."));
+        var session = CreateSession(client, new RecordingGate(_ => AgentToolApprovalDecision.Allow("Approved")),
+            RequireAll("guarded"), tool, hook: (item, _) =>
+            {
+                events.Add(item);
+                return Task.FromResult(true);
+            });
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run it."), token);
+        var drain = ReadEventsAsync(run, token);
+        await entered.Task.WaitAsync(token);
+        if (cancel)
+        {
+            await run.CancelAsync(token);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.Completion.WaitAsync(token));
+        }
+        else await run.Completion.WaitAsync(token);
+        await drain;
+        var after = Assert.Single(events, item => item.Event == "tool.after");
+        Assert.Equal(cancel ? "cancelled" : "failed", after.Status);
+        Assert.Equal(cancel ? "cancelled" : "succeeded", Assert.Single(events, item => item.Event == "turn.completed").Status);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task ADeniedCallReturnsToolDeniedAndTheTurnContinues()
     {
@@ -546,12 +628,13 @@ public sealed class AgentToolApprovalTests
         IAgentToolApprovalGate gate,
         AgentToolApprovalPolicy policy,
         AIFunction? tool = null,
-        AgentToolApprovalMemory? memory = null)
+        AgentToolApprovalMemory? memory = null, AgentLifecycleHook? hook = null)
     {
         return new AgentSession(
             client,
             new AgentSessionOptions
             {
+                Lifecycle = hook,
                 ToolApproval = new AgentToolApprovalOptions
                 {
                     Gate = gate,

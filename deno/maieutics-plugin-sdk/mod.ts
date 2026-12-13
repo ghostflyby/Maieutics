@@ -87,6 +87,9 @@ export const ExtensionPoint: {
   readonly McpDiscover: symbol;
   readonly McpAdjust: symbol;
   readonly PluginEvent: symbol;
+  readonly AgentToolPreInvoke: symbol;
+  readonly AgentToolPostInvoke: symbol;
+  readonly SessionLifecycle: symbol;
   readonly ToolPreInvoke: symbol;
   readonly ToolPostInvoke: symbol;
   readonly Tool: symbol;
@@ -99,6 +102,9 @@ export const ExtensionPoint: {
   McpDiscover: Symbol.for(`${NAMESPACE}/mcp.discover`),
   McpAdjust: Symbol.for(`${NAMESPACE}/mcp.adjust`),
   PluginEvent: Symbol.for(`${NAMESPACE}/plugin.event`),
+  AgentToolPreInvoke: Symbol.for(`${NAMESPACE}/agent.tools.preInvoke`),
+  AgentToolPostInvoke: Symbol.for(`${NAMESPACE}/agent.tools.postInvoke`),
+  SessionLifecycle: Symbol.for(`${NAMESPACE}/agent.session`),
   ToolPreInvoke: Symbol.for(`${NAMESPACE}/tools.preInvoke`),
   ToolPostInvoke: Symbol.for(`${NAMESPACE}/tools.postInvoke`),
   Tool: Symbol.for(`${NAMESPACE}/tool`),
@@ -659,10 +665,45 @@ export type ToolImplementation = ToolDispatch & {
   readonly [ExtensionPoint.Tool]: true;
 };
 
+type LifecycleHandler<T, R> = ((context: T) => R | Promise<R>) | {
+  handler(context: T): R | Promise<R>;
+};
+
+interface AgentEventIdentity {
+  readonly sessionId: string;
+  readonly runId: string;
+}
+
+/** Agent tool metadata after approval. Arguments require inspections.contentReadAll. */
+export interface AgentToolContext extends AgentEventIdentity {
+  readonly event: "tool.before";
+  readonly callId: string;
+  readonly tool: string;
+  readonly arguments?: unknown;
+}
+
+/** Only content observers receive the tool result envelope. */
+export interface AgentToolResultContext extends Omit<AgentToolContext, "event"> {
+  readonly event: "tool.after";
+  readonly status: "succeeded" | "failed" | "cancelled";
+  readonly result?: unknown;
+}
+
+/** Session opening is delivered once, at the first admitted turn. */
+export type SessionLifecycleContext =
+  & AgentEventIdentity
+  & (
+    | { readonly event: "created" | "resumed" | "forked" | "turn.beforeSubmit" }
+    | { readonly event: "turn.completed"; readonly status: "succeeded" | "failed" | "cancelled" }
+  );
+
 interface ExtensionPointShape<K extends ExtensionPointName> {
   context: K extends "McpDiscover" ? DiscoverContext
     : K extends "McpAdjust" ? McpAdjustContext
     : K extends "PluginEvent" ? PluginEventContext
+    : K extends "AgentToolPreInvoke" ? AgentToolContext
+    : K extends "AgentToolPostInvoke" ? AgentToolResultContext
+    : K extends "SessionLifecycle" ? SessionLifecycleContext
     : K extends "ToolPreInvoke" ? ToolInvokeContext
     : K extends "Tool" ? ToolRequest
     : K extends "Skills" ? SkillsContext
@@ -673,6 +714,9 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
   input: K extends "McpDiscover" ? McpDiscoverInput
     : K extends "McpAdjust" ? McpAdjustInput
     : K extends "PluginEvent" ? PluginEventInput
+    : K extends "AgentToolPreInvoke" ? LifecycleHandler<AgentToolContext, { allow: boolean }>
+    : K extends "AgentToolPostInvoke" ? LifecycleHandler<AgentToolResultContext, void>
+    : K extends "SessionLifecycle" ? LifecycleHandler<SessionLifecycleContext, void>
     : K extends "ToolPreInvoke" ? ToolPreInvokeInput
     : K extends "Tool" ? ToolImplementationInput
     : K extends "Skills" ? SkillsInput
@@ -683,6 +727,15 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
   impl: K extends "McpDiscover" ? McpDiscover
     : K extends "McpAdjust" ? McpAdjust
     : K extends "PluginEvent" ? PluginEvent
+    : K extends "AgentToolPreInvoke" ? LifecycleHandler<AgentToolContext, { allow: boolean }> & {
+        readonly [ExtensionPoint.AgentToolPreInvoke]: true;
+      }
+    : K extends "AgentToolPostInvoke" ? LifecycleHandler<AgentToolResultContext, void> & {
+        readonly [ExtensionPoint.AgentToolPostInvoke]: true;
+      }
+    : K extends "SessionLifecycle" ? LifecycleHandler<SessionLifecycleContext, void> & {
+        readonly [ExtensionPoint.SessionLifecycle]: true;
+      }
     : K extends "ToolPreInvoke" ? ToolPreInvoke
     : K extends "Tool" ? ToolImplementation
     : K extends "Skills" ? Skills

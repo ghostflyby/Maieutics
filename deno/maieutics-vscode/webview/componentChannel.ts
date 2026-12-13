@@ -11,7 +11,9 @@ export function componentChannel(source: string, nonce: string): ComponentChanne
   const { port1, port2 } = new MessageChannel();
   let closed = false;
   const channel: ComponentChannel = {
-    postMessage(message) { port1.postMessage(message); },
+    postMessage(message) {
+      port1.postMessage(message);
+    },
     onmessage: null,
     onmessageerror: null,
     onerror: null,
@@ -21,8 +23,8 @@ export function componentChannel(source: string, nonce: string): ComponentChanne
       frame.remove();
     },
   };
-  port1.onmessage = event => channel.onmessage?.(event);
-  port1.onmessageerror = event => channel.onmessageerror?.(event);
+  port1.onmessage = (event) => channel.onmessage?.(event);
+  port1.onmessageerror = (event) => channel.onmessageerror?.(event);
   frame.onload = () => {
     if (!closed) frame.contentWindow?.postMessage(source, "*", [port2]);
   };

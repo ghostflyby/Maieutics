@@ -64,15 +64,20 @@ const outputTheme = document.querySelector<HTMLLinkElement>("#output-theme");
 if (!outputTheme) throw new Error(localize(messages.missingStylesheet));
 const outputThemeHref = outputTheme.href;
 const workerScript = document.querySelector<HTMLScriptElement>("#component-source");
-const components = new ProtectedComponents(key => localize(messages[key]), () =>
-  componentChannel(JSON.parse(workerScript?.textContent || '""'), workerScript?.nonce ?? ""));
+const components = new ProtectedComponents(
+  (key) => localize(messages[key]),
+  () => componentChannel(JSON.parse(workerScript?.textContent || '""'), workerScript?.nonce ?? ""),
+);
 const surfaces = createConversationSurfaces(
   (message) => send("presentation", { message }),
   outputThemeHref,
   localize,
   config.readonly,
   (text) => request("copy", { text }),
-  { mountVueIsland: (element, code, progressive, signal) => components.mount(element, code, progressive, signal) },
+  {
+    mountVueIsland: (element, code, progressive, signal) =>
+      components.mount(element, code, progressive, signal),
+  },
 );
 
 const appRoot = document.getElementById("app")!;

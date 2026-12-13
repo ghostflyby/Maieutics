@@ -999,6 +999,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     "The runtime configuration is already bound to a different plugin host manager.");
 
             Volatile.Write(ref _pluginHosts, activePluginHosts);
+            if (_processSandbox is Processes.PolicyProcessSandboxPolicy sandbox)
+                sandbox.SetProfileSource(activePluginHosts.SnapshotSandboxProfiles);
             activePluginHosts.SetReservedToolNames(ReservedToolNames);
             activePluginHosts.ModelProvidersChanged = SignalReload;
             return _initialization ??= InitializeCoreAsync(cancellationToken);
@@ -1363,6 +1365,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
             if (HasSameConfiguration(previous, candidate)) return false;
         }
 
+        var sandbox = _processSandbox as Processes.PolicyProcessSandboxPolicy;
+        var launchSettings = sandbox?.Prepare(candidate.Options.ProcessSandbox);
         var replacement = await BuildSnapshotAsync(
             candidate,
             previous,
@@ -1383,6 +1387,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                 previous = GetCurrent();
                 _current = replacement;
+                if (sandbox is not null && launchSettings is not null) sandbox.Publish(launchSettings);
                 committed = true;
                 Volatile.Write(ref _toolApproval, CreateApprovalOptions());
                 _toolApprovalWaitTimeout?.Update(Frontend.ToolApprovalWaitTimeout.Read(_configuration));
@@ -1796,7 +1801,9 @@ internal sealed class MaieuticsRuntimeConfiguration :
             options.Agent.EventBufferCapacity,
             ComputePermissionsFingerprint(appPermissionsDefaults, workspacePermissionsProfile),
             PermissionPresets.Parse(options.Permissions.Preset),
-            ComputeToolApprovalFingerprint());
+            ComputeToolApprovalFingerprint(),
+            string.Join('\0', new[] { options.ProcessSandbox.Mode.ToString(), options.ProcessSandbox.ReadMode.ToString(),
+                options.ProcessSandbox.BubblewrapPath ?? "" }.Concat(options.ProcessSandbox.BuildCachePaths)));
         return new Candidate(
             options,
             defaultProfileId,
@@ -2356,7 +2363,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         int EventBufferCapacity,
         string PermissionsFingerprint,
         PermissionPreset Preset,
-        string ToolApprovalFingerprint);
+        string ToolApprovalFingerprint,
+        string SandboxFingerprint);
 
     private sealed record RuntimeSnapshot(
         long Version,

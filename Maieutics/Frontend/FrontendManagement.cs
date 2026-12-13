@@ -298,7 +298,7 @@ internal sealed class FrontendManagement(
     {
         var id = ResolveSession(sessionId);
         return new FrontendApprovalList(
-            [.. approvalMemory.Snapshot(id).Take(256).Select(static allowance => new FrontendApproval(
+            [.. approvalMemory.Snapshot(id).Select(static allowance => new FrontendApproval(
                 ApprovalId(allowance),
                 allowance.Tool,
                 allowance.Classification is { } classification

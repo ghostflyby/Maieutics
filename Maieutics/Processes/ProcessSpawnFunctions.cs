@@ -87,7 +87,7 @@ internal sealed class ProcessSpawnFunctions
         string? cwd = null,
         [Description("Environment variable NAMES the child may receive; the values come from the policy's env allowlist, never from the caller. Omit for the full allowlisted environment.")]
         string[]? environmentNames = null,
-        [Description("Request one-time approval to run outside the process sandbox. Only supported without stdin.")]
+        [Description("Request approval to run outside the process sandbox. Only supported without stdin.")]
         bool outsideSandbox = false,
         CancellationToken cancellationToken = default)
     {
@@ -151,7 +151,7 @@ internal sealed class ProcessSpawnFunctions
         var launch = await _execution.PrepareAsync(
             policy, executable, requestedArguments, workingDirectory, "process_spawn", "process_spawn_denied",
             session, outsideSandbox, reviewable: stdinBytes.Length == 0, cancellationToken,
-            run: ProcessExecution.RunContext(toolArguments)).ConfigureAwait(false);
+            run: ProcessExecution.RunContext(toolArguments), rememberable: environmentNames is not { Length: > 0 }).ConfigureAwait(false);
         if (environmentNames is { Length: > 0 })
         {
             // The caller selects names only; the values stay the policy allowlist's, so no

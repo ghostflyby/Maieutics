@@ -11,6 +11,25 @@ namespace Maieutics.Product.Tests;
 [Collection(ProductIntegrationCollection.Name)]
 public sealed class WorkspaceEditToolTests
 {
+    [Fact]
+    public void ApprovalScopesFollowResolvedFilesAndWorkspaceIdentity()
+    {
+        using var first = TemporaryWorkspace.Create();
+        using var second = TemporaryWorkspace.Create();
+        static AgentToolApprovalScope? Scope(string root, string uri)
+        {
+            var tool = new WorkspaceEditFunctions(Workspace.Create(root, root)).Functions.Single(item => item.Name == "write_text");
+            return AgentToolApprovalScope.Resolve(tool, JsonSerializer.SerializeToElement(new { uri }));
+        }
+
+        var scope = Scope(first.Path, "workspace://local/a.txt");
+        Assert.NotNull(scope);
+        Assert.Equal(scope, Scope(first.Path, "workspace://local/a.txt"));
+        Assert.NotEqual(scope, Scope(second.Path, "workspace://local/a.txt"));
+        Assert.NotEqual(scope, Scope(first.Path, "workspace://local/b.txt"));
+        Assert.Null(Scope(first.Path, "workspace://local/../outside"));
+    }
+
     [Theory]
     [InlineData(260, 10, 256)]
     [InlineData(10, 2 * 1024 * 1024, 7)]
@@ -114,7 +133,8 @@ public sealed class WorkspaceEditToolTests
             {
                 ["uri"] = "workspace://local/multibyte.txt",
                 ["content"] = multiByte
-            }) { Context = context }, token);
+            })
+            { Context = context }, token);
         var multiChange = edits.Changes.Read(sessionId, runId: null)[0];
         Assert.True(multiChange.PreviewTruncated);
         Assert.DoesNotContain('\uFFFD', multiChange.AfterPreview);
@@ -495,7 +515,7 @@ public sealed class WorkspaceEditToolTests
         {
             var result = await write.InvokeAsync(new AIFunctionArguments(
                     new Dictionary<string, object?> { ["uri"] = uri, ["content"] = "# hi" })
-                { Context = ContextArguments(sessionId).Context }, TestContext.Current.CancellationToken);
+            { Context = ContextArguments(sessionId).Context }, TestContext.Current.CancellationToken);
             return (JsonElement)result!;
         }
 

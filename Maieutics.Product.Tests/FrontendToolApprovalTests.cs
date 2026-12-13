@@ -32,6 +32,7 @@ public sealed class FrontendToolApprovalTests
             "Requires review", command.RootElement), token);
         var request = Assert.IsType<AgentSchemaRequest>((await subscriber.Changes.Reader.ReadAsync(token)).Request);
         Assert.Equal("processApproval", request.Kind);
+        Assert.False(request.AllowAlways);
         Assert.False(presenter.TryCompleteInput(request.RequestId, "accept", ""));
         Assert.Equal("not_recipient", registry.AnswerSession(AgentSessionId.Create(), request.RequestId, "accept", ""));
         Assert.Null(registry.AnswerSession(session, request.RequestId, "always", ""));
@@ -41,7 +42,7 @@ public sealed class FrontendToolApprovalTests
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task AProcessAlwaysAllowRemembersTheCommandPrefixAndNotTheWholeTool()
+    public async Task ProcessApprovalBindsEveryArgumentDirectoryAndInteractionMode()
     {
         var token = TestContext.Current.CancellationToken;
         var publisher = new RecordingFramePublisher();
@@ -55,40 +56,35 @@ public sealed class FrontendToolApprovalTests
         var session = AgentSessionId.Create();
         using var subscriber = registry.Subscribe(session);
 
-        using var status = JsonDocument.Parse(
-            """{"argv":["/usr/bin/git","status","--short"],"workingDirectory":"/work"}""");
-        var first = presenter.RequestAsync(
-            new ProcessExecutionApprovalRequest(session, "process_spawn", "Requires review", status.RootElement),
-            token);
+        var directory = Path.GetFullPath(".");
+        var executable = Path.Combine(directory, "example");
+        ProcessExecutionApprovalRequest Command(string cwd, string argument, bool interactive = false) =>
+            new(session, "terminal_run", "Requires review",
+                JsonSerializer.SerializeToElement(new { workingDirectory = cwd, argv = new[] { executable, "-c", argument } }),
+                Interactive: interactive);
+        var exact = Command(directory, "first private argument");
+        var first = presenter.RequestAsync(exact, token);
         var request = Assert.IsType<AgentSchemaRequest>((await subscriber.Changes.Reader.ReadAsync(token)).Request);
         Assert.Null(registry.AnswerSession(session, request.RequestId, "always", ""));
-        var decision = await first;
-        Assert.True(decision.Approved);
-        Assert.True(decision.AlwaysAllow);
-        Assert.True(memory.IsAllowed(
-            session,
-            "process_spawn",
-            scope: AgentToolApprovalScope.CommandPrefix("/usr/bin/git status")));
+        Assert.True((await first).AlwaysAllow);
+        var scope = Assert.Single(memory.Snapshot(session)).Scope;
+        Assert.NotNull(scope);
+        Assert.DoesNotContain("private", scope.Value);
         _ = await subscriber.Changes.Reader.ReadAsync(token);
-
-        // The same executable and subcommand with other flags never reaches the frontend.
-        using var secondStatus = JsonDocument.Parse(
-            """{"argv":["/usr/bin/git","status","--long"],"workingDirectory":"/work"}""");
-        var second = await presenter.RequestAsync(
-            new ProcessExecutionApprovalRequest(session, "process_spawn", "Requires review", secondStatus.RootElement),
-            token);
-        Assert.True(second.Approved);
+        Assert.True((await presenter.RequestAsync(exact, token)).Approved);
         Assert.False(subscriber.Changes.Reader.TryRead(out _));
 
-        // A different subcommand still asks and can be declined.
-        using var push = JsonDocument.Parse(
-            """{"argv":["/usr/bin/git","push"],"workingDirectory":"/work"}""");
-        var third = presenter.RequestAsync(
-            new ProcessExecutionApprovalRequest(session, "process_spawn", "Requires review", push.RootElement),
-            token);
-        var pushRequest = Assert.IsType<AgentSchemaRequest>((await subscriber.Changes.Reader.ReadAsync(token)).Request);
-        Assert.Null(registry.AnswerSession(session, pushRequest.RequestId, "decline", "no"));
-        Assert.False((await third).Approved);
+        foreach (var other in new[] { Command(directory, "other"), Command(directory, "first private argument", true),
+                     Command(Path.Combine(directory, "other"), "first private argument") })
+        {
+            var pending = presenter.RequestAsync(other, token);
+            var input = Assert.IsType<AgentSchemaRequest>((await subscriber.Changes.Reader.ReadAsync(token)).Request);
+            Assert.Null(registry.AnswerSession(session, input.RequestId, "decline", "no"));
+            Assert.False((await pending).Approved);
+            _ = await subscriber.Changes.Reader.ReadAsync(token);
+        }
+        Assert.True(memory.Revoke(session, "terminal_run", scope: scope));
+        Assert.Empty(memory.Snapshot(session));
     }
 
     [Fact(Timeout = 30_000)]
@@ -129,7 +125,8 @@ public sealed class FrontendToolApprovalTests
         var publisher = new RecordingFramePublisher();
         var presenter = CreatePresenter(publisher);
 
-        var approval = presenter.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
+        var approval = presenter.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file") with
+        { Scope = new AgentToolApprovalScope("file", "example") }, deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
             .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;

@@ -82,7 +82,7 @@ internal sealed class TerminalRegistry(
             "terminal_run", "terminal_start_failed", ownerSessionId, outsideSandbox,
             // Every terminal launch is reviewable. A platform without a native sandbox
             // launcher (Windows today) would otherwise hard-block persistent shells; the
-            // approval remembers the command prefix for the session instead.
+            // approval binds the exact command, working directory and interaction mode.
             reviewable: true, cancellationToken, hasTerminal: true, run: run,
             allowTerminalInputAfterApproval: kind == TerminalSessionKind.Persistent).ConfigureAwait(false);
         TerminalSession session;

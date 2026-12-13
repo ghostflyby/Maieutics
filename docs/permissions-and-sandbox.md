@@ -1,6 +1,6 @@
 # Permissions & Sandbox Model
 
-This document defines the target permission, approval, and sandboxing architecture so that Maieutics provides safe defaults without crippling everyday GUI Agent workflows.
+Permissions define which operations are available. Approval policy determines when a permitted operation also requires user consent.
 
 ## 1. Authorization Layers
 
@@ -42,27 +42,62 @@ The REPL broker maintains a separate network baseline for every preset, includin
      - Destructive: `apply_patch` file deletions, outside-workspace operations, `outsideSandbox` execution, `ide_debug_*` state-mutating calls.
    - Map MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`) in `McpServerGeneration` directly onto `AgentToolClassification` (defaulting unannotated MCP tools conservatively to `Destructive: true`, matching plugin tools).
    - The approval gate applies the read-only exemption before any name rule: a tool declaring `ReadOnly: true, Destructive: false` never prompts, even when an explicit `ToolApproval:Require` glob matches. `Maieutics:Agent:ToolApproval:ExemptReadOnly` defaults to `true`; set it to `false` to make explicit `Require` rules apply to read-only tools as well. `RequireForDestructive` defaults to `true` and `RequireForMutating` to `false`.
-2. **Scoped "Allow for session" rules**:
-   - Extend `AgentToolApprovalMemory` beyond bare `(session, toolName, classification)` to support safe scoped keys (e.g., command prefix or target path prefix for process approvals) and expose inspection/revocation of remembered allowances.
-3. **Pause turn duration clock during human wait**:
-   - Suspend `MaxTurnDuration` accounting while `AgentSession` is blocked in `IAgentToolApprovalGate` or `request_input`, with a separately configurable and hot-reloadable approval wait timeout.
-4. **Hot-reload consistency**:
-   - Make `ToolApproval` policy, `WaitTimeout`, and preset selection hot-reloadable via `MaieuticsRuntimeConfiguration` and watch `plugin-approvals.json` for external edits.
 
-## 4. Cross-Platform Process Sandbox Ergonomics
+### Session allowances
 
-- **Mounted project mounts**: Automatically include mounted `projects/<name>` physical roots in sandbox writable paths under `Workspace-Write`, alongside optional opt-in build cache paths (e.g. NuGet/npm/Deno/Cargo caches) via declarative sandbox policy profiles.
-- **macOS (Seatbelt) & Linux (Bubblewrap)**:
-  - Surface launcher availability and runtime diagnostics (such as Ubuntu 24.04+ AppArmor userns blocks) in `/v1/management` and UI banners.
-  - When explicit deny rules exist, enforce them by default. A user can confirm a scoped exception through the permission controls.
-- **Windows**:
-  - When an OS launcher is unavailable, show the platform status. In `Prefer` mode, route shell commands through the unified approval gate with session-scoped command-prefix approvals.
-- **REPL `Deno.Command` ergonomics**:
-  - Support controlled `cwd` (restricted to authorized workspace/project directories) in `process_bridge.ts` so scripts inside `repl_execute` can run tools inside mounted repositories cleanly.
+An allowance binds a session, tool, risk classification and resolved target.
+File writes and edits bind the physical file and workspace. A single-file patch
+can use the same scope unless it moves the file. Multi-file patches, moves
+and tools without a verifiable target require a fresh decision on each call
+that needs approval. Revocation takes effect for subsequent calls.
+
+A process allowance matches the complete argument vector, absolute working
+directory and interactive state. The management surface identifies the executable
+and displays a digest instead of storing raw arguments in the allowance.
+Changing an argument, working directory or interaction mode requires a new decision.
+Custom environment selection requires single-use approval. An interactive terminal
+can accept further input after approval. A one-shot approval does not grant that access.
+
+### Waiting and configuration
+
+Human waits in the tool gate, process approval and `request_input` pause
+`MaxTurnDuration`. Approval waits use a separate `WaitTimeout` and honor cancellation.
+Accepted configuration changes update the preset, tool policy, timeout and launch
+settings. New launches use a consistent set of launcher, read mode and cache paths.
+Switching between `Prefer` and `Require` applies on reload. Entering or leaving
+`Off` requires a restart because the REPL's native execution grants are fixed
+at startup. External changes to `plugin-approvals.json` update plugin access.
+
+## 4. Cross-Platform Process Sandbox
+
+Seatbelt on macOS and Bubblewrap on Linux enforce filesystem restrictions.
+The management surface reports the detected launcher and Linux user namespace
+and AppArmor restrictions. A missing launcher in `Prefer` mode requires approval
+for eligible process and terminal launches, including on Windows. `Require`
+refuses unconfined launches. A launch that would discard explicit read, write
+or network denials is refused. A user can inspect and revise individual rules
+in the permission controls.
+
+Sandbox networking requires an unrestricted network allow and no matching
+denial. A host allowlist alone cannot enable unrestricted process networking.
+Brokered REPL requests and built-in network tools check individual destinations.
+`Deno.Command` accepts a working directory within authorized workspace or
+mounted project roots.
+
+### Plugin toolchain profiles
+
+An `extensions.SandboxProfile` entry declares a name and absolute local
+`readOnlyRoots` or `cacheRoots`. The approval review shows the individual
+paths. Every declaration participates in the plugin approval fingerprint.
+Approved SDK directories contribute read access. Existing cache directories
+can join the writable mounts only under a policy that permits writes.
+Explicit denials, protected paths and launcher symlink checks still apply.
+Profiles cannot change the enforcement mode, add a network grant or
+supply executable launcher instructions.
 
 ## 5. GUI Inspection & Management Surface
 
-Expose full permission, sandbox, and approval lifecycle controls over REST and render them in both Web UI and VS Code:
+Web and VS Code share the following management endpoints.
 
 - `GET /v1/agent/sessions/{sid}/permissions` & `PUT /v1/agent/sessions/{sid}/permissions` — inspect effective rules with provenance (preset vs `maieutics.json` vs `permissions.json` vs session override), switch active preset, and add/remove/clear session overrides.
 - `GET /v1/agent/sessions/{sid}/approvals` & `DELETE /v1/agent/sessions/{sid}/approvals/{id}` — inspect and revoke session-remembered `always` tool approvals.

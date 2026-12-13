@@ -72,6 +72,7 @@ public sealed class AgentToolContext
 
     internal AgentParentRun? ParentRun { get; init; }
     internal bool SchemaRequestsEnabled { get; init; } = true;
+    internal Func<IDisposable?>? PauseForApproval { get; init; }
     internal bool HumanApprovalAllowed { get; init; } = true;
     internal TimeSpan? RemainingRunTime { get; init; }
     internal int MaxToolResultBytes { get; init; }

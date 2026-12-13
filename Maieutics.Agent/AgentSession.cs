@@ -1236,6 +1236,7 @@ public sealed class AgentSession : IAgentSession
                 SchemaRequestsEnabled = owner.ParentRun is not null ||
                     (!owner.IsDetachedChild && options.InteractionTools?.HumanRequests != false),
                 HumanApprovalAllowed = run.HumanApprovalAllowed,
+                PauseForApproval = () => budget?.Pause(),
                 MaxToolResultBytes = options.MaxToolResultBytes,
                 // Human waits are budget-exempt, so an interaction tool must not clamp its own
                 // timeout to a budget that is paused for the whole wait.
@@ -1361,13 +1362,12 @@ public sealed class AgentSession : IAgentSession
                 classification,
                 out var requiredReason);
 
-            // A remembered "always allow" or a policy that does not require a decision skips
-            // the gate entirely: no event, no wait, no frontend round trip.
-            if (!requiresApproval ||
-                approval.Memory?.IsAllowed(owner.Id, function.Name, classification) == true)
-            {
+            if (!requiresApproval)
                 return AgentToolApprovalDecision.Allow("The policy does not require approval.");
-            }
+
+            var scope = approval.Memory is null ? null : AgentToolApprovalScope.Resolve(function, record.Arguments);
+            if (scope is not null && approval.Memory?.IsAllowed(owner.Id, function.Name, classification, scope) == true)
+                return AgentToolApprovalDecision.Allow("The session already approved this target.");
 
             await run.WriteEventAsync(
                 sequence => new AgentToolApprovalRequested(
@@ -1393,7 +1393,7 @@ public sealed class AgentSession : IAgentSession
                             record.Arguments.Clone(),
                             classification,
                             requiredReason)
-                        { HumanApprovalAllowed = run.HumanApprovalAllowed },
+                        { HumanApprovalAllowed = run.HumanApprovalAllowed, Scope = scope },
                         cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1408,11 +1408,15 @@ public sealed class AgentSession : IAgentSession
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            if (decision.Approved && scope is not null && AgentToolApprovalScope.Resolve(function, record.Arguments) != scope)
+                decision = AgentToolApprovalDecision.Deny("The approval target changed while waiting for a decision.");
+
             // Report "remembered" only when something actually remembers it: a host that
             // configured no memory must not tell the UI the tool is allowed for the session.
-            var remembered = decision is { Approved: true, AlwaysAllow: true } && approval.Memory is not null;
+            var remembered = decision is { Approved: true, AlwaysAllow: true } && scope is not null && approval.Memory is not null;
             if (remembered)
-                approval.Memory?.AllowAlways(owner.Id, function.Name, classification);
+                approval.Memory?.AllowAlways(owner.Id, function.Name, classification, scope);
 
             await run.WriteEventAsync(
                 sequence => new AgentToolApprovalResolved(

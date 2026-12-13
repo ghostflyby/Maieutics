@@ -80,6 +80,11 @@ public sealed class BuiltInToolClassificationTests
         {
             Assert.NotNull(AgentToolClassification.From(tool));
             Assert.Equal(BuiltInToolClassifications.For(tool.Name), AgentToolClassification.From(tool));
+            if (tool.Name is "terminal_run" or "process_spawn")
+            {
+                using var bypass = JsonDocument.Parse("""{"outsideSandbox":true}""");
+                Assert.Equal(BuiltInToolClassifications.Destructive, AgentToolClassification.Resolve(tool, bypass.RootElement));
+            }
         }
     }
 

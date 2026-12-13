@@ -78,7 +78,7 @@ async function present(
         frame.schema,
         frame.allowAlways === false,
       );
-      if (frame.allowAlways === false) {
+      if (plan.process) {
         const command = formatProcessApprovalContext(plan.argumentContext);
         if (!plan.usable || command === undefined) {
           await ui.pick(
@@ -90,11 +90,17 @@ async function present(
           await answer("", "decline", true);
           return;
         }
-        const choices: (vscode.QuickPickItem & { action?: "accept" | "cancel" })[] = [
+        const choices: (vscode.QuickPickItem & { action?: "accept" | "cancel" | "always" })[] = [
           { label: vscode.l10n.t("Cancel"), action: "cancel" },
-          ...processApprovalDetailRows([plan.reason, command].filter(Boolean).join("\n"))
+          ...processApprovalDetailRows(
+            [plan.prompt, plan.reason, command].filter(Boolean).join("\n"),
+          )
             .map((label) => ({ label, alwaysShow: true })),
           { label: vscode.l10n.t("Run outside sandbox once"), action: "accept" },
+          ...(plan.singleUse ? [] : [{
+            label: vscode.l10n.t("Allow this exact command in this directory for this session"),
+            action: "always" as const,
+          }]),
         ];
         const picked = await ui.pick(
           choices,

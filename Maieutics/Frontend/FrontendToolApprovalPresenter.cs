@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Execution;
@@ -107,7 +108,7 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         ArgumentNullException.ThrowIfNull(request);
         return request.HumanApprovalAllowed
             ? RequestAsync(request.SessionId, request.RunId, request.ToolName, request.Reason, BuildPrompt(request),
-                request.Arguments, allowAlways: true, cancellationToken)
+                request.Arguments, allowAlways: request.Scope is not null, cancellationToken)
             : ValueTask.FromResult(AgentToolApprovalDecision.Deny("This run has no human approval route."));
     }
 
@@ -117,20 +118,19 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         if (!request.HumanApprovalAllowed)
             return ValueTask.FromResult(AgentToolApprovalDecision.Deny("This run has no human approval route."));
 
-        // A command-prefix allowance remembered earlier in the session covers this launch
-        // without another prompt. The scope is derived from the resolved argv the user was
-        // shown, so a different executable or subcommand still asks.
-        var scope = CommandScope(request.Command);
+        var scope = request.Rememberable ? CommandScope(request) : null;
         if (scope is not null && _memory is { } memory &&
             memory.IsAllowed(request.SessionId, request.Tool, classification: null, scope))
         {
             return ValueTask.FromResult(AgentToolApprovalDecision.Allow(
-                "A command-prefix allowance remembered for this session covers this command."));
+                "This session approved this command in this directory."));
         }
 
         return RequestAsync(request.SessionId, request.RunId, request.Tool, request.Reason,
-            "Allow this command to run once outside the process sandbox?",
-            request.Command, allowAlways: _memory is not null, cancellationToken, scope);
+            request.Interactive
+                ? "Allow this interactive terminal to run outside the sandbox and accept further input?"
+                : "Allow this command to run outside the process sandbox?",
+            request.Command, allowAlways: scope is not null && _memory is not null, cancellationToken, scope, process: true);
     }
 
     private async ValueTask<AgentToolApprovalDecision> RequestAsync(
@@ -142,11 +142,11 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         JsonElement arguments,
         bool allowAlways,
         CancellationToken cancellationToken,
-        AgentToolApprovalScope? scope = null)
+        AgentToolApprovalScope? scope = null, bool process = false)
     {
         var recipient = PresentationSession(sessionId);
         var input = new AgentSchemaRequest(RequestIdPrefix + Guid.NewGuid().ToString("N"), prompt,
-            BuildApprovalSchema(arguments), null, Kind: allowAlways ? "toolApproval" : "processApproval",
+            BuildApprovalSchema(arguments, process), null, Kind: process ? "processApproval" : "toolApproval",
             Tool: tool, Reason: reason, AllowAlways: allowAlways ? null : false);
         try
         {
@@ -214,28 +214,29 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         };
     }
 
-    /// <summary>Derives the remembered command scope from the resolved argv the approval
-    /// prompt shows: the executable and its first argument, so approving <c>git status</c>
-    /// does not approve <c>git push</c> or another program. Returns null when the payload is
-    /// not the expected bounded command object, in which case the approval cannot be
-    /// remembered and every call asks again.</summary>
-    private static AgentToolApprovalScope? CommandScope(JsonElement command)
+    private static AgentToolApprovalScope? CommandScope(ProcessExecutionApprovalRequest request)
     {
-        if (command.ValueKind != JsonValueKind.Object ||
-            !command.TryGetProperty("argv", out var argv) ||
-            argv.ValueKind != JsonValueKind.Array ||
-            argv.GetArrayLength() == 0 ||
-            argv[0].ValueKind != JsonValueKind.String ||
-            argv[0].GetString() is not { Length: > 0 and <= 2_048 } executable)
+        var command = request.Command;
+        if (command.ValueKind != JsonValueKind.Object || command.GetRawText().Length > 2048 ||
+            !command.TryGetProperty("workingDirectory", out var cwd) || cwd.ValueKind != JsonValueKind.String ||
+            cwd.GetString() is not { Length: > 0 } directory || !Path.IsPathFullyQualified(directory) ||
+            !command.TryGetProperty("argv", out var argv) || argv.ValueKind != JsonValueKind.Array ||
+            argv.GetArrayLength() == 0 || argv.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String) ||
+            argv[0].GetString() is not { Length: > 0 } executable || !Path.IsPathFullyQualified(executable))
             return null;
 
-        var prefix = executable;
-        if (argv.GetArrayLength() > 1 &&
-            argv[1].ValueKind == JsonValueKind.String &&
-            argv[1].GetString() is { Length: > 0 and <= 1_024 } firstArgument)
-            prefix = $"{executable} {firstArgument}";
-
-        return prefix.Length <= 2_048 ? AgentToolApprovalScope.CommandPrefix(prefix) : null;
+        // Keep raw arguments out of the session management surface while preserving argument boundaries.
+        using var bytes = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(bytes))
+        {
+            writer.WriteStartArray();
+            writer.WriteStringValue(directory);
+            writer.WriteBooleanValue(request.Interactive);
+            argv.WriteTo(writer);
+            writer.WriteEndArray();
+        }
+        return new AgentToolApprovalScope("exactCommand",
+            $"{Path.GetFileName(executable)} {Convert.ToHexString(SHA256.HashData(bytes.ToArray()))}");
     }
 
     private static string BuildPrompt(AgentToolApprovalRequest request)
@@ -243,18 +244,20 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         var title = request.Classification is { Destructive: true }
             ? $"Allow '{request.ToolName}' to run? It may destroy data."
             : $"Allow '{request.ToolName}' to run?";
-        return $"{title}\n\n{request.Reason}";
+        var target = request.Scope is { } scope ? $"\n\nApproved target: {scope.Value}" : string.Empty;
+        return $"{title}\n\n{request.Reason}{target}";
     }
 
     /// <summary>A minimal form the existing frontend can render: the tool's arguments as
     /// read-only context. The decision itself rides the answer's action, not a field.</summary>
-    private static JsonElement BuildApprovalSchema(JsonElement context)
+    private static JsonElement BuildApprovalSchema(JsonElement context, bool process)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
         {
             writer.WriteStartObject();
             writer.WriteString("type", "object");
+            writer.WriteString("x-maieutics-approval", process ? "process" : "tool");
             writer.WriteStartObject("properties");
             writer.WriteEndObject();
 

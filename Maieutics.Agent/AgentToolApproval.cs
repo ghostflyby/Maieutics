@@ -100,6 +100,7 @@ public sealed record AgentToolApprovalRequest(
     AgentToolClassification? Classification,
     string Reason)
 {
+    internal AgentToolApprovalScope? Scope { get; init; }
     internal bool HumanApprovalAllowed { get; init; } = true;
 }
 
@@ -156,6 +157,22 @@ public interface IAgentToolApprovalGate
 /// <param name="Value">The normalized prefix inside that family.</param>
 public sealed record AgentToolApprovalScope(string Kind, string Value)
 {
+    internal const string ResolverKey = "maieutics.approvalScope";
+
+    internal static AgentToolApprovalScope? Resolve(AIFunction function, JsonElement arguments)
+    {
+        if (!function.AdditionalProperties.TryGetValue(ResolverKey, out var value) ||
+            value is not Func<JsonElement, AgentToolApprovalScope?> resolver) return null;
+        try
+        {
+            return resolver(arguments);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>A command prefix, for example the executable and its first argument.</summary>
     public const string CommandPrefixKind = "command";
 
@@ -225,10 +242,7 @@ public sealed class AgentToolApprovalMemory
         }
     }
 
-    /// <summary>Whether the session's user already allowed this exact declaration. A scoped
-    /// request is also satisfied by a bare allowance for the same tool; a bare request is never
-    /// satisfied by a scoped allowance, because the source could not prove it describes the
-    /// same command or path.</summary>
+    /// <summary>Matches only the exact session, tool, classification and scope reviewed by the user.</summary>
     public bool IsAllowed(
         AgentSessionId sessionId,
         string toolName,
@@ -236,13 +250,8 @@ public sealed class AgentToolApprovalMemory
         AgentToolApprovalScope? scope = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
-        var bare = new AllowanceKey(sessionId, toolName, classification, null);
-        var scoped = new AllowanceKey(sessionId, toolName, classification, scope);
         lock (_gate)
-        {
-            return _perSession.ContainsKey(scoped) ||
-                   (scope is not null && _perSession.ContainsKey(bare));
-        }
+            return _perSession.ContainsKey(new AllowanceKey(sessionId, toolName, classification, scope));
     }
 
     /// <summary>Drops every remembered allowance for one session. No production surface calls

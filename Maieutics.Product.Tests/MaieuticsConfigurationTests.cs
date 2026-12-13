@@ -1634,6 +1634,20 @@ public sealed class MaieuticsConfigurationTests
             var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
             var waitTimeout = host.Services.GetRequiredService<ToolApprovalWaitTimeout>();
             Assert.Equal(TimeSpan.FromSeconds(30), waitTimeout.Value);
+            var sandbox = host.Services.GetRequiredService<Processes.IProcessSandboxPolicy>();
+            var changed = JsonNode.Parse(WithToolApproval(CreateConfiguration("Fake", "one"),
+                ["guarded_tool"], requireForMutating: false, waitTimeout: "00:00:30"))?.AsObject()
+                ?? throw new InvalidOperationException();
+            var settings = changed["Maieutics"]?.AsObject() ?? throw new InvalidOperationException();
+            settings["ProcessSandbox"] = new JsonObject
+            {
+                ["Mode"] = "Require", ["ReadMode"] = "Allowlist", ["BuildCachePaths"] = new JsonArray(root)
+            };
+            await WriteAndWaitForReloadAsync(configuration, runtime, configurationFile, changed.ToJsonString(), deadline.Token);
+            Assert.Equal("Require", sandbox.GetStatus().Mode);
+            Assert.Equal("Allowlist", sandbox.GetStatus().ReadMode);
+            Assert.Contains(root, sandbox.GetStatus().WritableRoots);
+
 
             var first = await runtime.AcquireAsync(deadline.Token);
             var firstApproval = Assert.IsType<AgentToolApprovalOptions>(first.Profile.Options.ToolApproval);
@@ -1651,6 +1665,7 @@ public sealed class MaieuticsConfigurationTests
 
             Assert.Equal(MaieuticsConfigurationReloadOutcome.Applied, runtime.GetStatus().LastReload.Outcome);
             Assert.Equal(TimeSpan.FromSeconds(45), waitTimeout.Value);
+            Assert.Equal("Prefer", sandbox.GetStatus().Mode);
 
             var second = await runtime.AcquireAsync(deadline.Token);
             var secondPolicy = Assert.IsType<AgentToolApprovalOptions>(second.Profile.Options.ToolApproval).Policy;

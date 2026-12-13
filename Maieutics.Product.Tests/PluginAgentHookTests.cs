@@ -1,3 +1,4 @@
+using static Maieutics.Product.Tests.PluginProviderFixture;
 using System.Text.Json;
 using Maieutics.Control;
 using Maieutics.Plugins;
@@ -68,47 +69,4 @@ public sealed class PluginAgentHookTests
             })),
             ReplControlJsonContext.Default.ReplEnvelope));
 
-    private static CancellationTokenSource Budget(CancellationToken token)
-    {
-        var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-        budget.CancelAfter(TimeSpan.FromSeconds(50));
-        return budget;
-    }
-
-    private static string SeedApprovals(string root, string area)
-    {
-        var path = Path.Combine(area, "approvals.json");
-        File.Move(PluginApprovalSeeds.SeedLocalPlugins(root), path);
-        return path;
-    }
-
-    private static void RequireSimulatedHost()
-    {
-        if (OperatingSystem.IsWindows()) Assert.Skip("The simulated host uses the Unix fake-Deno harness.");
-    }
-
-    private static async Task WritePluginAsync(string root, string manifest, CancellationToken token)
-    {
-        await File.WriteAllTextAsync(Path.Combine(root, "deno.json"), """{"name":"@test/prompts","version":"0.1.0"}""", token);
-        await File.WriteAllTextAsync(Path.Combine(root, "maieutics.json"), manifest, token);
-        await File.WriteAllTextAsync(Path.Combine(root, "mod.ts"), "export const value = 1;", token);
-    }
-
-    private static async Task<ReplEnvelope> ReadInvokeAsync(PluginHostInvokeTests.HostHarness harness, string point, CancellationToken token)
-    {
-        var json = await harness.Host.ReadSentAsync(token);
-        var envelope = JsonSerializer.Deserialize(json, ReplControlJsonContext.Default.ReplEnvelope) ??
-            throw new InvalidOperationException("Missing host invoke envelope.");
-        Assert.Equal(ReplMessageType.HostInvoke, envelope.Type);
-        Assert.Equal(point, envelope.Payload?.GetProperty("extensionPoint").GetString());
-        return envelope;
-    }
-
-    private static void Reply(PluginHostManager manager, ReplEnvelope invoke, string json, bool error = false)
-    {
-        using var payload = JsonDocument.Parse(json);
-        manager.HandleHostMessage(JsonSerializer.Serialize(new ReplEnvelope(1,
-            error ? ReplMessageType.HostInvokeError : ReplMessageType.HostInvokeResult, invoke.CorrelationId, payload.RootElement),
-            ReplControlJsonContext.Default.ReplEnvelope));
-    }
 }

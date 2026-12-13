@@ -90,6 +90,7 @@ Deno.test("the sdk module imports only its local runtime, Vue reactivity and its
         specifier === "./reactive_ref.ts" ||
         specifier === "./http.ts" ||
         specifier === "./admission.ts" ||
+        specifier === "./callCancellation.ts" ||
         specifier === "./http_codec.ts" ||
         specifier.startsWith("./actor-runtime/") ||
         specifier === "@vue/reactivity",
@@ -153,4 +154,24 @@ Deno.test("Agent events have distinct typed markers from REPL tools", () => {
   assert(!(ExtensionPoint.ToolPreInvoke in before));
   assert(ExtensionPoint.AgentToolPostInvoke in after);
   assert(ExtensionPoint.SessionLifecycle in session);
+});
+
+Deno.test("command, context and resource handlers have distinct worker markers", () => {
+  const command = defineExtensionPoint(
+    "Command",
+    (request) =>
+      request.operation === "execute" ? { markdown: request.input } : { matches: ["one"] },
+  );
+  const context = defineExtensionPoint(
+    "ContextProvider",
+    (request) =>
+      request.operation === "resolve" ? { text: request.sessionId } : { matches: ["item"] },
+  );
+  const resource = defineExtensionPoint(
+    "ResourceProvider",
+    (request) => request.operation === "read" ? { text: request.input } : { resources: [] },
+  );
+  assert(ExtensionPoint.Command in command);
+  assert(ExtensionPoint.ContextProvider in context);
+  assert(ExtensionPoint.ResourceProvider in resource);
 });

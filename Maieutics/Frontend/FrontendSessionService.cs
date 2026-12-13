@@ -6,6 +6,8 @@ using System.Threading.Channels;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
+using Maieutics.Control;
+using Maieutics.Plugins;
 using Maieutics.Mcp;
 using Maieutics.Memory;
 using Maieutics.Providers.Probing;
@@ -218,13 +220,65 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         return MaieuticsStatusRenderer.Render(_statusProvider.Capture());
     }
 
+    internal bool IsCommand(string text) => _commandExecutor.IsCommand(text);
+
+    internal async Task<FrontendCompleteResponse> CompleteAsync(FrontendCompleteRequest request, CancellationToken token)
+    {
+        if (_commandExecutor.Plugins is not { } plugins) return Complete(request);
+        var baseline = Complete(request);
+        var before = request.Text[..request.Cursor].TrimStart();
+        if (before.StartsWith('@') && !before.Any(char.IsWhiteSpace))
+        {
+            var parts = before[1..].Split('/', 2);
+            var providers = plugins.Providers(ReplExtensionPointName.ContextProvider);
+            if (parts.Length == 1)
+                return new(providers.Where(item => item.Name.StartsWith(parts[0], StringComparison.OrdinalIgnoreCase))
+                    .Take(32).Select(item => $"@{item.Name}/").ToArray(), baseline.TokenStart, baseline.TokenEnd);
+            if (request.SessionId is null || parts[1].Length > 256 ||
+                providers.FirstOrDefault(item => item.Name == parts[0]) is not { } provider) return baseline;
+            var sessionId = ResolveSession(request.SessionId).Id.Value.ToString("N");
+            var choices = await ProviderMatchesAsync(plugins, provider,
+                new("suggest", provider.Name, parts[1], sessionId), token).ConfigureAwait(false);
+            return new([], baseline.TokenStart, baseline.TokenEnd, choices.Select(name =>
+                new FrontendPluginContext(provider.Name, name, plugins.ContextReference(provider, sessionId, name))).ToArray());
+        }
+        if (!before.StartsWith('/')) return baseline;
+        if (!before.Any(char.IsWhiteSpace))
+        {
+            var commands = plugins.Providers(ReplExtensionPointName.Command).Select(item => "/" + item.Name)
+                .Where(name => name.StartsWith(before, StringComparison.OrdinalIgnoreCase));
+            return baseline with { Matches = baseline.Matches.Concat(commands).Distinct().Take(128).ToArray() };
+        }
+        if (plugins.FindCommand(before) is not { } command || before.Length > 4096) return baseline;
+        var id = request.SessionId is null ? null : ResolveSession(request.SessionId).Id.Value.ToString("N");
+        var matches = await ProviderMatchesAsync(plugins, command,
+            new("complete", command.Name, before[(command.Name.Length + 1)..].TrimStart(), id), token).ConfigureAwait(false);
+        return baseline with { Matches = matches };
+    }
+
+    private static async Task<string[]> ProviderMatchesAsync(PluginHostManager plugins,
+        PluginHostManager.Provider provider, PluginProviderRequest request, CancellationToken token)
+    {
+        var reply = await plugins.InvokeProviderAsync(provider, request, token).ConfigureAwait(false);
+        if (reply is not { } value || !value.TryGetProperty("matches", out var matches) ||
+            matches.ValueKind != JsonValueKind.Array || matches.GetArrayLength() > 64) return [];
+        return matches.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => item.GetString()).OfType<string>()
+            .Where(text => text.Length is > 0 and <= 256 && !text.Any(char.IsControl))
+            .Distinct(StringComparer.Ordinal).Take(32).ToArray();
+    }
+
     /// <summary>Computes command completions for a UTF-16 cursor.</summary>
     /// <exception cref="FrontendFailureException">The model configuration is unavailable.</exception>
     public FrontendCompleteResponse Complete(FrontendCompleteRequest request)
     {
         if (_runtimeConfiguration is null)
-            throw new FrontendFailureException(
-                FrontendErrors.CommandError, "Completion is not available in this host.");
+        {
+            if (_commandExecutor.Plugins is null)
+                throw new FrontendFailureException(FrontendErrors.CommandError, "Completion is not available in this host.");
+            var local = MaieuticsCommandLanguage.Complete(request.Text, request.Cursor, [], [], []);
+            return new(local.Matches, local.TokenStart, local.TokenEnd);
+        }
 
         var completion = MaieuticsCommandLanguage.Complete(
             request.Text,
@@ -997,7 +1051,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     {
         var session = ResolveSession(sessionId);
         ValidateTurnConfiguration();
-        var turn = await BuildTurnAsync(submission, cancellationToken).ConfigureAwait(false);
+        var turn = await BuildTurnAsync(submission, session.Id.Value.ToString("N"), cancellationToken).ConfigureAwait(false);
         // Pin before starting the producer: even a turn completing immediately cannot fall
         // between transcript seeding and the run's synchronous frontend projection tap.
         using var admission = ReserveConversationForRun(session);
@@ -1188,7 +1242,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// A marker whose object was pruned or never ingested, a skill reference whose name
     /// is not in the catalog, or a prompt reference that cannot resolve or validate,
     /// fails the submission typed before a run starts.</summary>
-    private async Task<AgentTurn> BuildTurnAsync(FrontendTurnSubmission submission, CancellationToken cancellationToken)
+    private async Task<AgentTurn> BuildTurnAsync(FrontendTurnSubmission submission, string sessionId, CancellationToken cancellationToken)
     {
         var text = submission.Text;
         var selected = submission.Input?.Context;
@@ -1205,7 +1259,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             : new FrontendPromptMarkers.SplitResult(text, selected.OfType<FrontendPromptContext>()
                 .Select(item => new FrontendPromptMarkers.Marker(item.ServerId, item.Name, item.Name,
                     item.Arguments ?? ImmutableDictionary<string, string>.Empty, false)).ToArray());
-        if (attachmentSplit.Markers.Count == 0 &&
+        var references = selected?.OfType<FrontendPluginContext>().ToArray() ?? [];
+        if (references.Length == 0 && attachmentSplit.Markers.Count == 0 &&
             skillSplit.Markers.Count == 0 &&
             promptSplit.Markers.Count == 0)
             return AgentTurn.FromText(text) with
@@ -1238,6 +1293,33 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         }
 
         var budgetRemaining = FrontendSkillExpansion.MaximumTurnSkillBytes;
+        if (references.Length > 0)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+            foreach (var reference in references)
+            {
+                if (_commandExecutor.Plugins is not { } plugins ||
+                    plugins.Providers(ReplExtensionPointName.ContextProvider).FirstOrDefault(item =>
+                        item.Name == reference.Provider) is not { } provider ||
+                    plugins.ContextReference(provider, sessionId, reference.Name) != reference.Reference)
+                    throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Select the plugin attachment again.");
+                JsonElement? reply;
+                try
+                {
+                    reply = await plugins.InvokeProviderAsync(provider,
+                        new("resolve", provider.Name, reference.Name, sessionId), deadline.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Plugin attachment resolution timed out.");
+                }
+                if (reply is not { } result || PluginHostManager.ProviderField(result, "text", 32_000) is not { Length: > 0 } expanded ||
+                    (budgetRemaining -= Encoding.UTF8.GetByteCount(expanded)) < 0)
+                    throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Plugin attachment unavailable or too large.");
+                contents.Add(new TextContent(expanded));
+            }
+        }
         if (_skillCatalog is { } catalog)
         {
             var skillParts = await FrontendSkillExpansion.ExpandAsync(
@@ -1259,6 +1341,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 "The skill catalog is not available in this host; skill references are unavailable.");
         }
 
+        if (budgetRemaining < 0)
+            throw new FrontendFailureException(FrontendErrors.InputTooLarge, "Selected context exceeds the expansion limit.");
         if (promptSplit.Markers.Count > 0)
         {
             var promptServers = _promptServersAccessor?.Invoke() ?? [];
@@ -1285,6 +1369,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
     private static AgentAuthoredContext ToAuthoredContext(FrontendInputContext context) => context switch
     {
+        FrontendPluginContext plugin => new AgentAuthoredPlugin(plugin.Provider, plugin.Name, plugin.Reference),
         FrontendSkillContext skill => new AgentAuthoredSkill(skill.Name),
         FrontendPromptContext prompt => new AgentAuthoredPrompt(prompt.ServerId, prompt.Name,
             prompt.Arguments?.ToImmutableDictionary(StringComparer.Ordinal) ?? ImmutableDictionary<string, string>.Empty),

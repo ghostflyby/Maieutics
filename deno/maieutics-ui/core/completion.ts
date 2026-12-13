@@ -1,5 +1,6 @@
 import type {
   CommandCompletion,
+  PluginAttachment,
   PromptChoice,
   SkillChoice,
 } from "../../maieutics-frontend/frontendInput.ts";
@@ -27,6 +28,16 @@ export type CompletionTrigger =
   };
 
 export type ComposerSuggestion =
+  | {
+    readonly kind: "plugin";
+    readonly key: string;
+    readonly label: string;
+    readonly serverId: string;
+    readonly description: string;
+    readonly attachment: PluginAttachment;
+    readonly tokenStart: number;
+    readonly tokenEnd: number;
+  }
   | {
     readonly kind: "command";
     readonly key: string;
@@ -194,6 +205,18 @@ export function mergeCompletionSuggestions(
     commandAnswer.tokenEnd <= draftLength &&
     commandAnswer.matches.length <= 128
   ) {
+    for (const attachment of commandAnswer.attachments?.slice(0, 32) ?? []) {
+      result.push({
+        kind: "plugin",
+        key: "plugin:" + attachment.reference,
+        label: attachment.name,
+        serverId: attachment.provider,
+        description: "",
+        attachment,
+        tokenStart: commandAnswer.tokenStart,
+        tokenEnd: commandAnswer.tokenEnd,
+      });
+    }
     for (const text of commandAnswer.matches) {
       result.push({
         kind: "command",

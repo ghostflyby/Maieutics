@@ -93,7 +93,8 @@ const complete = () => {
   const trigger = detectCompletionTrigger(props.view.draft, caret);
   if (!trigger) return;
   const completeFn = props.actions?.complete;
-  const wantCommand = trigger.kind === "command" && Boolean(completeFn);
+  const mention = trigger.kind === "context" && trigger.leader === "@";
+  const wantCommand = (trigger.kind === "command" || mention) && Boolean(completeFn);
   const wantContext = Boolean(props.actions?.loadContextCatalog) &&
     (trigger.kind === "context" || (trigger.kind === "command" && trigger.includeContext));
   if (!wantCommand && !wantContext) return;
@@ -104,7 +105,15 @@ const complete = () => {
   const currentDraft = props.view.draft;
 
   const commandTask = wantCommand && completeFn
-    ? completeFn(currentDraft, caret, signal)
+    ? mention
+      ? completeFn("@" + trigger.query, trigger.query.length + 1, signal)
+        .then((answer) => ({
+          ...answer,
+          tokenStart: trigger.tokenStart,
+          tokenEnd: trigger.tokenEnd,
+        }))
+        .catch(() => undefined)
+      : completeFn(currentDraft, caret, signal)
     : Promise.resolve(undefined);
   const catalogTask = wantContext
     ? readCatalog(signal).catch(() => undefined)
@@ -159,6 +168,7 @@ const chooseCompletion = (item: ComposerSuggestion) => {
       element.focus();
       if (props.view.input.revision === settledRevision) {
         element.setSelectionRange(nextCaret, nextCaret);
+        if (item.text.startsWith("@") && item.text.endsWith("/")) complete();
       }
     });
     return;
@@ -206,7 +216,9 @@ const chooseCompletion = (item: ComposerSuggestion) => {
   }
 
   try {
-    if (item.kind === "skill") {
+    if (item.kind === "plugin") {
+      props.view.input.select({ ...item.attachment, kind: "plugin" });
+    } else if (item.kind === "skill") {
       props.view.input.select({ kind: "skill", name: item.skill.name });
     } else {
       props.view.input.select({

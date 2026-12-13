@@ -23,6 +23,10 @@ internal static class ContributionKindCatalog
         SystemPromptContributionKind.Instance,
         UiContributionKind.Instance,
         ModelProviderContributionKind.Instance,
+        new WorkerProviderKind(Control.ReplExtensionPointName.Command),
+        new WorkerProviderKind(Control.ReplExtensionPointName.ContextProvider),
+        new WorkerProviderKind(Control.ReplExtensionPointName.ResourceProvider),
+
     ];
 
     /// <summary>The contract claiming the extensions kind (any spelling), or null when

@@ -516,10 +516,13 @@ internal sealed record FrontendStructuredInput(string Text, IReadOnlyList<Fronte
 
 /// <summary>A selected context reference; no provider values or binary payloads cross this contract.</summary>
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+[JsonDerivedType(typeof(FrontendPluginContext), "plugin")]
 [JsonDerivedType(typeof(FrontendSkillContext), "skill")]
 [JsonDerivedType(typeof(FrontendPromptContext), "prompt")]
 [JsonDerivedType(typeof(FrontendObjectContext), "object")]
 internal record FrontendInputContext;
+
+internal sealed record FrontendPluginContext(string Provider, string Name, string Reference) : FrontendInputContext;
 
 /// <summary>A skill resolved by name when the turn starts.</summary>
 internal sealed record FrontendSkillContext(string Name) : FrontendInputContext;
@@ -608,7 +611,8 @@ internal sealed record FrontendCommandResponse(
 /// <summary>A completion request body; the cursor is a UTF-16 code-unit offset.</summary>
 internal sealed record FrontendCompleteRequest(
     [property: JsonPropertyName("text")] string Text,
-    [property: JsonPropertyName("cursor")] int Cursor);
+    [property: JsonPropertyName("cursor")] int Cursor,
+    [property: JsonPropertyName("sessionId")] string? SessionId = null);
 
 /// <summary>A completion answer.</summary>
 internal sealed record FrontendCompleteResponse(
@@ -617,7 +621,8 @@ internal sealed record FrontendCompleteResponse(
     [property: JsonPropertyName("tokenStart")]
     int TokenStart,
     [property: JsonPropertyName("tokenEnd")]
-    int TokenEnd);
+    int TokenEnd,
+    [property: JsonPropertyName("attachments")] FrontendPluginContext[]? Attachments = null);
 
 /// <summary>Token usage a provider reported for a run, turn, or session. Cache and reasoning
 /// counts stay absent when the provider reported none; the cost is a display-only estimate.

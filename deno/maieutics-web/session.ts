@@ -19,7 +19,11 @@ import { BrowserConnection, BrowserError } from "./transport.ts";
 import { type Artifact, type QueueState, type RequestItem, type SessionView } from "./contracts.ts";
 import { BrowserPresentation } from "./presentation.ts";
 import { TurnView } from "../maieutics-frontend/turnView.ts";
-import { isCommandInput, type StructuredInput } from "../maieutics-frontend/frontendInput.ts";
+import {
+  isCommandInput,
+  pluginCommandInput,
+  type StructuredInput,
+} from "../maieutics-frontend/frontendInput.ts";
 
 /** Session observer survives route changes. It never owns the accepted Agent run. */
 export class BrowserSession {
@@ -573,7 +577,23 @@ export class BrowserSession {
     this.state.pendingAdmission = true;
     this.state.error = undefined;
     this.changed();
-    const command = isCommandInput(submission.text);
+    let command = isCommandInput(submission.text);
+    const busy = ["running", "waiting", "stopping"].includes(this.state.run.state);
+    if (busy && !command) {
+      try {
+        command = await pluginCommandInput(submission.text, (leader) =>
+          this.connection.request(
+            "/v1/agent/complete",
+            this.owner.signal,
+            "POST",
+            { text: leader, cursor: leader.length, sessionId: this.state.info.id },
+          ));
+      } catch (error) {
+        this.state.pendingAdmission = false;
+        this.changed();
+        throw error;
+      }
+    }
     if (command && submission.context?.length) {
       this.state.pendingAdmission = false;
       throw new BrowserError("command_context", { key: "removeContextBeforeCommand" }, 400);
@@ -586,7 +606,7 @@ export class BrowserSession {
         400,
       );
     }
-    const queued = !command && ["running", "waiting", "stopping"].includes(this.state.run.state);
+    const queued = !command && busy;
     const input: StructuredInput = { text: submission.text, context: submission.context ?? [] };
     const body = this.structured && !command ? { input } : { text: submission.text };
     const runtime = this.runtime;

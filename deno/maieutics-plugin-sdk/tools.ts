@@ -27,6 +27,7 @@
  * ```
  */
 
+import { finishCall, installCancelListener, startCall } from "./callCancellation.ts";
 import {
   defineExtensionPoint,
   type ToolDefinitionPayload,
@@ -480,46 +481,6 @@ function NormalizeAnnotations(
   return Object.keys(normalized).length === 0 ? undefined : normalized;
 }
 
-/** The AbortControllers of calls currently executing in this worker, keyed by call id. */
-const pendingCalls = new Map<string, AbortController>();
-
-/** Call ids cancelled before their dispatch registered a controller. A cancel frame can
- * reach the worker while it is still starting (the kernel posts it the moment it stops
- * waiting), and the dispatch that follows must observe it: otherwise the handler runs to
- * completion, side effects included, and only the value is discarded. Bounded because a
- * cancel for a call this worker never receives would otherwise accumulate forever. */
-const earlyCancels = new Set<string>();
-const MAXIMUM_EARLY_CANCELS = 256;
-let cancelListenerInstalled = false;
-
-/** Aborts a running call when the kernel's cancel frame reaches this worker. */
-function installCancelListener(): void {
-  if (cancelListenerInstalled) return;
-  const scope = globalThis as {
-    addEventListener?: (type: string, listener: (event: MessageEvent) => void) => void;
-  };
-  if (typeof scope.addEventListener !== "function") return;
-  cancelListenerInstalled = true;
-  scope.addEventListener("message", (event: MessageEvent) => {
-    const frame = event.data as { type?: unknown; callId?: unknown };
-    if (frame?.type !== "tool.cancel" || typeof frame.callId !== "string") return;
-
-    const controller = pendingCalls.get(frame.callId);
-    if (controller !== undefined) {
-      controller.abort();
-      return;
-    }
-
-    // No dispatch yet: remember the cancel so the dispatch aborts immediately.
-    if (earlyCancels.size >= MAXIMUM_EARLY_CANCELS) {
-      // Drop the oldest: an unbounded set would grow for cancels this worker never sees.
-      const oldest = earlyCancels.values().next().value;
-      if (oldest !== undefined) earlyCancels.delete(oldest);
-    }
-    earlyCancels.add(frame.callId);
-  });
-}
-
 /**
  * Declares one model-callable tool. The returned value carries the `Tool` extension
  * point marker and is dispatched with the describe/call phases the kernel speaks.
@@ -576,11 +537,7 @@ export function defineTool<T>(options: ToolOptions<T>): Tool {
         return { outcome: "error", code: "tool_request_invalid", message: "Unknown tool phase." };
       }
 
-      const controller = new AbortController();
-      // A cancel that arrived before this dispatch registered (the worker was still
-      // starting) must take effect now, not be lost.
-      if (earlyCancels.delete(request.callId)) controller.abort();
-      pendingCalls.set(request.callId, controller);
+      const controller = startCall(request.callId);
 
       // The handler's own budget starts here, when the handler is about to run — not when
       // the kernel sent the frame. The kernel's wait also covers this worker's cold start
@@ -651,7 +608,7 @@ export function defineTool<T>(options: ToolOptions<T>): Tool {
         };
       } finally {
         if (timer !== undefined) clearTimeout(timer);
-        pendingCalls.delete(request.callId);
+        finishCall(request.callId);
       }
     },
     {},

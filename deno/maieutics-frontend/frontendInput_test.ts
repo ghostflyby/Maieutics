@@ -1,5 +1,10 @@
 import { assertEquals, assertThrows } from "@std/assert";
-import { InputCapacityError, isCommandInput, readStructuredInput } from "./frontendInput.ts";
+import {
+  InputCapacityError,
+  isCommandInput,
+  pluginCommandInput,
+  readStructuredInput,
+} from "./frontendInput.ts";
 
 Deno.test("only complete kernel command leaders bypass ordinary structured submission", () => {
   for (
@@ -93,4 +98,35 @@ Deno.test("command token whitespace agrees with the kernel for NEL and BOM", () 
   assertEquals(isCommandInput("\u0085%model\u0085current"), true);
   assertEquals(isCommandInput("\ufeff%model current"), false);
   assertEquals(isCommandInput("%model\ufeffcurrent"), false);
+});
+
+Deno.test("plugin attachments retain only their selected provider, name and session reference", () => {
+  const selected = {
+    kind: "plugin" as const,
+    provider: "issues",
+    name: "123",
+    reference: "a".repeat(64),
+  };
+  const value = readStructuredInput({ text: "", context: [{ ...selected, text: "untrusted" }] });
+  assertEquals(value.context, [selected]);
+  assertThrows(() =>
+    readStructuredInput({ text: "", context: [{ ...selected, reference: "short" }] })
+  );
+});
+
+Deno.test("active-turn dispatch queries only complete command leaders", async () => {
+  const complete = (leader: string) => {
+    assertEquals(leader, "/review");
+    return Promise.resolve({ matches: ["/review"], tokenStart: 0, tokenEnd: leader.length });
+  };
+  assertEquals(await pluginCommandInput("/review private arguments", complete), true);
+  assertEquals(await pluginCommandInput("message", complete), false);
+  assertEquals(await pluginCommandInput("/home/project", complete), false);
+  assertEquals(
+    await pluginCommandInput(
+      "/review",
+      () => Promise.resolve({ matches: ["/reviewer"], tokenStart: 0, tokenEnd: 7 }),
+    ),
+    false,
+  );
 });

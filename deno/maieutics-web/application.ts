@@ -1192,7 +1192,7 @@ export class BrowserApplication {
                 "/v1/agent/complete",
                 signal,
                 "POST",
-                { text, cursor },
+                { text, cursor, sessionId: current.state.info.id },
               ) ?? Promise.reject(new Error("disconnected")),
             loadContextCatalog: (signal: AbortSignal) => this.loadContextCatalog(current, signal),
             selectPrompt: (prompt: PromptChoice) =>

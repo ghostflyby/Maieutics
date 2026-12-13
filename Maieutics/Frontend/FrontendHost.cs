@@ -857,8 +857,10 @@ internal sealed class FrontendHost : IAsyncDisposable
             // A command cell executes inline and answers with markdown, so the same cell text keeps its historical
             // semantics. The addressing session scopes session-aware commands; the answer's
             // sessionId lets the frontend re-pin when a command switched the foreground.
-            if (MaieuticsCommandLanguage.IsCommandCell(submission.Text))
+            if (_service.IsCommand(submission.Text))
             {
+                if (submission.Input?.Context is { Count: > 0 })
+                    throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Commands cannot carry attachments.");
                 var addressed = ParseOptionalSessionId(sessionId)
                                 ?? throw new FrontendFailureException(
                                     FrontendErrors.InvalidRequest, "The session id is not valid.");
@@ -1710,7 +1712,7 @@ internal sealed class FrontendHost : IAsyncDisposable
 
         try
         {
-            var completion = _service.Complete(request);
+            var completion = await _service.CompleteAsync(request, context.RequestAborted).ConfigureAwait(false);
             await context.Response.WriteAsJsonAsync(
                 completion,
                 FrontendJsonContext.Default.FrontendCompleteResponse).ConfigureAwait(false);

@@ -11,12 +11,18 @@ internal sealed record AgentAuthoredInput(string Text, ImmutableArray<AgentAutho
 
 /// <summary>A reference selected by the author. Expanded content belongs to the transcript messages.</summary>
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+[JsonDerivedType(typeof(AgentAuthoredPlugin), "plugin")]
 [JsonDerivedType(typeof(AgentAuthoredSkill), "skill")]
 [JsonDerivedType(typeof(AgentAuthoredPrompt), "prompt")]
 [JsonDerivedType(typeof(AgentAuthoredObject), "object")]
 internal abstract record AgentAuthoredContext
 {
     internal abstract long CharacterCount { get; }
+}
+
+internal sealed record AgentAuthoredPlugin(string Provider, string Name, string Reference) : AgentAuthoredContext
+{
+    internal override long CharacterCount => Provider.Length + Name.Length + Reference.Length;
 }
 
 internal sealed record AgentAuthoredSkill(string Name) : AgentAuthoredContext

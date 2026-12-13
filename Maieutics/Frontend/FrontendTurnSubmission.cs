@@ -50,6 +50,13 @@ internal sealed record FrontendTurnSubmission
         {
             switch (item)
             {
+                case FrontendPluginContext plugin when
+                    plugin.Provider is { Length: > 0 and <= 64 } && plugin.Name is { Length: > 0 and <= 256 } &&
+                    !plugin.Name.Any(char.IsControl) && plugin.Reference is { Length: 64 } &&
+                    plugin.Reference.All(char.IsAsciiHexDigit):
+                    characters += plugin.Provider.Length + plugin.Name.Length + plugin.Reference.Length;
+                    captured.Add(plugin);
+                    break;
                 case FrontendSkillContext skill when SkillDescriptor.IsValidName(skill.Name):
                     characters += skill.Name.Length;
                     captured.Add(skill);

@@ -134,6 +134,10 @@ internal sealed class ResourceRegistry
             ["file"] = null
         };
 
+    internal static bool IsPluginScheme(string scheme) =>
+        Uri.CheckSchemeName(scheme) && !ReservedSchemeOwners.ContainsKey(scheme) &&
+        scheme.ToLowerInvariant() is not ("http" or "https" or "ws" or "wss" or "data" or "blob" or "about" or "javascript" or "deno" or "node" or "npm" or "jsr");
+
     private readonly IReadOnlyList<IResourceProvider> _providers;
 
     public ResourceRegistry(IEnumerable<IResourceProvider> providers)
@@ -225,9 +229,8 @@ internal sealed class ResourceRegistry
         for (var index = 0; index < _providers.Count; index++)
         {
             var provider = _providers[index];
-            for (var claimIndex = 0; claimIndex < provider.Claims.Count; claimIndex++)
+            foreach (var claim in provider.Claims)
             {
-                var claim = provider.Claims[claimIndex];
                 if (disabled.Contains((index, claim))) continue;
 
                 for (var previous = 0; previous < index && !disabled.Contains((index, claim)); previous++)

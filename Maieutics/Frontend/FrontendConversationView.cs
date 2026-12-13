@@ -21,7 +21,7 @@ internal sealed class FrontendConversationView(string sessionId)
     private readonly List<Row> _rows = [];
     private readonly Dictionary<string, Row> _byId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ChildRunSummary> _childRuns = new(StringComparer.Ordinal);
-    private readonly HashSet<Channel<FrontendViewFrame>> _subscribers = [];
+    private readonly List<Channel<FrontendViewFrame>> _subscribers = [];
     private long _revision;
     private int _retainedCharacters;
     private int _reservations;
@@ -428,7 +428,7 @@ internal sealed class FrontendConversationView(string sessionId)
         row.Entry = row.Entry with
         {
             ContentRevision = contentRevision,
-            Preview = row.TextBuilder.ToString(0, Math.Min(appendedLength, 240))
+            Preview = appendedLength - delta.Length >= 240 ? row.Entry.Preview : row.TextBuilder.ToString(0, Math.Min(appendedLength, 240))
         };
         operations.Add(FrontendViewOperation.Append(row.Entry.Id, baseRevision, contentRevision, delta));
         return true;
@@ -496,15 +496,23 @@ internal sealed class FrontendConversationView(string sessionId)
     {
         // Empty transactions still deliver busy/idle state under a distinct watermark.
         if (_revision == _publishedRevision) _revision++;
+        if (_subscribers.Count == 0)
+        {
+            _publishedRevision = _revision;
+            return;
+        }
         var change = new FrontendViewChange(_epoch, Revision(_publishedRevision), Revision(_revision), _rows.Count, operations.ToArray());
         _publishedRevision = _revision;
         var frame = new FrontendViewFrame("view.change", Change: change, ActiveRunId: _activeRunId);
-        foreach (var channel in _subscribers.ToArray())
+        for (var index = _subscribers.Count - 1; index >= 0; index--)
+        {
+            var channel = _subscribers[index];
             if (!channel.Writer.TryWrite(frame))
             {
                 channel.Writer.TryComplete(new FrontendFailureException("view_backpressure", "Reconnect to obtain an atomic view snapshot."));
-                _subscribers.Remove(channel);
+                _subscribers.RemoveAt(index);
             }
+        }
     }
 
     private static string Revision(long revision) => revision.ToString(CultureInfo.InvariantCulture);

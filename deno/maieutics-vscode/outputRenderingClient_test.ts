@@ -32,7 +32,12 @@ Deno.test("render client correlates and validates optional SSR snapshots indepen
       html: "<p>SSR</p>",
       css: ".maieutics-output {}",
     });
-    assertEquals(received, [{ version: 1, documentId: "doc", source: "**SSR**" }]);
+    assertEquals(received, [{
+      version: 1,
+      externalStyles: true,
+      documentId: "doc",
+      source: "**SSR**",
+    }]);
     malformed = true;
     const error = await assertRejects(() => client.renderMarkdown("doc", "next"), FrontendError);
     assertEquals(error.code, "protocol_error");
@@ -59,7 +64,13 @@ Deno.test("template clients select the explicit endpoint and preserve the undefi
       bindings: [{ name: "empty", state: "ready" as const, undefined: true }],
     };
     await client.renderMarkdown("doc", "{{ empty }}", undefined, template);
-    assertEquals(received, { version: 1, documentId: "doc", source: "{{ empty }}", template });
+    assertEquals(received, {
+      version: 1,
+      externalStyles: true,
+      documentId: "doc",
+      source: "{{ empty }}",
+      template,
+    });
   } finally {
     await server.shutdown();
   }
@@ -88,7 +99,13 @@ Deno.test("Vue client selects the live endpoint and rejects a component for anot
     const vue = { version: 1 as const, format: "sfc" as const };
     const result = await client.renderMarkdown("doc", "source", undefined, undefined, vue);
     assertEquals(result.vue?.scopeId, "data-v-doc");
-    assertEquals(received, [{ version: 1, documentId: "doc", source: "source", vue }]);
+    assertEquals(received, [{
+      version: 1,
+      externalStyles: true,
+      documentId: "doc",
+      source: "source",
+      vue,
+    }]);
     scopeId = "data-v-another";
     const failure = await assertRejects(
       () => client.renderMarkdown("doc", "source", undefined, undefined, vue),
@@ -104,7 +121,12 @@ Deno.test("assistant client explicitly selects the live route and accepts option
   let component = true;
   const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async (request) => {
     assertEquals(new URL(request.url).pathname, "/v1/render/assistant");
-    assertEquals(await request.json(), { version: 1, documentId: "doc", source: "source" });
+    assertEquals(await request.json(), {
+      version: 1,
+      externalStyles: true,
+      documentId: "doc",
+      source: "source",
+    });
     return Response.json({
       version: 1,
       documentId: "doc",
@@ -172,6 +194,7 @@ Deno.test("progressive wire fixtures preserve render-only code and reject unrela
     );
     assertEquals(received, {
       version: 1,
+      externalStyles: true,
       documentId: "doc",
       source: "source extended",
       progressive: true,

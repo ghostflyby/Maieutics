@@ -103,14 +103,17 @@ host edits require executable tests, NativeAOT publish and smoke.
 ### Deno permissions
 
 Vite uses build-tool permissions to read this module, shared sources and dependencies, load its
-compiler and write local build files. The .NET host serves the generated page and assets. Runtime
-code uses browser fetch/WebSocket to the authorized origin, explicit clipboard/file-picker gestures
-and bounded Blob URLs; it has no Deno permissions and reads no local path automatically. Unit tests
-need `NODE_ENV` and loopback networking. Browser conformance additionally owns temporary
-bundles/profiles, a loopback fixture and a Chromium child through the shared test runner. JSON
-responses are read through the same bounded byte reader: generic API replies allow 8 MiB; bootstrap
-credentials and upload descriptors allow 64,000 bytes. Overflow cancels the read and cannot
-authorize the tab or append an attachment marker to its draft.
+compiler and write local build files. The application and public component entries share hashed
+JavaScript chunks. The asset packer reads generated files from `dist/` and writes gzip resources and
+version digests under `dist/embedded/`. The .NET host negotiates gzip or identity, keeps entry pages
+uncached and serves immutable assets for matching version URLs. Runtime code uses browser
+fetch/WebSocket to the authorized origin, explicit clipboard/file-picker gestures and bounded Blob
+URLs; it has no Deno permissions and reads no local path automatically. Unit tests need `NODE_ENV`
+and loopback networking. Browser conformance additionally owns temporary bundles/profiles, a
+loopback fixture and a Chromium child through the shared test runner. JSON responses are read
+through the same bounded byte reader: generic API replies allow 8 MiB; bootstrap credentials and
+upload descriptors allow 64,000 bytes. Overflow cancels the read and cannot authorize the tab or
+append an attachment marker to its draft.
 
 The rich-presentation suite additionally loads the real output compiler with Deno's worker-options
 feature and local source/style reads. Its browser worker uses the separately served

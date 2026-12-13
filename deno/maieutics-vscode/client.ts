@@ -1,7 +1,7 @@
 import type { CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
 import { managementClient } from "../maieutics-frontend/frontendManagement.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
-import { readRenderedMarkdown } from "../maieutics-output-client/renderProtocol.ts";
+import { readRenderedMarkdown, RenderStyles } from "../maieutics-output-client/renderProtocol.ts";
 import { readRenderDiagnostics } from "./protocol.ts";
 import type { ViewContent, ViewFrame, ViewPage } from "./conversationProtocol.ts";
 import type {
@@ -85,6 +85,7 @@ export interface EventsOptions {
 }
 
 export class FrontendClient {
+  readonly #styles = new RenderStyles();
   /** Shared by every observer of this connection; disposed before its transport. */
   readonly ideRequests = new IdeRequestOwner();
   private constructor(
@@ -250,6 +251,7 @@ export class FrontendClient {
         : "/v1/render/markdown",
       {
         version: 1,
+        externalStyles: true,
         documentId,
         source,
         ...(template ? { template } : {}),
@@ -258,11 +260,17 @@ export class FrontendClient {
       },
       signal,
     );
-    return readRenderedMarkdown(body, documentId, source, {
-      vue: vue !== undefined,
-      assistant,
-      progressive: progressive !== undefined,
-    }, (message) => new FrontendError("protocol_error", 0, message));
+    return readRenderedMarkdown(
+      await this.#styles.expand(body, (path, token) => this.get(path, token), signal),
+      documentId,
+      source,
+      {
+        vue: vue !== undefined,
+        assistant,
+        progressive: progressive !== undefined,
+      },
+      (message) => new FrontendError("protocol_error", 0, message),
+    );
   }
 
   async session(signal?: AbortSignal): Promise<SessionInfo> {

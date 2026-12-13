@@ -68,11 +68,15 @@ function includesLine(ranges: FenceInfo["ranges"], line: number): boolean {
   return false;
 }
 
-/** Installs VitePress-style passive code presentation with statically loaded Shiki grammars. */
-export function installCodeFences(md: MarkdownIt, highlighter: HighlighterCore): void {
+/** Installs VitePress-style passive code presentation with on-demand offline Shiki grammars. */
+export function installCodeFences(
+  md: MarkdownIt,
+  forFence: (language: string) => HighlighterCore,
+): void {
   md.renderer.rules.fence = (tokens, index, _options, env) => {
     const token = tokens[index];
     const info = readFenceInfo(token.info);
+    const highlighter = forFence(info.language);
     const language = highlighter.getLoadedLanguages().includes(info.language)
       ? info.language
       : "text";

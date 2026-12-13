@@ -9,7 +9,7 @@ import {
   readRenderDiagnostics,
   type RenderDiagnostic,
 } from "../maieutics-output-client/renderProtocol.ts";
-import { readRenderedMarkdown } from "../maieutics-output-client/renderProtocol.ts";
+import { readRenderedMarkdown, RenderStyles } from "../maieutics-output-client/renderProtocol.ts";
 import type {
   RenderedMarkdown,
   TemplateContext,
@@ -33,6 +33,7 @@ export class BrowserError extends PresentationError {
 
 /** One authorized local process; its credential is private to this transport. */
 export class BrowserConnection {
+  readonly #styles = new RenderStyles();
   constructor(readonly origin: string, private readonly token: string) {
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f0-9]{64}$/.test(token)) {
       throw new BrowserError("authorization", { key: "invalidLocalCredential" });
@@ -93,17 +94,24 @@ export class BrowserConnection {
     const endpoint = assistant ? "assistant" : vue ? "vue" : template ? "template" : "markdown";
     const body = await this.request(`/v1/render/${endpoint}`, signal, "POST", {
       version: 1,
+      externalStyles: true,
       documentId,
       source,
       ...(template ? { template } : {}),
       ...(vue ? { vue } : {}),
       ...(progressive ? { progressive: true, compileOnly: progressive.compileOnly } : {}),
     });
-    return readRenderedMarkdown(body, documentId, source, {
-      vue: vue !== undefined,
-      assistant,
-      progressive: progressive !== undefined,
-    }, () => new BrowserError("protocol_error", { key: "invalidCompilerResponse" }));
+    return readRenderedMarkdown(
+      await this.#styles.expand(body, (path, token) => this.request(path, token), signal),
+      documentId,
+      source,
+      {
+        vue: vue !== undefined,
+        assistant,
+        progressive: progressive !== undefined,
+      },
+      () => new BrowserError("protocol_error", { key: "invalidCompilerResponse" }),
+    );
   }
   async fetch(
     path: string,

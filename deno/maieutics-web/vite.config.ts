@@ -9,19 +9,20 @@ export default {
   build: {
     ...config.build,
     rolldownOptions: {
+      preserveEntrySignatures: "strict",
       input: {
+        components: "mod.ts",
         app: "index.html",
         conversation: "conversation.css",
         styles: "styles.css",
         output: "output.css",
       },
-      output: assetOutput,
+      output: { ...assetOutput, chunkFileNames: "shared-[hash].js" },
     },
   },
   builder: {
     async buildApp(builder) {
       await builder.build(builder.environments.client);
-      await buildModule(directory, "mod.ts", "components");
       await buildModule(directory, "componentWorker.ts", "component-worker");
     },
   },

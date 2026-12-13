@@ -1,10 +1,10 @@
 # Output renderer
 
 Executable-owned rendering primitives for the
-[streaming output design](../../docs/streaming-output-rendering-design.md). The first implementation
+[streaming output design](../../docs/archive/streaming-output-rendering-design.md). The renderer
 provides complete passive Markdown, explicit data-only templates and live Vue component snapshots
 through Markdown-it, the `@mdit-vue` heading plugin, Shiki, and Vue SSR. The executable embeds
-`dist/runtime/service.js` and starts the rendering child on the first authenticated
+`dist/embedded/service.js.gz` and starts the rendering child on the first authenticated
 `POST /v1/render/markdown` request. No user REPL or plugin host is needed. The
 [Notebook demo](../maieutics-vscode/demo/README.md) exercises this service through the production
 extension bridge with native Markdown fallback.
@@ -49,10 +49,11 @@ frontend adapter.
 
 TypeScript, JavaScript, JSON, Python, Bash, C#, C/C++, Java, Go, Rust, SQL, YAML, TOML, HTML, CSS,
 Markdown, diff, Dockerfile, XML, PowerShell, Ruby, Swift and Kotlin grammars and both GitHub light
-and dark themes are bundled statically. Unknown languages use escaped plain text without dynamically
-loading packages or starting workers. `dist/runtime/styles.css` is generated from the pinned
-VitePress 1.6.4 default-theme content CSS, with output scoping and VS Code host-variable adapters;
-see the default-theme section below.
+and dark themes are bundled offline. The first fenced block loads the highlighter. Each requested
+language registers its grammar on demand. Unknown languages use escaped plain text without
+dynamically loading packages or starting workers. `dist/runtime/styles.css` is generated from the
+pinned VitePress 1.6.4 default-theme content CSS, with output scoping and VS Code host-variable
+adapters; see the default-theme section below.
 
 Fences accept literal filename titles (`ts [report.ts]`), line numbers (`ts:line-numbers`,
 `ts:line-numbers=7`, `ts:no-line-numbers`), and highlighted line lists or ranges (`ts{1,3-5}`).
@@ -238,11 +239,19 @@ The supervised service additionally reads `MAIEUTICS_RENDERER_CALLBACK`, `MAIEUT
 and `MAIEUTICS_RENDERER_NONCE`. Its built-in policy permits listening on `127.0.0.1:0` and calling
 the kernel's concrete loopback frontend port. The kernel overlays app and workspace permission
 layers, renders that captured effective policy before launch, and clears the inherited environment.
-It provides only renderer variables, a private `DENO_DIR`, and Windows `SYSTEMROOT` when needed.
-Readiness and internal render requests use authenticated HTTP. No binary data or conversation state
-travels through stdout. The child belongs to the executable's presentation scope independently of
-Agent runs and frontend subscribers. Its private module/cache directory lives under the configured
-data root's `.rendering` directory and is removed on deterministic service disposal.
+It provides only renderer variables, a renderer-specific `DENO_DIR`, and Windows `SYSTEMROOT` when
+needed. Readiness and internal render requests use authenticated HTTP. No binary data or
+conversation state travels through stdout. The child belongs to the executable's presentation scope
+independently of Agent runs and frontend subscribers. The private service directory under
+`.rendering` is removed on disposal. The platform cache root retains `output-renderer/deno` across
+launches. The asset packer reads `dist/runtime/` and writes gzip resources to `dist/embedded/`.
+
+Markdown uses the parser's passive HTML directly. Requests with `externalStyles: true` receive a
+`styleVersion` digest and only document-specific CSS. Web and editor clients fetch shared styles
+through authenticated `GET /v1/render/styles/{version}` and cache the result by version. The service
+admits eight outstanding requests and dispatches up to four concurrently. The two-slot Vue pool
+prepares replacement workers ahead of later renders. A worker that has run authored code is
+discarded so globals and outstanding tasks cannot cross documents.
 
 ## Process control and recovery
 

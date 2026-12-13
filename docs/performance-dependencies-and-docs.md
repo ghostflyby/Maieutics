@@ -6,11 +6,11 @@ This document covers three foundational engineering tracks: resolving concrete r
 
 ## 1. Performance Remediation Plan
 
-### 1.1 Streaming Conversation Hot Path (Highest Impact)
-- **Root cause**: `FrontendConversationView` concatenates full strings on every `text.delta` / `reasoning.delta` (`O(N^2)` allocations under `_gate`), allocates fresh operation/subscriber arrays, and emits `upsert` instead of `append`. The frontend (`deno/maieutics-ui/core/runtime.ts`) already supports `append`, so receiving `upsert` forces an HTTP `GET /view/content` refetch and full projection slot re-sort on every streamed delta.
-- **Target**:
-  - Switch `FrontendConversationView` to `StringBuilder`-backed block accumulation and emit true incremental `append` operations for open streaming blocks.
-  - Optimize `deno/maieutics-ui/core/projection.ts` so `append` updates the target row in place without cloning/re-sorting the entire `#slots` map.
+### 1.1 Streaming conversation updates
+
+Open text and reasoning rows accumulate deltas in a bounded buffer. Each append identifies the row and its base and resulting revisions. The preview stays stable after its first 240 characters. A replacement, seal or truncation publishes an upsert. A subscriber that exhausts its buffer reconnects from an atomic snapshot.
+
+The frontend validates every append in a change before updating the target slots. Ordinals and catalog order stay fixed. An existing content baseline consumes matching appends directly. Missing baselines and replacement revisions use an addressed content read.
 
 ### 1.2 Startup Latency & Deno Process Fan-Out
 - **Root causes**:
@@ -22,17 +22,15 @@ This document covers three foundational engineering tracks: resolving concrete r
   - Make `PluginHost` lazy when zero plugins exist; run `deno info` in parallel with bounded concurrency only when manifests/lockfiles change.
   - Switch `MaieuticsHost` to `WebApplication.CreateSlimBuilder` and use OS native file watchers by default (falling back to polling only when explicitly configured or on unsupported mounts).
 
-### 1.3 Output Renderer (`service.js`) & Frontend Bundle Optimization
-- **Root causes**:
-  - `deno/maieutics-output-renderer/dist/runtime/service.js` is **7.6 MB uncompressed** (eagerly bundling all 24 Shiki grammars, `mathjax-full`, `beautiful-mermaid`, `@vue/compiler-sfc`, and a 123 KB stringified worker source), copied into a fresh GUID dir with an empty `DENO_DIR` on every launch, serialized behind `SemaphoreSlim(1, 1)`.
-  - Every render JSON response repeats the full 30 KB `_css`; plain Markdown runs `renderToString(createSSRApp(...))`; every Vue SSR call creates and destroys a new `Worker(data:...)`.
-  - `/ui/*` static assets are served uncompressed with `Cache-Control: no-store`, and `Maieutics.csproj` embeds ~8.6 MB of uncompressed JS/CSS inside the NativeAOT binary.
-- **Target**:
-  - Lazy-load Shiki language grammars on demand and persist `DENO_DIR` across restarts under `<CacheRoot>/renderer/`.
-  - Serve renderer CSS once via a versioned stylesheet endpoint rather than duplicating 30 KB in every JSON render payload.
-  - Bypass `createSSRApp` for plain Markdown; pool warm Vue SSR workers instead of spawning a fresh `data:` worker per render; allow bounded concurrency on independent render requests.
-  - Gzip embedded static assets in `Maieutics.csproj` (cutting ~6 MB from the NativeAOT binary) and serve hashed `/ui/*` assets with `Cache-Control: immutable` + `Content-Encoding: gzip`.
-  - Set `__VUE_OPTIONS_API__: false` and enable shared chunk splitting in `deno/vite.ts`.
+### 1.3 Output renderer and browser assets
+
+Plain Markdown renders directly into an escaped, document-scoped wrapper. The offline highlighter loads with the first fenced block and registers grammars on demand. The renderer uses a stable Deno cache under the platform cache root.
+
+The kernel admits eight outstanding requests and dispatches up to four concurrently. Vue SSR uses two worker slots. Each slot supplies a fresh permissionless realm, discards it after evaluation and warms its replacement. Cancellation terminates the affected evaluation. A renderer process exit invalidates that generation.
+
+Web and editor clients request external styles and retrieve the common stylesheet by SHA-256 through the authenticated rendering API. Each response carries only its component styles and stylesheet version. Inline responses remain available to existing clients.
+
+The executable embeds gzip assets. The browser host negotiates gzip and identity encodings, varies by Accept-Encoding and caches only verified versioned assets and hashed chunks as immutable. Application entry pages always revalidate through a fresh request. Vite shares application and component dependencies and disables the Vue Options API in the browser bundles.
 
 ### 1.4 REPL Policy & SQLite Persistence Optimization
 - **REPL policy**: Cache the resolved `esbuild.wasm` path in memory and reuse the computed `DenoReplPolicy` inside `DenoReplProcess.StartAsync` instead of running `DenoReplPolicyBuilder.BuildAsync` (spawning `deno eval` + walking up to 10,000 workspace entries) 2–3 times per REPL launch.

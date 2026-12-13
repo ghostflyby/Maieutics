@@ -21,6 +21,6 @@
     "build": "deno task build:dist",
     "test:browser": "deno task build:dist && deno run --allow-read --allow-write --allow-run --allow-env --allow-net=127.0.0.1 test/browser_runner.ts",
     "test:presentation": "deno task build:dist && deno task prepare && deno run --frozen --unstable-worker-options --allow-read --allow-write --allow-run --allow-env --allow-net=127.0.0.1 test/presentation_runner.ts",
-    "build:dist": "deno run -A --frozen --node-modules-dir=auto vite --configLoader native build"
+    "build:dist": "deno run -A --frozen --node-modules-dir=auto vite --configLoader native build && deno run --frozen --allow-read=dist --allow-write=dist/embedded ../pack_assets.ts browser"
   }
 }

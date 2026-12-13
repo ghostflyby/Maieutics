@@ -1,3 +1,4 @@
+import { RenderStyles } from "../../maieutics-output-client/renderProtocol.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "@std/assert";
 import { boundedBytes, boundedJson, BrowserConnection, BrowserError } from "../transport.ts";
 import { attachmentMarker } from "../attachments.ts";
@@ -227,4 +228,60 @@ Deno.test("terminal transport lists sessions, streams a bounded snapshot, and po
     owner.abort();
     await server.shutdown();
   }
+});
+
+Deno.test("render snapshots share versioned styles while preserving each component scope", async () => {
+  let version = "a".repeat(64);
+  const requests: string[] = [];
+  const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/render/markdown") {
+      const body = await request.json();
+      assertEquals(body.externalStyles, true);
+      return Response.json({
+        version: 1,
+        documentId: body.documentId,
+        html: "<p/>",
+        styleVersion: version,
+        css: body.documentId,
+      });
+    }
+    requests.push(path);
+    return Response.json({ css: version[0] });
+  });
+  const connection = new BrowserConnection(`http://127.0.0.1:${server.addr.port}`, "b".repeat(64));
+  const signal = new AbortController().signal;
+  try {
+    assertEquals((await connection.renderMarkdown("one", "", signal)).css, "aone");
+    assertEquals((await connection.renderMarkdown("two", "", signal)).css, "atwo");
+    assertEquals(requests, [`/v1/render/styles/${version}`]);
+    version = "c".repeat(64);
+    assertEquals((await connection.renderMarkdown("three", "", signal)).css, "cthree");
+    assertEquals(requests.length, 2);
+    version = "../agent/session";
+    await assertRejects(() => connection.renderMarkdown("four", "", signal), BrowserError);
+    assertEquals(requests.length, 2);
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test("two pending renders share one stylesheet fetch and can cancel independently", async () => {
+  const styles = new RenderStyles();
+  const reply = Promise.withResolvers<unknown>();
+  const owner = new AbortController();
+  const snapshot = { styleVersion: "a".repeat(64), css: "local" };
+  let calls = 0;
+  const fetchStyles = (_: string, signal: AbortSignal) => {
+    calls++;
+    signal.addEventListener("abort", () => reply.reject(signal.reason), { once: true });
+    return reply.promise;
+  };
+  const first = styles.expand(snapshot, fetchStyles, owner.signal);
+  const second = styles.expand(snapshot, fetchStyles);
+  owner.abort();
+  await assertRejects(() => first, DOMException);
+  reply.resolve({ css: "base" });
+  assertEquals(await second, { ...snapshot, css: "baselocal" });
+  assertEquals(calls, 1);
 });

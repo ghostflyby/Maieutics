@@ -1,6 +1,6 @@
 import { assertEquals, assertRejects, assertStringIncludes, assertThrows } from "@std/assert";
 import { compileVueComponent, VueComponentError } from "./vueComponent.ts";
-import { renderVueComponent } from "./vueSsr.ts";
+import { renderVueComponent, VueWorkerPool } from "./vueSsr.ts";
 
 export const CounterSfc = `<script setup lang="ts">
 import { ref } from 'vue';
@@ -168,4 +168,24 @@ const literal='import.meta.env.SSR';
       VueComponentError,
     );
   }
+});
+
+Deno.test("concurrent SSR isolates globals, cancellation and waiting documents", async () => {
+  using pool = new VueWorkerPool();
+  const base = compileVueComponent("isolate", CounterSfc);
+  const cancellation = new AbortController();
+  const stuck = pool.render({ ...base, ssrCode: "while (true) {}" }, cancellation.signal);
+  const write = pool.render({
+    ...base,
+    ssrCode: "globalThis.seen = 42; return { render: () => Vue.h('p', 'first') };",
+  });
+  const read = pool.render({
+    ...base,
+    ssrCode: "return { render: () => Vue.h('p', String(globalThis.seen)) };",
+  });
+  assertEquals(await write, "<p>first</p>");
+  assertEquals(await read, "<p>undefined</p>");
+  cancellation.abort();
+  await assertRejects(() => stuck, DOMException);
+  assertStringIncludes(await pool.render(base), "Count");
 });

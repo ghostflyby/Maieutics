@@ -36,7 +36,9 @@ jobs:
           deno-version: 2.9.6
           cache: true
       - run: npm ci --prefix docs
-      - run: npm run build --prefix docs
+      - run: |
+          npm run build --prefix docs
+          node --test docs/.vitepress/site.test.mjs
         env:
           DOCS_BASE: /${{ github.event.repository.name }}/
       - uses: actions/upload-pages-artifact@v4

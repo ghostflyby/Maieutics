@@ -1,5 +1,5 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { defineConfig } from "vitepress";
 import { buildSdkReference } from "./sdk-reference.mts";
 
@@ -28,17 +28,20 @@ export default defineConfig({
     nav: [{ text: "Plugin SDK API", link: "/plugin-sdk/index.html", target: "_blank" }],
     socialLinks: [{ icon: "github", link: "https://github.com/ghostflyby/Maieutics" }],
   },
-  async buildEnd({ srcDir, outDir, site }) {
-    const pages = [
-      { text: "Maieutics Documentation", link: "/index", source: "README.md" },
-      ...docsPages.map((page) => ({ ...page, source: page.link.slice(1) + ".md" })),
-    ];
-    await Promise.all(pages.map(async (page) => {
-      const content = await readFile(resolve(srcDir, page.source), "utf8");
-      await writeFile(resolve(outDir, page.link.slice(1) + ".md"), content);
+  async buildEnd({ srcDir, outDir, site, pages: routes }) {
+    const pages = await Promise.all(routes.map(async (source) => {
+      if (source.startsWith("archive/")) throw new Error("The archive is excluded from the site.");
+      const content = await readFile(resolve(srcDir, source), "utf8");
+      const mirror = source === "README.md" ? "index.md" : source;
+      const target = resolve(outDir, mirror);
+      await access(target.replace(/\.md$/, ".html"));
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, content);
+      const text = content.match(/^# (.+)$/m)?.[1] ?? source;
+      return { text, mirror };
     }));
     await buildSdkReference(srcDir, outDir);
-    const index = pages.map((page) => `- [${page.text}](${site.base}${page.link.slice(1)}.md)`);
+    const index = pages.map((page) => `- [${page.text}](${site.base}${page.mirror})`);
     await writeFile(
       resolve(outDir, "llms.txt"),
       [

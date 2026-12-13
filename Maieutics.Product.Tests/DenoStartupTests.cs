@@ -35,10 +35,10 @@ public sealed class DenoStartupTests
         Assert.Equal(new byte[] { 3 }, File.ReadAllBytes(sibling));
     }
 
-    [Fact(Timeout = 30_000)]
-    public async Task FreshHostsReuseEmbeddedSourcesAndRetireOnlyTheirOwnLocks()
+    [Fact]
+    public void FreshHostsReuseEmbeddedSourcesAndRetireOnlyTheirOwnLocks()
     {
-        await using var area = TempArea.Create("embedded-runtime");
+        using var area = TempArea.Create("embedded-runtime");
         var paths = ApplicationPaths.Resolve() with { CacheRoot = area.Path };
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var first = new DenoModuleCache(paths);

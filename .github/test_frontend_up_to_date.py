@@ -82,9 +82,16 @@ with tempfile.TemporaryDirectory(prefix="maieutics-up-to-date-") as directory:
         assert any(item.get("Set") == group for item in matching), f"Untracked source: {path}"
 
     resources = {key(item["Identity"]) for item in inputs if not item.get("Set")}
-    expected = {key(path) for pattern in ["maieutics-web/dist/**/*",
-                                         "maieutics-output-renderer/dist/runtime/**/*"]
-                for path in (ROOT / "deno").glob(pattern) if path.is_file()}
+    expected = set()
+    for module, entry in [("maieutics-web", "index.html.gz"),
+                          ("maieutics-output-renderer", "service.js.gz")]:
+        embedded = ROOT / "deno" / module / "dist/embedded"
+        files = {key(path) for path in embedded.rglob("*") if path.is_file()}
+        assert key(embedded / entry) in files, f"Missing compressed resource for {module}"
+        expected.update(files)
+    packer_sets = {item.get("Set") for item in sources
+                   if key(item["Identity"]) == key(ROOT / "deno/pack_assets.ts")}
+    assert packer_sets == sets, "Asset packing must invalidate both projects"
     assert resources == expected and resources, "Embedded assets missing from the default .NET input set"
     for overrides in [{"BuildFrontend": "false"},
                       {"BuildFrontend": "auto", "DenoExecutable": scratch / "missing-deno"}]:

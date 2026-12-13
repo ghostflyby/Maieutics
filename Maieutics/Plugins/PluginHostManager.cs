@@ -2275,10 +2275,17 @@ internal sealed partial class PluginHostManager(
     public async Task AttachHostAsync(WebSocket socket, CancellationToken cancellationToken)
     {
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+        CancellationToken generation;
+        lock (_lifecycleGate)
+        {
+            if (_stopping is not null) return;
+            generation = _lifetime.Token;
+        }
+        using var receive = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation);
         bool refused;
         lock (_gate)
         {
-            refused = Socket is not null;
+            refused = Socket is not null || generation.IsCancellationRequested;
             if (!refused)
             {
                 // The accept completes the attach signal and swaps a fresh source in the same
@@ -2322,13 +2329,17 @@ internal sealed partial class PluginHostManager(
             while (socket.State == WebSocketState.Open)
             {
                 var text = await ReplControlMessageReader
-                    .ReadAsync(socket, cancellationToken)
+                    .ReadAsync(socket, receive.Token)
                     .ConfigureAwait(false);
                 if (text is null) break;
                 if (!ReferenceEquals(Volatile.Read(ref _process), generationProcess)) break;
 
                 HandleHostMessage(text);
             }
+        }
+        catch (OperationCanceledException) when (generation.IsCancellationRequested)
+        {
+            // A retired generation can have an idle socket even after its process exits.
         }
         finally
         {

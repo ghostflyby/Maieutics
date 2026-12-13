@@ -1,4 +1,6 @@
 {
+  "retryInteraction": "Retry interaction",
+  "componentStopped": "Component execution stopped. Static content was retained.",
   "conversation": "Maieutics conversation",
   "connecting": "Connecting…",
   "actions": "Conversation actions",

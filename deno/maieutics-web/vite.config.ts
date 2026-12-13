@@ -23,7 +23,11 @@ export default {
   builder: {
     async buildApp(builder) {
       await builder.build(builder.environments.client);
-      await buildModule(directory, "componentWorker.ts", "component-worker");
+      await buildModule(
+        directory,
+        "../maieutics-output-client/componentWorker.ts",
+        "component-worker",
+      );
     },
   },
 } satisfies import("vite").UserConfig;

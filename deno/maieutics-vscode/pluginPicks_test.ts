@@ -2,7 +2,8 @@
 /** Plugins-surface pick models: ranking, badges, actions, iframe view state. */
 
 import { assertEquals, assertStrictEquals } from "@std/assert";
-import { pluginPageUrl, type PluginPick, pluginPicks } from "./pluginPicks.ts";
+import { pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
+import { type PluginPick, pluginPicks } from "./pluginPicks.ts";
 import type { PluginInfo } from "./protocol.ts";
 
 function plugin(overrides: Partial<PluginInfo> = {}): PluginInfo {
@@ -31,7 +32,7 @@ Deno.test("non-approved plugins carry no action even with form and page", () => 
     plugin({
       approvalState: "PendingApproval",
       form: { fields: [] },
-      pageUrl: "http://127.0.0.1:9/t/plugins/x/",
+      pageUrl: `/v1/plugins/acme-tools/ui/123-${"a".repeat(64)}/`,
     }),
   ]);
   assertEquals(picks.length, 1);
@@ -45,12 +46,12 @@ Deno.test("approved plugins expose their actions", () => {
   const picks = pluginPicks([
     plugin({
       form: { fields: [{ name: "q", type: "text" }] },
-      pageUrl: "http://127.0.0.1:9/t/plugins/x/",
+      pageUrl: `/v1/plugins/acme-tools/ui/123-${"a".repeat(64)}/`,
     }),
   ]);
   const pick = picks[0] as PluginPick;
   assertEquals(pick.publishForm, true);
-  assertEquals(pick.pageUrl, "http://127.0.0.1:9/t/plugins/x/");
+  assertEquals(pick.pageUrl, `/v1/plugins/acme-tools/ui/123-${"a".repeat(64)}/`);
 });
 
 Deno.test("unknown approval states read as pending", () => {
@@ -63,18 +64,19 @@ Deno.test("empty pageUrl is dropped from picks without crashing", () => {
   assertStrictEquals((picks[0] as PluginPick).pageUrl, undefined);
 });
 
-Deno.test("gateway page validation remains available without a component-family scaffold", () => {
-  const valid = "http://127.0.0.1:9123/token/plugins/acme/";
-  assertEquals(pluginPageUrl(valid), valid);
+Deno.test("plugin page links bind the selected identity and never expose grants in pick details", () => {
+  const pageUrl = `/v1/plugins/acme/ui/123-${"a".repeat(64)}/`;
+  assertEquals(pluginPagePath(pageUrl, "acme"), pageUrl);
+  assertEquals(pluginPagePath(pageUrl, "other"), undefined);
+  assertEquals(pluginPicks([plugin({ id: "acme", pageUrl })])[0].detail, undefined);
   for (
     const invalid of [
-      "",
-      "not a url",
-      "file:///etc/passwd",
-      "https://example.com/token/plugins/x/",
-      "http://localhost/other/x/",
+      pageUrl + "../",
+      pageUrl + "#x",
+      "https://example.com" + pageUrl,
+      "//host" + pageUrl,
     ]
   ) {
-    assertEquals(pluginPageUrl(invalid), undefined);
+    assertEquals(pluginPagePath(invalid, "acme"), undefined);
   }
 });

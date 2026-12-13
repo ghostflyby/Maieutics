@@ -149,7 +149,7 @@ public sealed class BrowserFrontendTests
         {
             Assert.Equal(HttpStatusCode.OK, worker.StatusCode);
             var policy = Assert.Single(worker.Headers.GetValues("Content-Security-Policy"));
-            Assert.Contains("script-src 'unsafe-eval'", policy);
+            Assert.Contains("script-src blob:", policy);
             Assert.Contains("connect-src 'none'", policy);
             Assert.Contains("worker-src 'none'", policy);
             Assert.DoesNotContain("'self'", policy);

@@ -22,6 +22,19 @@ export function createPluginHttpClient(
     if (typeof path !== "string" || path.startsWith("//") || path.includes("\\")) {
       throw new TypeError("invalid_plugin_http_path");
     }
+    const raw = path.split("?", 1)[0];
+    if (
+      raw.includes("//") || raw.split("/").some((part) => {
+        let decoded: string;
+        try {
+          decoded = decodeURIComponent(part);
+        } catch {
+          return true;
+        }
+        return decoded === "." || decoded === ".." || /[%/\\:?#]/.test(decoded) ||
+          /\p{Cc}/u.test(decoded);
+      })
+    ) throw new TypeError("invalid_plugin_http_path");
     const url = new URL(path.replace(/^\//, ""), base);
     if (
       url.origin !== base.origin || !url.pathname.startsWith(base.pathname) ||

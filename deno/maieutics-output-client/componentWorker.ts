@@ -1,9 +1,10 @@
+import { componentFetch } from "./componentFetch.ts";
 import * as Vue from "vue";
 
 type Handler = (event: Record<string, unknown>) => unknown;
 type Command = readonly unknown[];
 const scope = globalThis as unknown as {
-  postMessage(value: unknown): void;
+  postMessage(value: unknown, transfer?: Transferable[]): void;
   onmessage: ((event: MessageEvent) => unknown) | null;
 };
 const send = (value: Record<string, unknown>) => scope.postMessage({ ...value, version: 1 });
@@ -261,6 +262,20 @@ const host = Vue.createRenderer<RemoteNode, RemoteNode>({
     return [node, node];
   },
 });
+async function compile(code: string) {
+  const url = URL.createObjectURL(
+    new Blob(
+      ["export default function(Vue, Maieutics){\n", code, "\n}"],
+      { type: "text/javascript" },
+    ),
+  );
+  try {
+    return (await import(/* @vite-ignore */ url)).default;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 scope.onmessage = async (event: MessageEvent) => {
   if (failed) return;
   const message = event.data;
@@ -274,10 +289,19 @@ scope.onmessage = async (event: MessageEvent) => {
       message.type === "mount" && !app && typeof message.code === "string" &&
       message.code.length <= 400_000
     ) {
-      const component = new Function("Vue", "Maieutics", message.code)(
+      const component = (await compile(message.code))(
         workerVue,
         Object.freeze({
-          useFetch: () => () => Promise.reject(new Error("plugin_fetch_unavailable")),
+          context: Object.freeze(message.context ?? {}),
+          useFetch: () => {
+            if (!Vue.getCurrentInstance()) throw new Error("plugin_fetch_requires_setup");
+            const owner = new AbortController();
+            Vue.onScopeDispose(() => owner.abort());
+            return componentFetch(
+              (message, port) => scope.postMessage(message, [port]),
+              owner.signal,
+            );
+          },
         }),
       );
       setupKey = message.setupKey;
@@ -311,7 +335,7 @@ scope.onmessage = async (event: MessageEvent) => {
       message.type === "update" && app && render && message.setupKey === setupKey &&
       typeof message.code === "string" && message.code.length <= 400_000
     ) {
-      const next = new Function("Vue", message.code)(workerVue);
+      const next = (await compile(message.code))(workerVue);
       if (typeof next !== "function") throw new Error("invalid_render_update");
       render.value = next;
     } else if (message.type === "event" && app) {

@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using Maieutics.Control;
+using Maieutics.Frontend;
 
 namespace Maieutics.Product.Tests;
 
@@ -12,6 +13,27 @@ namespace Maieutics.Product.Tests;
 [Collection(ProductIntegrationCollection.Name)]
 public sealed class PluginSurfaceTests
 {
+    [Fact]
+    public void PluginLinksBindOnlyTheLiveApprovedMountAndRejectAmbiguousPaths()
+    {
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var page = new FrontendPluginSurfaceEntry("a", "test", "Approved", null, null,
+            "http://127.0.0.1:1234/private-token/plugins/a/");
+        var link = FrontendHost.PluginPagePath(page, key, 10);
+        Assert.NotNull(link);
+        Assert.DoesNotContain("private-token", link);
+        Assert.DoesNotContain("127.0.0.1", link);
+        Assert.Equal(page.PageUrl + "items?q=one",
+            FrontendHost.ResolvePluginRequest(page, key, 11, link + "items?q=one")?.AbsoluteUri);
+        Assert.Null(FrontendHost.ResolvePluginRequest(page, key, 21, link));
+        Assert.Null(FrontendHost.ResolvePluginRequest(page with { ApprovalState = "PendingApproval" }, key, 11, link));
+        Assert.Null(FrontendHost.ResolvePluginRequest(page with { PageUrl = "http://127.0.0.1:1234/new/plugins/a/" }, key, 11, link));
+        Assert.Null(FrontendHost.ResolvePluginRequest(page with { Id = "b", PageUrl = "http://127.0.0.1:1234/private-token/plugins/b/" },
+            key, 11, link.Replace("/a/", "/b/", StringComparison.Ordinal)));
+        foreach (var path in new[] { "../x", "a/../b", "%2E%2e/", "%252e%252e", "a%2fb", "//other", "/v1/agent", "https://other/", "%5c" })
+            Assert.Null(FrontendHost.ResolvePluginRequest(page, key, 11, link + path));
+    }
+
     [Fact(Timeout = 60_000)]
     public async Task PluginPageUrlsUseOnlyLiveMountScopedCredentials()
     {

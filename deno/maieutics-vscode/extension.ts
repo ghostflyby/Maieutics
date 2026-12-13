@@ -10,7 +10,7 @@ import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.t
 import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import { MaieuticsSessionsViewProvider, type SidebarEnvironment } from "./sessionsView.ts";
 import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPicks.ts";
-import { pluginPageUrl, type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
+import { type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
 import { showMemoryInspector } from "./memoryInspector.ts";
 import { emptyNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import { MaieuticsFileSystemProvider, type SessionLens, VfsScheme } from "./vfs.ts";
@@ -693,9 +693,8 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         if (picked.pageUrl !== undefined) {
-          // Gateway pages open normally; there is no component-family iframe renderer.
-          if (pluginPageUrl(picked.pageUrl) === undefined) return;
-          await vscode.env.openExternal(vscode.Uri.parse(picked.pageUrl));
+          const page = new URL(picked.pageUrl, client.baseUrl);
+          await vscode.env.openExternal(vscode.Uri.parse(page.href));
           return;
         }
         active = active.filter((candidate) => candidate.pluginId !== picked.pluginId);

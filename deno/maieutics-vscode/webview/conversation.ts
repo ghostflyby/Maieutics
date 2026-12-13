@@ -21,6 +21,8 @@ import type {
   ViewRequest,
   ViewResponse,
 } from "../conversationProtocol.ts";
+import { ProtectedComponents } from "../../maieutics-output-client/protectedComponent.ts";
+import { componentChannel } from "./componentChannel.ts";
 import { createConversationSurfaces } from "./presentation.ts";
 import { ViewRequests } from "./requests.ts";
 import { usageIndicator } from "../../maieutics-frontend/usage.ts";
@@ -61,12 +63,16 @@ const request = <T>(
 const outputTheme = document.querySelector<HTMLLinkElement>("#output-theme");
 if (!outputTheme) throw new Error(localize(messages.missingStylesheet));
 const outputThemeHref = outputTheme.href;
+const workerScript = document.querySelector<HTMLScriptElement>("#component-source");
+const components = new ProtectedComponents(key => localize(messages[key]), () =>
+  componentChannel(JSON.parse(workerScript?.textContent || '""'), workerScript?.nonce ?? ""));
 const surfaces = createConversationSurfaces(
   (message) => send("presentation", { message }),
   outputThemeHref,
   localize,
   config.readonly,
   (text) => request("copy", { text }),
+  { mountVueIsland: (element, code, progressive, signal) => components.mount(element, code, progressive, signal) },
 );
 
 const appRoot = document.getElementById("app")!;
@@ -425,6 +431,7 @@ globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewE
 globalThis.addEventListener("pagehide", () => {
   app.unmount();
   clear();
+  components.dispose();
   void surfaces.dispose().catch(fail);
   owner.abort();
 }, { once: true });

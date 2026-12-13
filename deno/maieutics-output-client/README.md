@@ -183,12 +183,14 @@ contract; this transport does not expose arbitrary REPL execution or expand form
 ## Plugin HTTP and Vue Fetch
 
 HTTP is the primary transport for new plugin component data/actions (ADR 0051). A trusted host
-obtains an approved plugin's live scoped URL from `/v1/plugins` and creates an independent request
-scope:
+checks the approved plugin identity and relative page path from `/v1/plugins` before binding
+a request scope to a `ProtectedComponents` instance. Ordinary conversation output has no
+plugin binding. The host keeps the URL private and passes a dedicated port for each request.
 
 ```js
-const http = createPluginHttpClient(plugin.pageUrl);
-const disposeIsland = mountVueIsland(element, verifiedCompiledCode, undefined, http);
+const url = new URL(plugin.pageUrl, frontendOrigin);
+const http = createPluginHttpClient(url.href);
+const disposeIsland = await components.mount(element, verifiedCompiledCode, undefined, signal, { http, sessionId, theme });
 // On view close: disposeIsland(). This aborts only that view's requests.
 // On plugin host-context close: http.dispose(). This aborts every request in the client.
 ```
@@ -212,7 +214,9 @@ onMounted(async () => {
 Acquire `useFetch()` synchronously in setup, before the first await. Native RequestInit and Response
 retain their semantics: text/JSON/FormData/Blob/bytes, response streams and caller signals are not
 wrapped in JSON envelopes. Choose decoders/content types explicitly and consume or cancel bodies.
-There is no default timeout, cache, retry or reconnect. Browser upload restrictions remain native.
+The Worker bridge accepts up to four concurrent requests per component. It forwards only Accept
+and Content-Type, buffers upload bodies and streams responses. The gateway limits each direction
+to 8 MiB and each request to 30 seconds. Disposing the component aborts outstanding transfers.
 The host may inject `createPluginHttpClient(url, {fetch: nativeAdapter})`; the adapter must preserve
 streaming, cancellation and native response semantics.
 
@@ -236,9 +240,9 @@ entrypoints re-export the same implementations. Hosts supply transport, clipboar
 resources and component execution; presentation metadata is not interpreted in a second host switch.
 These source adapters do not change the existing standalone ESM exports.
 
-`createOutputRenderer` accepts an optional `mountVueIsland` host capability. The local browser uses
+`createOutputRenderer` accepts an optional `mountVueIsland` host capability. Web and VS Code use
 it for the network-denied Worker/custom-DOM surface in ADR 0059; authored factories never enter the
-credential-bearing page. The default mount remains available to existing editor hosts. Execution
+credential-bearing page. Only trusted code can use the direct mount helper. Execution
 lifetime belongs to the mounted region rather than an individual revision request. Compilation
 failure preserves readable content and diagnostics, and retry requests only another rendering pass.
 Offline output does not acquire live execution or comm authority from stored MIME markers.

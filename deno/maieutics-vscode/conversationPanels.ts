@@ -1369,12 +1369,21 @@ export class ConversationPanel {
           }
         }
         if (this.owner.signal.aborted || address.generation !== this.address.generation) return;
-        this.renderDocument(connectionSource);
+        let source: Uint8Array | undefined;
+        try {
+          source = await vscode.workspace.fs.readFile(
+            vscode.Uri.joinPath(this.root, "dist", "webview", "component-worker.js"),
+          );
+        } catch {
+          this.log("Component worker unavailable. Retaining static previews.");
+        }
+        if (this.owner.signal.aborted || address.generation !== this.address.generation) return;
+        this.renderDocument(connectionSource, new TextDecoder().decode(source));
       })(),
       address,
     );
   }
-  private renderDocument(connectionSource: string): void {
+  private renderDocument(connectionSource: string, workerSource = ""): void {
     const webview = this.panel.webview;
     const uri = (name: string) =>
       webview.asWebviewUri(vscode.Uri.joinPath(this.root, "dist", "webview", name)).toString();
@@ -1391,7 +1400,7 @@ export class ConversationPanel {
         escapeHtml(vscode.env.language)
       }"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'${
-        this.isLive ? " 'unsafe-eval'" : ""
+        this.isLive ? " blob:; frame-src 'self'; worker-src blob:" : ""
       }; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; img-src ${webview.cspSource} data:; connect-src ${connectionSource};">
 <link rel="stylesheet" href="${uri("conversation.css")}"><link rel="stylesheet" href="${
         uri("conversationTheme.css")
@@ -1407,6 +1416,9 @@ export class ConversationPanel {
           pendingInput: vscode.l10n.t("Pending input"),
         })
       }
+<script id="component-source" nonce="${nonce}" type="application/json">${
+        JSON.stringify(workerSource).replaceAll("<", "\\u003c")
+      }</script>
 <script id="localization" nonce="${nonce}" type="application/json">${localization}</script>
 <script id="configuration" nonce="${nonce}" type="application/json">${config}</script><script type="module" nonce="${nonce}" src="${
         uri("conversation.js")

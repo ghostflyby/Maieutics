@@ -755,10 +755,9 @@ internal sealed class WorkspaceEditFunctions
         var gates = plans
             .Select(static plan => plan.Target)
             .OfType<WorkspaceWriteTarget>()
-            .Select(static target => target.FullPath)
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .Select(DiskGate)
+            .Select(target => DiskGate(target.FullPath))
+            .Distinct()
+            .OrderBy(gate => Array.IndexOf(_diskEdits, gate))
             .ToArray();
         var acquired = 0;
         try

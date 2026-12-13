@@ -203,7 +203,7 @@ export interface SettingsModel {
   onChange(value: Partial<SessionView["interaction"]>): void;
   onProfile(id: string | null): void;
   onDiscover?(sourceId: string): void;
-  onProbe?(sourceId: string): void;
+  onProbe?(sourceId: string, model?: string): void;
   onRefreshProbes?(): void;
   onClearProbes?(): void;
 }

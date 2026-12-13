@@ -1,4 +1,5 @@
 /// <reference path="../vue-shims.d.ts" />
+import { probeRequest } from "../maieutics-frontend/modelProbes.ts";
 import { type App, createApp, ref, type ShallowRef, shallowRef } from "vue";
 import {
   type CommandCompletion,
@@ -345,17 +346,19 @@ export class BrowserApplication {
     this.changed();
   }
   /** Explicitly probes one source endpoint; the kernel records the result in its cache. */
-  private async probeEndpoint(sourceId: string) {
+  private async probeEndpoint(sourceId: string, model?: string) {
     if (!this.connection) return;
     this.discoveryNotice = this.localize("probingEndpoint", sourceId);
     this.changed();
     try {
+      const { path, body } = probeRequest(sourceId, model);
       const probe = await this.connection.request<EndpointProbe>(
-        `/v1/model/sources/${encodeURIComponent(sourceId)}/probe`,
+        path,
         this.owner.signal,
         "POST",
-        {},
+        body,
       );
+      await this.refreshProbes();
       const supported = [
         probe.responses ? "Responses" : "",
         probe.chatCompletions ? "ChatCompletions" : "",
@@ -1106,7 +1109,8 @@ export class BrowserApplication {
               return current?.profile(id) ?? Promise.resolve();
             }),
           onDiscover: (sourceId: string) => this.act(() => this.discoverModels(sourceId)),
-          onProbe: (sourceId: string) => this.act(() => this.probeEndpoint(sourceId)),
+          onProbe: (sourceId: string, model?: string) =>
+            this.act(() => this.probeEndpoint(sourceId, model)),
           onRefreshProbes: () => this.act(() => this.refreshProbes()),
           onClearProbes: () => this.act(() => this.clearProbes()),
         }

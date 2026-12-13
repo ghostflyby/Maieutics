@@ -1,3 +1,4 @@
+import { probeRequest } from "../maieutics-frontend/modelProbes.ts";
 import type { CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
 import { managementClient } from "../maieutics-frontend/frontendManagement.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
@@ -593,11 +594,8 @@ export class FrontendClient {
     model?: string,
     signal?: AbortSignal,
   ): Promise<EndpointProbe> {
-    return await this.post(
-      `/v1/model/sources/${encodeURIComponent(sourceId)}/probe`,
-      { model },
-      signal,
-    );
+    const { path, body } = probeRequest(sourceId, model);
+    return await this.post(path, body, signal);
   }
   async endpointProbes(signal?: AbortSignal): Promise<EndpointProbe[]> {
     return await this.get("/v1/model/probes", signal);

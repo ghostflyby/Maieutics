@@ -12,6 +12,7 @@ const props = defineProps<{
 
 const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key, ...args);
 const selectedSource = ref("");
+const probeModel = ref("");
 const sourceName = () => selectedSource.value || props.model.sources?.[0] || "";
 const probeSummary = (probe: EndpointProbe) => {
   const supported = [
@@ -57,11 +58,15 @@ const probeSummary = (probe: EndpointProbe) => {
     <div v-if="model.sources?.length" class="mweb-model-sources">
       <label>
         <span>{{ t("modelSource") }}</span>
-        <select v-model="selectedSource" :disabled="model.disabled">
+        <select v-model="selectedSource" @change="probeModel = ''" :disabled="model.disabled">
           <option v-for="source in model.sources" :key="source" :value="source">
             {{ source }}
           </option>
         </select>
+      </label>
+      <label>
+        <span>{{ t("probeModel") }}</span>
+        <input v-model.trim="probeModel" :disabled="model.disabled" />
       </label>
       <div class="mweb-model-source-actions">
         <button
@@ -74,7 +79,7 @@ const probeSummary = (probe: EndpointProbe) => {
         <button
           type="button"
           :disabled="model.disabled || !model.onProbe"
-          @click="model.onProbe?.(sourceName())"
+          @click="model.onProbe?.(sourceName(), probeModel || undefined)"
         >
           {{ t("probeEndpoint") }}
         </button>

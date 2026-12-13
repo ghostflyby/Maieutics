@@ -31,6 +31,7 @@
   "modelProfile": "模型配置",
   "modelSource": "模型来源",
   "discoverModels": "发现模型",
+  "probeModel": "探测模型（留空使用来源默认模型）",
   "probeEndpoint": "探测端点",
   "discoveringModels": "正在为 {0} 发现模型…",
   "discoveredModels": "已发现 {0} 个模型。",

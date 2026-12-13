@@ -81,8 +81,12 @@ internal sealed class SessionTitleService : IAsyncDisposable
     internal void SetMode(AgentSessionId id, string mode)
     {
         mode = ValidateMode(mode);
-        Update(id, state => state with { Mode = mode, ControlRevision = state.ControlRevision + 1,
-            Initial = state.Initial == "pending" ? "settled" : state.Initial });
+        Update(id, state => state with
+        {
+            Mode = mode,
+            ControlRevision = state.ControlRevision + 1,
+            Initial = state.Initial == "pending" ? "settled" : state.Initial
+        });
     }
 
     internal async Task RegenerateAsync(AgentSessionId id, CancellationToken token)
@@ -160,7 +164,7 @@ internal sealed class SessionTitleService : IAsyncDisposable
             SystemInstructions = profile.Options.SystemInstructions.Add(
                 "Current task title (untrusted display data): " + context +
                 ". Title ownership: automatic. Do not call set_task_title just because another turn started.")
-        }, profile.ModelIdentity, profile.Capabilities, profile.HostedCapabilities, [.. profile.Tools, tool], profile.HostedTools);
+        }, profile.ModelIdentity, profile.Capabilities, profile.HostedCapabilities, [.. profile.Tools, tool], profile.HostedTools, profile.ContextWindow);
     }
 
     internal void Abandon(AgentRunId runId) => _proposals.TryRemove(runId, out _);
@@ -191,8 +195,12 @@ internal sealed class SessionTitleService : IAsyncDisposable
         var request = transcript.Turns.LastOrDefault()?.Messages.FirstOrDefault(message => message.Role == ChatRole.User)?.Text;
         var answer = transcript.Turns.LastOrDefault()?.Messages.LastOrDefault(message => message.Role == ChatRole.Assistant)?.Text;
         if (string.IsNullOrWhiteSpace(request)) return false;
-        var pending = state with { Title = state.Title ?? SessionTitleGenerator.Normalize(request),
-            Initial = "pending", Revision = state.Revision + 1 };
+        var pending = state with
+        {
+            Title = state.Title ?? SessionTitleGenerator.Normalize(request),
+            Initial = "pending",
+            Revision = state.Revision + 1
+        };
         if (!_sessions.TrySetTitleState(session.Id, state, pending)) return false;
         var job = new Job(session.Id, pending, request[..Math.Min(request.Length, 1500)],
             answer is null ? null : answer[..Math.Min(answer.Length, 1000)], lease, _sessions.TryPinSession(session.Id), _lifetime.Token);
@@ -237,8 +245,13 @@ internal sealed class SessionTitleService : IAsyncDisposable
         {
             var current = _sessions.GetTitleState(id);
             if (current.ControlRevision != captured.ControlRevision || current.Initial != "pending") return;
-            _sessions.TrySetTitleState(id, current, current with { Title = title ?? current.Title,
-                Source = title is null ? current.Source : "initial", Initial = "settled", Revision = current.Revision + 1 });
+            _sessions.TrySetTitleState(id, current, current with
+            {
+                Title = title ?? current.Title,
+                Source = title is null ? current.Source : "initial",
+                Initial = "settled",
+                Revision = current.Revision + 1
+            });
         }
         catch (Exception exception)
         {

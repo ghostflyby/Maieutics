@@ -519,6 +519,8 @@ public sealed class MaieuticsConfigurationTests
             Assert.NotNull(lease);
             Assert.Equal(32000L, lease.Profile.ContextWindow);
             Assert.Equal(32000L, runtime.GetContextWindow("@vendor/model-alpha"));
+            await using (var selected = await sessionManager.AcquireTitleProfileAsync(sessionId, deadline.Token))
+                Assert.Equal(32000L, selected.Profile.ContextWindow);
             Assert.Equal("model-alpha", lease.Profile.ModelIdentity?.Model);
             var client = Assert.IsType<TrackingChatClient>(lease.Profile.ChatClient);
 

@@ -1,3 +1,4 @@
+import { pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
 import {
   exportHistory,
   HistoryExportCapacityError,
@@ -140,6 +141,11 @@ export class ConversationPanels implements vscode.Disposable {
 
   open(sessionId: string): void {
     this.openLive(sessionId);
+  }
+
+  async openPlugin(sessionId: string, plugin: string): Promise<void> {
+    this.openLive(sessionId);
+    await this.find(sessionId)?.selectPlugin(plugin);
   }
 
   private openLive(sessionId: string, offered?: vscode.WebviewPanel, draft?: DraftSnapshot): void {
@@ -531,6 +537,42 @@ export class ConversationPanel {
     }
     const client = await waitForStartup(this.clientOf(), signal);
     signal.throwIfAborted();
+    if (
+      (request.method === "pluginViews" || request.method === "pluginView" ||
+        request.method === "pluginPage") &&
+      !vscode.workspace.isTrusted
+    ) throw new Error("workspace_not_trusted");
+    if (request.method === "pluginViews") {
+      const { plugins } = await client.plugins(signal);
+      const selected = this.requestedPlugin;
+      this.requestedPlugin = undefined;
+      return {
+        selected,
+        plugins: plugins.map((item) => ({ ...item, pageUrl: item.pageUrl ? "available" : null })),
+      };
+    }
+    if (request.method === "pluginPage" || request.method === "pluginView") {
+      const id = text(params.plugin, 256);
+      if (!id || id === "." || id === ".." || /[/\\%?#]/.test(id)) {
+        throw new Error("invalid_plugin");
+      }
+      if (request.method === "pluginPage") {
+        const selected = (await client.plugins(signal)).plugins.find((item) => item.id === id);
+        const path = pluginPagePath(selected?.pageUrl, id);
+        if (!path || selected?.approvalState !== "Approved") {
+          throw new Error("unavailable_plugin_page");
+        }
+        signal.throwIfAborted();
+        await vscode.env.openExternal(vscode.Uri.parse(new URL(path, client.baseUrl).href));
+        return null;
+      }
+      return await client.changePluginView(
+        this.sessionId,
+        id,
+        params.body as import("../maieutics-frontend/frontendProtocol.ts").PluginViewRequest,
+        signal,
+      );
+    }
     if (request.method === "page") {
       const { offset, limit } = pageParameters(params);
       return await client.conversationPage(
@@ -1335,6 +1377,16 @@ export class ConversationPanel {
       await this.post({ ...address, event: "frame", value: frame });
     }
   }
+  private requestedPlugin?: string;
+
+  async selectPlugin(id: string): Promise<void> {
+    if (!this.ready) {
+      this.requestedPlugin = id;
+      return;
+    }
+    await this.post({ ...this.address, event: "plugin", value: id });
+  }
+
   private async post(message: ViewResponse | ViewEvent): Promise<void> {
     if (message.generation !== this.address.generation || this.owner.signal.aborted) return;
     await this.panel.webview.postMessage(message);

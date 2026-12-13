@@ -13,6 +13,7 @@ import {
   mergeCompletionSuggestions,
   stripTriggerToken,
 } from "../core/completion.ts";
+import PluginViews from "./PluginViews.vue";
 import UiIcon from "./UiIcon.vue";
 
 const props = withDefaults(
@@ -465,6 +466,8 @@ const onPickContext = () => {
 </script>
 
 <template>
+  <PluginViews v-if="actions?.pluginViews" :host="actions.pluginViews" :localize="localize"
+    :signal="view.signal" />
   <form
     class="mui-composer"
     :data-composer-view-id="view.id"

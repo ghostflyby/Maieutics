@@ -87,5 +87,12 @@
   "nextBranch": "Next branch",
   "continueTurn": "Continue",
   "planProgress": "Plan {0}/{1}",
-  "planSteps": "Task plan"
+  "planSteps": "Task plan",
+  "sidebarView": "Sidebar",
+  "inspectorTab": "Inspector",
+  "toolbarAction": "Toolbar",
+  "closePlugin": "Close",
+  "submitPlugin": "Submit",
+  "pluginPage": "Open plugin page",
+  "pluginViewError": "This view is unavailable. Check the plugin approval and form values."
 }

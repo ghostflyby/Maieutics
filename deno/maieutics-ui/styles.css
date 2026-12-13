@@ -1322,3 +1322,58 @@
   word-break: break-word;
   font-size: 0.8rem;
 }
+
+@layer maieutics {
+  .mui-plugin-view {
+    position: fixed;
+    inset: 3.5rem 1rem auto auto;
+    z-index: 30;
+    width: min(24rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 5rem);
+    overflow: auto;
+    box-sizing: border-box;
+    padding: 1rem;
+    background: var(--mui-surface-elevated);
+    color: var(--mui-text);
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-control-radius);
+    box-shadow: 0 6px 24px #0002;
+  }
+  .mui-plugin-view[data-slot="sidebarView"] {
+    inset: 3.5rem auto 1rem 1rem;
+  }
+  .mui-plugin-view[data-slot="inspectorTab"] {
+    bottom: 1rem;
+  }
+  .mui-plugin-view[data-slot="composerAction"] {
+    inset: auto 1rem 6rem auto;
+  }
+  .mui-plugin-view header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .mui-plugin-view fieldset,
+  .mui-plugin-view label {
+    display: grid;
+    gap: .5rem;
+    min-width: 0;
+  }
+  .mui-plugin-view fieldset {
+    border: 0;
+    padding: 1rem 0 0;
+  }
+  .mui-plugin-view pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .mui-plugin-view button,
+  .mui-plugin-action {
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    background: var(--mui-surface-subtle);
+    border: 1px solid var(--mui-border);
+    padding: .3rem .6rem;
+  }
+}

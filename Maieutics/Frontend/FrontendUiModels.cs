@@ -254,7 +254,10 @@ internal sealed record FrontendPluginSurfaceEntry(
     string ApprovalState,
     FrontendUiFormState? Form,
     string? FormError,
-    string? PageUrl);
+    string? PageUrl,
+    string? Scope = null,
+    IReadOnlyList<string>? Slots = null,
+    bool HasSubmitTool = false);
 
 /// <summary>The gateway entrance as Frontend may consume it (ADR 0038 stage 4). The
 /// gateway seam is wired on the host side; the frontend consumes it through the
@@ -282,6 +285,10 @@ internal interface IFrontendPluginSurface
 
     /// <summary>Publishes the plugin's declarative form into the live session's comm plane.</summary>
     ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken);
+
+    Task<FrontendPluginViewResponse> ChangeViewAsync(string pluginId, string sessionId, string? workspace,
+        FrontendPluginViewRequest request, CancellationToken cancellationToken) =>
+        throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin views unavailable.");
 }
 
 internal interface IFrontendPluginManagement

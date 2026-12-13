@@ -674,10 +674,6 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      // The pick loop: picking a form publishes it into the live session's
-      // comm plane (the view renderer claims the announcement); picking a page
-      // publishes an iframe view state the same way. Neither action exists for
-      // unapproved plugins (pluginPicks strips their actions).
       let active: PluginPick[] = pluginPicks(plugins);
       while (active.length > 0) {
         const picked = await quickInputs.pick(active, {
@@ -685,6 +681,16 @@ export function activate(context: vscode.ExtensionContext): void {
           ignoreFocusOut: false,
         });
         if (picked === undefined) return;
+        if (
+          picked.publishForm && plugins.some((item) =>
+            item.id === picked.pluginId &&
+            (item.hasSubmitTool || item.slots?.length)
+          )
+        ) {
+          const id = conversations?.activeSessionId ?? (await client.session()).id;
+          await conversations?.openPlugin(id, picked.pluginId);
+          return;
+        }
         if (picked.publishForm) {
           await client.publishPluginForm(picked.pluginId);
           await vscode.window.showInformationMessage(

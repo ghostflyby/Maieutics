@@ -131,6 +131,7 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
           />
         </template>
         <template #actions>
+          <span id="plugin-toolbar"></span>
           <UiButton
             v-if="model.onOpenHistory"
             variant="ghost"

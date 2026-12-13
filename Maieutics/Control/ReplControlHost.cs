@@ -852,7 +852,8 @@ internal sealed partial class ReplControlHost : IDisposable
                 arguments,
                 correlationId: null,
                 progressConnection: null,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, sessionId,
+                AgentSessionId.TryParse(sessionId, out var owner) ? owner : null).ConfigureAwait(false);
         }
         finally
         {

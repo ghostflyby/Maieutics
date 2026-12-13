@@ -370,6 +370,19 @@ export class FrontendClient {
     return await this.get("/v1/plugins", signal);
   }
 
+  async changePluginView(
+    sessionId: string,
+    pluginId: string,
+    body: import("../maieutics-frontend/frontendProtocol.ts").PluginViewRequest,
+    signal?: AbortSignal,
+  ) {
+    return await this.post<import("../maieutics-frontend/frontendProtocol.ts").PluginViewResponse>(
+      `/v1/agent/sessions/${sessionId}/plugins/${encodeURIComponent(pluginId)}/views`,
+      body,
+      signal,
+    );
+  }
+
   /** Publishes one plugin's declarative form into the live session's comm plane. */
   async publishPluginForm(pluginId: string, signal?: AbortSignal): Promise<void> {
     const response = await this.fetchJson(

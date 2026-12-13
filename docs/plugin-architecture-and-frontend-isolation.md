@@ -82,6 +82,20 @@ requires renewed approval. Only the declared worker can receive the listed event
 - Session and workspace panels persist independently of active turns.
 - Declarative **UI Contributions** (`sidebarView`, `inspectorTab`, `composerAction`, `toolbarAction`) render consistently in both `maieutics-web` and `maieutics-vscode`, backed either by declarative forms or an isolated plugin UI surface via `/plugin-ui/{pluginId}/{grant}/`.
 
+The JSON document selected by `entrypoints.ui` declares a `scope` of `session` (default)
+or `workspace` and a `slots` array. A page-only declaration can omit `fields`. A tool
+form declares the exact tool in `submitTool` and requires an approved `tools.invoke`
+capability. Its values can contain only declared fields. The kernel checks required
+fields, scalar types and choice membership. Tool execution inherits the submitting
+session and its permission gates.
+
+The authenticated endpoint `POST /v1/agent/sessions/{sessionId}/plugins/{pluginId}/views`
+accepts `mount`, `update`, `submit`, `cancel` and `unmount` actions. Mount returns a new
+`viewId`. Other actions require that ID within the owning session or workspace.
+Each mount has independent values and accepts one submission. Cancellation, unmount,
+revocation and declaration replacement invalidate the view. Inactive views expire
+after 30 minutes. Page actions open a fresh scoped link on the connected frontend.
+
 ### 3.4 Virtual Resource Scheme Providers (`<scheme>://`)
 
 - A `ResourceProvider` extension point (approval-fingerprinted by scheme name, e.g. `git://`, `memory://`, `issue://`) integrates with `list_resources`, `read_text`, and REPL URI `fetch()`.

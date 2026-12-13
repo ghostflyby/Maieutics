@@ -411,6 +411,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                         FrontendJsonContext.Default.FrontendGitStatus)));
         }
         frontend.MapGet("/v1/plugins", HandlePlugins);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/plugins/{pluginId}/views", HandlePluginView);
         endpoints.MapMethods("/plugin-ui/{pluginId}/{**path}", ["GET", "HEAD"], HandlePluginUi)
             .WithMetadata(new PluginUiRoute());
         frontend.MapMethods("/v1/plugins/{pluginId}/ui/{**path}",
@@ -506,6 +507,20 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         return token.Length > 0;
     }
 
+    private async Task HandlePluginView(HttpContext context, string sessionId, string pluginId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPluginViewRequest);
+        if (request is null) return;
+        await GuardAsync(context, async () =>
+        {
+            if (_pluginSurface is null) throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
+            var session = _service.ResolveSessionId(sessionId).Value.ToString("N");
+            var result = await _pluginSurface.ChangeViewAsync(pluginId, session, _service.WorkspaceRoot,
+                request, context.RequestAborted).ConfigureAwait(false);
+            return Results.Json(result, FrontendJsonContext.Default.FrontendPluginViewResponse);
+        }).ConfigureAwait(false);
+    }
+
     /// <summary>Approved page links carry only a short-lived grant for their own mount.</summary>
     private IResult HandlePlugins()
     {
@@ -529,7 +544,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     surface.Form.SubmitLabel,
                     surface.Form.CancelLabel),
             surface.FormError,
-            PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))).ToArray();
+            PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
+            surface.Scope, surface.Slots, surface.HasSubmitTool)).ToArray();
         return Results.Json(
             new FrontendPluginsResponse(plugins),
             FrontendJsonContext.Default.FrontendPluginsResponse);

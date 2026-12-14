@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
 
 namespace Maieutics.Persistence;
@@ -7,7 +8,7 @@ namespace Maieutics.Persistence;
 internal sealed class TranscriptConnectionCache(int capacity) : IDisposable
 {
     private readonly Lock _gate = new();
-    private readonly SemaphoreSlim _slots = new(capacity, capacity);
+    private readonly Channel<bool> _slots = Channel.CreateBounded<bool>(capacity);
     private readonly LinkedList<SqliteConnection> _idle = [];
     private int _active;
     private bool _disposed;
@@ -17,28 +18,37 @@ internal sealed class TranscriptConnectionCache(int capacity) : IDisposable
         get { lock (_gate) return _active + _idle.Count; }
     }
 
-    internal Lease Enter(SqliteConnection connection)
+    internal async ValueTask<Reservation> ReserveAsync()
     {
-        _slots.Wait();
         try
         {
-            lock (_gate)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                if (!_idle.Remove(connection) && _active + _idle.Count >= capacity &&
-                    _idle.First is { } oldest)
-                {
-                    oldest.Value.Close();
-                    _idle.RemoveFirst();
-                }
-                _active++;
-                return new Lease(this, connection);
-            }
+            await _slots.Writer.WriteAsync(true).ConfigureAwait(false);
+            return new Reservation(this);
         }
-        catch
+        catch (ChannelClosedException)
         {
-            _slots.Release();
-            throw;
+            throw new ObjectDisposedException(nameof(TranscriptConnectionCache));
+        }
+    }
+
+    internal readonly struct Reservation(TranscriptConnectionCache owner) : IDisposable
+    {
+        public void Dispose() => owner._slots.Reader.TryRead(out _);
+    }
+
+    internal Lease Enter(SqliteConnection connection)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_idle.Remove(connection) && _active + _idle.Count >= capacity &&
+                _idle.First is { } oldest)
+            {
+                oldest.Value.Close();
+                _idle.RemoveFirst();
+            }
+            _active++;
+            return new Lease(this, connection);
         }
     }
 
@@ -52,9 +62,9 @@ internal sealed class TranscriptConnectionCache(int capacity) : IDisposable
         lock (_gate)
         {
             _active--;
-            if (connection.State == System.Data.ConnectionState.Open) _idle.AddLast(connection);
+            if (_disposed) connection.Close();
+            else if (connection.State == System.Data.ConnectionState.Open) _idle.AddLast(connection);
         }
-        _slots.Release();
     }
 
     public void Dispose()
@@ -63,9 +73,9 @@ internal sealed class TranscriptConnectionCache(int capacity) : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            _slots.Writer.TryComplete();
             foreach (var connection in _idle) connection.Close();
             _idle.Clear();
-            _slots.Dispose();
         }
     }
 

@@ -860,10 +860,23 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Equal("settled", reopened.GetTitleState(id).Initial);
     }
 
+    [Fact(Timeout = 10_000)]
+    public async Task CacheShutdownReleasesBlockedReservationsAndAcceptsLateReturns()
+    {
+        using var cache = new TranscriptConnectionCache(1);
+        using var occupied = await cache.ReserveAsync();
+        var pending = cache.ReserveAsync().AsTask();
+        Assert.False(pending.IsCompleted);
+        cache.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => pending.WaitAsync(TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => cache.ReserveAsync().AsTask());
+    }
+
     [Fact]
     public void HistoryPagesShareAbsolutePositionsWithBoundaryLookups()
     {
-        using var store = new SqliteTranscriptStore(_databasePath);
+        var queryCount = 0;
+        using var store = new SqliteTranscriptStore(_databasePath) { BoundaryQueryStarted = () => queryCount++ };
         var session = AgentSessionId.Create();
         var first = Turn("1", null, false, ("user", "first"), ("assistant", "answer"));
         var second = Turn("2", null, false, ("user", "second"), ("assistant", "answer"));
@@ -873,26 +886,27 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.NotNull(page);
         Assert.Equal(second.RunId, Assert.Single(page.Value.Turns).RunId);
         Assert.Equal(2, store.FindCommittedTurnBoundaries(session, [second.RunId])[second.RunId]);
-        Assert.Equal(0, store.BoundaryQueryCount);
+        Assert.Equal(0, queryCount);
     }
 
     [Fact]
     public void LoadedBoundariesAreSharedAndMissesRemainVisibleAfterCommit()
     {
-        using var store = new SqliteTranscriptStore(_databasePath);
+        var queryCount = 0;
+        using var store = new SqliteTranscriptStore(_databasePath) { BoundaryQueryStarted = () => queryCount++ };
         var session = AgentSessionId.Create();
         var first = Turn("1", null, false, ("user", "first"), ("assistant", "answer"));
         var second = Turn("2", null, false, ("user", "second"), ("assistant", "answer"));
         store.AppendTurn(session, first, []);
         Assert.NotNull(store.LoadTranscript(session));
         Assert.Equal(1, store.FindCommittedTurnBoundaries(session, [first.RunId])[first.RunId]);
-        Assert.Equal(0, store.BoundaryQueryCount);
+        Assert.Equal(0, queryCount);
         Assert.Empty(store.FindCommittedTurnBoundaries(session, [second.RunId]));
         store.AppendTurn(session, second, []);
         Assert.Equal(2, store.FindCommittedTurnBoundaries(session, [first.RunId, second.RunId])[second.RunId]);
-        var queries = store.BoundaryQueryCount;
+        var queries = queryCount;
         Assert.Equal(2, store.FindCommittedTurnBoundaries(session, [first.RunId, second.RunId]).Count);
-        Assert.Equal(queries, store.BoundaryQueryCount);
+        Assert.Equal(queries, queryCount);
     }
 
     private static AgentTranscriptTurn Turn(

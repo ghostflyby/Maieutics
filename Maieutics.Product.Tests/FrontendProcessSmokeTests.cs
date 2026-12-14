@@ -446,8 +446,8 @@ public sealed class FrontendProcessSmokeTests
             await provider.Completion.WaitAsync(budget.Token);
             var requests = provider.RequestBodies.ToArray();
             Assert.Equal(2, requests.Length);
-            Assert.Contains("VitePress-based Markdown", requests[0].GetRawText());
-            Assert.DoesNotContain("VitePress-based Markdown", requests[1].GetRawText());
+            Assert.Contains("skill://maieutics-rendering", requests[0].GetRawText());
+            Assert.DoesNotContain("skill://maieutics-rendering", requests[1].GetRawText());
             var metadata = await client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{id}", budget.Token);
             Assert.Equal("修复工作区诊断", metadata.GetProperty("title").GetString());
             var transcript = await client.GetFromJsonAsync<JsonElement>($"/v1/agent/sessions/{id}/transcript", budget.Token);
@@ -748,7 +748,7 @@ public sealed class FrontendProcessSmokeTests
                 Assert.All(provider.RequestBodies, request =>
                 {
                     var requestText = request.GetRawText();
-                    Assert.Contains("VitePress-based Markdown", requestText);
+                    Assert.Contains("skill://maieutics-rendering", requestText);
                     // The ephemeral host must still compose the skill catalogue into the
                     // system prompt instead of silently dropping it.
                     Assert.Contains("## Skills", requestText);

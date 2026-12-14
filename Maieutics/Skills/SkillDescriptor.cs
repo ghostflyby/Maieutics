@@ -2,14 +2,15 @@ namespace Maieutics.Skills;
 
 /// <summary>Where one skill entered the catalog. Lower values win name conflicts when
 /// the catalog merges sources (ADR 0039): workspace-scoped human authorship outranks the
-/// user-level root, and both outrank every plugin contribution (stages 2-3).</summary>
+/// user-level root. Both outrank plugin contributions, followed by embedded guides.</summary>
 internal enum SkillSource : byte
 {
     Workspace = 0,
     User = 1,
     PluginDeclared = 2,
     PluginGenerated = 3,
-    PluginPublished = 4
+    PluginPublished = 4,
+    BuiltIn = 5
 }
 
 /// <summary>One discovered skill: the catalog entry (name + description) the system prompt
@@ -29,9 +30,9 @@ internal enum SkillSource : byte
 /// </param>
 /// <param name="BodyText">
 ///     Inline body for computed sources (plugin generators): served verbatim, bounded at
-///     contribution time. Exactly one of <see cref="BodyPath"/>/<see cref="BodyText"/> is
-///     set for a usable skill.
+///     contribution time. Embedded guides load their body on demand.
 /// </param>
+/// <param name="BuiltIn">The metadata and resource locator for a bundled guide.</param>
 /// <param name="Diagnostic">
 ///     Why this skill is inert (missing description, invalid name, unreadable frontmatter).
 ///     Null for a usable skill.
@@ -43,7 +44,8 @@ internal sealed record SkillDescriptor(
     string RootDirectory,
     string? BodyPath = null,
     string? Diagnostic = null,
-    string? BodyText = null)
+    string? BodyText = null,
+    BuiltInSkillSource? BuiltIn = null)
 {
     /// <summary>The longest catalog name accepted (<c>skill://</c> host stays short).</summary>
     internal const int MaximumNameLength = 64;

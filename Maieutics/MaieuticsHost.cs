@@ -303,7 +303,7 @@ public static class MaieuticsHost
         builder.Services.AddSingleton(static services => Skills.SkillCatalog.Create(
             ComposeSkillRoots(services),
             services.GetRequiredService<TimeProvider>(),
-            services.GetRequiredService<ILogger<Skills.SkillCatalog>>()));
+            services.GetRequiredService<ILogger<Skills.SkillCatalog>>(), includeBuiltIns: true));
         builder.Services.AddSingleton(resourceProviderOptions);
         builder.Services.AddSingleton(static services => new ResourceFunctions(
             services.GetRequiredService<ResourceRegistry>()));
@@ -528,7 +528,7 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<IReplPolicyRegistrar>(static services =>
             services.GetRequiredService<PluginHostManager>());
         builder.Services.AddSingleton<ISystemPromptSource>(static services => new SystemPromptCatalog(
-            SystemPromptCatalog.ReadEmbeddedDeclaration("Deno/maieutics-output-renderer/system-prompt.json", "builtin:output-rendering"),
+            [],
             services.GetRequiredService<PluginHostManager>()));
         builder.Services.AddHostedService(static services => services.GetRequiredService<PluginHostManager>());
         builder.Services.AddSingleton(services =>

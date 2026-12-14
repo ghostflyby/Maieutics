@@ -1,0 +1,57 @@
+---
+title: Deno REPL
+description: Run TypeScript, call tools, inspect tasks and display results in the Deno REPL.
+maieutics:
+  skill: maieutics-repl
+  appliesTo:
+    tools: ["repl_execute"]
+---
+
+# Deno REPL
+
+Use `repl_execute` for a stateful TypeScript cell. Pass the session ID returned by
+`repl_create` to isolate a calculation. Restarting clears bindings. Console output
+and the final expression are private to the model.
+
+## Read resources
+
+The host binds `globalThis.maieutics`. Inspect the catalog before reading a URI.
+Check the response status and limit how much data you return to the model.
+
+```ts
+const api = globalThis.maieutics
+const catalog = await api.resources.list()
+const response = await api.resources.read("skill://maieutics-workspace")
+if (!response.ok) throw new Error(String(response.status))
+console.log((await response.text()).slice(0, 800))
+```
+
+For a registered resource scheme, `fetch(uri)` reads through the resource bridge.
+HTTP requests follow network policy. Use `api.tools.invoke(name, args)` for a
+script-callable tool and `api.tools.start(name, args)` to observe progress.
+Check the available tool schema before supplying arguments.
+
+## Tasks and processes
+
+Use `api.model.spawnSubagent(options)` only for authorized delegation. Track an
+existing task with `api.tasks.get(uri)`. A task reference is awaitable and exposes
+an abort controller. Use `api.terminal.run({ executable, args, timeoutSeconds })` for
+bounded commands and `api.terminal.snapshot(sessionId)` for a running terminal.
+
+Use explicit executable and argument arrays for `Deno.Command`. With Prefer or
+Require sandboxing, `output()` uses the kernel process policy. Respect a denied
+operation and request approval through the host when needed. Keep credentials out
+of command arguments and displayed results.
+
+## User-visible results
+
+```ts
+await Deno.jupyter.display(
+  { "text/plain": "Total 42", "text/markdown": "**Total** 42" },
+  { raw: true, display_id: "summary" }
+)
+```
+
+Update the same `display_id` with `update: true`. Use `api.ui.form` for supported
+interactive forms and `api.comm` for a cooperating frontend's comm protocol.
+Read `skill://maieutics-rendering` before authoring live Vue output.

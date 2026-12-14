@@ -129,6 +129,7 @@ internal sealed class SkillCatalog : IAsyncDisposable
     private TaskCompletionSource _snapshotPublished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource _watcherDebounceRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _rebuildCount;
+    private ImmutableArray<SkillDescriptor> _builtIns = [];
     private bool _disposed;
 
     private SkillCatalog(
@@ -167,13 +168,18 @@ internal sealed class SkillCatalog : IAsyncDisposable
         IEnumerable<(SkillSource Source, string RootDirectory)> roots,
         TimeProvider timeProvider,
         ILogger<SkillCatalog> logger,
-        Action<SkillCatalogSnapshot>? onProgressiveCommit = null)
+        Action<SkillCatalogSnapshot>? onProgressiveCommit = null, bool includeBuiltIns = false)
     {
         ArgumentNullException.ThrowIfNull(roots);
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
 
         var catalog = new SkillCatalog(roots, timeProvider, logger, onProgressiveCommit);
+        if (includeBuiltIns)
+        {
+            catalog._builtIns = BuiltInSkillSource.Load();
+            catalog.RebuildSnapshot();
+        }
         catalog.Start();
         return catalog;
     }
@@ -751,6 +757,7 @@ internal sealed class SkillCatalog : IAsyncDisposable
             }
         }
 
+        foreach (var guide in _builtIns) merged.TryAdd(guide.Name, guide);
         _rebuildCount++;
         var skills = merged.Values
             .OrderBy(static skill => skill.Name, StringComparer.Ordinal)

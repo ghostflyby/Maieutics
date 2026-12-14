@@ -34,13 +34,11 @@ public sealed class DenoReplRegistryTests
         Assert.Empty(SchemaProperties(functions.Single(static function => function.Name == "repl_list")));
         Assert.Equal(new[] { "sessionId" }, SchemaProperties(functions.Single(static function => function.Name == "repl_restart")));
         Assert.Equal(new[] { "sessionId" }, SchemaProperties(functions.Single(static function => function.Name == "repl_close")));
-        Assert.Contains("private reasoning", functions.Single(static function => function.Name == "repl_execute").Description);
-        Assert.Contains("Deno.jupyter.display", functions.Single(static function => function.Name == "repl_execute").Description);
-        Assert.Contains("raw: true", functions.Single(static function => function.Name == "repl_execute").Description);
-        Assert.Contains("display_id", functions.Single(static function => function.Name == "repl_execute").Description);
-        Assert.Contains("application/vnd.maieutics.template+json", functions.Single(static function => function.Name == "repl_execute").Description);
-        Assert.Contains("update: true", functions.Single(static function => function.Name == "repl_execute").Description);
-        Assert.Contains("text/plain", functions.Single(static function => function.Name == "repl_execute").Description);
+        var description = functions.Single(static function => function.Name == "repl_execute").Description;
+        Assert.Contains("private", description);
+        Assert.Contains("Deno.jupyter.display", description);
+        Assert.Contains("skill://maieutics-repl", description);
+        Assert.Contains("skill://maieutics-rendering", description);
     }
 
     [Fact(Timeout = 30_000)]

@@ -60,12 +60,11 @@ Establish **`docs/` as the single documentation root** serving human readers, ex
 ### 3.1 Tooling & Vite 8 Alignment
 - Use **`vitepress@2.0.0-alpha.21`** (`vite: ^8.3.4`, `@vitejs/plugin-vue: ^6.0.9`, `shiki: ^4.5.0`), aligning the documentation toolchain with the Vite 8 / Rolldown stack already used across `deno/`.
 - Keep `docs/package.json` and `docs/.vitepress/` independent from `deno/deno.json`'s workspace members (with `srcExclude: ['archive/**']` in VitePress config so historical docs remain archived without entering the built site).
-- Generate `@maieutics/plugin-sdk` API reference pages automatically across all 13 public export subpaths via **Deno's native `deno doc --json`** (handling `.ts`, `jsr:`, and `npm:` imports cleanly without TypeDoc/tsconfig shims). Gate JSDoc hygiene progressively with `deno doc --lint` (starting by fixing exported private type references such as re-exporting `McpAdjustServer` from `entry.ts`).
+- Generate `@maieutics/plugin-sdk` API reference pages automatically across all 13 public export subpaths via **Deno's native `deno doc --json`** (handling `.ts`, `jsr:`, and `npm:` imports cleanly without TypeDoc/tsconfig shims). The SDK entry point exports public types such as `McpAdjustServer`. The documentation build checks JSDoc and public type references with `deno doc --lint`.
 
-### 3.2 Frontmatter-Driven Built-In Skills (Single Source of Truth for the LLM)
-Instead of maintaining hardcoded, contradictory instructions inside tool descriptions (`DenoReplFunctions.cs` vs `system-prompt.json`) or inventing a separate `doc://` protocol, reuse Maieutics's existing `SkillCatalog` + `SkillPromptComposer` + `read_text("skill://...")` pipeline:
+### 3.2 Built-in skills from Markdown
 
-- Any Markdown page under `docs/` that carries `maieutics.skill` frontmatter is automatically compiled into an embedded read-only built-in skill at build time:
+The .NET build imports active pages under `docs/` with a `maieutics.skill` field. The site, Markdown mirrors and offline guides share the same source. The build excludes `archive/`, `.vitepress/` and `node_modules/`.
 
 ```yaml
 ---
@@ -78,20 +77,15 @@ maieutics:
 ---
 ```
 
-- **How it works at runtime**:
-  1. A `BuiltInSkillSource` registers embedded skills into `SkillCatalog` at lowest precedence (so workspace or user skills with the same name can override them).
-  2. `SkillPromptComposer` filters built-in skills using `appliesTo` (matching active tools/capabilities/output target) and emits only their compact `name: description (skill://{name})` index entries into `## Skills`.
-  3. The model loads full guides on demand via `read_text("skill://{name}")`, and users can also reference them explicitly via `$` / `/` composer completions.
-- **Recommended page split**:
-  - **Tagged as built-in Skills** (high-value runtime playbooks for the active agent):
-    - `maieutics-repl` — `globalThis.maieutics.*` (`tools`, `resources`, `model`, `tasks`, `terminal`, `comm`, `ui.form`), URI `fetch`, `Deno.jupyter`, sandboxed `Deno.Command`.
-    - `maieutics-rendering` — Vue-in-Markdown, Mermaid, KaTeX, and progressive streaming output rules (replacing the bloated, outdated 2.1 KB description in `DenoReplFunctions.cs` and unconditional 3.2 KB `system-prompt.json` injection).
-    - `maieutics-workspace` — `workspace://local/`, mounted `projects/<name>`, `objects://{sha256}`, `task://`, and `AGENTS.md` write-protection semantics.
-    - `maieutics-commands` — `%model`, `%plugin`, `%permissions`, `%workspace`, `%session`, `%mcp`, `%status` reference so the agent can guide users accurately.
-    - `maieutics-plugin-authoring` — concise guide for authoring Maieutics plugins on demand.
-  - **Web Docs + `llms.txt` only** (human setup & bulk API references):
-    - Installation, `maieutics.json` full configuration reference, permissions/sandbox internals, architecture roadmap, and the full 13-subpath `@maieutics/plugin-sdk` API reference.
-- Clean up stale tool descriptions in `IdeFunctions.cs` (`ide_hover`, `ide_navigate`, `ide_fs_list`) and trim `DenoReplFunctions.cs` once `maieutics-repl` and `maieutics-rendering` built-in skills are active.
+Use a single-line description and a unique lowercase skill name with digits and hyphens. The restricted frontmatter format uses two spaces per level. Each optional filter accepts an inline list of double-quoted names.
+
+- `tools` requires every named tool to be available in the run.
+- `capabilities` requires every listed model capability. Supported names are `StreamingText`, `FunctionCalling`, `ImageInput` and `DocumentInput`.
+- `outputTargets` accepts any listed destination among `Human`, `ParentAgent` and `Unattended`.
+
+The skill catalog resolves a name in workspace, user, plugin and built-in order. When the run admits `read_text`, the prompt includes the names, descriptions and `skill://` links of matching guides under `## Skills`. Explicit `$` and `/` composer references and `read_text` load the same read-only guide on demand.
+
+The runtime guides cover the [Deno REPL](guides/repl.md), [rendering](guides/rendering.md), [workspace resources](guides/workspace.md), [management commands](guides/commands.md) and [plugin authoring](guides/plugin-authoring.md). Installation, full configuration, sandbox internals, architecture and the complete SDK reference belong to the website and LLM indexes.
 
 ### 3.3 Dual Web & `llms.txt` Publishing
 - Configure a VitePress `buildEnd` hook (and dedicated `.github/workflows/docs.yml` GitHub Pages workflow) to emit:

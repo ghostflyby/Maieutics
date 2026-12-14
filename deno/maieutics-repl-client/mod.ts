@@ -1169,3 +1169,6 @@ export const model: ReplModel = {
 export const tasks: ReplTasks = {
   get: (uri, options) => ensureDefaultClient().tasks.get(uri, options),
 };
+
+/** Terminal operations using the active REPL's script tools. */
+export const terminal: ReplTerminal = createTerminal(tools);

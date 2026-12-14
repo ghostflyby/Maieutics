@@ -74,8 +74,27 @@
     <EmbeddedResource Include="..\deno\maieutics-plugin-sdk\deno.json" LogicalName="Deno/maieutics-plugin-sdk/deno.json"/>
     <EmbeddedResource Include="..\deno\maieutics-plugin-sdk\actor-runtime\LICENSE" LogicalName="Deno/maieutics-plugin-sdk/actor-runtime/LICENSE"/>
     <EmbeddedResource Include="..\deno\maieutics-plugin-sdk\actor-runtime\NOTICE" LogicalName="Deno/maieutics-plugin-sdk/actor-runtime/NOTICE"/>
-    <EmbeddedResource Include="..\deno\maieutics-output-renderer\system-prompt.json" LogicalName="Deno/maieutics-output-renderer/system-prompt.json"/>
   </ItemGroup>
+
+  <UsingTask TaskName="CompileSkillGuides" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <Task>
+      <Code Type="Class" Language="cs" Source="../build/CompileSkillGuides.cs"/>
+    </Task>
+  </UsingTask>
+  <ItemGroup>
+    <GuidePage Include="../docs/**/*.md" Exclude="../docs/archive/**;../docs/.vitepress/**;../docs/node_modules/**"/>
+    <GuideInput Include="@(GuidePage);../build/CompileSkillGuides.cs"/>
+    <UpToDateCheckInput Include="@(GuideInput->'%(FullPath)')"/>
+  </ItemGroup>
+  <Target Name="CompileDocumentationSkills" BeforeTargets="AssignTargetPaths">
+    <CompileSkillGuides Pages="@(GuidePage)" Destination="$(IntermediateOutputPath)skills">
+      <Output TaskParameter="Resources" ItemName="SkillResource"/>
+    </CompileSkillGuides>
+    <ItemGroup>
+      <EmbeddedResource Include="@(SkillResource)" LogicalName="Skills/%(Filename)%(Extension)"/>
+    </ItemGroup>
+  </Target>
 
   <Import Project="../build/Frontend.targets" />
 </Project>

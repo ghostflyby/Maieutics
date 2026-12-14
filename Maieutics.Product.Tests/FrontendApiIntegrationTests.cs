@@ -764,6 +764,12 @@ public sealed class FrontendApiIntegrationTests
         var prompt = provider.RequestBody.GetRawText();
         Assert.Contains("## Skills", prompt);
         Assert.Contains("ephemeral-probe: Ephemeral host probe (skill://ephemeral-probe)", prompt);
+        Assert.Contains("skill://maieutics-rendering", prompt);
+        Assert.DoesNotContain("VitePress-based Markdown", prompt);
+        var catalog = await client.GetFromJsonAsync<JsonElement>("/v1/skills", token);
+        var guides = catalog.GetProperty("skills").EnumerateArray()
+            .Where(entry => entry.GetProperty("source").GetString() == "BuiltIn");
+        Assert.Contains(guides, entry => entry.GetProperty("name").GetString() == "maieutics-repl");
     }
 
     [Fact(Timeout = 60_000)]

@@ -117,16 +117,14 @@ internal sealed class IdeFunctions : IWorkspaceSavePreparation
                 "Returns the language service's hover information (type, documentation) at one position. " +
                 "'uri' is a workspace://local file URI; 'select' is the coordinate selector " +
                 "{line, column} with 1-based lines and columns (UTF-16 units). " +
-                "Read the file region with read_text first so the position is meaningful. " +
-                "Anchor and patch selectors arrive in a later stage."),
+                "Read the file region with read_text first so the position is meaningful."),
             CreateFunction(
                 (Func<string, string, JsonElement, AIFunctionArguments, CancellationToken, ValueTask<JsonElement>>)NavigateAsync,
                 "ide_navigate",
                 "Navigates the language service from one position. 'kind' is one of: definition, type_definition, " +
                 "declaration, implementation, references, highlights. 'uri' is a workspace://local file URI and " +
                 "'select' the coordinate selector {line, column} (1-based lines and columns, UTF-16 units); " +
-                "results are workspace URIs at 1-based positions. Prefer this over guessing where a symbol lives. " +
-                "Anchor and patch selectors arrive in a later stage."),
+                "results are workspace URIs at 1-based positions. Prefer this over guessing where a symbol lives."),
             CreateFunction(
                 (Func<string, AIFunctionArguments, CancellationToken, ValueTask<JsonElement>>)DocumentSymbolsAsync,
                 "ide_document_symbols",
@@ -166,7 +164,7 @@ internal sealed class IdeFunctions : IWorkspaceSavePreparation
                 "Lists the IDE-side virtual file systems — remote workspaces and extension file systems that the " +
                 "workspace tools cannot see. The root call (no uri) returns the folders as opaque id + platform URI " +
                 "pairs; a folder call returns that folder's entries (pass a returned idefs:// URI back as-is; do " +
-                "not construct or guess ids or paths). Not searched yet and read-only."),
+                "not construct or guess ids or paths). Use ide_fs_read and ide_fs_search with returned URIs."),
             CreateFunction(
                 (Func<AIFunctionArguments, string, int?, int?, CancellationToken, ValueTask<JsonElement>>)FsReadAsync,
                 "ide_fs_read",

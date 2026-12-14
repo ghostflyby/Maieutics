@@ -2,6 +2,14 @@
 
 This directory describes Maieutics's GUI agent capabilities and architecture for the local browser application (`maieutics --web`) and the VS Code extension.
 
+## Runtime guides
+
+- [Deno REPL](guides/repl.md)
+- [Rendering replies](guides/rendering.md)
+- [Workspace resources](guides/workspace.md)
+- [Management commands](guides/commands.md)
+- [Plugin authoring](guides/plugin-authoring.md)
+
 ## Active Architecture & Roadmap Documents
 
 - [GUI Agent Core Roadmap](gui-agent-roadmap.md) — shared workspace, conversation, model, tool, and management capabilities across both frontends.

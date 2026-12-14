@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Memory;
@@ -18,14 +19,15 @@ internal sealed class SystemPromptComposer(
     MemoryStore? memory = null)
 {
     internal async Task<ImmutableArray<string>> ComposeAsync(
-        IReadOnlyList<AIFunction> tools, CancellationToken cancellationToken)
+        IReadOnlyList<AIFunction> tools, CancellationToken cancellationToken,
+        AgentModelCapabilities capabilities = AgentModelCapabilities.None, AgentOutputTargetKind? target = null)
     {
         var sections = ImmutableArray.CreateBuilder<string>();
+        var toolNames = tools.Select(static tool => tool.Name).ToHashSet(StringComparer.Ordinal);
         if (source is not null)
         {
             var entries = await source.GetSystemPromptsAsync(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            var toolNames = tools.Select(static tool => tool.Name).ToHashSet(StringComparer.Ordinal);
             var mcpServers = tools.OfType<IMcpServerTool>().Select(static tool => tool.ServerId)
                 .ToHashSet(StringComparer.Ordinal);
             var extensions = source.ActiveExtensionPoints().ToHashSet(StringComparer.Ordinal);
@@ -38,7 +40,7 @@ internal sealed class SystemPromptComposer(
         }
 
         if (skills is not null && readText is not null && tools.Any(tool => ReferenceEquals(tool, readText)) &&
-            SkillPromptComposer.Compose(null, skills.Current) is { } skillSection)
+            SkillPromptComposer.Compose(null, skills.Current, toolNames, capabilities, target) is { } skillSection)
             sections.Add(skillSection);
 
         if (instructions is not null)

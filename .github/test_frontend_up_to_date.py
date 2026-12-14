@@ -59,7 +59,12 @@ with tempfile.TemporaryDirectory(prefix="maieutics-up-to-date-") as directory:
             "", properties | overrides, target_results=True,
         )
         assert snapshot() == before, "Design-time collection modified build state or outputs"
-        return (items["CollectUpToDateCheckInputDesignTime"]["Items"],
+        inputs = items["CollectUpToDateCheckInputDesignTime"]["Items"]
+        guides = {key(path) for path in (ROOT / "docs").rglob("*.md")
+                  if not {"archive", ".vitepress", "node_modules"}.intersection(path.relative_to(ROOT).parts)}
+        guides.add(key(ROOT / "build/CompileSkillGuides.cs"))
+        assert guides <= {key(item["Identity"]) for item in inputs}, "Missing guide inputs"
+        return ([item for item in inputs if key(item["Identity"]) not in guides],
                 items["CollectUpToDateCheckOutputDesignTime"]["Items"])
 
     inputs, outputs = host(BuildFrontend="true")
@@ -98,6 +103,27 @@ with tempfile.TemporaryDirectory(prefix="maieutics-up-to-date-") as directory:
         disabled_inputs, disabled_outputs = host(**overrides)
         assert not disabled_outputs, "Disabled generation still declares frontend outputs"
         assert {key(item["Identity"]) for item in disabled_inputs} == resources
+
+    invalid = scratch / "invalid.md"
+    invalid.write_text(
+        "---\ndescription: Invalid guide\nmaieutics:\n  skill: sample\n  appliesTo:\n"
+        '    outputTargets: ["Undefined"]\n---\nBody\n', encoding="utf-8",
+    )
+    injection = scratch / "guide.targets"
+    injection.write_text(
+        '<Project><Target Name="InjectGuide" BeforeTargets="CompileDocumentationSkills">'
+        '<ItemGroup><GuidePage Include="' + escape(str(invalid)) + '"/></ItemGroup>'
+        '</Target></Project>', encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["dotnet", "msbuild", str(PROJECT), "-t:CompileDocumentationSkills",
+         "-p:BuildFrontend=false", f"-p:CustomAfterMicrosoftCommonTargets={injection}",
+         f"-p:IntermediateOutputPath={scratch / 'skills'}/"],
+        cwd=ROOT, text=True, capture_output=True, timeout=60,
+    )
+    assert result.returncode and "Unknown value in outputTargets" in result.stdout + result.stderr, (
+        result.stdout, result.stderr
+    )
 
     module = scratch / "module"
     module.mkdir()

@@ -865,6 +865,48 @@ public sealed class AgentSubagentTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task DetachedReportSurvivesSettlementAfterSessionTurnCommit()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var collector = new EventCollector();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async IAsyncEnumerable<ChatResponseUpdate> Detached([EnumeratorCancellation] CancellationToken cancellation)
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(cancellation);
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "late report");
+        }
+
+        using var client = new ScriptedChatClient((_, cancellation) => Detached(cancellation),
+            (_, _) => StreamAsync("parent committed"));
+        var options = new AgentSessionOptions
+        {
+            Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = collector }
+        };
+        var session = new AgentSession(client, options);
+        var child = await session.SubagentHost.StartDetachedChildAsync(
+            new AgentSubagentSpec { Input = "detached" }, options, [], token);
+        try
+        {
+            await started.Task.WaitAsync(token);
+            await using var run = await session.StartTurnAsync(AgentTurn.FromText("parent"), token);
+            await ReadEventsAsync(run, token);
+            await run.Completion.WaitAsync(token);
+            Assert.Empty(session.GetRecentChildReports());
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await collector.Settled.Task.WaitAsync(token);
+        var report = Assert.Single(session.GetRecentChildReports());
+        Assert.Equal(child.RunId.Value, report.RunId);
+        Assert.Equal("late report", report.Report);
+        Assert.Single(session.GetTranscriptSnapshot().Turns);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task DetachedChildRunsSessionScopedAndStaysAddressable()
     {
         var collector = new EventCollector();

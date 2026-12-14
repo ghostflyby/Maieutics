@@ -40,7 +40,7 @@ public sealed class AgentSession : IAgentSession
         }
     }
 
-    private readonly Queue<(AgentRunId Parent, AgentChildRunReport Report)> _childReports = new();
+    private readonly Queue<(AgentRunId? Parent, AgentChildRunReport Report)> _childReports = new();
     private int _runInProgress;
     private AgentRun? _activeRun;
 
@@ -92,7 +92,7 @@ public sealed class AgentSession : IAgentSession
 
         Id = sessionId ?? AgentSessionId.Create();
         _canonicalState = AgentTranscriptCodec.CreateInitialState(Id);
-        _subagentHost = new AgentSubagentHost(Id, profileProvider, objectStore, () => RootOwner);
+        _subagentHost = new AgentSubagentHost(Id, profileProvider, objectStore, () => RootOwner ?? new AgentSubagentOwner(Id, null, RecordDetachedResult));
     }
 
     /// <summary>Creates a session whose canonical history is restored from a stored transcript.</summary>
@@ -847,12 +847,26 @@ public sealed class AgentSession : IAgentSession
             committed.Turns.Length);
     }
 
+    private void RecordDetachedResult(AgentSubagentResult result)
+    {
+        var report = AgentChildRunReport.FromResult(result);
+        lock (_transcriptGate)
+        {
+            if (_transcriptStore is IDetachedReportStore store) store.SaveDetachedReport(Id, report);
+            _childReports.Enqueue((null, report));
+            if (_childReports.Count > AgentChildRunReport.MaximumSessionReports) _childReports.Dequeue();
+        }
+    }
+
     private void TrimChildReports()
     {
         if (_childReports.Count == 0) return;
         var visible = _canonicalState.Turns.Select(static turn => turn.RunId).ToHashSet();
-        while (_childReports.TryPeek(out var first) && !visible.Contains(first.Parent))
-            _childReports.Dequeue();
+        for (var count = _childReports.Count; count > 0; count--)
+        {
+            var item = _childReports.Dequeue();
+            if (item.Parent is not { } parent || visible.Contains(parent)) _childReports.Enqueue(item);
+        }
     }
 
     internal AgentChildRunReport[] GetRecentChildReports()

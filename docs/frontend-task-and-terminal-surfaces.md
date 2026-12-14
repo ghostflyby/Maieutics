@@ -7,19 +7,6 @@ source-generated JSON for the NativeAOT publish path.
 
 ## Task plane
 
-<<<<<<< HEAD
-The task plane is the session-scoped view of running work a session spawned (ADR 0028, ADR 0030). A
-session address is resolved before any task logic runs, so an unknown session is the usual typed
-`404 not_found` and another session's task is `403 task_forbidden` on cancel.
-
-| Route                                            | Semantics                                                                                                                                                             |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/agent/sessions/{sid}/tasks`             | Lists the addressed session's live tasks (`terminal` one-shots and `agent` child runs).                                                                               |
-| `GET /v1/agent/sessions/{sid}/tasks/{taskId}`    | Reads one fresh task snapshot from its path identifier; unknown is `404 resource_not_found` and an identifier shared by two live authorities is `409 task_ambiguous`. |
-| `POST /v1/agent/sessions/{sid}/tasks/{taskId}`   | Cancels one task from its path identifier and answers its terminal snapshot; an already-terminal task answers unchanged (idempotent).                                 |
-| `GET /v1/agent/sessions/{sid}/tasks/{kind}/{id}` | Reads one fresh task snapshot by explicit authority and path id; a task that left the plane is `404 resource_not_found`.                                              |
-| `POST /v1/agent/sessions/{sid}/tasks/cancel`     | Cancels one task by URI; an already-terminal task answers unchanged (idempotent).                                                                                     |
-=======
 The task plane is the session-scoped view of live tasks and retained reports (ADR 0028, ADR 0030).
 A session address is resolved before any task logic runs, so an unknown session is the usual typed
 `404 not_found` and another session's task is `403 task_forbidden` on cancel.
@@ -31,7 +18,6 @@ A session address is resolved before any task logic runs, so an unknown session 
 | `POST /v1/agent/sessions/{sid}/tasks/{taskId}` | Cancels one task from its path identifier and answers its terminal snapshot; an already-terminal task answers unchanged (idempotent). |
 | `GET /v1/agent/sessions/{sid}/tasks/{kind}/{id}` | Reads one fresh task snapshot by explicit authority and path id; a task that left the plane is `404 resource_not_found`. |
 | `POST /v1/agent/sessions/{sid}/tasks/cancel` | Cancels one task by URI; an already-terminal task answers unchanged (idempotent). |
->>>>>>> 3b414a7c (Retain bounded child reports with visible parent turns and expose session task history)
 
 The `{taskId}` form is the child run id for an `agent` task and the terminal session id for a
 `terminal` task. It is resolved inside the addressed session only, so a task owned by another
@@ -108,10 +94,5 @@ terminal rejects viewer input (`terminal_input_denied`) and interrupt closes the
 - **VS Code**: `maieutics.openTerminal` lists the addressed session's terminals and opens an
   integrated pseudoterminal. Keyboard input is forwarded through the input route; `Ctrl+C` goes
   through the interrupt route, and pseudoterminal dimension changes resize the PTY through the
-<<<<<<< HEAD
   resize route when the server advertises it. The viewer is transient. Use **End Session Terminal**
   to stop a terminal independently of its viewer.
-=======
-  resize route when the server advertises it. The viewer is transient and does not own the
-  terminal's lifetime.
->>>>>>> 3b414a7c (Retain bounded child reports with visible parent turns and expose session task history)

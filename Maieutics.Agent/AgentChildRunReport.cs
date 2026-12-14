@@ -33,3 +33,8 @@ internal sealed record AgentChildRunReport(
             AgentTurnUsage.FromDetails(result.Usage));
     }
 }
+
+internal interface IDetachedReportStore
+{
+    void SaveDetachedReport(AgentSessionId sessionId, AgentChildRunReport report);
+}

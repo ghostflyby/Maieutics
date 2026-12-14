@@ -33,7 +33,7 @@ public sealed class SubagentFrontendFramesTests
             var child = AgentRunId.Create();
             var childSession = AgentSessionId.Create();
             await harness.Buffer.OnSubagentStartedAsync(session, null, childSession, child, token);
-            var report = "Child result " + new string('r', 3_000);
+            var report = "Child result ".PadRight(1_998, 'r') + "🌍more";
             await harness.Buffer.OnSubagentResultAsync(session, null, new AgentSubagentResult(childSession,
                 child, AgentSubagentStatus.Completed, report, false,
                 new UsageDetails { InputTokenCount = 8, OutputTokenCount = 5, TotalTokenCount = 13 }, null),
@@ -47,7 +47,8 @@ public sealed class SubagentFrontendFramesTests
             var text = reservation.View.Content(row.Id, row.ContentRevision, page.Epoch).Text;
             Assert.Contains("Child result", text);
             Assert.EndsWith("…", text);
-            Assert.True(text.Length < report.Length);
+            Assert.DoesNotContain("\uFFFD", text);
+            Assert.EndsWith(report[..1_998] + "…", text);
         }
         finally
         {

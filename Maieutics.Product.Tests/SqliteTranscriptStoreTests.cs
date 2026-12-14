@@ -34,6 +34,31 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         await TempArea.DeleteAsync(_databaseDirectory, CancellationToken.None);
     }
 
+    [Fact]
+    public void DetachedReportsSurviveReopenWithoutChangingTurnsOrCrossingForks()
+    {
+        var session = AgentSessionId.Create();
+        var fork = AgentSessionId.Create();
+        var child = AgentRunId.Create();
+        var report = new AgentChildRunReport(child.Value, AgentSubagentStatus.Completed, "late", false, null);
+        using (var store = new SqliteTranscriptStore(_databasePath))
+        {
+            var turn = new AgentTranscriptTurn(AgentRunId.Create(),
+                [new ChatMessage(ChatRole.User, "request"), new ChatMessage(ChatRole.Assistant, "answer")]);
+            store.AppendTurn(session, turn, []);
+            store.SaveDetachedReport(session, report);
+            store.SaveDetachedReport(session, report);
+            store.CreateForkSession(fork, session, forkPointSeq: 1, title: null);
+        }
+        using var reopened = new SqliteTranscriptStore(_databasePath);
+        Assert.Equal(report, Assert.Single(reopened.ReadChildReports(session, null, 256)));
+        Assert.Equal(report, Assert.Single(reopened.ReadChildReports(session, child, 1)));
+        Assert.Empty(reopened.ReadChildReports(fork, null, 256));
+        var transcript = reopened.LoadTranscript(session);
+        Assert.NotNull(transcript);
+        Assert.Single(transcript.Turns);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task RetainedChildReportsSurviveReopenAndFollowTheForkBoundary()
     {
@@ -321,7 +346,7 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         check.Open();
         using var version = check.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(12, Convert.ToInt32(version.ExecuteScalar()));
+        Assert.Equal(13, Convert.ToInt32(version.ExecuteScalar()));
     }
 
     [Theory]

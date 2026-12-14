@@ -20,7 +20,7 @@ internal sealed record StoredTurnUsage(AgentModelIdentity? Model, AgentTurnUsage
 ///     power loss may drop the most recent commits. Schema changes are versioned through
 ///     <c>PRAGMA user_version</c>; a database written by a newer build is refused.
 /// </summary>
-internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
+internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedReportStore, IDisposable
 {
     private const int CurrentSchemaVersion = 13;
     private const string ChildReportSchema = """
@@ -32,6 +32,12 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             report TEXT NOT NULL,
             PRIMARY KEY (session_id, turn_seq, ordinal),
             FOREIGN KEY (session_id, turn_seq) REFERENCES turns(session_id, seq) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS detached_child_reports (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            child_run_id TEXT NOT NULL,
+            committed_count INTEGER NOT NULL,
+            report TEXT NOT NULL,
+            PRIMARY KEY (session_id, child_run_id));
         CREATE INDEX IF NOT EXISTS child_reports_by_run ON turn_child_reports(session_id, child_run_id);
         """;
 
@@ -432,6 +438,37 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
         }
     }
 
+    public void SaveDetachedReport(AgentSessionId sessionId, AgentChildRunReport report)
+    {
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var transaction = _connection.BeginTransaction();
+            using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO sessions(id, created_at, last_activity_at, turn_count, workspace_root)
+                VALUES($id, $now, $now, 0, $workspace) ON CONFLICT(id) DO NOTHING;
+                INSERT INTO detached_child_reports(session_id, child_run_id, committed_count, report)
+                SELECT id, $run, turn_count, $report FROM sessions WHERE id = $id AND deleted_at IS NULL
+                ON CONFLICT(session_id, child_run_id) DO NOTHING;
+                DELETE FROM detached_child_reports WHERE rowid IN (
+                    SELECT rowid FROM detached_child_reports WHERE session_id = $id
+                    ORDER BY rowid DESC LIMIT -1 OFFSET $limit);
+                """;
+            command.Parameters.AddWithValue("$id", sessionId.ToString());
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            command.Parameters.AddWithValue("$run", report.RunId.ToString("N"));
+            command.Parameters.AddWithValue("$report",
+                JsonSerializer.Serialize(report, ChildRunHistoryJsonContext.Default.AgentChildRunReport));
+            command.Parameters.AddWithValue("$limit", AgentChildRunReport.MaximumSessionReports);
+            command.ExecuteNonQuery();
+            transaction.Commit();
+        }
+    }
+
     internal IReadOnlyList<AgentChildRunReport> ReadChildReports(
         AgentSessionId sessionId, AgentRunId? childRunId, int maximumCount)
     {
@@ -444,16 +481,20 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             foreach (var segment in segments.AsEnumerable().Reverse())
             {
                 if (results.Count >= maximumCount) break;
-                if (segment.Count == 0) continue;
                 using var command = _connection.CreateCommand();
                 var childFilter = childRunId.HasValue ? "AND child_run_id = $run" : "";
                 command.CommandText = $"""
-                    SELECT report
-                    FROM turn_child_reports
-                    WHERE session_id = $id AND turn_seq < $end {childFilter}
-                    ORDER BY turn_seq DESC, ordinal DESC
-                    LIMIT $limit;
+                    SELECT report FROM (
+                        SELECT report, turn_seq * 2 + 1 AS position, ordinal
+                        FROM turn_child_reports
+                        WHERE session_id = $id AND turn_seq < $end {childFilter}
+                        UNION ALL
+                        SELECT report, committed_count * 2 AS position, rowid AS ordinal
+                        FROM detached_child_reports
+                        WHERE session_id = $id AND session_id = $owner {childFilter}
+                    ) ORDER BY position DESC, ordinal DESC LIMIT $limit;
                     """;
+                command.Parameters.AddWithValue("$owner", sessionId.ToString());
                 command.Parameters.AddWithValue("$id", segment.Id);
                 command.Parameters.AddWithValue("$end", segment.Count);
                 command.Parameters.AddWithValue("$limit", maximumCount - results.Count);

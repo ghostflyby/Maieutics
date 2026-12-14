@@ -147,11 +147,15 @@ internal sealed class SubagentEventBuffer : IAgentSubagentEventSink, IAgentSubag
         AgentSubagentResult result,
         CancellationToken cancellationToken)
     {
-        var report = result.Report is { Length: > MaximumReportCharacters } text
-            ? string.Concat(text.AsSpan(0, MaximumReportCharacters - 1), "…")
-            : result.Report;
+        var report = result.Report;
+        if (report is { Length: > MaximumReportCharacters })
+        {
+            var length = MaximumReportCharacters - 1;
+            if (char.IsHighSurrogate(report[length - 1])) length--;
+            report = string.Concat(report.AsSpan(0, length), "…");
+        }
         PublishSettlement(ownerSessionId, ownerRunId, result.RunId, result.Status, report,
-            FrontendTranscriptMapper.ToUsage(result.Usage, null), result.Truncated);
+            FrontendTranscriptMapper.ToUsage(result.Usage, null), result.Truncated || report != result.Report);
         return ValueTask.CompletedTask;
     }
 

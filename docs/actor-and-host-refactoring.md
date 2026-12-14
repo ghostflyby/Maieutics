@@ -1,29 +1,39 @@
 # Actor Runtime & Host Refactoring
 
-This document defines the refactoring plan for the Actor runtime, plugin SDK, VS Code form bridge, and C# plugin host so the architecture stays lean while keeping the vendored `actor-runtime` clean for future extraction.
+This document defines the refactoring plan for the Actor runtime, plugin SDK, VS Code Webview bridge, and C# plugin host so trusted JS runtimes share one strongly typed bidirectional Actor architecture while keeping the vendored `actor-runtime` clean for future extraction.
 
-## 1. Strategic Boundary: Actors Stay Server-Side
+## 1. Strategic Boundary: Bidirectional Actors Across Trusted JS Runtimes
 
-- **Server-side only**: The Actor runtime (`deno/maieutics-plugin-sdk/actor-runtime/`) powers Deno-side process/worker communication (`PluginHost` ↔ Plugin Workers ↔ `DenoRepl` ↔ `ReplManager`).
-- **No frontend Actor bridges**: Frontends (`maieutics-web` and `maieutics-vscode`) communicate over HTTP/WS and standard `postMessage` request correlation. Removing actors from browser/Webview bundles eliminates unnecessary wire codecs and keeps frontend bundles smaller and simpler to debug.
+- **Trusted JS-to-JS boundaries use `actor-runtime`**:
+  - **Deno server-side runtimes**: `PluginHost` ↔ Plugin Workers ↔ `DenoRepl` ↔ `ReplManager` continue using `actor-runtime` (`spawn`/`serveWorker`, `spawnProcess`/`serveProcess`, `link`).
+  - **VS Code Extension Host ↔ Webview**: Both sides are trusted Maieutics JS/TS runtimes; consolidating their `postMessage` IPC onto a single `createActorConnection` eliminates hand-rolled untyped request tables, duplicated correlation layers, and the loopback form WebSocket hop.
+- **Boundaries outside this phase**:
+  - **C# Kestrel ↔ JS frontends** stay on HTTP/SSE/WebSocket without introducing a C# Actor runtime.
+  - **Untrusted or relayed JS boundaries** (Protected Component Worker, sandboxed plugin page `iframe`, and Kestrel-relayed Plugin Worker ↔ Frontend channels) stay unchanged for now and are tracked in [Future JS Actor Boundaries](future-js-actor-boundaries.md).
+- **No Base64 for binary byte streams**: Binary payloads and byte streams must never be Base64-encoded inside JSON or text Actor RPC messages. Use native binary channels instead (structured-clone `Uint8Array`/`ArrayBuffer` or `Transferable` streams over `postMessage`/`MessagePort`, binary WebSocket frames, or dedicated binary HTTP streaming endpoints).
 
 ## 2. Preserving `actor-runtime` as an Extractable Package
 
 `deno/maieutics-plugin-sdk/actor-runtime/` is vendored from an upstream worker-actor library and may be extracted back into a standalone package in the future. Therefore:
-- **Retain `reactive_ref` and `pool`**: Keep `actor-runtime/pool.ts` and `reactive_ref.ts` (along with their test suites) intact for future cross-worker pooled execution and reactive state synchronization.
+- **Retain `reactive_ref` and `pool`**: Keep `actor-runtime/pool.ts` and `reactive_ref.ts` (along with their test suites) intact for cross-worker pooled execution and strongly typed reactive state synchronization across both Deno workers and trusted frontend Actor connections.
+- **Keep browser entry lean**: `actor-runtime/browser.ts` (`createActorConnection`, `messageTransport`, `fromMessagePort`, and core codecs) should remain tree-shakeable so Node/Webview callers do not pull in `binary_graph.ts` or Deno process-spawn APIs.
 - **Avoid product-specific coupling inside `actor-runtime/`**: Keep `actor-runtime/` free of Maieutics domain logic so extraction remains mechanical.
 - **Upgrade `spawnProcess` cleanly**: Add first-class `env` option and exposed child `pid` to `actor-runtime/spawn_process.ts`. This removes the legacy `worker-actor 0.4.0` workaround in `deno/maieutics-plugin-host/repl_manager.ts` (serialized global `Deno.env` mutation lock + double PID handshake in `process_rpc.ts`).
 - **Clean up legacy aliases**: Remove deprecated `@ghostflyby/worker-actor*` aliases from `deno/deno.json` once internal imports reference `@maieutics/plugin-sdk/actor*` consistently (and consider adopting `actor-runtime/pool.ts` inside `deno/maieutics-plugin-host/storage_pool.ts` to remove duplicate worker-pool plumbing).
 
-## 3. Retire the VS Code 7-Hop Form Actor Pipeline
+## 3. Unify the VS Code Extension Host ↔ Webview Bridge on `actor-runtime`
 
-Currently, a form submission in VS Code traverses 7–8 hops and 4 codecs (`FormActorClient` → `maieutics-binary-graph/1` → `FormActorGateway` WS → `FormActorHost` → `UiBridgeViews` → `UiBridge` → `ReplCommCodec` → Kestrel `/v1/.../comms` → REPL/PluginHost), whereas `maieutics-web` talks directly to `/v1/.../comms` via `UiBridge`.
+Currently, three separate protocols cross the same Extension Host ↔ Webview boundary:
+- `ViewRequests` / `ViewEvent` (`deno/maieutics-vscode/conversationProtocol.ts` + `webview/requests.ts`): hand-rolled `postMessage` RPC with 30 weakly typed (`Record<string, unknown>` / `unknown`) methods, manual `abort` frames, custom timeout/pending tracking, manual `ViewAddress` generation checks, and 9 push event types.
+- `OutputRenderingBridge` (`deno/maieutics-output-client/bridge.ts`): a second hand-rolled request/response/cancel correlation layer multiplexed onto the same `postMessage` channel.
+- The 7-hop form pipeline (`FormActorClient` → `maieutics-binary-graph/1` → `FormActorGateway` loopback WS → `FormActorHost` → `UiBridgeViews` → `UiBridge` → `ReplCommCodec` → Kestrel `/v1/.../comms`), whereas `maieutics-web` talks directly to `/v1/.../comms` via `UiBridge`.
 
 **Refactoring steps**:
-1. Route VS Code form actions (`mount`, `unmount`, `submit`, `cancel`) and form state updates over the existing typed `ViewRequests` / `ViewEvent` `postMessage` bridge (`deno/maieutics-vscode/conversationProtocol.ts` + `webview/requests.ts`) directly into `UiBridgeViews`.
-2. Delete `FormActorHost`, `FormActorClient`, `FormActorProtocol`, `actorForms.ts`, and the WebSocket `/actor/<id>` upgrade path in `FormActorGateway`.
-3. Narrow `FormActorGateway` into a tiny dedicated loopback streaming upload gateway (`AttachmentUploadGateway`) — or replace it entirely with Kestrel-proxied scoped uploads once plugin/upload proxy routes are unified.
-4. Remove `@maieutics/plugin-sdk/actor/browser` and `binary_graph.ts` from `maieutics-output-client` and `maieutics-vscode` browser bundles.
+1. Establish a single bidirectional `createActorConnection` over `messageTransport` wrapping VS Code `webview.postMessage`. Because `createActorConnection` multiplexes channels in-band (`__mux`) over structured-clone / JSON messages, it works natively over VS Code `postMessage` without requiring `MessagePort` transfer or a loopback WebSocket.
+2. Expose strongly typed Extension Host actors (`session`, `management`, `rendering`, `forms`) and Webview callbacks / `AsyncIterable` streams / `ReactiveRef<T>` state (`profile`, `context`, `usage`, `plan`, `draft`), replacing the untyped `ViewRequests` / `ViewEvent` protocol and the `OutputRenderingBridge` correlation layer.
+3. Bind each `ActorConnection` lifetime (`AbortSignal`) to the active view/session generation so disposal and session switches automatically cancel in-flight calls and drop stale traffic instead of relying on manual `ViewAddress` checks.
+4. Route form lifecycle calls (`mount`, `unmount`, `event`) directly over the unified `postMessage` Actor connection into `UiBridgeViews`; delete `FormActorHost`, `FormActorClient`, `FormActorProtocol`, `actorForms.ts`, and the WebSocket `/actor/<id>` upgrade path in `FormActorGateway`, and remove `binary_graph.ts` from browser/Webview bundles.
+5. Narrow `FormActorGateway` into a tiny dedicated loopback binary streaming upload gateway (`AttachmentUploadGateway`) — or replace it entirely with Kestrel-proxied scoped binary uploads once plugin/upload proxy routes are unified — so attachment bytes always stay on a native binary streaming channel rather than being Base64-encoded over `postMessage`.
 
 ## 4. Consolidate Duplicate SDK & IPC Primitives
 

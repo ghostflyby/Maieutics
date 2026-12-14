@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertInstanceOf, assertRejects, assertThrows } from "@std/assert";
-import { ActorTransportError, createBinaryGraphCodec } from "./browser.ts";
+import { ActorTransportError } from "./browser.ts";
+import { createBinaryGraphCodec } from "./binary_graph.ts";
 
 const codec = createBinaryGraphCodec();
 async function roundtrip<T>(value: T): Promise<T> {

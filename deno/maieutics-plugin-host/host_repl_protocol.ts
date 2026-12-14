@@ -31,19 +31,11 @@ export interface HostReplSessionIdentity {
 
 /** RPC surface exposed by the REPL process actor (serveProcess). */
 export interface HostReplRpc {
-  /** Returns the process's own Deno.pid. */
-  getPid(): Promise<number>;
-  /** Returns the process's own Deno.pid. */
-  pregestPid(): Promise<number>;
   /** Returns the broker address this process was launched with
    * (DENO_PERMISSION_BROKER_PATH); used by the env-forwarding tests. */
   pregestBrokerPath(): Promise<string>;
-  /** Initializes the actor; returns the self-reported Deno.pid + session identity. */
-  initialize(): Promise<{
-    pid: number;
-    sessionId: string;
-    generation: number;
-  }>;
+  /** Initializes the actor; returns the session identity bound at spawn. */
+  initialize(): Promise<HostReplSessionIdentity>;
   /**
    * Starts the real WebSocket REPL client (eval + comm channels + the Aves
    * worker). Resolves once the eval hello/ready handshake completes or the
@@ -78,10 +70,8 @@ export interface HostReplRpc {
  * 1): the kernel computes the authoritative REPL EffectivePolicy and registers
  * it with the permission broker for the reported pid, so the shell only
  * matters when the broker is absent (tests / no-kernel runs). Kinds mirror
- * `Deno.PermissionOptionsObject`. worker-actor 0.4.0 renders launch flags for
- * read/write/net/env/run/sys/ffi only; `import` is carried for the broker's
- * fallback baseline but cannot be expressed as a launch flag by worker-actor
- * 0.4.0 and is ignored at spawn. Omitted kinds are denied at launch.
+ * `Deno.PermissionOptionsObject`. The host renders every kind as a launch
+ * flag; omitted kinds are denied at launch.
  */
 export interface HostReplPermissions {
   read?: boolean | string[];

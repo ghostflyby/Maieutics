@@ -1,11 +1,13 @@
 import {
   ActorTransportError,
-  BINARY_GRAPH_CODEC,
   createActorConnection,
-  createBinaryGraphCodec,
   messageTransport,
   webSocketTransport,
 } from "@maieutics/plugin-sdk/actor/browser";
+import {
+  BINARY_GRAPH_CODEC,
+  createBinaryGraphCodec,
+} from "@maieutics/plugin-sdk/actor/binary-graph";
 
 export {
   ActorTransportError,

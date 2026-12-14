@@ -20,6 +20,7 @@ export type {
   ActorHandle,
   Remote,
   SpawnedNode,
+  SpawnedProcess,
   SpawnNodeOptions,
   SpawnOptions,
   SpawnProcessOptions,

@@ -22,6 +22,7 @@ internal sealed class PluginHostModule(DenoModuleCache? cache = null)
             "@maieutics/plugin-sdk/actor/codec",
             "@maieutics/plugin-sdk/actor/codecs",
             "@maieutics/plugin-sdk/actor/browser",
+            "@maieutics/plugin-sdk/actor/binary-graph",
             "@vue/reactivity",
             "@maieutics/plugin-sdk"
         };
@@ -42,6 +43,9 @@ internal sealed class PluginHostModule(DenoModuleCache? cache = null)
                 writer.WriteString($"{name}/codecs", $"{SdkDirectory}/actor-runtime/codecs.ts");
                 writer.WriteString($"{name}/browser", $"{SdkDirectory}/actor-runtime/browser.ts");
             }
+            writer.WriteString(
+                "@maieutics/plugin-sdk/actor/binary-graph",
+                $"{SdkDirectory}/actor-runtime/binary_graph.ts");
             writer.WriteString("@vue/reactivity", "npm:@vue/reactivity@3.5.13/dist/reactivity.esm-browser.prod.js");
             foreach (var (key, value) in mergedImports)
             {

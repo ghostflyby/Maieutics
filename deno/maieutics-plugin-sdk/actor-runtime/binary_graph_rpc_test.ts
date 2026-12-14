@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertInstanceOf } from "@std/assert";
-import { createActorConnection, createBinaryGraphCodec, messageTransport } from "./browser.ts";
+import { createActorConnection, messageTransport } from "./browser.ts";
+import { createBinaryGraphCodec } from "./binary_graph.ts";
 
 const codec = createBinaryGraphCodec();
 function pair() {

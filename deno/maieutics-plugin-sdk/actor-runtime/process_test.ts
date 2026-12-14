@@ -24,6 +24,36 @@ Deno.test("spawnProcess: RPC round-trip over fork IPC", async () => {
   }
 });
 
+Deno.test("spawnProcess: exposes the spawned child pid", async () => {
+  const actor = await spawnProcess<typeof ProcessWorker.rpc>(
+    new URL("./test_fixtures/process_worker.ts", import.meta.url).href,
+    { codecs: REF_CODEC },
+  );
+  try {
+    assertEquals(Number.isSafeInteger(actor.pid) && actor.pid > 0, true);
+    assertEquals(await actor.processId(), actor.pid);
+  } finally {
+    await actor.dispose();
+  }
+});
+
+Deno.test("spawnProcess: env is the complete child environment", async () => {
+  const actor = await spawnProcess<typeof ProcessWorker.rpc>(
+    new URL("./test_fixtures/process_worker.ts", import.meta.url).href,
+    {
+      permissions: { read: true, env: true },
+      env: { ACTOR_PROCESS_ENV: "child-only" },
+      codecs: REF_CODEC,
+    },
+  );
+  try {
+    assertEquals(await actor.env("ACTOR_PROCESS_ENV"), "child-only");
+    assertEquals(await actor.env("HOME"), null);
+  } finally {
+    await actor.dispose();
+  }
+});
+
 Deno.test("spawnProcess: dispose terminates the child process", async () => {
   const actor = await spawnProcess<typeof ProcessWorker.rpc>(
     new URL("./test_fixtures/process_worker.ts", import.meta.url).href,

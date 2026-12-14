@@ -9,6 +9,7 @@ using Maieutics.Frontend;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -16,7 +17,7 @@ namespace Maieutics.Product.Tests;
 
 /// <summary>
 ///     Route-table-driven frontend authentication: every endpoint the frontend host
-///     registers requires the per-process bearer token, and a path whose spelling
+///     registers requires a bearer token or scoped UI grant, and a path whose spelling
 ///     differs only in case resolves through the same case-insensitive routing and is
 ///     authenticated the same way as its canonical form. The fixture boots a bare
 ///     <c>WebApplication</c> and maps the real <see cref="FrontendHost"/> onto it, so the
@@ -29,6 +30,80 @@ public sealed class FrontendRouteAuthenticationTests
     /// <summary>Substituted for every route parameter; a well-formed session id shape so
     /// the authentication outcome is observed before any handler-side validation.</summary>
     private const string ParameterPlaceholder = "00000000000000000000000000000000";
+
+    private sealed class PageSurface(string url) : IFrontendPluginSurface
+    {
+        public bool Approved { get; set; } = true;
+        public FrontendPluginGateway? GetHttpGateway() => null;
+        public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces() =>
+            [new("demo", "Demo", Approved ? "Approved" : "PendingApproval", null, null, url)];
+        public ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PluginPageGrantProxiesOnlyItsOwnMountWithoutCredentials()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
+        await using var upstream = builder.Build();
+        upstream.MapPost("/private/plugins/demo/items", async (HttpContext context) =>
+        {
+            if (context.Request.Headers.ContainsKey("Authorization") || context.Request.Headers.ContainsKey("Cookie"))
+            {
+                context.Response.StatusCode = 403;
+                return;
+            }
+            context.Response.Headers.SetCookie = "unsafe=true";
+            await context.Request.Body.CopyToAsync(context.Response.Body, context.RequestAborted);
+        });
+        upstream.MapGet("/private/plugins/demo/items", () => Results.Text("item"));
+        upstream.MapGet("/private/plugins/demo/redirect", () => Results.Redirect("/elsewhere"));
+        await upstream.StartAsync(token);
+        var plugins = new PageSurface(Assert.Single(upstream.Urls) + "/private/plugins/demo/");
+        await using var fixture = await FrontendFixture.StartAsync(token, plugins);
+        using var client = fixture.Client;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        var index = await client.GetFromJsonAsync<JsonElement>("/v1/plugins", token);
+        var path = index.GetProperty("plugins")[0].GetProperty("pageUrl").GetString();
+        Assert.NotNull(path);
+        Assert.DoesNotContain("private", path);
+        Assert.StartsWith("/plugin-ui/demo/", path);
+        const string apiPath = "/v1/plugins/demo/ui/items";
+        client.DefaultRequestHeaders.Add("Cookie", "test=true");
+        using var upload = new StringContent("payload");
+        using var response = await client.PostAsync(apiPath, upload, token);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("payload", await response.Content.ReadAsStringAsync(token));
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
+        client.DefaultRequestHeaders.Add("Origin", "null");
+        using var opaqueWrite = await client.PostAsync(apiPath, null, token);
+        Assert.Equal(HttpStatusCode.Forbidden, opaqueWrite.StatusCode);
+        client.DefaultRequestHeaders.Authorization = null;
+        using var read = await client.GetAsync(path + "items", token);
+        Assert.Equal("item", await read.Content.ReadAsStringAsync(token));
+        Assert.Equal("null", Assert.Single(read.Headers.GetValues("Access-Control-Allow-Origin")));
+        Assert.Equal("GET, HEAD", string.Join(", ", read.Headers.GetValues("Access-Control-Allow-Methods")));
+        Assert.Contains("sandbox allow-scripts", Assert.Single(read.Headers.GetValues("Content-Security-Policy")));
+        foreach (var method in new[] { "POST", "PUT", "PATCH", "DELETE", "OPTIONS" })
+        {
+            using var request = new HttpRequestMessage(new HttpMethod(method), path + "items");
+            using var denied = await client.SendAsync(request, token);
+            Assert.Equal(HttpStatusCode.MethodNotAllowed, denied.StatusCode);
+            Assert.False(denied.Headers.Contains("Access-Control-Allow-Origin"));
+        }
+        client.DefaultRequestHeaders.Remove("Origin");
+        using var anonymousWrite = await client.PostAsync(apiPath, null, token);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymousWrite.StatusCode);
+        using var redirect = await client.GetAsync(path + "redirect", token);
+        Assert.Equal(HttpStatusCode.BadGateway, redirect.StatusCode);
+        plugins.Approved = false;
+        using var revoked = await client.GetAsync(path + "redirect", token);
+        Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+    }
 
     [Fact(Timeout = 60_000)]
     public async Task EveryRegisteredFrontendEndpointRequiresAuthentication()
@@ -65,14 +140,17 @@ public sealed class FrontendRouteAuthenticationTests
                 throw new InvalidOperationException($"Route '{rawText}' carries no HTTP method metadata.");
             }
 
-            var httpMethod = Assert.Single(methodMetadata.HttpMethods);
-            var probePath = BuildProbePath(rawText);
-            using var request = new HttpRequestMessage(new HttpMethod(httpMethod), probePath);
-            using var response = await fixture.Client.SendAsync(
-                request, HttpCompletionOption.ResponseHeadersRead, TestContext.Current.CancellationToken);
-            if (response.StatusCode != HttpStatusCode.Unauthorized)
+            Assert.NotEmpty(methodMetadata.HttpMethods);
+            foreach (var httpMethod in methodMetadata.HttpMethods)
             {
-                unauthenticated.Add($"{httpMethod} {probePath} -> {(int)response.StatusCode}");
+                var probePath = BuildProbePath(rawText);
+                using var request = new HttpRequestMessage(new HttpMethod(httpMethod), probePath);
+                using var response = await fixture.Client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, TestContext.Current.CancellationToken);
+                if (response.StatusCode != HttpStatusCode.Unauthorized)
+                {
+                    unauthenticated.Add($"{httpMethod} {probePath} -> {(int)response.StatusCode}");
+                }
             }
         }
 
@@ -242,7 +320,7 @@ public sealed class FrontendRouteAuthenticationTests
             }
         }
 
-        public static async Task<FrontendFixture> StartAsync(CancellationToken cancellationToken)
+        public static async Task<FrontendFixture> StartAsync(CancellationToken cancellationToken, IFrontendPluginSurface? plugins = null)
         {
             // FrontendOptions.Create reserves the loopback port Kestrel binds below, the
             // same arrangement the executable's composition root uses; the discovery file
@@ -269,8 +347,9 @@ public sealed class FrontendRouteAuthenticationTests
             builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, options.Port));
             var application = builder.Build();
             var host = new FrontendHost(
-                options, service, turnQueue, NullLogger<FrontendHost>.Instance);
+                options, service, turnQueue, NullLogger<FrontendHost>.Instance, pluginSurface: plugins);
             host.MapEndpoints(application);
+            if (plugins is not null) new BrowserFrontend(options).MapEndpoints(application);
             application.UseWebSockets();
             await application.StartAsync(cancellationToken);
             return new FrontendFixture(application, options, host, manager);

@@ -230,6 +230,7 @@
   "workspaceToolPermissions": "Workspace tool permissions",
   "permissionRuleSummary": "{0} · {1} allowed · {2} denied",
   "all": "all",
+  "openPluginPage": "Open plugin page",
   "plugins": "Plugins",
   "pluginDeclarationReview": "Plugin declaration review",
   "proposedFingerprint": "Proposed fingerprint {0}",

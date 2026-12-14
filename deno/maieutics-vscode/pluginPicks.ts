@@ -4,6 +4,7 @@
  * the renderer bridge stay injectable and unit-tested.
  */
 
+import { pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
 import type { PluginInfo } from "./protocol.ts";
 
 /** Approval states the surface reports; unknown states read as pending. */
@@ -47,30 +48,11 @@ export function pluginPicks(plugins: readonly PluginInfo[]): PluginPick[] {
       pluginId: plugin.id,
       label: `$(${actionable ? "plug" : "shield"}) ${plugin.name || plugin.id}`,
       description: approvalBadge(plugin.approvalState),
-      ...(plugin.formError
-        ? { detail: plugin.formError }
-        : plugin.pageUrl
-        ? { detail: plugin.pageUrl }
-        : {}),
+      ...(plugin.formError ? { detail: plugin.formError } : {}),
       publishForm: actionable && plugin.form !== null && plugin.form !== undefined,
-      ...(plugin.pageUrl && approved ? { pageUrl: plugin.pageUrl } : {}),
+      ...(approved ? { pageUrl: pluginPagePath(plugin.pageUrl, plugin.id) } : {}),
     };
   });
 }
 
 export const PluginsEmptyHint = "No plugins discovered.";
-
-/** Validate an absolute loopback plugin-gateway URL before opening it. */
-export function pluginPageUrl(value: string): string | undefined {
-  try {
-    const url = new URL(value);
-    if (
-      !["http:", "https:"].includes(url.protocol) ||
-      !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
-    ) return undefined;
-    const parts = url.pathname.split("/").filter(Boolean);
-    return parts.length >= 3 && parts[1] === "plugins" ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}

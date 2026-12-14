@@ -118,11 +118,20 @@ append an attachment marker to its draft.
 The rich-presentation suite additionally loads the real output compiler with Deno's worker-options
 feature and local source/style reads. Its browser worker uses the separately served
 `component-worker.js` allowlisted asset. Page CSP permits self workers but no eval; worker CSP
-permits compiled factories but no network, nested workers or external modules. Authored code
-receives no credentials. Every worker has an owner, a bounded request queue, host watchdog and
+permits local Blob modules and blocks network access, nested workers and external scripts. Authored
+code receives no credentials. Every worker has an owner, a bounded request queue, host watchdog and
 direct termination. The worker's custom DOM surface supports reactive Vue output and data inputs,
-not DOM/layout APIs, plugin fetch or arbitrary browser libraries. See ADR 0059 and the browser shell
+with plugin fetch available only through an explicit host grant. See ADR 0059 and the browser shell
 design for limits.
 
 .NET analysis builds can set `BuildFrontend=false` to skip generation; `BuildFrontend=true` requires
 Deno and complete generation. Existing `dist/` assets are still embedded when generation is skipped.
+
+## Plugin pages
+
+Plugin management opens an approved page on the frontend origin. The signed path under
+`/plugin-ui/{pluginId}/` identifies one live gateway mount for 90 seconds. It accepts GET and HEAD
+only. Writes require the authenticated frontend API. Reload plugin management to obtain a fresh link
+after a mount change or expiry. The proxy validates approval on every request and rejects redirects.
+Page scripts run with an opaque origin and can fetch relative resources under their grant. The
+browser sends no Agent credentials to the plugin gateway.

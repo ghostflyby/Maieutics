@@ -23,6 +23,12 @@ export default {
     async buildApp(builder) {
       await builder.build(builder.environments.client);
       await buildModule(directory, "webview/sessions.ts", "sessions", "dist/webview");
+      await buildModule(
+        directory,
+        "../maieutics-output-client/componentWorker.ts",
+        "component-worker",
+        "dist/webview",
+      );
     },
   },
 } satisfies UserConfig;

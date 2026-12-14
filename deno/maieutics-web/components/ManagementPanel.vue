@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pluginPagePath } from "../../maieutics-frontend/pluginPage.ts";
 import { onScopeDispose, ref, shallowRef, watch } from "vue";
 import { UiIcon } from "../../maieutics-ui/mod.ts";
 import {
@@ -50,6 +51,21 @@ const allowPattern = ref("");
 const denyKind = ref("write");
 const denyPattern = ref("");
 const plugin = shallowRef<PluginDeclaration>();
+const pages = shallowRef(new Map<string, string>());
+const loadPages = async () => {
+  const result = await props.request<
+    { plugins: { id: string; pageUrl?: string; approvalState: string }[] }
+  >(
+    "/v1/plugins",
+    owner.signal,
+  );
+  const links = new Map<string, string>();
+  for (const item of result.plugins ?? []) {
+    const path = pluginPagePath(item.pageUrl, item.id);
+    if (item.approvalState === "Approved" && path) links.set(item.id, path);
+  }
+  pages.value = links;
+};
 const files = shallowRef<FileChange[]>();
 const file = shallowRef<FileReview>();
 const checkpoints = shallowRef<CheckpointSummary[]>();
@@ -98,6 +114,7 @@ const reload = () => {
         activeClient.sandbox(),
       ]);
       snapshot.value = state;
+      await loadPages();
       permissions.value = report;
       presetDraft.value = report.preset;
       approvals.value = remembered.approvals;
@@ -179,6 +196,7 @@ const approvePlugin = (selected: PluginDeclaration) => {
   if (!confirm(t("confirmApproveDeclaration", selected.name))) return;
   void run(async (activeClient) => {
     plugin.value = await activeClient.approve(selected);
+    await loadPages();
     snapshot.value = await activeClient.status();
   });
 };
@@ -219,6 +237,7 @@ const revokePlugin = (id: string, name: string) => {
   if (!confirm(t("confirmRevokePluginApproval", name))) return;
   void run(async (activeClient) => {
     plugin.value = await activeClient.revokePlugin(id);
+    await loadPages();
     snapshot.value = await activeClient.status();
   });
 };
@@ -502,6 +521,12 @@ const restoreCheckpoint = (review: CheckpointReview, fork = false) => {
               :disabled="busy"
               @click="openPlugin(entry.id)"
             >{{ `${entry.name} · ${entry.state}` }}</button>
+            <a
+              v-if="pages.has(entry.id)"
+              :href="pages.get(entry.id)"
+              target="_blank"
+              rel="noopener noreferrer"
+            >{{ t("openPluginPage") }}</a>
             <button
               v-if="entry.state === 'Approved'"
               type="button"

@@ -1,4 +1,6 @@
 {
+  "retryInteraction": "重试交互",
+  "componentStopped": "组件执行已停止，保留静态内容。",
   "conversation": "Maieutics 会话",
   "connecting": "正在连接…",
   "actions": "会话操作",

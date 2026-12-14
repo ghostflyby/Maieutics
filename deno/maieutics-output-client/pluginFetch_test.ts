@@ -49,6 +49,10 @@ Deno.test("plugin HTTP rejects path escape before sending and disposed scopes ne
   for (
     const path of [
       "../b",
+      "child/../b",
+      "a/%252e%252e/b",
+      "a%2fb",
+      "a//b",
       "/../b",
       "//evil.invalid/",
       "https://evil.invalid/",

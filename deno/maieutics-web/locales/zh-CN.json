@@ -230,6 +230,7 @@
   "workspaceToolPermissions": "工作区工具权限",
   "permissionRuleSummary": "{0} · 允许 {1} · 拒绝 {2}",
   "all": "全部",
+  "openPluginPage": "打开插件页面",
   "plugins": "插件",
   "pluginDeclarationReview": "插件声明审查",
   "proposedFingerprint": "待审查指纹 {0}",

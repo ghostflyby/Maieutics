@@ -10,7 +10,7 @@ import {
   formatConversationMessage,
 } from "../maieutics-ui/mod.ts";
 import { BrowserConnection } from "./transport.ts";
-import { ProtectedComponents } from "./protectedComponent.ts";
+import { ProtectedComponents } from "../maieutics-output-client/protectedComponent.ts";
 import { PresentationResources } from "../maieutics-output-client/resources.ts";
 
 /** The browser owns transport and execution capabilities, while presentation semantics are shared. */

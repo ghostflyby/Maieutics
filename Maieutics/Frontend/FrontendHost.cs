@@ -30,7 +30,7 @@ namespace Maieutics.Frontend;
 ///     disconnect, including the backpressure disconnect the run stream performs instead of
 ///     dropping frames.
 /// </summary>
-internal sealed class FrontendHost : IAsyncDisposable
+internal sealed partial class FrontendHost : IAsyncDisposable
 {
     /// <summary>The native view-family capability version advertised in capabilities (ADR 0038).</summary>
     internal const int FrontendUiCapabilityVersion = 2;
@@ -147,6 +147,12 @@ internal sealed class FrontendHost : IAsyncDisposable
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
             catch (Exception exception)
             {
+                if (context.GetEndpoint()?.Metadata.GetMetadata<PluginUiRoute>() is not null)
+                {
+                    _logger.LogError("Plugin UI request failed ({FailureType}).", exception.GetType().Name);
+                    context.Abort();
+                    return;
+                }
                 _logger.LogError(
                     exception,
                     "Unhandled exception on {Method} {Path}.",
@@ -405,13 +411,21 @@ internal sealed class FrontendHost : IAsyncDisposable
                         FrontendJsonContext.Default.FrontendGitStatus)));
         }
         frontend.MapGet("/v1/plugins", HandlePlugins);
+        endpoints.MapMethods("/plugin-ui/{pluginId}/{**path}", ["GET", "HEAD"], HandlePluginUi)
+            .WithMetadata(new PluginUiRoute());
+        frontend.MapMethods("/v1/plugins/{pluginId}/ui/{**path}",
+            ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], HandlePluginUi);
         frontend.MapPost("/v1/plugins/{pluginId}/form", HandlePublishPluginForm);
         frontend.MapGet("/v1/objects/{objectId}", HandleObject);
     }
 
+    internal sealed record PluginUiRoute;
+
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposeState, 1) == 0) await _lifetime.CancelAsync().ConfigureAwait(false);
+        if (Interlocked.Exchange(ref _disposeState, 1) != 0) return;
+        try { await _lifetime.CancelAsync().ConfigureAwait(false); }
+        finally { _pluginPages.Dispose(); }
     }
 
     /// <summary>Endpoint metadata marking an endpoint as part of the frontend web API plane:
@@ -492,9 +506,7 @@ internal sealed class FrontendHost : IAsyncDisposable
         return token.Length > 0;
     }
 
-    /// <summary>Plugins surface (ADR 0038 stage 4): every discovered plugin with its
-    /// approval state, declarative form template, and approved gateway page URL. The
-    /// entrance token is embedded only in approved plugins' page links.</summary>
+    /// <summary>Approved page links carry only a short-lived grant for their own mount.</summary>
     private IResult HandlePlugins()
     {
         if (_pluginSurface is null)
@@ -517,7 +529,7 @@ internal sealed class FrontendHost : IAsyncDisposable
                     surface.Form.SubmitLabel,
                     surface.Form.CancelLabel),
             surface.FormError,
-            surface.PageUrl)).ToArray();
+            PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))).ToArray();
         return Results.Json(
             new FrontendPluginsResponse(plugins),
             FrontendJsonContext.Default.FrontendPluginsResponse);

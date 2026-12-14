@@ -36,7 +36,7 @@ try {
               headers: {
                 "content-type": "text/javascript",
                 "content-security-policy":
-                  "default-src 'none'; script-src 'unsafe-eval'; connect-src 'none'; worker-src 'none'",
+                  "default-src 'none'; script-src blob:; connect-src 'none'; worker-src 'none'",
               },
             });
           }

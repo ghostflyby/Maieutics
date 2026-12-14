@@ -1,5 +1,22 @@
-import { defaultLocalizer, type Localizer } from "./localize.ts";
-import type { VueIslandDisposer } from "../maieutics-output-client/types.d.ts";
+/// <reference lib="dom" />
+/// <reference lib="dom.iterable" />
+import { serveComponentFetch } from "./componentFetch.ts";
+import type { PluginHttpClient, VueIslandDisposer } from "./types.d.ts";
+
+/** Only the host selects a plugin mount and the context shared with it. */
+export interface ComponentGrant {
+  readonly http: PluginHttpClient;
+  readonly sessionId?: string;
+  readonly theme?: "light" | "dark" | "high-contrast";
+}
+
+export interface ComponentChannel {
+  postMessage(message: unknown): void;
+  terminate(): void;
+  onmessage: ((event: MessageEvent) => void) | null;
+  onmessageerror: ((event: MessageEvent) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+}
 
 const htmlTags = new Set(
   "a abbr article aside b blockquote br button caption code col colgroup dd del details div dl dt em fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img input kbd label legend li main mark nav ol option optgroup p pre progress s section select small span strong sub summary sup table tbody td textarea th thead time tr u ul"
@@ -134,7 +151,11 @@ function safeHtml(html: string, svg = false): DocumentFragment {
 
 /** Compiled authored logic never enters the page realm, DOM, credential store or network. */
 export class ProtectedComponents {
-  constructor(private readonly localize: Localizer = defaultLocalizer) {}
+  constructor(
+    private readonly localize: (key: "componentStopped" | "retryInteraction") => string,
+    private readonly open: () => ComponentChannel = () =>
+      new Worker("/ui/component-worker.js", { type: "module", name: "maieutics-component" }),
+  ) {}
   private readonly instances = new Set<VueIslandDisposer>();
   private closed = false;
   async mount(
@@ -142,6 +163,7 @@ export class ProtectedComponents {
     code: string,
     progressive: { setupKey: string; renderCode: string } | undefined,
     signal: AbortSignal,
+    grant?: ComponentGrant,
   ): Promise<VueIslandDisposer> {
     signal.throwIfAborted();
     if (this.closed || this.instances.size >= 8 || code.length > 400_000) {
@@ -150,7 +172,11 @@ export class ProtectedComponents {
     const lifetime = new AbortController();
     const joined = AbortSignal.any([signal, lifetime.signal]);
     const original = [...container.childNodes].map((node) => node.cloneNode(true));
-    let worker: Worker | undefined, generation = 0, serial = 0, failed = false, mounted = false;
+    let worker: ComponentChannel | undefined,
+      generation = 0,
+      serial = 0,
+      failed = false,
+      mounted = false;
     let nodes = new Map<number, Node>(), messageCount = 0;
     const listeners = new Set<string>();
     let eventLifetime = new AbortController();
@@ -245,10 +271,8 @@ export class ProtectedComponents {
       const staging = document.createElement("div");
       nodes = new Map([[0, staging]]);
       eventLifetime = new AbortController();
-      worker = new Worker("/ui/component-worker.js", {
-        type: "module",
-        name: "maieutics-component",
-      });
+      worker = this.open();
+      const serve = serveComponentFetch(grant?.http, eventLifetime.signal);
       worker.onerror = (event) => {
         event.preventDefault();
         fail();
@@ -276,6 +300,10 @@ export class ProtectedComponents {
           const value = event.data;
           if (!record(value) || value.version !== 1 || ++messageCount > 128) {
             throw new Error("component_message_limit");
+          }
+          if (value.type === "fetch" && event.ports.length === 1) {
+            void serve(value, event.ports[0]).catch(fail);
+            return;
           }
           if (value.type === "failed") {
             fail();
@@ -392,7 +420,12 @@ export class ProtectedComponents {
           fail();
         }
       };
-      await request({ type: "mount", code, setupKey: progressive?.setupKey });
+      await request({
+        type: "mount",
+        code,
+        setupKey: progressive?.setupKey,
+        context: grant && { sessionId: grant.sessionId, theme: grant.theme },
+      });
       if (current !== generation || joined.aborted) return;
       heartbeat = setInterval(() => {
         messageCount = 0;

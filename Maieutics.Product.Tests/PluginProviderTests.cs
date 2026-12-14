@@ -53,6 +53,10 @@ public sealed class PluginProviderTests
         call = await ReadInvokeAsync(harness, "ResourceProvider", budget.Token);
         Reply(manager, call, """{"value":{"text":"你好"}}""");
         Assert.Equal("resource_too_large", (await Assert.ThrowsAsync<ResourceException>(() => reading)).Code);
+        reading = provider.ReadAsync(uri, new(1), budget.Token).AsTask();
+        call = await ReadInvokeAsync(harness, "ResourceProvider", budget.Token);
+        Reply(manager, call, """{"value":{"base64":"Y W I ="}}""");
+        Assert.Equal("resource_too_large", (await Assert.ThrowsAsync<ResourceException>(() => reading)).Code);
         reading = provider.ReadAsync(uri, new(10), budget.Token).AsTask();
         call = await ReadInvokeAsync(harness, "ResourceProvider", budget.Token);
         Register(manager, id, 1);

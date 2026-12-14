@@ -62,20 +62,25 @@ internal sealed class PluginResourceProvider(Func<PluginHostManager> manager, Fu
             cancellationToken).ConfigureAwait(false);
         if (reply is not { } result || registry().Resolve(parsed) != this)
             throw new ResourceException("resource_provider_failed", "The plugin could not read this resource.");
+        void CheckLimit(int length)
+        {
+            if (length > limit)
+                throw new ResourceException("resource_too_large", "The plugin resource exceeds the byte limit.");
+        }
         byte[] data;
         if (ProviderField(result, "text", MaximumBytes) is { } text && !result.TryGetProperty("base64", out _))
+        {
+            CheckLimit(Encoding.UTF8.GetByteCount(text));
             data = Encoding.UTF8.GetBytes(text);
+        }
         else if (ProviderField(result, "base64", MaximumBytes * 2) is { } encoded && !result.TryGetProperty("text", out _))
         {
-            try { data = Convert.FromBase64String(encoded); }
-            catch (FormatException)
-            {
+            if (!System.Buffers.Text.Base64.IsValid(encoded, out var length))
                 throw new ResourceException("resource_provider_failed", "Invalid plugin resource encoding.");
-            }
+            CheckLimit(length);
+            data = Convert.FromBase64String(encoded);
         }
         else throw new ResourceException("resource_provider_failed", "Invalid plugin resource body.");
-        if (data.Length > limit)
-            throw new ResourceException("resource_too_large", "The plugin resource exceeds the byte limit.");
         var mime = ProviderField(result, "mimeType", 128);
         if (mime is not null && !System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(mime, out _))
             throw new ResourceException("resource_provider_failed", "Invalid plugin resource media type.");

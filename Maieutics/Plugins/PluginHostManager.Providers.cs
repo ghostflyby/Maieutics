@@ -9,9 +9,12 @@ namespace Maieutics.Plugins;
 internal sealed record PluginProviderRequest(
     string Operation, string Name, string? Input = null, string? SessionId = null, long? MaxBytes = null, string? CallId = null);
 
+internal sealed record PluginContextIdentity(string PluginId, string Provider, string Item, string SessionId, int Epoch);
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(PluginProviderRequest))]
+[JsonSerializable(typeof(PluginContextIdentity))]
 internal sealed partial class PluginContributionRequestJsonContext : JsonSerializerContext;
 
 internal sealed partial class PluginHostManager
@@ -69,9 +72,9 @@ internal sealed partial class PluginHostManager
     internal string ContextReference(Provider provider, string sessionId, string item)
     {
         var owner = provider.Owner;
-        var identity = JsonSerializer.SerializeToUtf8Bytes(new PluginProviderRequest(
+        var identity = JsonSerializer.SerializeToUtf8Bytes(new PluginContextIdentity(
             owner.Registration.PluginId, provider.Name, item, sessionId, owner.Epoch),
-            PluginContributionRequestJsonContext.Default.PluginProviderRequest);
+            PluginContributionRequestJsonContext.Default.PluginContextIdentity);
         return Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(_referenceKey.Value, identity));
     }
 

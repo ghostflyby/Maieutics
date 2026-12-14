@@ -63,7 +63,9 @@ internal sealed record PluginUiFormDefinition(
     string? SubmitLabel,
     string? CancelLabel,
     string? SubmitTool,
-    string? Error);
+    string? Error,
+    string Scope = "session",
+    IReadOnlyList<string>? Slots = null);
 
 /// <summary>Interprets the raw `ui` data-entry JSON into a definition; a malformed
 /// entry produces a definition carrying the error (the sticky-marker pattern the
@@ -84,6 +86,20 @@ internal static class PluginUiFormInterpreter
                 ? titleElement.GetString()
                 : null;
 
+            var scope = data.TryGetProperty("scope", out var declaredScope) ? declaredScope.GetString() : "session";
+            if (scope is not ("session" or "workspace"))
+                return new(title, [], null, null, null, "Invalid UI scope.");
+            var slots = new List<string>();
+            if (data.TryGetProperty("slots", out var declaredSlots))
+            {
+                foreach (var item in declaredSlots.EnumerateArray())
+                {
+                    if (item.GetString() is not ("sidebarView" or "inspectorTab" or "composerAction" or "toolbarAction") ||
+                        item.GetString() is not { } slot || slots.Contains(slot))
+                        return new(title, [], null, null, null, "Invalid or duplicate UI slot.");
+                    slots.Add(slot);
+                }
+            }
             var fields = new List<PluginUiFormField>();
             if (data.TryGetProperty("fields", out var fieldsElement) && fieldsElement.ValueKind == JsonValueKind.Array)
             {
@@ -140,7 +156,7 @@ internal static class PluginUiFormInterpreter
                             : null));
                 }
             }
-            else
+            else if (slots.Count == 0 || data.TryGetProperty("fields", out _) || data.TryGetProperty("submitTool", out _))
             {
                 return new PluginUiFormDefinition(title, [], null, null, null, "The ui data entry requires a fields array.");
             }
@@ -160,7 +176,7 @@ internal static class PluginUiFormInterpreter
                 submitToolElement.ValueKind == JsonValueKind.String
                     ? submitToolElement.GetString()
                     : null,
-                null);
+                null, scope, slots);
         }
         catch (Exception exception) when (exception is InvalidOperationException or JsonException)
         {

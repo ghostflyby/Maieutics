@@ -829,38 +829,16 @@ internal sealed partial class ReplControlHost : IDisposable
         }
     }
 
-    /// <summary>Tracks the async flow of a capability-initiated tool invoke: hook chains
-    /// must not re-enter (the plugin explicitly asked the kernel for the tool, and the
-    /// outer hook would otherwise recurse into itself).</summary>
-    private static readonly AsyncLocal<bool> InsideCapabilityCall = new();
+    /// <summary>Nested capability callbacks skip hooks to prevent recursion.</summary>
+    internal Task<JsonElement> InvokeScriptToolAsync(string tool, JsonElement arguments,
+        CancellationToken cancellationToken) =>
+        InvokeToolAsync(tool, arguments, null, null, cancellationToken, capabilityCallback: true);
 
-    /// <summary>Executes one script-callable kernel tool on behalf of a plugin capability
-    /// call. The composition root binds this to the plugin host manager's capability
-    /// executor; plugin-originated calls carry no bus progress connection and skip the
-    /// plugin hook chain.</summary>
-    internal async Task<JsonElement> InvokeScriptToolAsync(
-        string tool,
-        JsonElement arguments,
-        CancellationToken cancellationToken,
-        string? sessionId = null)
-    {
-        InsideCapabilityCall.Value = true;
-        try
-        {
-            return await InvokeToolAsync(
-                tool,
-                arguments,
-                correlationId: null,
-                progressConnection: null,
-                cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            // The flag flows through ExecutionContext: leaving it set would leak into the
-            // caller's continuations and silently skip hook chains for unrelated calls.
-            InsideCapabilityCall.Value = false;
-        }
-    }
+    /// <summary>User submissions run the script tool policy and audit chain in the owning session.</summary>
+    internal Task<JsonElement> InvokeFormToolAsync(string tool, JsonElement arguments, string sessionId,
+        CancellationToken cancellationToken) =>
+        InvokeToolAsync(tool, arguments, Guid.NewGuid().ToString("N"), null, cancellationToken, sessionId,
+            AgentSessionId.TryParse(sessionId, out var owner) ? owner : null);
 
     private async Task<JsonElement> InvokeToolAsync(
         string tool,
@@ -869,7 +847,7 @@ internal sealed partial class ReplControlHost : IDisposable
         SessionBusConnection? progressConnection,
         CancellationToken cancellationToken,
         string? sessionId = null,
-        AgentSessionId? processOwner = null)
+        AgentSessionId? processOwner = null, bool capabilityCallback = false)
     {
         var function = _scriptTools.FirstOrDefault(candidate => candidate.Name == tool);
         if (function is null)
@@ -897,7 +875,7 @@ internal sealed partial class ReplControlHost : IDisposable
         JsonElement envelope;
         try
         {
-            if (!InsideCapabilityCall.Value)
+            if (!capabilityCallback)
             {
                 argumentValues = await RunPreHooksAsync(tool, argumentValues, correlationId, invokeToken)
                     .ConfigureAwait(false);
@@ -963,7 +941,7 @@ internal sealed partial class ReplControlHost : IDisposable
             if (!string.IsNullOrWhiteSpace(correlationId)) _operations.Remove(correlationId);
         }
 
-        if (!InsideCapabilityCall.Value)
+        if (!capabilityCallback)
         {
             await RunPostHooksAsync(
                 tool, argumentValues, correlationId, envelope,

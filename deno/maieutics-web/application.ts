@@ -1,5 +1,7 @@
 /// <reference path="../vue-shims.d.ts" />
 import { probeRequest } from "../maieutics-frontend/modelProbes.ts";
+import { pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
+import type { PluginViewResponse, PluginViews } from "../maieutics-frontend/frontendProtocol.ts";
 import { type App, createApp, ref, type ShallowRef, shallowRef } from "vue";
 import {
   type CommandCompletion,
@@ -1177,6 +1179,35 @@ export class BrowserApplication {
         ? {
           view: state.view,
           actions: {
+            pluginViews: {
+              list: (signal) =>
+                this.connection?.request<PluginsResponse>("/v1/plugins", signal) ??
+                  Promise.reject(new Error("disconnected")),
+              change: (plugin, body, signal) =>
+                this.connection?.request<PluginViewResponse>(
+                  `/v1/agent/sessions/${current.state.info.id}/plugins/${
+                    encodeURIComponent(plugin)
+                  }/views`,
+                  signal,
+                  "POST",
+                  body,
+                ) ?? Promise.reject(new Error("disconnected")),
+              open: async (plugin, signal) => {
+                const result = await this.connection?.request<PluginsResponse>(
+                  "/v1/plugins",
+                  signal,
+                );
+                const selected = result?.plugins?.find((item) => item.id === plugin);
+                const page = pluginPagePath(selected?.pageUrl, plugin);
+                if (!page || selected?.approvalState !== "Approved") {
+                  throw new Error(
+                    "unavailable_plugin_page",
+                  );
+                }
+                signal.throwIfAborted();
+                globalThis.open(page, "_blank", "noopener,noreferrer");
+              },
+            } satisfies PluginViews,
             pickContext: async () => {
               await this.pickContext(current, state.view as ConversationViewState);
             },

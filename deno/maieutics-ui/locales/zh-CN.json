@@ -87,5 +87,12 @@
   "nextBranch": "下一个分支",
   "continueTurn": "继续",
   "planProgress": "任务计划 {0}/{1}",
-  "planSteps": "任务计划"
+  "planSteps": "任务计划",
+  "sidebarView": "侧栏",
+  "inspectorTab": "检查器",
+  "toolbarAction": "工具栏",
+  "closePlugin": "关闭",
+  "submitPlugin": "提交",
+  "pluginPage": "打开插件页面",
+  "pluginViewError": "视图不可用，请检查插件授权及表单内容。"
 }

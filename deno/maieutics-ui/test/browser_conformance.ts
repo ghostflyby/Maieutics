@@ -1,3 +1,4 @@
+import { runBrowserConformance as checkPluginViews } from "./plugin_views.ts";
 import { createApp, defineComponent, h, nextTick, ref, shallowRef } from "vue";
 import {
   type ConversationAnchorRestoration,
@@ -19,6 +20,7 @@ import { checkBottomFollowing, checkShortScroll } from "./scroll_recovery_confor
 export async function runBrowserConformance(): Promise<string[]> {
   const artifact = await import(new URL("/conversation.js", location.href).href) as Artifact;
   const passed: string[] = [];
+  passed.push(...await checkPluginViews());
   passed.push(...await checkFollowing());
   passed.push(...await checkShortScroll(artifact));
   passed.push(...await checkBottomFollowing(artifact));

@@ -1059,6 +1059,8 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendUiFormAnnouncement))]
 [JsonSerializable(typeof(FrontendUiUplinkPayload))]
 [JsonSerializable(typeof(FrontendPluginInfo))]
+[JsonSerializable(typeof(FrontendPluginViewRequest))]
+[JsonSerializable(typeof(FrontendPluginViewResponse))]
 [JsonSerializable(typeof(FrontendPluginsResponse))]
 [JsonSerializable(typeof(FrontendPluginFormPublished))]
 [JsonSerializable(typeof(FrontendTranscript))]
@@ -1079,7 +1081,13 @@ internal sealed record FrontendPluginInfo(
     [property: JsonPropertyName("formError")]
     string? FormError = null,
     [property: JsonPropertyName("pageUrl")]
-    string? PageUrl = null);
+    string? PageUrl = null,
+    string? Scope = null,
+    IReadOnlyList<string>? Slots = null,
+    bool HasSubmitTool = false);
+
+internal sealed record FrontendPluginViewRequest(string Action, string? ViewId = null, JsonElement? Values = null);
+internal sealed record FrontendPluginViewResponse(string ViewId, string State, JsonElement? Result = null);
 
 /// <summary>The plugins surface snapshot (ADR 0038 stage 4).</summary>
 internal sealed record FrontendPluginsResponse(

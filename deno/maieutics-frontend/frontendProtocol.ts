@@ -481,7 +481,32 @@ export interface PluginFormTemplate {
 
 /** One plugin's entry on the plugins surface (ADR 0038 stage 4): identity,
  * approval state, optional declarative form, optional approved gateway page. */
+export type PluginSlot = "sidebarView" | "inspectorTab" | "composerAction" | "toolbarAction";
+export interface PluginViewRequest {
+  action: "mount" | "update" | "submit" | "cancel" | "unmount";
+  viewId?: string;
+  values?: Record<string, string | number | boolean>;
+}
+export interface PluginViewResponse {
+  viewId: string;
+  state: "mounted" | "updated" | "submitted" | "closed";
+  result?: unknown;
+}
+export interface PluginViews {
+  list(signal: AbortSignal): Promise<PluginsResponse & { selected?: string }>;
+  observe?(open: (id: string) => void, signal: AbortSignal): void;
+  change(
+    plugin: string,
+    request: PluginViewRequest,
+    signal: AbortSignal,
+  ): Promise<PluginViewResponse>;
+  open(plugin: string, signal: AbortSignal): Promise<void>;
+}
+
 export interface PluginInfo {
+  scope?: "session" | "workspace";
+  slots?: PluginSlot[];
+  hasSubmitTool?: boolean;
   id: string;
   name: string;
   approvalState: string;

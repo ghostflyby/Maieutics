@@ -35,6 +35,7 @@ export interface ConversationSubmission {
 
 /** Explicit host actions; components receive no credentials or native file paths. */
 export interface ComposerActions {
+  pluginViews?: import("../../maieutics-frontend/frontendProtocol.ts").PluginViews;
   pickContext?(): Promise<void>;
   complete?(text: string, cursor: number, signal: AbortSignal): Promise<CommandCompletion>;
   loadContextCatalog?(signal: AbortSignal): Promise<ComposerContextCatalog>;

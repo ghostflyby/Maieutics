@@ -134,8 +134,26 @@ function formatContext(
     : `${compact(usage.usedTokens)} tokens`;
 }
 
+let selectPlugin: ((id: string) => void) | undefined;
+let pendingPlugin: string | undefined;
+
 function createComposerActions(localView: ConversationViewState): ComposerActions {
   return {
+    pluginViews: {
+      list: (signal) => request("pluginViews", undefined, signal),
+      observe(open, signal) {
+        selectPlugin = open;
+        signal.addEventListener("abort", () => {
+          if (selectPlugin === open) selectPlugin = undefined;
+        }, { once: true });
+        if (pendingPlugin) {
+          open(pendingPlugin);
+          pendingPlugin = undefined;
+        }
+      },
+      change: (plugin, body, signal) => request("pluginView", { plugin, body }, signal),
+      open: (plugin, signal) => request("pluginPage", { plugin }, signal),
+    },
     complete: (text: string, cursor: number, signal: AbortSignal) =>
       request<import("../../maieutics-frontend/frontendInput.ts").CommandCompletion>("complete", {
         text,
@@ -390,6 +408,9 @@ globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewE
   ) return;
   if ("id" in message) {
     requests.receive(message);
+  } else if (message.event === "plugin" && typeof message.value === "string") {
+    if (selectPlugin) selectPlugin(message.value);
+    else pendingPlugin = message.value;
   } else if (message.event === "presentation") {
     void surfaces.receive(message.value).catch(fail);
   } else if (message.event === "context") {

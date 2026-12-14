@@ -754,9 +754,8 @@ internal sealed partial class PluginHostManager(
 
     /// <summary>Publishes a plugin's declarative `ui` form into the foreground session's
     /// comm plane (ADR 0038 stage 3, data form): the same frame path the live lane uses,
-    /// with the plugin as uplink owner. Submit actions declared as `submitTool` are the
-    /// consumer's concern — the kernel capability gate covers any tool invocation the
-    /// plugin attempts with the submitted values. Throws typed producer failures.</summary>
+    /// with the plugin as uplink owner. Standalone tool forms use a session-addressed
+    /// view so tool arguments and cancellation belong to the opening client.</summary>
     internal async ValueTask PublishUiFormAsync(
         string pluginId,
         CancellationToken cancellationToken)
@@ -2922,6 +2921,7 @@ internal sealed partial class PluginHostManager(
                 }
             }
         }
+        InvalidatePluginViewsLock();
     }
 
     /// <summary>Replaces one plugin's descriptor in the loaded set (a reload re-read it

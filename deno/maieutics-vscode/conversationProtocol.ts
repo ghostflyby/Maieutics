@@ -24,6 +24,9 @@ export interface ViewRequest extends ViewAddress {
     | "copy"
     | "draft"
     | "context"
+    | "pluginViews"
+    | "pluginView"
+    | "pluginPage"
     | "catalog"
     | "selectPrompt"
     | "upload"
@@ -50,7 +53,16 @@ export interface ViewResponse extends ViewAddress {
   error?: { code: string; message: string; status?: number };
 }
 export interface ViewEvent extends ViewAddress {
-  event: "frame" | "draft" | "failure" | "presentation" | "profile" | "context" | "usage" | "plan";
+  event:
+    | "plugin"
+    | "frame"
+    | "draft"
+    | "failure"
+    | "presentation"
+    | "profile"
+    | "context"
+    | "usage"
+    | "plan";
   value: unknown;
 }
 
@@ -72,6 +84,9 @@ export function readViewRequest(value: unknown, address: ViewAddress): ViewReque
       "copy",
       "draft",
       "context",
+      "pluginViews",
+      "pluginView",
+      "pluginPage",
       "catalog",
       "selectPrompt",
       "upload",

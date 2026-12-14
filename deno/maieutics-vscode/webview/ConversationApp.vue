@@ -45,6 +45,7 @@ defineProps<{
     <ConversationPlan id="session-plan" :plan="state.plan" :localize="localize" />
     <template v-if="!state.readonly" #actions>
       <div class="conversation-actions" role="group" :aria-label="labels.actions">
+        <span id="plugin-toolbar"></span>
         <UiButton
           id="search-history"
           variant="ghost"
@@ -91,6 +92,8 @@ defineProps<{
     </template>
   </ConversationToolbar>
   <div id="history">
+    <aside id="plugin-sidebar" class="mui-plugin-rail"></aside>
+    <aside id="plugin-inspector" class="mui-plugin-rail" role="tablist"></aside>
     <ConversationHistory
       v-if="state.view && state.host"
       :view="state.view"

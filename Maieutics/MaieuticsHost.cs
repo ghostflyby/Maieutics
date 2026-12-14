@@ -578,6 +578,8 @@ public static class MaieuticsHost
             // lazily per frame: resolving it here would recurse back into this
             // ReplControlHost factory (its own factory resolves the control host).
             var pluginUiManager = services.GetRequiredService<PluginHostManager>();
+            pluginUiManager.FormToolExecutor = (tool, arguments, session, token) =>
+                controlHost.InvokeFormToolAsync(tool, arguments, session, token);
             pluginUiManager.UiFrameSink = (pluginId, frame, cancellationToken) =>
             {
                 // Frontend comm and sessions are unconditionally registered when the
@@ -1275,8 +1277,26 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
                         surface.Form.SubmitLabel,
                         surface.Form.CancelLabel),
                 surface.Form?.Error,
-                surface.PageUrl)),
+                surface.PageUrl,
+                surface.Form?.Scope,
+                surface.Form?.Slots,
+                surface.Form?.SubmitTool is { Length: > 0 })),
         ];
+    }
+
+    public async Task<FrontendPluginViewResponse> ChangeViewAsync(string pluginId, string sessionId, string? workspace,
+        FrontendPluginViewRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var outcome = await manager.ChangePluginViewAsync(pluginId, sessionId, workspace,
+                request.Action, request.ViewId, request.Values, cancellationToken).ConfigureAwait(false);
+            return new(outcome.ViewId, outcome.State, outcome.Result);
+        }
+        catch (PluginViewException exception)
+        {
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+        }
     }
 
     public ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken) =>

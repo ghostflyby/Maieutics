@@ -572,6 +572,11 @@ public sealed class PluginHostIntegrationTests
                 // The hook replaced the bogus outer path with the real root listing only
                 // if the capability callback executed the kernel tool end to end; a failed
                 // callback leaves the bogus path in place and the tool errors on it.
+                using var form = JsonDocument.Parse("""{"path":"missing-without-capability-callback"}""");
+                var listing = await controlHost.InvokeFormToolAsync("list_directory", form.RootElement,
+                    AgentSessionId.Create().ToString(), timeout.Token);
+                Assert.Contains("workspace://local/", listing.GetRawText());
+                Assert.DoesNotContain("missing-without-capability-callback", listing.GetRawText());
                 Assert.Equal("ok", result.ExecutionStatus);
                 Assert.Contains(resultValues, text => text!.Contains("workspace://local/") && text.Contains("entries"));
                 Assert.DoesNotContain(resultValues, text => text!.Contains("missing-without-capability-callback"));

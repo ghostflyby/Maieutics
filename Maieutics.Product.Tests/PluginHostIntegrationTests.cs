@@ -135,14 +135,21 @@ public sealed class PluginHostIntegrationTests
         var manifest = Path.Combine(root, "maieutics.json");
         var empty = await File.ReadAllTextAsync(manifest, token);
         await File.WriteAllTextAsync(Path.Combine(root, "mod.ts"), "export {};", token);
+        async Task ReplaceManifestAsync(string contents)
+        {
+            var staging = Path.Combine(area.Path, "staged.json");
+            await File.WriteAllTextAsync(staging, contents, token);
+            File.Move(staging, manifest, overwrite: true);
+        }
+
         var added = manager.RegistryChangesReplaced;
-        await File.WriteAllTextAsync(manifest, """{"entrypoints":{"worker":{"main":["./mod.ts"]}}}""", token);
+        await ReplaceManifestAsync("""{"entrypoints":{"worker":{"main":["./mod.ts"]}}}""");
         await added.WaitAsync(token);
         await manager.WaitUntilReadyAsync(token);
         Assert.True(manager.GetStatus().HostProcessRequired);
         _ = manager.RegistryChangesReplaced;
         var removed = manager.RegistryChangesReplaced;
-        await File.WriteAllTextAsync(manifest, empty, token);
+        await ReplaceManifestAsync(empty);
         await removed.WaitAsync(token);
         await manager.WaitUntilReadyAsync(token);
         Assert.False(manager.GetStatus().HostProcessRequired);

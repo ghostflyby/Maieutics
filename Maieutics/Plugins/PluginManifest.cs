@@ -653,6 +653,12 @@ internal static class PluginManifest
                 if (entry.ValueKind != JsonValueKind.Object)
                     throw new JsonException(
                         $"The 'extensions.{kind.Name}' entries must be objects.");
+                if (extensionContract is Contributions.SandboxProfileContributionKind)
+                {
+                    if (entries.Count(item => item.Kind == extensionContract.KindName) >= 16)
+                        throw new JsonException("A plugin can declare up to 16 sandbox profiles.");
+                    _ = Contributions.SandboxProfileContributionKind.Parse(entry);
+                }
                 entries.Add(new PluginExtensionEntry(extensionContract.KindName, entry.Clone()));
             }
         }

@@ -95,15 +95,35 @@ internal sealed class WorkspaceEditFunctions
 
     internal IReadOnlyList<AIFunction> Functions { get; }
 
-    private static AIFunction CreateFunction(
+    private AIFunction CreateFunction(
         Delegate method,
         string name,
         string description,
         AgentToolClassificationResolver? resolver = null)
     {
-        return AIFunctionFactory.Create(
-            method,
-            BuiltInToolClassifications.Options(name, description, SerializerOptions, resolver));
+        var options = BuiltInToolClassifications.Options(name, description, SerializerOptions, resolver,
+            arguments => TargetScope(name, arguments));
+        return AIFunctionFactory.Create(method, options);
+    }
+
+    private AgentToolApprovalScope? TargetScope(string tool, JsonElement arguments)
+    {
+        string? uri;
+        if (tool == "apply_patch")
+        {
+            var patch = arguments.GetProperty("patch").GetString();
+            if (string.IsNullOrWhiteSpace(patch)) return null;
+            var files = ApplyPatchParser.Parse(patch).Files;
+            if (files.Length != 1 || files[0].MoveToPath is not null) return null;
+            uri = ToWorkspaceUri(files[0].Path);
+        }
+        else uri = arguments.GetProperty("uri").GetString();
+
+        var snapshot = _workspace.Capture();
+        var target = snapshot.ResolveLogical(uri, allowRoot: false);
+        var physical = snapshot.ToPhysicalPath(target.Segments);
+        return new AgentToolApprovalScope("file", JsonSerializer.Serialize(
+            new[] { snapshot.RootPath, physical }, WorkspaceEditJsonSerializerContext.Default.StringArray));
     }
 
     /// <summary>Per-invocation risk for <c>apply_patch</c>: only a parsed document carrying a
@@ -1543,6 +1563,7 @@ internal sealed class WorkspaceEditFunctions
 [JsonSerializable(typeof(WriteTextResult))]
 [JsonSerializable(typeof(EditTextResult))]
 [JsonSerializable(typeof(ApplyPatchResult))]
+[JsonSerializable(typeof(string[]))]
 internal sealed partial class WorkspaceEditJsonSerializerContext : JsonSerializerContext;
 
 internal sealed record WriteTextResult(

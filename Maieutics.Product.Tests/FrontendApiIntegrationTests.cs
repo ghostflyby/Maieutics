@@ -1673,7 +1673,7 @@ public sealed class FrontendApiIntegrationTests
         await live.ReceiveFrameAsync(cancellation);
         var runId = await harness.SubmitTurnAsync(sessionId, "hold", cancellation);
         var session = new AgentSessionId(Guid.ParseExact(sessionId, "N"));
-        var command = JsonSerializer.SerializeToElement(new { workingDirectory = "/fixture", argv = new[] { "echo" } });
+        var command = JsonSerializer.SerializeToElement(new { workingDirectory = Path.GetFullPath("."), argv = new[] { Path.GetFullPath("echo") } });
 
         async Task<string> ReceiveApprovalAsync(FrontendEventsConnection connection, string reason)
         {
@@ -1682,8 +1682,7 @@ public sealed class FrontendApiIntegrationTests
                          frame.GetProperty("reason").GetString() == reason,
                 cancellation);
             var approval = Assert.Single(frames, frame => frame.GetProperty("type").GetString() == "input.request");
-            // Process approvals now offer a session-remembered command-prefix allowance, so
-            // the always option is present (the wire omits allowAlways when it is offered).
+            // The wire omits allowAlways when the command has a safe scope.
             Assert.False(approval.TryGetProperty("allowAlways", out _));
             return Assert.IsType<string>(approval.GetProperty("requestId").GetString());
         }

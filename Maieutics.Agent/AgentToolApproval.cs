@@ -100,6 +100,7 @@ public sealed record AgentToolApprovalRequest(
     AgentToolClassification? Classification,
     string Reason)
 {
+    internal AgentToolApprovalScope? Scope { get; init; }
     internal bool HumanApprovalAllowed { get; init; } = true;
 }
 
@@ -147,15 +148,30 @@ public interface IAgentToolApprovalGate
 }
 
 /// <summary>
-///     A safe narrowing of a remembered allowance. A bare allowance covers every call of one
-///     tool; a scoped allowance covers only calls the approval source can describe in the same
-///     terms — a command prefix for process approvals, or a path prefix for operations on one
-///     target. The value is produced and matched by the approval source, never by the model.
+///     Identifies the exact target or invocation approved by the user. Only a trusted tool
+///     resolver can supply this identity. Calls without a resolved scope require a new decision
+///     whenever the approval policy applies.
 /// </summary>
-/// <param name="Kind">The scope family, such as <see cref="CommandPrefixKind" />.</param>
-/// <param name="Value">The normalized prefix inside that family.</param>
+/// <param name="Kind">The scope family.</param>
+/// <param name="Value">The resolver's canonical identity within that family.</param>
 public sealed record AgentToolApprovalScope(string Kind, string Value)
 {
+    internal const string ResolverKey = "maieutics.approvalScope";
+
+    internal static AgentToolApprovalScope? Resolve(AIFunction function, JsonElement arguments)
+    {
+        if (!function.AdditionalProperties.TryGetValue(ResolverKey, out var value) ||
+            value is not Func<JsonElement, AgentToolApprovalScope?> resolver) return null;
+        try
+        {
+            return resolver(arguments);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>A command prefix, for example the executable and its first argument.</summary>
     public const string CommandPrefixKind = "command";
 
@@ -208,7 +224,8 @@ public sealed class AgentToolApprovalMemory
     /// name declares (a read-only tool that becomes destructive), and the user approved the
     /// declaration they were shown, not the name. A changed declaration therefore re-asks. A
     /// <paramref name="scope" /> narrows the allowance to calls the approval source described
-    /// with the same scope; omitting it keeps the existing whole-tool behavior.</summary>
+    /// with exactly the same scope. Omitting it records an unscoped entry that matches only
+    /// unscoped memory queries. Agent sessions consult and remember only resolved scopes.</summary>
     public void AllowAlways(
         AgentSessionId sessionId,
         string toolName,
@@ -225,10 +242,7 @@ public sealed class AgentToolApprovalMemory
         }
     }
 
-    /// <summary>Whether the session's user already allowed this exact declaration. A scoped
-    /// request is also satisfied by a bare allowance for the same tool; a bare request is never
-    /// satisfied by a scoped allowance, because the source could not prove it describes the
-    /// same command or path.</summary>
+    /// <summary>Matches only the exact session, tool, classification and scope reviewed by the user.</summary>
     public bool IsAllowed(
         AgentSessionId sessionId,
         string toolName,
@@ -236,13 +250,8 @@ public sealed class AgentToolApprovalMemory
         AgentToolApprovalScope? scope = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
-        var bare = new AllowanceKey(sessionId, toolName, classification, null);
-        var scoped = new AllowanceKey(sessionId, toolName, classification, scope);
         lock (_gate)
-        {
-            return _perSession.ContainsKey(scoped) ||
-                   (scope is not null && _perSession.ContainsKey(bare));
-        }
+            return _perSession.ContainsKey(new AllowanceKey(sessionId, toolName, classification, scope));
     }
 
     /// <summary>Drops every remembered allowance for one session. No production surface calls

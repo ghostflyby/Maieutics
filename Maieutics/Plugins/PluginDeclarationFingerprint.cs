@@ -32,6 +32,12 @@ internal static class PluginDeclarationFingerprint
         items.AddRange(descriptor.Capabilities.Select(name => new PluginDeclarationReviewItem("capability", name)));
         items.AddRange(descriptor.Extensions.Select(entry => new PluginDeclarationReviewItem(
             "extension", entry.Kind, Digest(CanonicalJson(entry.Data)))));
+        foreach (var entry in descriptor.Extensions.Where(item => item.Kind == Contributions.SandboxProfileContributionKind.Instance.KindName))
+        {
+            var profile = Contributions.SandboxProfileContributionKind.Parse(entry.Data);
+            items.AddRange(profile.ReadOnlyRoots.Select(path => new PluginDeclarationReviewItem("sandbox.read", profile.Name, path)));
+            items.AddRange(profile.CacheRoots.Select(path => new PluginDeclarationReviewItem("sandbox.cache", profile.Name, path)));
+        }
         items.AddRange(descriptor.DataEntries.Select(entry => new PluginDeclarationReviewItem(
             "data", entry.Name, entry.Error is null ? Digest(CanonicalJson(entry.Data)) : "unavailable")));
         items.AddRange(descriptor.McpServers.Select(server => new PluginDeclarationReviewItem(

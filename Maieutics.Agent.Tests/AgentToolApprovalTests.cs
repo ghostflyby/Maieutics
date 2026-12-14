@@ -168,7 +168,7 @@ public sealed class AgentToolApprovalTests
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task AlwaysAllowSkipsTheGateForLaterCallsInTheSameTurn()
+    public async Task UnscopedCallsCannotRememberAnAlwaysDecision()
     {
         var gate = new RecordingGate(_ => new AgentToolApprovalDecision(true, "Always.", AlwaysAllow: true));
         var memory = new AgentToolApprovalMemory();
@@ -182,10 +182,40 @@ public sealed class AgentToolApprovalTests
         var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
         await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
 
-        // Two calls, one approval: the second consults the remembered allowance.
-        Assert.Single(gate.Requests);
-        Assert.Single(events.OfType<AgentToolApprovalRequested>());
+        Assert.Equal(2, gate.Requests.Count);
+        Assert.Empty(memory.Snapshot(session.Id));
+        Assert.Equal(2, events.OfType<AgentToolApprovalRequested>().Count());
         Assert.Equal(2, events.OfType<AgentToolFinished>().Count());
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SessionApprovalRequiresTheSameResolvedTargetAfterWaiting(bool changeDuringApproval)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var target = "first";
+        var invoked = 0;
+        var tool = new ClassifiedTool(CreateTool("guarded", () => invoked++), null,
+            scope: _ => new AgentToolApprovalScope("file", target));
+        var gate = new RecordingGate(request =>
+        {
+            Assert.Equal(target, request.Scope?.Value);
+            if (changeDuringApproval) target = "second";
+            return new AgentToolApprovalDecision(true, "Approved", AlwaysAllow: true);
+        });
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("first", "guarded")),
+            (_, _) => StreamAsync(ToolCallUpdate("second", "guarded")),
+            (_, _) => StreamAsync("Done."));
+        var memory = new AgentToolApprovalMemory();
+        var session = CreateSession(client, gate, RequireAll("guarded"), tool, memory);
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run twice"), token);
+        await ReadEventsAsync(run, token);
+        await run.Completion.WaitAsync(token);
+        Assert.Equal(changeDuringApproval ? 2 : 1, gate.Requests.Count);
+        Assert.Equal(changeDuringApproval ? 1 : 2, invoked);
+        Assert.Equal(target, Assert.Single(memory.Snapshot(session.Id)).Scope?.Value);
     }
 
     [Fact]
@@ -501,13 +531,13 @@ public sealed class AgentToolApprovalTests
     }
 
     [Fact]
-    public void ABareAllowanceAlsoCoversScopedRequests()
+    public void ABareAllowanceCannotCoverScopedRequests()
     {
         var memory = new AgentToolApprovalMemory();
         var session = AgentSessionId.Create();
         memory.AllowAlways(session, "process_spawn");
 
-        Assert.True(memory.IsAllowed(
+        Assert.False(memory.IsAllowed(
             session,
             "process_spawn",
             scope: AgentToolApprovalScope.CommandPrefix("/usr/bin/git status")));
@@ -610,10 +640,12 @@ public sealed class AgentToolApprovalTests
         internal ClassifiedTool(
             AIFunction inner,
             AgentToolClassification? classification,
-            AgentToolClassificationResolver? resolver = null)
+            AgentToolClassificationResolver? resolver = null,
+            Func<JsonElement, AgentToolApprovalScope?>? scope = null)
             : base(inner)
         {
             _properties = new AdditionalPropertiesDictionary();
+            if (scope is not null) _properties[AgentToolApprovalScope.ResolverKey] = scope;
             if (classification is not null)
                 _properties[AgentToolClassification.PropertiesKey] = classification;
             if (resolver is not null)

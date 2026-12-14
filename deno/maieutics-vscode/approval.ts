@@ -18,6 +18,8 @@ export interface ApprovalPlan {
   /** Whether the request is usable: a plan without a tool name cannot be
    * answered meaningfully, so callers fall back to the plain input box. */
   readonly usable: boolean;
+  readonly process: boolean;
+  readonly singleUse: boolean;
 }
 
 /** The four decisions a user can make. `always` is the session-scoped one. */
@@ -39,11 +41,17 @@ export function planApproval(
   singleUse = false,
 ): ApprovalPlan {
   const name = typeof toolName === "string" ? toolName.trim() : "";
+  const kind = typeof schema === "object" && schema !== null
+    ? (schema as Record<string, unknown>)["x-maieutics-approval"]
+    : undefined;
+  const process = kind === "process" || (kind === undefined && singleUse);
   return {
+    process,
+    singleUse,
     toolName: name,
     prompt,
     reason: typeof reason === "string" && reason.trim().length > 0 ? reason : undefined,
-    argumentContext: readArgumentContext(schema, singleUse),
+    argumentContext: readArgumentContext(schema, process),
     usable: name.length > 0,
   };
 }
@@ -90,9 +98,7 @@ export function processApprovalDetailRows(text: string): string[] {
   return rows;
 }
 
-/** The quick-pick rows for one plan, most-permissive first: `always` is the
- * shortcut a user reaches for on a tool they trust, and putting it first makes
- * the destructive default (`decline` on dismissal) a deliberate choice. */
+/** Decisions available for this tool and target. */
 export function approvalChoices(plan: ApprovalPlan): readonly {
   readonly label: string;
   readonly description: string;
@@ -104,11 +110,11 @@ export function approvalChoices(plan: ApprovalPlan): readonly {
       description: `Run '${plan.toolName}' this time`,
       action: "accept",
     },
-    {
-      label: "$(verified) Always allow",
-      description: `Run '${plan.toolName}' without asking for the rest of this session`,
-      action: "always",
-    },
+    ...(plan.singleUse ? [] : [{
+      label: "$(verified) Allow for this target",
+      description: `Run '${plan.toolName}' for this target for the rest of this session`,
+      action: "always" as const,
+    }]),
     { label: "$(circle-slash) Deny", description: "Do not run this call", action: "decline" },
     { label: "$(close) Cancel", description: "Dismiss without deciding", action: "cancel" },
   ];

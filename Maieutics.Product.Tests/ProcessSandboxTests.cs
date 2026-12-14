@@ -4,6 +4,8 @@ using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Permissions;
 using Maieutics.Processes;
+using Maieutics.Plugins;
+using Maieutics.Plugins.Contributions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -24,6 +26,80 @@ public sealed class ProcessSandboxTests : IDisposable
     public void Dispose()
     {
         _workspace.Dispose();
+    }
+
+    [Fact]
+    public void LauncherDiagnosticsDistinguishSystemRestrictionsAndFallbackModes()
+    {
+        var linux = PolicyProcessSandboxPolicy.DescribeLauncher(ProcessSandboxMode.Prefer, "/usr/bin/bwrap",
+            false, true, false, key => key.Contains("apparmor", StringComparison.Ordinal) ? "1" : "0");
+        Assert.Contains("AppArmor", linux);
+        Assert.Contains("Kernel user namespace", linux);
+        Assert.Contains("Windows", PolicyProcessSandboxPolicy.DescribeLauncher(ProcessSandboxMode.Prefer,
+            null, false, false, true, _ => null));
+        Assert.Contains("blocks", PolicyProcessSandboxPolicy.DescribeLauncher(ProcessSandboxMode.Require,
+            null, true, false, false, _ => null));
+        Assert.Contains("disabled", PolicyProcessSandboxPolicy.DescribeLauncher(ProcessSandboxMode.Off,
+            "/usr/bin/bwrap", false, true, false, _ => throw new InvalidOperationException()));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task SandboxRootsRequireApprovalAndRespectRevocationAndReadOnlyMode()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The simulated plugin host uses a Unix script.");
+        var token = TestContext.Current.CancellationToken;
+        await using var root = TempArea.Create("sandbox-plugin");
+        await using var approvals = TempArea.Create("sandbox-approvals");
+        var cache = Directory.CreateDirectory(Path.Combine(_workspace.Path, "cache")).FullName;
+        var sdk = Directory.CreateDirectory(Path.Combine(_workspace.Path, "sdk")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "deno.json"), """{"name":"@test/roots","version":"1.0.0"}""", token);
+        var manifest = new
+        {
+            extensions = new
+            {
+                SandboxProfile = new[]
+            { new { name = "sdk", cacheRoots = new[] { cache }, readOnlyRoots = new[] { sdk } } }
+            }
+        };
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "maieutics.json"), JsonSerializer.Serialize(manifest), token);
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, token,
+            Path.Combine(approvals.Path, "approvals.json"));
+        var id = Path.GetFileName(root.Path);
+        var host = harness.Manager;
+        Assert.Empty(host.SnapshotSandboxProfiles());
+        await host.ApproveAsync(id, token);
+        var profiles = host.SnapshotSandboxProfiles();
+        Assert.Equal("sdk", Assert.Single(profiles).Name);
+        var readOnly = PolicyProcessSandboxPolicy.Classify(Policy(null), "example", [], profiles: profiles);
+        Assert.Contains(sdk, readOnly.ReadOnlyPaths);
+        Assert.DoesNotContain(cache, readOnly.WritablePaths);
+        var writable = PolicyProcessSandboxPolicy.Classify(Policy(null, writeAllow: root.Path), "example", [],
+            protectedPaths: [sdk], profiles: profiles);
+        Assert.Contains(cache, writable.WritablePaths);
+        Assert.Contains(sdk, writable.ReadDeniedPaths);
+        Assert.DoesNotContain(cache, writable.TrustedPaths);
+        await host.RevokeAsync(id, token);
+        Assert.Empty(host.SnapshotSandboxProfiles());
+    }
+
+    [Fact]
+    public void SandboxProfileCannotReserveAFutureDirectory()
+    {
+        var declaration = JsonSerializer.SerializeToElement(new
+        {
+            name = "test", cacheRoots = new[] { Path.Combine(_workspace.Path, "future-cache") }
+        });
+        Assert.Throws<JsonException>(() => SandboxProfileContributionKind.Parse(declaration));
+    }
+
+    [Theory]
+    [InlineData("""{"name":"test","cacheRoots":["../escape"]}""")]
+    [InlineData("""{"name":"test","readOnlyRoots":["/"]}""")]
+    [InlineData("""{"name":"test","allowNetwork":true}""")]
+    public void SandboxProfilesRejectUnboundedAndUnknownGrants(string declaration)
+    {
+        using var document = JsonDocument.Parse(declaration);
+        Assert.Throws<JsonException>(() => SandboxProfileContributionKind.Parse(document.RootElement));
     }
 
     // ---------- plan matrix ----------

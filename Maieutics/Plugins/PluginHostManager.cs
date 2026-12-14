@@ -2131,6 +2131,18 @@ internal sealed partial class PluginHostManager(
     /// contributions for the next run.</summary>
     internal bool ContributionsEnabled => _contributionsEnabled;
 
+    internal SandboxRoots[] SnapshotSandboxProfiles()
+    {
+        lock (_gate)
+        {
+            if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
+            return _descriptors.Where(item => !IsApprovalBlockedLock(item.Id))
+                .SelectMany(item => item.Extensions)
+                .Where(item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
+                .Select(item => SandboxProfileContributionKind.Parse(item.Data)).ToArray();
+        }
+    }
+
     /// <summary>Enables or disables plugin contributions process-wide. The plugin host keeps
     /// running; tool, MCP, skill, prompt, and plugin-UI snapshots are filtered until enabled.</summary>
     internal void SetContributionsEnabled(bool enabled)

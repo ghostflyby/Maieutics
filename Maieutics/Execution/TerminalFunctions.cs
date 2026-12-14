@@ -47,7 +47,7 @@ internal sealed class TerminalFunctions
                 "terminal_run",
                 "Starts a PTY session running an executable with arguments and returns its screen. Without " +
                 "timeout this creates a persistent interactive session (state 'idle'); pass timeout to run " +
-                "the program as a one-shot command. Set outsideSandbox=true to request one-time approval " +
+                "the program as a one-shot command. Set outsideSandbox=true to request approval " +
                 "for a command that must run outside the sandbox. Such a command cannot receive terminal input. " +
                 "A one-shot returns state 'completed' with the exitCode and final frame when " +
                 "it finishes in time, or state 'running' with sessionId as a live handle to poll with " +
@@ -162,7 +162,7 @@ internal sealed class TerminalFunctions
         int? maxCharacters = null,
         [Description("For IDE-backed builds/tests set true: save all dirty workspace documents before starting/sending input. Any save failure prevents execution. Defaults to false.")]
         bool? saveWorkspace = null,
-        [Description("Request one-time approval to run outside the sandbox. Requires a one-shot timeout.")]
+        [Description("Request approval to run outside the sandbox. Requires a one-shot timeout.")]
         bool outsideSandbox = false,
         CancellationToken cancellationToken = default)
     {

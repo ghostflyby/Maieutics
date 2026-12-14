@@ -10,7 +10,7 @@ namespace Maieutics.Processes;
 /// <summary>One reviewed process start, presented to the owner of the calling session.</summary>
 internal sealed record ProcessExecutionApprovalRequest(
     AgentSessionId SessionId, string Tool, string Reason, JsonElement Command,
-    AgentRunId? RunId = null, bool HumanApprovalAllowed = true);
+    AgentRunId? RunId = null, bool HumanApprovalAllowed = true, bool Interactive = false, bool Rememberable = true);
 
 internal interface IProcessExecutionApproval
 {
@@ -58,7 +58,7 @@ internal sealed class ProcessExecution(IProcessSandboxPolicy sandbox, IProcessEx
         CancellationToken cancellationToken,
         bool hasTerminal = false,
         AgentToolContext? run = null,
-        bool allowTerminalInputAfterApproval = false)
+        bool allowTerminalInputAfterApproval = false, bool rememberable = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var plan = sandbox.Plan(policy, executable, arguments, outsideSandbox, workingDirectory, hasTerminal);
@@ -75,9 +75,11 @@ internal sealed class ProcessExecution(IProcessSandboxPolicy sandbox, IProcessEx
                 pending.Reason + " No interactive session can approve this process.");
 
         var command = BuildCommand(workingDirectory, pending.Candidate.Argv);
-        var decision = await approval.RequestAsync(
+        AgentToolApprovalDecision decision;
+        using (run?.PauseForApproval?.Invoke())
+            decision = await approval.RequestAsync(
             new ProcessExecutionApprovalRequest(owner, tool, pending.Reason, command,
-                run?.RunId, run?.HumanApprovalAllowed ?? true), cancellationToken)
+                run?.RunId, run?.HumanApprovalAllowed ?? true, allowTerminalInputAfterApproval, rememberable), cancellationToken)
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (!decision.Approved)

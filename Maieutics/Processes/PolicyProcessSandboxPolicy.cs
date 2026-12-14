@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using Maieutics.Permissions;
+using Maieutics.Plugins.Contributions;
 
 namespace Maieutics.Processes;
 
@@ -8,16 +9,23 @@ namespace Maieutics.Processes;
 /// A launch that needs sandbox bypass is returned as a pending approval, never a launch plan.</summary>
 internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
 {
-    private readonly ProcessSandboxMode _mode;
+    internal sealed record Settings(ProcessSandboxMode Mode, MaieuticsProcessSandboxReadMode ReadMode,
+        Func<string?> LocateBubblewrap, IReadOnlyList<string> BuildCachePaths);
+
+    private Settings _settings;
+    private Func<SandboxRoots[]>? _profiles;
+
+    internal void SetProfileSource(Func<SandboxRoots[]> source) => Volatile.Write(ref _profiles, source);
+
+    private SandboxRoots[] Profiles() => Volatile.Read(ref _profiles)?.Invoke() ?? [];
+
+    private readonly bool _nativeRunEnabled;
     private readonly Func<string?> _locateSeatbelt;
-    private readonly Func<string?> _locateBubblewrap;
     private readonly Func<string> _createTemporaryDirectory;
-    private readonly MaieuticsProcessSandboxReadMode _readMode;
     private readonly IReadOnlyList<string> _protectedPaths;
     private readonly IReadOnlyList<string> _optionalProtectedPaths;
     private readonly Func<IReadOnlyList<string>>? _trustedProjectRoots;
     private readonly Func<string?>? _workspaceRoot;
-    private readonly IReadOnlyList<string> _buildCachePaths;
 
     internal PolicyProcessSandboxPolicy(
         ProcessSandboxMode mode,
@@ -32,44 +40,90 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         IReadOnlyList<string>? buildCachePaths = null,
         Func<string?>? workspaceRoot = null)
     {
-        _mode = mode;
-        _readMode = readMode;
+        _nativeRunEnabled = mode == ProcessSandboxMode.Off;
         _protectedPaths = protectedPaths?.Select(Path.GetFullPath).ToArray() ?? [];
         _optionalProtectedPaths = optionalProtectedPaths ?? [];
         _locateSeatbelt = locateSeatbelt ?? LocateSeatbelt;
-        _locateBubblewrap = locateBubblewrap ?? (() => LocateBubblewrap(bubblewrapPath));
         _createTemporaryDirectory = createTemporaryDirectory ??
             (static () => Directory.CreateTempSubdirectory("maieutics-spawn-").FullName);
         _trustedProjectRoots = trustedProjectRoots;
         _workspaceRoot = workspaceRoot;
-        _buildCachePaths = buildCachePaths?
+        _settings = new Settings(mode, readMode, locateBubblewrap ?? (() => LocateBubblewrap(bubblewrapPath)), buildCachePaths?
             .Where(static path => !string.IsNullOrWhiteSpace(path))
             .Select(Path.GetFullPath)
-            .ToArray() ?? [];
+            .ToArray() ?? []);
     }
+
+    internal Settings Prepare(MaieuticsProcessSandboxOptions options)
+    {
+        options.Validate();
+        if ((options.Mode == MaieuticsProcessSandboxMode.Off) != _nativeRunEnabled)
+            throw new ArgumentException("Changing native REPL execution requires restarting Maieutics.");
+        var launcher = options.BubblewrapPath;
+        var mode = options.Mode switch
+        {
+            MaieuticsProcessSandboxMode.Prefer => ProcessSandboxMode.Prefer,
+            MaieuticsProcessSandboxMode.Require => ProcessSandboxMode.Require,
+            _ => ProcessSandboxMode.Off
+        };
+        return new Settings(mode, options.ReadMode,
+            () => LocateBubblewrap(launcher), options.BuildCachePaths.Select(Path.GetFullPath).ToArray());
+    }
+
+    internal void Publish(Settings settings) => Volatile.Write(ref _settings, settings);
 
     public ProcessSandboxStatus GetStatus()
     {
+        var settings = Volatile.Read(ref _settings);
         var launcher = OperatingSystem.IsMacOS() ? _locateSeatbelt() :
-            OperatingSystem.IsLinux() ? _locateBubblewrap() : null;
-        var detail = launcher is not null
-            ? $"Processes launch through the sandbox launcher at '{launcher}'."
-            : OperatingSystem.IsWindows()
-                ? "No native OS sandbox launcher exists on Windows; each process launch is reviewed instead."
-                : "No process sandbox launcher is available (sandbox-exec on macOS, bubblewrap on Linux).";
+            OperatingSystem.IsLinux() ? settings.LocateBubblewrap() : null;
+        var detail = DescribeLauncher(settings.Mode, launcher, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),
+            OperatingSystem.IsWindows(), ReadKernelSetting);
         var writableRoots = new List<string>();
         if (_workspaceRoot?.Invoke() is { Length: > 0 } workspaceRoot) writableRoots.Add(workspaceRoot);
         if (_trustedProjectRoots?.Invoke() is { } projects) writableRoots.AddRange(projects);
-        writableRoots.AddRange(_buildCachePaths.Where(Directory.Exists));
+        writableRoots.AddRange(settings.BuildCachePaths.Where(Directory.Exists));
+        writableRoots.AddRange(Profiles().SelectMany(item => item.CacheRoots).Where(Directory.Exists));
         var protectedPaths = _protectedPaths.Concat(_optionalProtectedPaths)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        return new ProcessSandboxStatus(_mode.ToString(), launcher is not null, launcher, detail)
+        return new ProcessSandboxStatus(settings.Mode.ToString(), launcher is not null, launcher, detail)
         {
-            ReadMode = _readMode.ToString(),
+            ReadMode = settings.ReadMode.ToString(),
             WritableRoots = writableRoots.Distinct(StringComparer.Ordinal).ToArray(),
             ProtectedReadPaths = protectedPaths
         };
+    }
+
+    private static string? ReadKernelSetting(string name)
+    {
+        try { return File.ReadAllText("/proc/sys/" + name).Trim(); }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    internal static string DescribeLauncher(ProcessSandboxMode mode, string? launcher, bool macOS, bool linux,
+        bool windows, Func<string, string?> read)
+    {
+        if (mode == ProcessSandboxMode.Off) return "OS process sandboxing is disabled by configuration.";
+        if (launcher is null)
+        {
+            var cause = windows ? "No native OS sandbox launcher exists on Windows."
+                : linux ? "The Bubblewrap sandbox launcher is unavailable."
+                : macOS ? "The Seatbelt sandbox launcher (sandbox-exec) is unavailable."
+                : "This platform has no supported OS sandbox launcher.";
+            return cause + (mode == ProcessSandboxMode.Require
+                ? " Require blocks process launches."
+                : " Prefer requires approval for eligible launches outside the sandbox. Explicit denials still apply.");
+        }
+
+        var detail = $"Configured sandbox launcher: {launcher}.";
+        if (!linux) return detail;
+        if (read("user/max_user_namespaces") == "0" || read("kernel/unprivileged_userns_clone") == "0")
+            detail += " Kernel user namespace restrictions may prevent Bubblewrap from starting.";
+        if (read("kernel/apparmor_restrict_unprivileged_userns") == "1")
+            detail += " AppArmor restricts unprivileged user namespaces. Bubblewrap needs a permitted profile.";
+        return detail;
     }
 
     public ProcessLaunchPlan Plan(
@@ -80,6 +134,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         string? workingDirectory = null,
         bool hasTerminal = false)
     {
+        var settings = Volatile.Read(ref _settings);
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         ArgumentNullException.ThrowIfNull(arguments);
@@ -88,7 +143,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             return ProcessLaunchPlan.Denied(
                 $"The executable '{executable}' is not permitted by the session's run policy.");
 
-        if (outsideSandbox && _mode == ProcessSandboxMode.Require)
+        if (outsideSandbox && settings.Mode == ProcessSandboxMode.Require)
             return ProcessLaunchPlan.Denied("The process sandbox is required by configuration.");
 
         var runDenials = policy.For(PermissionKind.Run).Deny;
@@ -107,7 +162,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             executable = resolved;
         }
 
-        if (_mode == ProcessSandboxMode.Off)
+        if (settings.Mode == ProcessSandboxMode.Off)
             return Unwrapped(policy, executable, arguments);
 
         if (outsideSandbox)
@@ -115,11 +170,12 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                 "The caller requested execution outside the process sandbox.");
 
         var launcher = OperatingSystem.IsMacOS() ? _locateSeatbelt() :
-            OperatingSystem.IsLinux() ? _locateBubblewrap() : null;
+            OperatingSystem.IsLinux() ? settings.LocateBubblewrap() : null;
         if (launcher is null)
         {
-            const string reason = "No process sandbox launcher is available (sandbox-exec on macOS, bubblewrap on Linux).";
-            return _mode == ProcessSandboxMode.Require
+            var reason = DescribeLauncher(settings.Mode, null, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),
+                OperatingSystem.IsWindows(), ReadKernelSetting);
+            return settings.Mode == ProcessSandboxMode.Require
                 ? ProcessLaunchPlan.Denied(reason)
                 : RequestBypass(policy, executable, arguments, workingDirectory, reason);
         }
@@ -133,8 +189,8 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         {
             temporaryDirectory = _createTemporaryDirectory();
             var profile = Classify(policy, executable, arguments, temporaryDirectory, workingDirectory,
-                _readMode == MaieuticsProcessSandboxReadMode.HostRead, _protectedPaths, _optionalProtectedPaths,
-                _trustedProjectRoots?.Invoke(), _buildCachePaths);
+                settings.ReadMode == MaieuticsProcessSandboxReadMode.HostRead, _protectedPaths, _optionalProtectedPaths,
+                _trustedProjectRoots?.Invoke(), settings.BuildCachePaths, Profiles());
             var argv = OperatingSystem.IsMacOS()
                 ? RenderSeatbelt(launcher, profile, executable, arguments, hasTerminal)
                 : RenderLinuxLaunch(launcher, profile, executable, arguments, temporaryDirectory);
@@ -218,7 +274,8 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         IReadOnlyList<string>? protectedPaths = null,
         IReadOnlyList<string>? optionalProtectedPaths = null,
         IReadOnlyList<string>? trustedProjectRoots = null,
-        IReadOnlyList<string>? buildCachePaths = null)
+        IReadOnlyList<string>? buildCachePaths = null,
+        IReadOnlyList<SandboxRoots>? profiles = null)
     {
         ArgumentNullException.ThrowIfNull(policy);
         var read = policy.For(PermissionKind.Read);
@@ -250,6 +307,19 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                 trusted.Add(cache);
             }
         }
+
+        // Plugin paths stay subject to each renderer's symlink checks and explicit denial rules.
+        if (!read.DenyAll && profiles is not null)
+            foreach (var profile in profiles)
+            {
+                system.AddRange(profile.ReadOnlyRoots.Where(Directory.Exists));
+                if (write.DenyAll || (!write.AllowAll && write.Allow.Count == 0)) continue;
+                foreach (var root in profile.CacheRoots.Where(Directory.Exists))
+                {
+                    system.Add(root);
+                    writable.Add(root);
+                }
+            }
 
         // The kernel-fixed workspace root is trusted: its spelling is chosen by the kernel
         // (not by anything a cell can plant), so it resolves without the steering guard —

@@ -144,3 +144,13 @@ Deno.test("process approval rows keep long arguments readable and prevent icon s
   assertEquals(rows[0], "界".repeat(31) + "😀");
   assertEquals(rows.join(""), argument + String.raw`\u0024(warning)`);
 });
+
+Deno.test("command details and the availability of session approval are independent", () => {
+  const tool = planApproval("Allow?", "extension", "", { "x-maieutics-approval": "tool" }, true);
+  assertEquals(tool.process, false);
+  assertEquals(approvalChoices(tool).map((item) => item.action), ["accept", "decline", "cancel"]);
+  const command = planApproval("Allow?", "terminal_run", "", { "x-maieutics-approval": "process" });
+  assertEquals(command.process, true);
+  assertEquals(command.singleUse, false);
+  assertEquals(planApproval("Allow?", "process_spawn", "", {}, true).process, true);
+});

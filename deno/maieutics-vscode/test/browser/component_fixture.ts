@@ -6,6 +6,24 @@ import { componentChannel } from "../../webview/componentChannel.ts";
 export async function runBrowserConformance() {
   const source = await (await fetch("/ui/component-worker.js")).text();
   const passed: string[] = [];
+  const frame = document.createElement("iframe");
+  frame.sandbox.add("allow-scripts");
+  frame.src = "/plugin-ui/test/grant/";
+  const verdict = Promise.withResolvers<string>();
+  const receive = (event: MessageEvent) => {
+    if (event.source === frame.contentWindow && event.origin === "null") {
+      verdict.resolve(event.data);
+    }
+  };
+  window.addEventListener("message", receive);
+  document.body.append(frame);
+  try {
+    if (await verdict.promise !== "scoped,blocked,blocked") throw new Error("opaque plugin access");
+    passed.push("opaque plugin reads");
+  } finally {
+    window.removeEventListener("message", receive);
+    frame.remove();
+  }
   for (const mode of ["web", "webview"]) {
     const host = new ProtectedComponents(
       (key) => key,
@@ -16,7 +34,7 @@ export async function runBrowserConformance() {
     const owner = new AbortController();
     const cancelled = Promise.withResolvers<void>();
     let calls = 0;
-    const http = createPluginHttpClient(location.origin + "/v1/plugins/test/ui/grant/", {
+    const http = createPluginHttpClient(location.origin + "/plugin-ui/test/grant/", {
       fetch(input, init) {
         calls++;
         if (String(input).endsWith("/wait")) {
@@ -28,7 +46,7 @@ export async function runBrowserConformance() {
           });
         }
         if (
-          String(input) !== location.origin + "/v1/plugins/test/ui/grant/items" ||
+          String(input) !== location.origin + "/plugin-ui/test/grant/items" ||
           init?.credentials !== "omit" || init.redirect !== "error" ||
           new Headers(init.headers).has("Authorization")
         ) {

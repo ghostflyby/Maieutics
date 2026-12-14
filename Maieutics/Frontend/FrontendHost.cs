@@ -411,9 +411,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                         FrontendJsonContext.Default.FrontendGitStatus)));
         }
         frontend.MapGet("/v1/plugins", HandlePlugins);
-        endpoints.MapMethods("/v1/plugins/{pluginId}/ui/{**path}",
-            ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"], HandlePluginUi)
+        endpoints.MapMethods("/plugin-ui/{pluginId}/{**path}", ["GET", "HEAD"], HandlePluginUi)
             .WithMetadata(new PluginUiRoute());
+        frontend.MapMethods("/v1/plugins/{pluginId}/ui/{**path}",
+            ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], HandlePluginUi);
         frontend.MapPost("/v1/plugins/{pluginId}/form", HandlePublishPluginForm);
         frontend.MapGet("/v1/objects/{objectId}", HandleObject);
     }
@@ -528,7 +529,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     surface.Form.SubmitLabel,
                     surface.Form.CancelLabel),
             surface.FormError,
-            PluginPagePath(surface, _expectedToken, DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60))).ToArray();
+            PluginPagePath(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))).ToArray();
         return Results.Json(
             new FrontendPluginsResponse(plugins),
             FrontendJsonContext.Default.FrontendPluginsResponse);

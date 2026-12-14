@@ -8,6 +8,7 @@ namespace Maieutics.Frontend;
 
 internal sealed partial class FrontendHost
 {
+    private readonly byte[] _pluginReadKey = RandomNumberGenerator.GetBytes(32);
     private const int MaximumPluginBody = 8 * 1024 * 1024;
     private readonly HttpClient _pluginPages = new(new SocketsHttpHandler
     {
@@ -19,15 +20,15 @@ internal sealed partial class FrontendHost
         ActivityHeadersPropagator = null
     });
 
-    internal static string? PluginPagePath(FrontendPluginSurfaceEntry surface, byte[] key, long minute)
+    internal static string? PluginPagePath(FrontendPluginSurfaceEntry surface, byte[] key, long issued)
     {
         if (PluginMount(surface) is not { } mount) return null;
-        var signature = SignMount(key, mount, minute);
-        return $"/v1/plugins/{Uri.EscapeDataString(surface.Id)}/ui/{minute}-{Convert.ToHexStringLower(signature)}/";
+        var signature = SignMount(key, mount, issued);
+        return $"/plugin-ui/{Uri.EscapeDataString(surface.Id)}/{issued}-{Convert.ToHexStringLower(signature)}/";
     }
 
-    private static byte[] SignMount(byte[] key, Uri mount, long minute) =>
-        HMACSHA256.HashData(key, Encoding.UTF8.GetBytes($"plugin-ui\n{minute}\n{mount.AbsoluteUri}"));
+    private static byte[] SignMount(byte[] key, Uri mount, long issued) =>
+        HMACSHA256.HashData(key, Encoding.UTF8.GetBytes($"plugin-ui:GET,HEAD\n{issued}\n{mount.AbsoluteUri}"));
 
     private static Uri? PluginMount(FrontendPluginSurfaceEntry surface)
     {
@@ -44,18 +45,22 @@ internal sealed partial class FrontendHost
     internal static Uri? ResolvePluginRequest(FrontendPluginSurfaceEntry surface, byte[] key, long now, string target)
     {
         if (target.Length > 8192 || PluginMount(surface) is not { } mount) return null;
-        var prefix = $"/v1/plugins/{Uri.EscapeDataString(surface.Id)}/ui/";
+        var prefix = $"/plugin-ui/{Uri.EscapeDataString(surface.Id)}/";
         if (!target.StartsWith(prefix, StringComparison.Ordinal)) return null;
         var end = target.IndexOf('/', prefix.Length);
         if (end < prefix.Length + 66) return null;
         var grant = target.AsSpan(prefix.Length, end - prefix.Length);
-        if (grant[^65] != '-' || !long.TryParse(grant[..^65], out var minute) ||
-            minute > now || minute < now - 10) return null;
-        var expected = Convert.ToHexStringLower(SignMount(key, mount, minute));
+        if (grant[^65] != '-' || !long.TryParse(grant[..^65], out var issued) ||
+            issued > now || issued < now - 90) return null;
+        var expected = Convert.ToHexStringLower(SignMount(key, mount, issued));
         if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(expected),
                 Encoding.UTF8.GetBytes(grant[^64..].ToString()))) return null;
 
-        var suffix = target[(end + 1)..];
+        return ResolvePluginPath(mount, target[(end + 1)..]);
+    }
+
+    private static Uri? ResolvePluginPath(Uri mount, string suffix)
+    {
         var path = suffix.Split('?', 2)[0];
         if (path.StartsWith('/') || path.Contains("//", StringComparison.Ordinal) || suffix.Contains('#')) return null;
         foreach (var part in path.Split('/'))
@@ -81,24 +86,31 @@ internal sealed partial class FrontendHost
             "img-src 'self' data:; connect-src 'self'; form-action 'none'; worker-src 'none'";
         var target = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
         var surface = _pluginSurface?.GetPluginSurfaces().FirstOrDefault(item => item.Id == pluginId);
-        if (surface is null || target is null ||
-            ResolvePluginRequest(surface, _expectedToken, DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60, target)
-                is not { } destination || request.Headers.ContainsKey("Service-Worker"))
+        var resource = context.GetEndpoint()?.Metadata.GetMetadata<PluginUiRoute>() is not null;
+        Uri? destination = null;
+        if (surface is not null && target is { Length: <= 8192 } && !request.Headers.ContainsKey("Service-Worker"))
+        {
+            if (resource && (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)) &&
+                context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody != true)
+                destination = ResolvePluginRequest(surface, _pluginReadKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), target);
+            else if (!resource && context.GetEndpoint()?.Metadata.GetMetadata<FrontendRouteMetadata>() is not null &&
+                     PluginMount(surface) is { } mount)
+            {
+                var prefix = $"/v1/plugins/{Uri.EscapeDataString(pluginId)}/ui/";
+                if (target.StartsWith(prefix, StringComparison.Ordinal))
+                    destination = ResolvePluginPath(mount, target[prefix.Length..]);
+            }
+        }
+        if (destination is null)
         {
             response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
 
-        if (request.Headers.Origin == "null")
+        if (resource && request.Headers.Origin == "null")
         {
             response.Headers.AccessControlAllowOrigin = "null";
-            response.Headers.AccessControlAllowMethods = "GET, HEAD, POST, PUT, PATCH, DELETE";
-            response.Headers.AccessControlAllowHeaders = "Content-Type, Accept";
-        }
-        if (HttpMethods.IsOptions(request.Method))
-        {
-            response.StatusCode = StatusCodes.Status204NoContent;
-            return;
+            response.Headers.AccessControlAllowMethods = "GET, HEAD";
         }
         if (request.ContentLength > MaximumPluginBody)
         {

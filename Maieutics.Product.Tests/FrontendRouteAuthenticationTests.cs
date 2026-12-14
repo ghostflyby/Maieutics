@@ -59,6 +59,7 @@ public sealed class FrontendRouteAuthenticationTests
             context.Response.Headers.SetCookie = "unsafe=true";
             await context.Request.Body.CopyToAsync(context.Response.Body, context.RequestAborted);
         });
+        upstream.MapGet("/private/plugins/demo/items", () => Results.Text("item"));
         upstream.MapGet("/private/plugins/demo/redirect", () => Results.Redirect("/elsewhere"));
         await upstream.StartAsync(token);
         var plugins = new PageSurface(Assert.Single(upstream.Urls) + "/private/plugins/demo/");
@@ -69,18 +70,34 @@ public sealed class FrontendRouteAuthenticationTests
         var path = index.GetProperty("plugins")[0].GetProperty("pageUrl").GetString();
         Assert.NotNull(path);
         Assert.DoesNotContain("private", path);
-        client.DefaultRequestHeaders.Add("Origin", "null");
+        Assert.StartsWith("/plugin-ui/demo/", path);
+        const string apiPath = "/v1/plugins/demo/ui/items";
         client.DefaultRequestHeaders.Add("Cookie", "test=true");
         using var upload = new StringContent("payload");
-        using var response = await client.PostAsync(path + "items", upload, token);
+        using var response = await client.PostAsync(apiPath, upload, token);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("payload", await response.Content.ReadAsStringAsync(token));
         Assert.False(response.Headers.Contains("Set-Cookie"));
-        Assert.Equal("null", Assert.Single(response.Headers.GetValues("Access-Control-Allow-Origin")));
-        Assert.Contains("sandbox allow-scripts", Assert.Single(response.Headers.GetValues("Content-Security-Policy")));
-        using var api = await client.GetAsync("/v1/agent/session", token);
-        Assert.Equal(HttpStatusCode.Forbidden, api.StatusCode);
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
+        client.DefaultRequestHeaders.Add("Origin", "null");
+        using var opaqueWrite = await client.PostAsync(apiPath, null, token);
+        Assert.Equal(HttpStatusCode.Forbidden, opaqueWrite.StatusCode);
         client.DefaultRequestHeaders.Authorization = null;
+        using var read = await client.GetAsync(path + "items", token);
+        Assert.Equal("item", await read.Content.ReadAsStringAsync(token));
+        Assert.Equal("null", Assert.Single(read.Headers.GetValues("Access-Control-Allow-Origin")));
+        Assert.Equal("GET, HEAD", string.Join(", ", read.Headers.GetValues("Access-Control-Allow-Methods")));
+        Assert.Contains("sandbox allow-scripts", Assert.Single(read.Headers.GetValues("Content-Security-Policy")));
+        foreach (var method in new[] { "POST", "PUT", "PATCH", "DELETE", "OPTIONS" })
+        {
+            using var request = new HttpRequestMessage(new HttpMethod(method), path + "items");
+            using var denied = await client.SendAsync(request, token);
+            Assert.Equal(HttpStatusCode.MethodNotAllowed, denied.StatusCode);
+            Assert.False(denied.Headers.Contains("Access-Control-Allow-Origin"));
+        }
+        client.DefaultRequestHeaders.Remove("Origin");
+        using var anonymousWrite = await client.PostAsync(apiPath, null, token);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymousWrite.StatusCode);
         using var redirect = await client.GetAsync(path + "redirect", token);
         Assert.Equal(HttpStatusCode.BadGateway, redirect.StatusCode);
         plugins.Approved = false;

@@ -32,7 +32,7 @@ Deno.test("non-approved plugins carry no action even with form and page", () => 
     plugin({
       approvalState: "PendingApproval",
       form: { fields: [] },
-      pageUrl: `/v1/plugins/acme-tools/ui/123-${"a".repeat(64)}/`,
+      pageUrl: `/plugin-ui/acme-tools/123-${"a".repeat(64)}/`,
     }),
   ]);
   assertEquals(picks.length, 1);
@@ -46,12 +46,12 @@ Deno.test("approved plugins expose their actions", () => {
   const picks = pluginPicks([
     plugin({
       form: { fields: [{ name: "q", type: "text" }] },
-      pageUrl: `/v1/plugins/acme-tools/ui/123-${"a".repeat(64)}/`,
+      pageUrl: `/plugin-ui/acme-tools/123-${"a".repeat(64)}/`,
     }),
   ]);
   const pick = picks[0] as PluginPick;
   assertEquals(pick.publishForm, true);
-  assertEquals(pick.pageUrl, `/v1/plugins/acme-tools/ui/123-${"a".repeat(64)}/`);
+  assertEquals(pick.pageUrl, `/plugin-ui/acme-tools/123-${"a".repeat(64)}/`);
 });
 
 Deno.test("unknown approval states read as pending", () => {
@@ -65,7 +65,7 @@ Deno.test("empty pageUrl is dropped from picks without crashing", () => {
 });
 
 Deno.test("plugin page links bind the selected identity and never expose grants in pick details", () => {
-  const pageUrl = `/v1/plugins/acme/ui/123-${"a".repeat(64)}/`;
+  const pageUrl = `/plugin-ui/acme/123-${"a".repeat(64)}/`;
   assertEquals(pluginPagePath(pageUrl, "acme"), pageUrl);
   assertEquals(pluginPagePath(pageUrl, "other"), undefined);
   assertEquals(pluginPicks([plugin({ id: "acme", pageUrl })])[0].detail, undefined);

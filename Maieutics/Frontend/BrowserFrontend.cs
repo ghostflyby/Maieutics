@@ -37,10 +37,10 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider? clo
         // host. Non-browser clients without Origin retain the existing bearer contract.
         app.Use(async (context, next) =>
         {
-            if (context.Request.Path.StartsWithSegments("/v1") &&
-                context.Request.Headers.Origin is { Count: > 0 } origin && origin.ToString() != Origin &&
-                !(origin.ToString() == "null" &&
-                  context.GetEndpoint()?.Metadata.GetMetadata<FrontendHost.PluginUiRoute>() is not null))
+            var api = context.Request.Path.StartsWithSegments("/v1");
+            var resource = context.GetEndpoint()?.Metadata.GetMetadata<FrontendHost.PluginUiRoute>() is not null;
+            if ((api || resource) && context.Request.Headers.Origin is { Count: > 0 } origin &&
+                origin.ToString() != Origin && !(resource && !api && origin.ToString() == "null"))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;

@@ -12,7 +12,10 @@ frontend paths, the versioned REST endpoints, and the per-session event WebSocke
   bootstrap grant (ADR 0058). This entry never relaxes the `/v1` bearer gate. Validate the exact
   loopback listener, Host/Origin, bounded/versioned body and atomic grant consumption. Treat the
   terminal launch link as deliberate credential delivery, never as an application diagnostic.
-- Every frontend request is authenticated by the per-process bearer token compared in constant time; the events
+- Only GET and HEAD on `/plugin-ui/` accept short-lived mount credentials signed with a
+  dedicated key. Opaque origins may read these resources. Writes require the authenticated
+  host channel under `/v1/`. Never log resource URLs or forward browser credentials.
+- Every frontend API request is authenticated by the per-process bearer token compared in constant time; the events
   WebSocket may take the token as a query parameter because the browser-standard WebSocket API cannot set headers.
 - Events are half-duplex (executable to frontend). The run stream never drops frames: backpressure closes the
   socket, and the client resumes with `sinceSequence` from its retained buffer.

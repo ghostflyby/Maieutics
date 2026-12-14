@@ -25,7 +25,8 @@ public sealed class PluginSurfaceTests
         Assert.DoesNotContain("127.0.0.1", link);
         Assert.Equal(page.PageUrl + "items?q=one",
             FrontendHost.ResolvePluginRequest(page, key, 11, link + "items?q=one")?.AbsoluteUri);
-        Assert.Null(FrontendHost.ResolvePluginRequest(page, key, 21, link));
+        Assert.Null(FrontendHost.ResolvePluginRequest(page, new byte[] { 42 }, 11, link));
+        Assert.Null(FrontendHost.ResolvePluginRequest(page, key, 101, link));
         Assert.Null(FrontendHost.ResolvePluginRequest(page with { ApprovalState = "PendingApproval" }, key, 11, link));
         Assert.Null(FrontendHost.ResolvePluginRequest(page with { PageUrl = "http://127.0.0.1:1234/new/plugins/a/" }, key, 11, link));
         Assert.Null(FrontendHost.ResolvePluginRequest(page with { Id = "b", PageUrl = "http://127.0.0.1:1234/private-token/plugins/b/" },

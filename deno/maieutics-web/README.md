@@ -130,7 +130,8 @@ Deno and complete generation. Existing `dist/` assets are still embedded when ge
 ## Plugin pages
 
 Plugin management opens an approved page on the frontend origin. The signed path under
-`/v1/plugins/{pluginId}/ui/` identifies one live gateway mount. Reload plugin management to obtain a
-fresh link after a mount change or expiry. The proxy validates approval on every request and rejects
-redirects. Page scripts run with an opaque origin and can fetch relative resources under their
-grant. The browser sends no Agent credentials to the plugin gateway.
+`/plugin-ui/{pluginId}/` identifies one live gateway mount for 90 seconds. It accepts GET and HEAD
+only. Writes require the authenticated frontend API. Reload plugin management to obtain a fresh link
+after a mount change or expiry. The proxy validates approval on every request and rejects redirects.
+Page scripts run with an opaque origin and can fetch relative resources under their grant. The
+browser sends no Agent credentials to the plugin gateway.

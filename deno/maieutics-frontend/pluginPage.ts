@@ -5,7 +5,7 @@ export function pluginPagePath(value: unknown, id: string): string | undefined {
     /[!'()*]/g,
     (char) => "%" + char.charCodeAt(0).toString(16).toUpperCase(),
   );
-  const prefix = `/v1/plugins/${encoded}/ui/`;
+  const prefix = `/plugin-ui/${encoded}/`;
   if (!value.startsWith(prefix) || !/^\d+-[0-9a-f]{64}\/$/.test(value.slice(prefix.length))) return;
   return value;
 }

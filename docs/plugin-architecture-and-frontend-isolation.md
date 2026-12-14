@@ -11,11 +11,11 @@ This document establishes the communication boundary between frontends, the `.NE
 
 ### 2.1 Single-Origin Kestrel Proxy for Plugin UI
 
-1. **Reverse-proxy through Kestrel**: Mount `/v1/plugins/{pluginId}/ui/{*path}` on `FrontendHost` and stream requests internally to the plugin host HTTP gateway.
+1. **Reverse-proxy through Kestrel**: Every `/v1` request, including plugin writes under `/v1/plugins/{pluginId}/ui/`, requires frontend authentication. Only the trusted host holds this credential. An approved page loads from `/plugin-ui/{pluginId}/{grant}/`. A separate per-host key signs the live mount and read methods. The grant permits repeated GET and HEAD requests for 90 seconds so a page can load subresources. Only these reads accept an opaque browser origin. Approval and mount identity are checked on each request. Gateway requests omit frontend credentials and cookies.
    - Frontends talk to a single origin/port; CSP `connect-src` stays fixed across plugin reloads and Remote-SSH forwarding works automatically.
 2. **Strict backend scope isolation**:
    - Frontend UI extensions (embedded panels, inspector tabs, or inline Vue islands) **never receive the global `/v1/agent/*` Bearer token**.
-   - Each mounted plugin UI receives a **plugin-scoped capability handle** that permits `fetch` **only** to `/v1/plugins/{pluginId}/ui/*` (pinning origin + path prefix, rejecting `..`, `//`, `\`, and redirects). Requests to `/v1/agent/*` or another plugin's `/v1/plugins/{otherId}/ui/*` are impossible from extension code.
+   - Each mounted plugin UI receives a **plugin-scoped capability handle** that permits resource reads **only** under `/plugin-ui/{pluginId}/{grant}/` (pinning origin + path prefix, rejecting `..`, `//`, `\`, and redirects). Requests to `/v1/agent/*` or another plugin's `/v1/plugins/{otherId}/ui/*` are impossible from extension code.
    - Relax standalone plugin HTML CSP from `connect-src 'none'` to `connect-src 'self'` scoped under its plugin path, while keeping `frame-ancestors` restricted to Maieutics frontends.
 3. **Explicit UI Capability Bridge**:
    - When a plugin UI needs host context (such as current `sessionId`, theme tokens, or triggering an approved plugin action), it calls a narrow, host-mediated UI bridge rather than raw kernel REST endpoints.
@@ -80,7 +80,7 @@ requires renewed approval. Only the declared worker can receive the listed event
 
 - Data-only `ui` forms invoke `submitTool` without a live worker.
 - Session and workspace panels persist independently of active turns.
-- Declarative **UI Contributions** (`sidebarView`, `inspectorTab`, `composerAction`, `toolbarAction`) render consistently in both `maieutics-web` and `maieutics-vscode`, backed either by declarative forms or an isolated plugin UI surface via `/v1/plugins/{pluginId}/ui/*`.
+- Declarative **UI Contributions** (`sidebarView`, `inspectorTab`, `composerAction`, `toolbarAction`) render consistently in both `maieutics-web` and `maieutics-vscode`, backed either by declarative forms or an isolated plugin UI surface via `/plugin-ui/{pluginId}/{grant}/`.
 
 ### 3.4 Virtual Resource Scheme Providers (`<scheme>://`)
 

@@ -13,17 +13,15 @@ import { callbackCodec } from "./core/codecs/callback.ts";
 import type { TransferArgs } from "./core/transfer.ts";
 import type { CodecValueTypes } from "./core/type-utils.ts";
 import type { ActorRegistry } from "./core/registry.ts";
-import {
-  type ActorHandle,
-  attachLazyIterator,
-  getActorRegistry,
-  type Remote,
-} from "./spawn_worker.ts";
-
+import { attachLazyIterator, getActorRegistry, type Remote } from "./spawn_worker.ts";
+import type { SpawnedProcess } from "./core/process_actor.ts";
 import { frameRecord, isResponse } from "./core/validation.ts";
 import { ActorTransportError } from "./core/lifetime.ts";
 
+export type { SpawnedProcess } from "./core/process_actor.ts";
+
 const actorRegistry = getActorRegistry();
+
 export interface SpawnProcessOptions<
   C extends readonly Codec<unknown>[] = readonly Codec<unknown>[],
 > {
@@ -36,13 +34,19 @@ export interface SpawnProcessOptions<
   /** Argument-side move policy for direct calls on the process transport. */
   transferArgs?: TransferArgs;
   /**
-   * Deno permissions granted to the child process (passed to Deno.Command's
-   * `permissions` option). The caller controls exactly what the actor process
-   * can access. Omit for an allow-everything (-A) child.
+   * Deno permissions granted to the child process (rendered as `--allow-*`
+   * launch flags). The caller controls exactly what the actor process can
+   * access. Omit for an allow-everything (-A) child.
    */
   permissions?: Deno.PermissionOptionsObject;
   /** Extra CLI args passed to the child `deno run` invocation (e.g. unstable flags). */
   denoArgs?: string[];
+  /**
+   * Complete child environment. When omitted the child inherits the parent
+   * environment; when provided it is the child's entire environment, so
+   * callers that need inheritance merge the parent environment themselves.
+   */
+  env?: Record<string, string | undefined>;
 }
 
 /**
@@ -65,6 +69,7 @@ export interface SpawnProcessOptions<
  *     permissions: { read: true },
  *   });
  *   await actor.add(1, 2);
+ *   console.log(actor.pid);
  */
 export async function spawnProcess<
   T,
@@ -72,18 +77,32 @@ export async function spawnProcess<
 >(
   entrypoint: string,
   options: SpawnProcessOptions<C> = {},
-): Promise<Remote<T, CodecValueTypes<C>> & ActorHandle> {
+): Promise<SpawnedProcess<T, CodecValueTypes<C>>> {
   return await connectProcessActor<T, C>(await startProcess(entrypoint, options), options);
 }
 
-async function startProcess(entrypoint: string, options: SpawnProcessOptions) {
+async function startProcess(
+  entrypoint: string,
+  options: Pick<SpawnProcessOptions, "permissions" | "denoArgs" | "env">,
+) {
   const { spawn: cpSpawn } = await import("node:child_process");
   const args = ["run", ...permissionArgs(options.permissions), entrypoint];
   if (options.denoArgs) args.splice(1, 0, ...options.denoArgs);
   const child = cpSpawn(Deno.execPath(), args, {
     stdio: ["ipc", "pipe", "pipe"],
     serialization: "advanced",
+    ...(options.env === undefined ? {} : { env: options.env }),
   } as never);
+  const pid = child.pid;
+  if (pid === undefined) {
+    // A failed spawn reports asynchronously through "error"; surface that
+    // failure instead of a synthetic one, and consume the event so it cannot
+    // escape as an unhandled listener error.
+    throw await new Promise<unknown>((resolve) => {
+      child.once("error", resolve);
+      child.once("exit", () => resolve(new Error("Actor process exited before startup.")));
+    });
+  }
   child.stdout?.resume();
   child.stderr?.resume();
   const exited = Promise.withResolvers<void>();
@@ -128,10 +147,9 @@ async function startProcess(entrypoint: string, options: SpawnProcessOptions) {
     transport.close(new Error("Actor process exited"));
   });
   child.once("error", (error) => {
-    if (!child.pid) exited.resolve();
     transport.close(error);
   });
-  return { child, transport, stop, completion: finished.promise };
+  return { pid, transport, stop, completion: finished.promise };
 }
 
 /** Map a Deno PermissionOptionsObject to `--allow-*` CLI flags for the child. */
@@ -146,6 +164,7 @@ function permissionArgs(permissions?: Deno.PermissionOptionsObject): string[] {
     "run",
     "sys",
     "ffi",
+    "import",
   ];
   for (const kind of kinds) {
     const value = permissions[kind];

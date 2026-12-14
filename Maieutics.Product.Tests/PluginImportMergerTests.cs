@@ -10,6 +10,7 @@ public sealed class PluginImportMergerTests
     [InlineData("@maieutics/plugin-sdk/actor/codec", "codec.ts")]
     [InlineData("@maieutics/plugin-sdk/actor/codecs", "codecs.ts")]
     [InlineData("@maieutics/plugin-sdk/actor/browser", "browser.ts")]
+    [InlineData("@maieutics/plugin-sdk/actor/binary-graph", "binary_graph.ts")]
     [InlineData("@ghostflyby/worker-actor", "mod.ts")]
     [InlineData("@ghostflyby/worker-actor/codec", "codec.ts")]
     [InlineData("@ghostflyby/worker-actor/codecs", "codecs.ts")]

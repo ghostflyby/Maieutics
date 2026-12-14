@@ -2,17 +2,17 @@
  * REPL process actor surface (ADR 0020, C1).
  *
  * This module is the `serveProcess` surface of the REPL child that the plugin
- * host derives via worker-actor's `spawnProcess` (see `process_main.ts`). The
- * host is the spawner of the REPL process and learns its pid through the actor
- * handshake; the pid report (`host.repl.spawned`) registers the broker policy
- * and the control-channel identity for the child BEFORE its first broker-gated
- * permission check can reach the broker (B3).
+ * host derives via `spawnProcess` (see `process_main.ts`). The host is the
+ * spawner of the REPL process and owns its pid from the spawn; the pid report
+ * (`host.repl.spawned`) registers the broker policy and the control-channel
+ * identity for the child BEFORE its first broker-gated permission check can
+ * reach the broker (B3).
  *
  * Execution channel (plan X, C1): the host-derived process runs the SAME real
  * REPL as the kernel-derived path — a `ReplClient` against the kernel's
  * `/v1/repl/eval/ws` and `/comm` channels with the shared `repl_worker` Aves
- * kernel. The actor surface stays control/query-only (`getPid`, `initialize`,
- * `status`, `disposeRepl`, `startRepl`); `execute` is intentionally not
+ * kernel. The actor surface stays control/query-only (`initialize`, `status`,
+ * `disposeRepl`, `startRepl`); `execute` is intentionally not
  * forwarded over the actor because the eval WebSocket already carries the full
  * execution machinery (backpressure, cancellation, blocking input, comm
  * delivery) and the dual-track transition keeps the eval channel live (ADR
@@ -24,10 +24,10 @@
  * pid. Every action the client takes on startup — reading the session env and
  * opening the eval/comm WebSockets — is broker-gated once
  * DENO_PERMISSION_BROKER_PATH is set, and the broker policy exists only after
- * the kernel processed the pid report. The host therefore calls
- * `pregestPid` (side-effect-free), reports the pid, then `initialize()`
- * (also side-effect-free), and finally `startRepl()` which lazily boots the
- * WebSocket client. The process never auto-starts the client at module load.
+ * the kernel processed the pid report. The host therefore reports the spawned
+ * pid, then calls `initialize()` (side-effect-free), and finally `startRepl()`
+ * which lazily boots the WebSocket client. The process never auto-starts the
+ * client at module load.
  *
  * Lifecycle: when the eval channel completes (the kernel's repl.eval.dispose,
  * a client failure, or a host-initiated shutdown), the client's run promise
@@ -57,9 +57,6 @@ const BROKER_PATH_ENV = "DENO_PERMISSION_BROKER_PATH";
 
 /** Identity + capability shape the host binds to a session. */
 export interface ReplProcessInfo {
-  /** Deno.pid of this REPL process, self-reported because the host's
-   * spawnProcess proxy does not expose it (worker-actor 0.4.0). */
-  pid: number;
   /** Session id bound by the host at spawn (from MAIEUTICS_REPL_SESSION). */
   sessionId: string;
   /** Session generation bound by the host at spawn (from MAIEUTICS_REPL_GENERATION). */
@@ -78,20 +75,6 @@ export interface ReplProcessStatus {
 
 export const rpc = {
   /**
-   * Pre-registration pid handshake (B3): returns the process pid WITHOUT any
-   * permission-gated operation. The host calls this right after spawn resolves,
-   * before the broker env can route the child's own permission checks, so it
-   * can report `host.repl.spawned` and the kernel can register the broker
-   * policy for this pid before `initialize()` runs (whose env reads are
-   * broker-gated when DENO_PERMISSION_BROKER_PATH is set). This method is
-   * optional on the host side (a child that lacks it falls back to
-   * `initialize()`), but must stay side-effect-free here.
-   */
-  pregestPid(): number {
-    return Deno.pid;
-  },
-
-  /**
    * Returns the forwarded broker address this process was launched with
    * (DENO_PERMISSION_BROKER_PATH). Present for the host-side env-forwarding
    * tests; never consulted by the REPL itself — the broker is attached by the
@@ -103,10 +86,10 @@ export const rpc = {
   },
 
   /**
-   * Initializes the REPL process actor. Returns the self-reported pid plus the
-   * host-bound session identity. The host calls this immediately after the
-   * pregest pid report so the broker policy for this pid is already registered
-   * (B2 then forwards the pid to the kernel broker and control channel).
+   * Initializes the REPL process actor. Returns the host-bound session
+   * identity. The host calls this after reporting the spawned pid so the
+   * broker policy for this pid is already registered (B2 then forwards the pid
+   * to the kernel broker and control channel).
    */
   initialize(): ReplProcessInfo {
     const sessionId = Deno.env.get(SESSION_ENV) ?? "";
@@ -118,7 +101,6 @@ export const rpc = {
       throw new Error(`${GENERATION_ENV} must be a non-negative integer.`);
     }
     return {
-      pid: Deno.pid,
       sessionId,
       generation,
     };

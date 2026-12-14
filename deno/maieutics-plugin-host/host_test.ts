@@ -1025,10 +1025,8 @@ Deno.test("a crashed repl process is removed from the registry", async () => {
   const pid = handle.pid;
   assert(isReplProcessAlive(pid), "repl process must be alive before the kill");
   Deno.kill(pid, "SIGKILL");
-  // The host's pid liveness monitor clears the registry once the child is
-  // gone. worker-actor's onDeath does not fire on a hard kill (the library
-  // does not wire child exit to the transport close), so the host-side monitor
-  // is the death signal; give it a bounded window to observe the exit.
+  // The child's exit closes the actor transport, so onDeath clears the
+  // registry; give the asynchronous death report a bounded window.
   for (let attempt = 0; attempt < 50 && repls.get("repl-test-4") !== undefined; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -1057,8 +1055,8 @@ Deno.test("a crashed repl process emits one exited report", async () => {
   const handle = await repls.spawnRepl(deriveRequest("repl-crash-1", 4));
   const pid = handle.pid;
   Deno.kill(pid, "SIGKILL");
-  // The liveness monitor (or onDeath) clears the registry and emits the exit;
-  // give the poll a bounded window.
+  // onDeath clears the registry and emits the exit; give the asynchronous
+  // death report a bounded window.
   for (let attempt = 0; attempt < 100 && repls.get("repl-crash-1") !== undefined; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
@@ -1197,8 +1195,8 @@ Deno.test("host.repl.derive injects the kernel env verbatim plus the forwarded b
       // ...and the broker address the host received is forwarded verbatim.
       const brokerPath = await handle.actor.pregestBrokerPath();
       assertEquals(brokerPath, broker.address);
-      // The host's own environment is restored after spawn: no kernel var leaks
-      // into the host process env.
+      // The host environment is never mutated: the kernel env only reaches the
+      // child through the spawn options.
       assertEquals(Deno.env.get("MAIEUTICS_REPL_DERIVE_MARKER"), undefined);
     } finally {
       await repls.disposeRepl("repl-derive-2");
@@ -1235,6 +1233,41 @@ Deno.test("host.repl.derive env never overwrites the host's own broker path", as
   } finally {
     if (previous === undefined) Deno.env.delete("MAIEUTICS_PERMISSION_BROKER");
     else Deno.env.set("MAIEUTICS_PERMISSION_BROKER", previous);
+  }
+});
+
+Deno.test("concurrent REPL derivations keep their own child environment", async () => {
+  const { reporter } = collectReports();
+  const repls = makeReplManager(reporter);
+  try {
+    const [first, second] = await Promise.all([
+      repls.spawnRepl(deriveRequest("repl-concurrent-1", 0, {
+        env: {
+          MAIEUTICS_REPL_SESSION: "repl-concurrent-1",
+          MAIEUTICS_REPL_GENERATION: "0",
+          MAIEUTICS_REPL_CONCURRENT: "first",
+        },
+      })),
+      repls.spawnRepl(deriveRequest("repl-concurrent-2", 1, {
+        env: {
+          MAIEUTICS_REPL_SESSION: "repl-concurrent-2",
+          MAIEUTICS_REPL_GENERATION: "1",
+          MAIEUTICS_REPL_CONCURRENT: "second",
+        },
+      })),
+    ]);
+    const [firstIdentity, secondIdentity] = await Promise.all([
+      first.actor.initialize(),
+      second.actor.initialize(),
+    ]);
+    // Each child captured its own spawn environment: a shared mutable host
+    // environment would let one derivation observe the other's session.
+    assertEquals(firstIdentity.sessionId, "repl-concurrent-1");
+    assertEquals(firstIdentity.generation, 0);
+    assertEquals(secondIdentity.sessionId, "repl-concurrent-2");
+    assertEquals(secondIdentity.generation, 1);
+  } finally {
+    await repls.disposeAll();
   }
 });
 

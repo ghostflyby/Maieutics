@@ -5,8 +5,8 @@
 // plugin host derives it, against a minimal in-test WebSocket "kernel" that
 // speaks the eval protocol (hello/ready), the /comm channel, the /ws control
 // bus, and the binary /v1/repl/output/ws endpoint, and verifies:
-//   - the B3 ordering: pregestPid/initialize resolve before startRepl boots
-//     the client (status stays idle until then);
+//   - the B3 ordering: the spawned pid and initialize resolve before startRepl
+//     boots the client (status stays idle until then);
 //   - startRepl completes the eval hello/ready handshake (status().ready);
 //   - a REAL Aves execution of `1 + 1` inside the shared repl_worker returns
 //     the value 2 over the eval WS (the fake kernel only relays the code and
@@ -270,15 +270,18 @@ Deno.test("host-derived REPL process runs the real REPL over the eval channel", 
       },
     });
     try {
-      // B3 ordering: pregestPid and initialize must not boot the client.
-      const pid = await actor.pregestPid();
-      assert(Number.isSafeInteger(pid) && pid > 0, "pregestPid must be positive");
+      // B3 ordering: the spawned pid is exposed and initialize must not boot
+      // the client.
+      assert(
+        Number.isSafeInteger(actor.pid) && actor.pid > 0,
+        "spawnProcess must expose the child pid",
+      );
       const idle = await actor.status();
       assertEquals(idle, { started: false, ready: false });
 
       const identity = await actor.initialize();
       assertEquals(identity.sessionId, SESSION_ID);
-      assertEquals(identity.pid, pid);
+      assertEquals(identity.generation, GENERATION);
 
       // startRepl boots the WebSocket client and completes the eval handshake.
       await actor.startRepl();

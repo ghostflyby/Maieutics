@@ -13,6 +13,14 @@ const counterObj = {
 };
 
 export const rpc = {
+  /** The child's own process id. */
+  processId(): number {
+    return Deno.pid;
+  },
+  /** Reads an environment variable as the child sees it. */
+  env(name: string): string | null {
+    return Deno.env.get(name) ?? null;
+  },
   add(a: number, b: number): number {
     return a + b;
   },

@@ -1,5 +1,6 @@
 /** Real browser conformance uses the same production binary graph codec as notebook Actors. */
-import { createBinaryGraphCodec, type WireCodec } from "../browser.ts";
+import { createBinaryGraphCodec } from "../binary_graph.ts";
+import type { WireCodec } from "../browser.ts";
 export const testWireCodec = createBinaryGraphCodec();
 
 /** Deliberately plain JSON: success-response undefined fields are omitted by JSON.stringify. */

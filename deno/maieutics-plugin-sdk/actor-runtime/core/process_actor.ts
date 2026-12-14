@@ -8,8 +8,23 @@ import { type ActorHandle, type Remote, spawn, type SpawnOptions } from "../spaw
 export interface ProcessActorOwner {
   readonly transport: Transport;
   readonly completion: Promise<void>;
+  /** OS process id assigned to the launched child. */
+  readonly pid: number;
   stop(): Promise<void>;
 }
+
+/**
+ * A process actor: the remote RPC surface, the actor lifecycle handle, and the
+ * pid of the spawned child. `pid` is reserved by the handle, so a remote
+ * member with the same name is not exposed.
+ */
+export type SpawnedProcess<T, Pass = never> =
+  & Omit<Remote<T, Pass>, "pid">
+  & ActorHandle
+  & {
+    /** OS process id assigned to the launched child. */
+    readonly pid: number;
+  };
 
 /** Establish the Actor while retaining both startup and child-shutdown failures. */
 export async function connectProcessActor<
@@ -18,7 +33,7 @@ export async function connectProcessActor<
 >(
   owner: ProcessActorOwner,
   options: SpawnOptions<C> = {},
-): Promise<Remote<T, CodecValueTypes<C>> & ActorHandle> {
+): Promise<SpawnedProcess<T, CodecValueTypes<C>>> {
   void owner.completion.catch(() => {});
   let actor: Remote<T, CodecValueTypes<C>> & ActorHandle;
   try {
@@ -40,6 +55,7 @@ export async function connectProcessActor<
   void completion.catch(() => {});
   return new Proxy(actor, {
     get(target, property) {
+      if (property === "pid") return owner.pid;
       if (property === "completion") return completion;
       if (property === "dispose") {
         return () => {
@@ -49,5 +65,5 @@ export async function connectProcessActor<
       }
       return Reflect.get(target, property);
     },
-  });
+  }) as SpawnedProcess<T, CodecValueTypes<C>>;
 }

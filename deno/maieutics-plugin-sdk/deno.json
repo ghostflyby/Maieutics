@@ -15,13 +15,15 @@
     "./actor": "./actor-runtime/mod.ts",
     "./actor/codec": "./actor-runtime/codec.ts",
     "./actor/codecs": "./actor-runtime/codecs.ts",
-    "./actor/browser": "./actor-runtime/browser.ts"
+    "./actor/browser": "./actor-runtime/browser.ts",
+    "./actor/binary-graph": "./actor-runtime/binary_graph.ts"
   },
   "imports": {
     "@vue/reactivity": "npm:@vue/reactivity@3.5.13/dist/reactivity.esm-browser.prod.js",
     "@maieutics/plugin-sdk/actor": "./actor-runtime/mod.ts",
     "@maieutics/plugin-sdk/actor/codec": "./actor-runtime/codec.ts",
     "@maieutics/plugin-sdk/actor/codecs": "./actor-runtime/codecs.ts",
+    "@maieutics/plugin-sdk/actor/binary-graph": "./actor-runtime/binary_graph.ts",
     "@ghostflyby/worker-actor": "./actor-runtime/mod.ts",
     "@ghostflyby/worker-actor/codec": "./actor-runtime/codec.ts",
     "@ghostflyby/worker-actor/codecs": "./actor-runtime/codecs.ts",

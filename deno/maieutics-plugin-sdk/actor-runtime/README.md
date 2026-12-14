@@ -51,16 +51,15 @@ by both peers. Successful RPC replies may omit `value`; omission means `undefine
 codecs support `void` RPC and callback results without an undefined marker. Explicit `null` remains
 `null`. Other payload values still follow the chosen codec's documented value contract. No browser
 wire encoding is chosen implicitly. `createBinaryGraphCodec()` supplies the portable production
-encoding in ADR 0055: cyclic/shared graphs, native binary spans and bounded object tables. The real
-browser conformance suite uses that same codec. Hosts establish and authorize an OPEN WebSocket
-before handing ownership to `webSocketTransport`.
+encoding in ADR 0055: cyclic/shared graphs, native binary spans and bounded object tables. It is a
+separate `@maieutics/plugin-sdk/actor/binary-graph` entry, so the browser connection entry stays
+lean for hosts that only need JSON value codecs. The real browser conformance suite uses that same
+codec. Hosts establish and authorize an OPEN WebSocket before handing ownership to
+`webSocketTransport`.
 
 ```ts
-import {
-  createActorConnection,
-  createBinaryGraphCodec,
-  webSocketTransport,
-} from "@maieutics/plugin-sdk/actor/browser";
+import { createActorConnection, webSocketTransport } from "@maieutics/plugin-sdk/actor/browser";
+import { createBinaryGraphCodec } from "@maieutics/plugin-sdk/actor/binary-graph";
 
 // socket is OPEN and host-authorized; both peers explicitly select this encoding.
 const wireCodec = createBinaryGraphCodec();
@@ -87,25 +86,26 @@ plugin diagnostics on the shared Worker global. `spawn(transport)` uses a dedica
 endpoint and fails its owner on malformed frames, including records without `type`.
 
 Worker/process Actor handles reserve `dispose`, `completion`, and `then` from the remote method
-surface. Pool factories are evaluated synchronously: construction failures reach the caller and
-cancel already-starting members. If members have already started, the thrown
-`ActorPoolConstructionError` exposes the original error as `cause` and a `completion` promise; await
-that promise to observe the construction failure together with any cleanup failures. A replacement
-factory failure is reported through `onMemberDead`. Routed/pinned calls retain their selected
-member's own failure, including death during selection; another slot's failure cannot replace it.
-Calls with no selected member use a pool-wide factory failure only when no member is live.
-Replacements run on owned, cancellable tasks so repeated handshake failures cannot recurse
-synchronously. Disposal cancels scheduled replacements and joins startup and retired-member cleanup.
-`dispose()` terminates the owner and returns the shared `completion` promise; codec cleanup failures
-are reported there after other teardown stages finish. `failAll()` is terminal and idempotent: it
-requests all cleanup without throwing, rejects later codec admission, and `join()` reports recorded
-cleanup errors. Actor-side `serveWorker`/`serveProcess`/`serveNode` return a runtime handle with the
-same observable completion. Channel/transport `close()` makes the terminal transition synchronously
-without throwing observer errors; `completion` joins owned channel cleanup and reports bounded, flat
-aggregates deduplicated by error identity. Distinct errors with the same message remain distinct.
-Close observers are synchronous and protected even when registered late. Reading that
-channel/transport's `completion` again includes late failures; a previously returned, settled
-promise remains a snapshot. `messageerror` establishes a decode cause before cleanup.
+surface; process handles also reserve `pid`. Pool factories are evaluated synchronously:
+construction failures reach the caller and cancel already-starting members. If members have already
+started, the thrown `ActorPoolConstructionError` exposes the original error as `cause` and a
+`completion` promise; await that promise to observe the construction failure together with any
+cleanup failures. A replacement factory failure is reported through `onMemberDead`. Routed/pinned
+calls retain their selected member's own failure, including death during selection; another slot's
+failure cannot replace it. Calls with no selected member use a pool-wide factory failure only when
+no member is live. Replacements run on owned, cancellable tasks so repeated handshake failures
+cannot recurse synchronously. Disposal cancels scheduled replacements and joins startup and
+retired-member cleanup. `dispose()` terminates the owner and returns the shared `completion`
+promise; codec cleanup failures are reported there after other teardown stages finish. `failAll()`
+is terminal and idempotent: it requests all cleanup without throwing, rejects later codec admission,
+and `join()` reports recorded cleanup errors. Actor-side `serveWorker`/`serveProcess`/`serveNode`
+return a runtime handle with the same observable completion. Channel/transport `close()` makes the
+terminal transition synchronously without throwing observer errors; `completion` joins owned channel
+cleanup and reports bounded, flat aggregates deduplicated by error identity. Distinct errors with
+the same message remain distinct. Close observers are synchronous and protected even when registered
+late. Reading that channel/transport's `completion` again includes late failures; a previously
+returned, settled promise remains a snapshot. `messageerror` establishes a decode cause before
+cleanup.
 
 AbortSignal codecs release both endpoints after terminal status. A signal retained for later use is
 a live capability and consumes a channel until abort, explicit release, or owner closure; RPC return

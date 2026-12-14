@@ -95,11 +95,11 @@ Deno.test("dispose with throwing codec cleanup returns a rejection after Worker 
 });
 
 Deno.test("process cleanup failure is reported after the child has exited", async () => {
-  const actor = await spawnProcess<{ pid(): number }>(
+  const actor = await spawnProcess<{ processId(): number }>(
     new URL("./test_fixtures/lifecycle/process.ts", import.meta.url).href,
     { codecs: [throwingCleanupCodec] },
   );
-  const pid = await actor.pid();
+  const pid = actor.pid;
   await assertRejects(() => actor.dispose(), AggregateError, "cleanup");
   assertThrows(
     () => processKill(pid, 0),

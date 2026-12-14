@@ -1,16 +1,17 @@
 # Maieutics plugin SDK
 
 The SDK includes the product-owned Actor runtime under `actor-runtime/` (ADR 0052), exported as
-`@maieutics/plugin-sdk/actor`, `/actor/codec`, `/actor/codecs`, and `/actor/browser`. Host, SDK, and
-REPL use the same local sources; no separate `worker-actor` JSR package is required. Its license,
-origin commit, boundaries, and test command are documented in
+`@maieutics/plugin-sdk/actor`, `/actor/codec`, `/actor/codecs`, `/actor/browser`, and
+`/actor/binary-graph`. Host, SDK, and REPL use the same local sources; no separate `worker-actor`
+JSR package is required. Its license, origin commit, boundaries, and test command are documented in
 [the runtime README](actor-runtime/README.md). The browser entry provides explicitly owned,
 bidirectional Actor connections with host-selected encoding (ADR 0053). It grants no notebook
 session or kernel authority by itself.
 
-`createBinaryGraphCodec` offers the bounded, versioned native-binary graph format in ADR 0055.
-Cycles/shared references, typed views, native errors and raw bytes cross browser, Node and Deno
-peers without textual binary encoding. Existing host V8 adapters retain their encoding.
+`createBinaryGraphCodec` on `/actor/binary-graph` offers the bounded, versioned native-binary graph
+format in ADR 0055. Cycles/shared references, typed views, native errors and raw bytes cross
+browser, Node and Deno peers without textual binary encoding. Existing host V8 adapters retain their
+encoding.
 
 SDK for writing Maieutics script plugins. A plugin is a standard Deno package:
 

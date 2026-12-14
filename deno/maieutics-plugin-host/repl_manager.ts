@@ -3,7 +3,7 @@
  *
  * The plugin host is the spawner of the Deno REPL. Unlike plugin workers
  * (spawned as `Worker` actors via `spawn()`), the REPL is spawned as a separate
- * PROCESS via worker-actor's `spawnProcess` — the REPL is the carrier of the
+ * PROCESS via the actor runtime's `spawnProcess` — the REPL is the carrier of the
  * kernel's permission policy and must live in its own process boundary (ADR
  * 0020 decision 1), not in a host-owned worker.
  *
@@ -12,9 +12,8 @@
  *   kernel sends `host.repl.derive` over the control bus (B5b) — the host no
  *     longer decides the entry/env/permission shell itself (B1 skeleton default)
  *   -> host.spawnRepl({ sessionId, generation, entryUrl, env, permissions })
- *     -> spawnProcess(entryUrl) with the kernel's static permission shell
- *     -> REPL child pregest frame (the host learns the child pid before any
- *        broker-gated permission check the child can make)
+ *     -> spawnProcess(entryUrl, { env }) with the kernel's static permission
+ *        shell; the host owns the child pid from the spawn itself
  *     -> host emits `host.repl.spawned` over the control bus (B3)
  *     -> REPL child rpc.initialize() (env reads now resolve through the broker
  *        policy the kernel registered for the reported pid)
@@ -36,7 +35,12 @@
  * contract this manager implements.
  */
 
-import { type ActorHandle, type Remote, spawnProcess } from "@maieutics/plugin-sdk/actor";
+import {
+  type ActorHandle,
+  type Remote,
+  type SpawnedProcess,
+  spawnProcess,
+} from "@maieutics/plugin-sdk/actor";
 import type { ReplEnvelope } from "../shared/protocol.ts";
 import type {
   HostReplDerivePayload,
@@ -44,19 +48,7 @@ import type {
   HostReplReport,
   HostReplRpc,
 } from "./host_repl_protocol.ts";
-
-const SESSION_ENV = "MAIEUTICS_REPL_SESSION";
-const GENERATION_ENV = "MAIEUTICS_REPL_GENERATION";
-/** The kernel hands the broker address to the host under this name; the host
- * itself must NOT consult the broker (it runs with full launch-time grants and
- * no registered policy) and only forwards the address to the REPL child as
- * DENO_PERMISSION_BROKER_PATH (B2 env contract). */
-const BROKER_ENV = "MAIEUTICS_PERMISSION_BROKER";
-/** Deno's own broker env: when set at process launch the broker is the single
- * authority for every explicit permission check the process makes. */
-const BROKER_PATH_ENV = "DENO_PERMISSION_BROKER_PATH";
-/** Poll interval of the host-side pid liveness monitor. */
-const LIVENESS_POLL_MS = 200;
+import { BROKER_ENV, buildReplChildEnvironment } from "./repl_environment.ts";
 
 /** Static permission shell for the REPL child at spawn when the derive
  * instruction carries no `permissions` (B5a default). This is the broker's
@@ -91,7 +83,7 @@ export interface ReplManagerOptions {
   reporter?: ReplReporter;
 }
 
-/** One derived REPL process: its self-reported pid plus the actor handle. */
+/** One derived REPL process: the pid assigned at spawn plus the actor handle. */
 export interface ReplHandle {
   readonly sessionId: string;
   readonly generation: number;
@@ -159,16 +151,9 @@ const PERMISSION_KINDS = [
   "import",
 ] as const;
 
-/**
- * The pid the REPL child reports back to the host. worker-actor 0.4.0's
- * spawnProcess does not expose the spawned child pid and has no env option; to
- * learn the pid the host must round-trip through the child. The child reports
- * it twice: in a pregest handshake that runs at module top level BEFORE the
- * broker env can matter (so the host can emit `host.repl.spawned` before the
- * child's first broker-gated permission check), and again from
- * rpc.initialize(). A reported pid is accepted when it is a safe integer and
- * differs from the host's own pid.
- */
+/** Accepts the child pid only when it is a positive safe integer that cannot
+ * be the host's own pid (a spawn that resolves to the host pid would make the
+ * kernel register the wrong process with the broker). */
 export function isValidReplPid(pid: number): boolean {
   return pid !== Deno.pid && Number.isSafeInteger(pid) && pid > 0;
 }
@@ -370,14 +355,20 @@ export class ReplManager {
       : { ...request.permissions };
     // The REPL child reads its session identity, broker address, and every
     // kernel-decided variable from the environment captured at launch. The
-    // kernel env is authoritative; the host only appends the broker address +
-    // Windows SystemRoot (never guessing or overwriting kernel entries).
-    const restoreEnv = this.#injectChildEnv(request.env ?? {}, sessionId, generation);
-    let actor: Remote<HostReplRpc> & ActorHandle;
+    // kernel env is authoritative; the host only appends the broker address
+    // (never guessing or overwriting kernel entries).
+    const env = buildReplChildEnvironment(
+      Deno.env.toObject(),
+      request.env ?? {},
+      { sessionId, generation },
+      Deno.env.get(BROKER_ENV),
+    );
+    let actor: SpawnedProcess<HostReplRpc>;
     try {
       actor = await spawnProcess<HostReplRpc>(
         resolveReplEntry(entryUrl),
         {
+          env,
           permissions,
           onDeath: (reason: unknown) => this.#handleDeath(sessionId, generation, reason),
         },
@@ -387,49 +378,24 @@ export class ReplManager {
         error instanceof Error ? error.message : String(error),
         "spawn",
       );
-    } finally {
-      // Deno reads DENO_PERMISSION_BROKER_PATH at launch; restoring the host's
-      // own environment before the handshake resolves keeps the host's later
-      // permission checks on their full-grant flags.
-      restoreEnv();
     }
 
-    // The pid comes from the child itself: spawnProcess (worker-actor 0.4.0)
-    // does not expose the spawned process id. The child reports Deno.pid from
-    // the pregest frame; the host reports it to the kernel BEFORE calling
-    // initialize() so the broker policy the kernel registers for the pid is in
-    // place when the child's first broker-gated permission check (the env reads
-    // inside initialize) arrives.
-    let pid: number;
-    try {
-      pid = await this.#requestPid(actor);
-    } catch (error) {
-      // Pre-pid failure: no report reached the kernel yet, so the caller
-      // reports deriveFailed. Dispose the child so a broken handshake does not
-      // leak the process.
+    // The spawn owns the pid; report it to the kernel BEFORE initialize() so
+    // the broker policy is in place when the child's first broker-gated
+    // permission check (the env reads inside initialize) arrives.
+    const pid = actor.pid;
+    if (!isValidReplPid(pid)) {
       await actor.dispose().catch(() => {});
       throw new ReplDeriveError(
-        error instanceof Error ? error.message : String(error),
+        `The REPL process for session '${sessionId}' was spawned with an invalid pid ${pid}.`,
         "spawn",
       );
     }
     if (report) this.#emitSpawned(sessionId, generation, pid, report);
 
-    let info: { pid: number; sessionId: string; generation: number };
+    let info: { sessionId: string; generation: number };
     try {
       info = await actor.initialize();
-      if (!isValidReplPid(info.pid)) {
-        throw new Error(`REPL process for session '${sessionId}' reported an invalid pid.`);
-      }
-      if (info.pid !== pid) {
-        // The pregest and initialize handshakes must report the same process;
-        // a mismatch means the child re-executed between the two or misread its
-        // own pid.
-        throw new Error(
-          `REPL process for session '${sessionId}' reported pid ${info.pid} after the ` +
-            `pregest pid ${pid}.`,
-        );
-      }
       if (info.sessionId !== sessionId) {
         // The child must be the REPL for this session; mismatched identity means
         // the host passed the wrong session env or the child read a stale one.
@@ -466,7 +432,6 @@ export class ReplManager {
       report,
     };
     this.#repls.set(sessionId, handle);
-    this.#startLivenessMonitor(sessionId, handle);
     console.error(
       `[plugin-host] derived REPL process for session '${sessionId}' generation ` +
         `${generation}: pid ${pid}.`,
@@ -474,7 +439,7 @@ export class ReplManager {
     // C1: boot the real WebSocket REPL client inside the child (eval + comm
     // channels + the Aves worker). The kernel session factory waits for the
     // eval channel, so the child must connect it. The B3 ordering is preserved:
-    // startRepl runs AFTER the pregest pid report (registered the broker policy
+    // startRepl runs AFTER the spawned pid report (registered the broker policy
     // and the session identity) and after initialize(); the child's broker-gated
     // connects therefore resolve against the kernel-registered policy. Without
     // the kernel env contract (tests / no-kernel runs) startRepl fails fast and
@@ -533,107 +498,6 @@ export class ReplManager {
     return permissions;
   }
 
-  /**
-   * Merges the kernel-provided child env with the host-only additions (broker
-   * path, Windows SystemRoot) onto the host's own process environment around
-   * one spawn, because worker-actor 0.4.0's spawnProcess has no env option and
-   * the child captures its environment at launch. Returns the restore closure.
-   * This is safe only while spawnRepl calls are serialized (the host drives
-   * REPL sessions one at a time in the skeleton); concurrent derivations would
-   * race on the shared environment. B1's single-threaded skeleton assumption
-   * is documented in place.
-   *
-   * Merge rules (B5a, see `host_repl_protocol.ts`):
-   * - the kernel env is authoritative: the host never overwrites a
-   *   kernel-provided value;
-   * - when the kernel env omits MAIEUTICS_REPL_SESSION / MAIEUTICS_REPL_GENERATION
-   *   (direct API calls), the host fills them from the request identity;
-   * - the broker address is forwarded verbatim under DENO_PERMISSION_BROKER_PATH
-   *   from the host's own MAIEUTICS_PERMISSION_BROKER. When the host was
-   *   launched without a broker, the env stays unset so the child launches
-   *   with the static shell only (tests / no-kernel runs);
-   * - on Windows the host appends its own SystemRoot; the kernel env already
-   *   carries MAIEUTICS_REPL_PIPE when the pipe bootstrap is in use, and the
-   *   host never invents a pipe name.
-   */
-  #injectChildEnv(
-    env: Record<string, string>,
-    sessionId: string,
-    generation: number,
-  ): () => void {
-    const previous = new Map<string, string | undefined>();
-    const set = (key: string, value: string): void => {
-      if (!previous.has(key)) previous.set(key, Deno.env.get(key));
-      Deno.env.set(key, value);
-    };
-    for (const [key, value] of Object.entries(env)) set(key, value);
-    if (!Object.hasOwn(env, SESSION_ENV)) set(SESSION_ENV, sessionId);
-    if (!Object.hasOwn(env, GENERATION_ENV)) set(GENERATION_ENV, String(generation));
-    const broker = Deno.env.get(BROKER_ENV);
-    if (broker !== undefined && broker.length > 0) set(BROKER_PATH_ENV, broker);
-    if (Deno.build.os === "windows") {
-      const systemRoot = Deno.env.get("SystemRoot");
-      if (systemRoot !== undefined && systemRoot.length > 0) set("SystemRoot", systemRoot);
-    }
-    return () => {
-      for (const [key, value] of previous) {
-        if (value === undefined) Deno.env.delete(key);
-        else Deno.env.set(key, value);
-      }
-    };
-  }
-
-  /**
-   * Host-side liveness monitor: polls the REPL child pid and clears the registry
-   * when the process is gone. This is the reliable death signal for the
-   * skeleton because worker-actor 0.4.0's `onDeath` only fires when the IPC
-   * channel closes (crash / handshake failure), not when the child is killed
-   * outright (e.g. SIGKILL) — the library never wires `child.on("exit")` to the
-   * transport close. The host owns the pid, so it can and must watch it.
-   * Polling stops once the handle leaves the registry (dispose / onDeath).
-   */
-  #startLivenessMonitor(sessionId: string, handle: ReplHandle): void {
-    const timer = setInterval(() => {
-      if (this.#repls.get(sessionId) !== handle) {
-        clearInterval(timer);
-        return;
-      }
-      let alive = true;
-      try {
-        Deno.kill(handle.pid, 0);
-      } catch {
-        alive = false;
-      }
-      if (!alive) {
-        clearInterval(timer);
-        this.#handleDeath(
-          sessionId,
-          handle.generation,
-          new Error(`REPL process ${handle.pid} is no longer alive.`),
-        );
-      }
-    }, LIVENESS_POLL_MS);
-  }
-
-  /** Requests the child pid through the pregest rpc so the host can emit
-   * `host.repl.spawned` before any broker-gated child request. The pregest
-   * handshake is required: falling back to `initialize()` would run the
-   * child's broker-gated env reads before the pid report reached the kernel
-   * (a 10s broker wait then a default deny). The pid is only reported onward
-   * after it passes {@link isValidReplPid}; a bogus pid must not reach the
-   * kernel (the .NET side rejects pid <= 0, but a negative or NaN report
-   * would fail the handshake on the way there). */
-  async #requestPid(actor: Remote<HostReplRpc> & ActorHandle): Promise<number> {
-    if (typeof actor.pregestPid !== "function") {
-      throw new Error("The REPL child does not expose the pregest pid handshake.");
-    }
-    const pid = await actor.pregestPid();
-    if (!isValidReplPid(pid)) {
-      throw new Error(`The REPL child reported an invalid pid ${pid}.`);
-    }
-    return pid;
-  }
-
   /** Emits `host.repl.spawned`. The reporter is guaranteed to exist (spawnRepl
    * refuses to run without it when reporting is enabled), but the bus may have
    * dropped meanwhile; a failed report is logged, not fatal — the child is
@@ -655,8 +519,8 @@ export class ReplManager {
   }
 
   /** Emits `host.repl.exited` exactly once per handle. disposeRepl marks the
-   * handle stopped before emitting; a later liveness/onDeath report sees no
-   * running handle and stays silent. */
+   * handle stopped before emitting; a later onDeath report sees no running
+   * handle and stays silent. */
   #emitExited(
     sessionId: string,
     generation: number,

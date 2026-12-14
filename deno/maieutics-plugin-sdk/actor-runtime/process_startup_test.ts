@@ -11,6 +11,7 @@ Deno.test("spawnProcess ownership preserves startup failure when stop also rejec
   const creation = connectProcessActor({
     transport,
     completion: stopped.promise,
+    pid: 4242,
     stop() {
       stopCalls++;
       stopped.reject(cleanup);
@@ -32,6 +33,7 @@ Deno.test("spawnProcess ownership retains the original startup error when stop s
   const creation = connectProcessActor({
     transport,
     completion: stopped.promise,
+    pid: 4242,
     stop() {
       stopped.resolve();
       return stopped.promise;

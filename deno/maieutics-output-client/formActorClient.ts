@@ -1,8 +1,8 @@
 import type { ActorConnection, MessageTransport } from "@maieutics/plugin-sdk/actor/browser";
+import { BINARY_GRAPH_CODEC } from "@maieutics/plugin-sdk/actor/binary-graph";
 import {
   ActorTransportError,
   attachment,
-  BINARY_GRAPH_CODEC,
   binaryFrame,
   binaryFrameSize,
   createActorConnection,

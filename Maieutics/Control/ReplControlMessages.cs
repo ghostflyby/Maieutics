@@ -208,6 +208,9 @@ internal static class ReplExtensionPointName
     public const string McpAdjust = "McpAdjust";
     public const string AgentToolPreInvoke = "AgentToolPreInvoke";
     public const string AgentToolPostInvoke = "AgentToolPostInvoke";
+    public const string Command = "Command";
+    public const string ContextProvider = "ContextProvider";
+    public const string ResourceProvider = "ResourceProvider";
     public const string SessionLifecycle = "SessionLifecycle";
     public const string ToolPreInvoke = "ToolPreInvoke";
     public const string ToolPostInvoke = "ToolPostInvoke";
@@ -247,7 +250,8 @@ internal static class ReplExtensionPointName
     public static string? Canonicalize(string name)
     {
         foreach (var candidate in (string[])[McpDiscover, McpAdjust, ToolPreInvoke, ToolPostInvoke, Tool, UiEvent,
-                     Skills, SystemPrompt, ModelProviderAuth, ChatProvider, AgentToolPreInvoke, AgentToolPostInvoke, SessionLifecycle])
+                     Skills, SystemPrompt, ModelProviderAuth, ChatProvider, AgentToolPreInvoke, AgentToolPostInvoke, SessionLifecycle,
+                     Command, ContextProvider, ResourceProvider])
             if (name.Equals(candidate, StringComparison.OrdinalIgnoreCase))
                 return candidate;
         return null;

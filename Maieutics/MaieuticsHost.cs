@@ -793,6 +793,8 @@ public static class MaieuticsHost
         foreach (var custom in options.CustomProviders)
             providers.Add(new HttpBridgeResourceProvider(client, custom));
 
+        providers.Add(new PluginResourceProvider(() => services.GetRequiredService<PluginHostManager>(),
+            () => services.GetRequiredService<ResourceRegistry>()));
         return providers;
     }
 

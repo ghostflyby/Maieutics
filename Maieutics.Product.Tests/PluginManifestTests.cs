@@ -713,7 +713,7 @@ public sealed class PluginManifestTests
         // name — with or without a compute form.
         Assert.EndsWith(
             $"(known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
-            $"SystemPrompt, {ModelProviderContributionKind.Instance.KindName}).",
+            $"SystemPrompt, {ModelProviderContributionKind.Instance.KindName}, Command, ContextProvider, ResourceProvider).",
             diagnostic);
     }
 

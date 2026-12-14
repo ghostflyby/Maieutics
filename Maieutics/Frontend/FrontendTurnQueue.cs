@@ -315,10 +315,10 @@ internal sealed class FrontendTurnQueue(
         _disposal.TrySetResult();
     }
 
-    private static void ValidateItemText(string text)
+    private void ValidateItemText(string text)
     {
         // Command cells stay client-orchestrated on the turn endpoint; they never queue.
-        if (MaieuticsCommandLanguage.IsCommandCell(text))
+        if (service.IsCommand(text))
             throw new FrontendFailureException(
                 FrontendErrors.InvalidRequest,
                 "Commands are submitted on the turn endpoint, not the queue.");

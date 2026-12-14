@@ -315,3 +315,33 @@ model action-result RPC require the subsequent catalog/model protocol.
 Form code opens no filesystem, environment or network access itself: the owner supplies comm
 transport, or the kernel enforces the plugin capability. The headless Vue import uses the pinned
 production ESM and needs no NODE_ENV grant. Browser form code performs no automatic I/O.
+
+## Commands, attachments and resources
+
+Select the worker export in the approved manifest. Each extension entry contributes to the
+declaration fingerprint. Duplicate names within a kind are unavailable. Built-in names and reserved
+resource schemes retain their owners.
+
+```json
+{
+  "entrypoints": { "worker": { "main": ["./mod.ts"] } },
+  "extensions": {
+    "Command": [{ "provider": "main", "name": "review" }],
+    "ContextProvider": [{ "provider": "main", "name": "issue" }],
+    "ResourceProvider": [{ "provider": "main", "scheme": "issue" }]
+  }
+}
+```
+
+Use `defineExtensionPoint` with the matching kind. A worker exports one handler per kind and uses
+`request.name` to distinguish declarations. Each handler receives an AbortSignal named `signal`.
+Calls have a five-second deadline. Check cancellation before side effects.
+
+- `/review` uses `complete` for argument suggestions and `execute` for a Markdown response. Return
+  `{ matches: string[] }` or `{ markdown: string }`. The argument text is in `input`.
+- `@issue/` calls `suggest` with the search suffix. Return `{ matches: string[] }`. Selection stores
+  the name and a session-bound reference. At admission, `resolve` receives the selected name in
+  `input` and returns `{ text: string }`. Select again after a worker generation change.
+- `list` returns `{ resources: [{ uri, name, mimeType }] }` for the declared scheme. `read` receives
+  the URI in `input` and returns `{ text, mimeType }` or `{ base64, mimeType }` up to `maxBytes` (at
+  most 512 KiB). The catalog, `read_text` and REPL `fetch` use the same registry.

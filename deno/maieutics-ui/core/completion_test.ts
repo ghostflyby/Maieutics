@@ -235,3 +235,22 @@ Deno.test("stripTriggerToken removes the inline token cleanly without doubling w
   assertEquals(stripTriggerToken("run $rev now", 4, 8), { text: "run now", caret: 4 });
   assertEquals(stripTriggerToken("/rev", 0, 4), { text: "", caret: 0 });
 });
+
+Deno.test("plugin references keep the inline selection range and coexist with prompts", () => {
+  const draft = "review @issue/12";
+  const trigger = detectCompletionTrigger(draft, draft.length);
+  assertEquals(trigger?.query, "issue/12");
+  const attachment = { provider: "issue", name: "123", reference: "a".repeat(64) };
+  const suggestions = mergeCompletionSuggestions(draft.length, {
+    tokenStart: 7,
+    tokenEnd: draft.length,
+    matches: [],
+    attachments: [attachment],
+  }, matchContextSuggestions(catalog, "", 7, draft.length));
+  assertEquals(suggestions[0].kind, "plugin");
+  assertEquals(suggestions.some((item) => item.kind === "prompt"), true);
+  assertEquals(
+    stripTriggerToken(draft, suggestions[0].tokenStart, suggestions[0].tokenEnd).text,
+    "review ",
+  );
+});

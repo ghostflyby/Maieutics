@@ -1,5 +1,12 @@
 /** Provider-neutral frontend v1 input. Binary data travels only through object ingestion. */
+export interface PluginAttachment {
+  readonly name: string;
+  readonly provider: string;
+  readonly reference: string;
+}
+
 export type InputContext =
+  | (PluginAttachment & { readonly kind: "plugin" })
   | { readonly kind: "skill"; readonly name: string }
   | {
     readonly kind: "prompt";
@@ -45,6 +52,7 @@ export interface CommandCompletion {
   tokenStart: number;
   tokenEnd: number;
   matches: readonly string[];
+  attachments?: readonly PluginAttachment[];
 }
 
 /** Validate host bridge input before allocating files, dispatching requests, or retaining drafts. */
@@ -61,6 +69,20 @@ export function readStructuredInput(value: unknown): StructuredInput {
   if (characters > MaximumInputCharacters) throw new InputCapacityError();
   const context = (input.context ?? []).map((item): InputContext => {
     if (!item || typeof item !== "object") throw new Error("invalid_context");
+    if (
+      item.kind === "plugin" && typeof item.provider === "string" &&
+      /^[a-z][a-z0-9_-]{0,63}$/.test(item.provider) && typeof item.name === "string" &&
+      item.name.length > 0 && item.name.length <= 256 && !/\p{Cc}/u.test(item.name) &&
+      typeof item.reference === "string" && /^[a-f0-9]{64}$/.test(item.reference)
+    ) {
+      characters += item.provider.length + item.name.length + item.reference.length;
+      return Object.freeze({
+        kind: "plugin",
+        provider: item.provider,
+        name: item.name,
+        reference: item.reference,
+      });
+    }
     if (
       item.kind === "skill" && typeof item.name === "string" &&
       /^[a-z0-9][a-z0-9-]{0,63}$/.test(item.name)
@@ -121,4 +143,15 @@ export function isCommandInput(text: string): boolean {
   const leader = text.replace(/^\p{White_Space}+/u, "").split(/\p{White_Space}/u, 1)[0];
   return /^(?:%(?:mcp|model|permissions|plugin|session|status|workspace|maieutics)|\/(?:compact|mcp|model|permissions|plugin|session|status|workspace))$/i
     .test(leader);
+}
+
+/** During an active run only the command leader is needed to decide whether to enqueue. */
+export async function pluginCommandInput(
+  text: string,
+  complete: (leader: string) => Promise<CommandCompletion>,
+): Promise<boolean> {
+  const leader = text.trimStart().split(/\p{White_Space}/u, 1)[0];
+  if (!/^\/[a-z][a-z0-9_-]{0,63}$/i.test(leader)) return false;
+  const answer = await complete(leader);
+  return answer.matches.some((value) => value.toLowerCase() === leader.toLowerCase());
 }

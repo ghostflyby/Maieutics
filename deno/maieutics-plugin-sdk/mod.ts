@@ -21,6 +21,7 @@
  * object with a `handler` method or a callable function.
  */
 
+import { finishCall, installCancelListener, startCall } from "./callCancellation.ts";
 import {
   ACTOR_CODEC_TAG,
   actorRefCodec,
@@ -91,6 +92,9 @@ export const ExtensionPoint: {
   readonly AgentToolPreInvoke: symbol;
   /** Requires separate approval of AgentToolPostInvoke for this worker export. */
   readonly AgentToolPostInvoke: symbol;
+  readonly Command: symbol;
+  readonly ContextProvider: symbol;
+  readonly ResourceProvider: symbol;
   readonly SessionLifecycle: symbol;
   readonly ToolPreInvoke: symbol;
   readonly ToolPostInvoke: symbol;
@@ -106,6 +110,9 @@ export const ExtensionPoint: {
   PluginEvent: Symbol.for(`${NAMESPACE}/plugin.event`),
   AgentToolPreInvoke: Symbol.for(`${NAMESPACE}/agent.tools.preInvoke`),
   AgentToolPostInvoke: Symbol.for(`${NAMESPACE}/agent.tools.postInvoke`),
+  Command: Symbol.for(`${NAMESPACE}/composer.command`),
+  ContextProvider: Symbol.for(`${NAMESPACE}/composer.context`),
+  ResourceProvider: Symbol.for(`${NAMESPACE}/resource.provider`),
   SessionLifecycle: Symbol.for(`${NAMESPACE}/agent.session`),
   ToolPreInvoke: Symbol.for(`${NAMESPACE}/tools.preInvoke`),
   ToolPostInvoke: Symbol.for(`${NAMESPACE}/tools.postInvoke`),
@@ -699,12 +706,45 @@ export type SessionLifecycleContext =
     | { readonly event: "turn.completed"; readonly status: "succeeded" | "failed" | "cancelled" }
   );
 
+export type CommandRequest = {
+  readonly signal: AbortSignal;
+  operation: "complete" | "execute";
+  name: string;
+  input: string;
+  sessionId?: string;
+};
+export type CommandResult = { matches: string[] } | { markdown: string };
+export type ContextProviderRequest = {
+  readonly signal: AbortSignal;
+  operation: "suggest" | "resolve";
+  name: string;
+  input: string;
+  sessionId: string;
+};
+export type ContextProviderResult = { matches: string[] } | { text: string };
+export type ResourceProviderRequest =
+  | { operation: "list"; name: string; readonly signal: AbortSignal }
+  | {
+    operation: "read";
+    name: string;
+    input: string;
+    maxBytes: number;
+    readonly signal: AbortSignal;
+  };
+export type ResourceProviderResult =
+  | { resources: { uri: string; name?: string; mimeType?: string }[] }
+  | { text: string; mimeType?: string }
+  | { base64: string; mimeType: string };
+
 interface ExtensionPointShape<K extends ExtensionPointName> {
   context: K extends "McpDiscover" ? DiscoverContext
     : K extends "McpAdjust" ? McpAdjustContext
     : K extends "PluginEvent" ? PluginEventContext
     : K extends "AgentToolPreInvoke" ? AgentToolContext
     : K extends "AgentToolPostInvoke" ? AgentToolResultContext
+    : K extends "Command" ? CommandRequest
+    : K extends "ContextProvider" ? ContextProviderRequest
+    : K extends "ResourceProvider" ? ResourceProviderRequest
     : K extends "SessionLifecycle" ? SessionLifecycleContext
     : K extends "ToolPreInvoke" ? ToolInvokeContext
     : K extends "Tool" ? ToolRequest
@@ -718,6 +758,10 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "PluginEvent" ? PluginEventInput
     : K extends "AgentToolPreInvoke" ? LifecycleHandler<AgentToolContext, { allow: boolean }>
     : K extends "AgentToolPostInvoke" ? LifecycleHandler<AgentToolResultContext, void>
+    : K extends "Command" ? LifecycleHandler<CommandRequest, CommandResult>
+    : K extends "ContextProvider" ? LifecycleHandler<ContextProviderRequest, ContextProviderResult>
+    : K extends "ResourceProvider"
+      ? LifecycleHandler<ResourceProviderRequest, ResourceProviderResult>
     : K extends "SessionLifecycle" ? LifecycleHandler<SessionLifecycleContext, void>
     : K extends "ToolPreInvoke" ? ToolPreInvokeInput
     : K extends "Tool" ? ToolImplementationInput
@@ -734,6 +778,17 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
       }
     : K extends "AgentToolPostInvoke" ? LifecycleHandler<AgentToolResultContext, void> & {
         readonly [ExtensionPoint.AgentToolPostInvoke]: true;
+      }
+    : K extends "Command" ? LifecycleHandler<CommandRequest, CommandResult> & {
+        readonly [ExtensionPoint.Command]: true;
+      }
+    : K extends "ContextProvider"
+      ? LifecycleHandler<ContextProviderRequest, ContextProviderResult> & {
+        readonly [ExtensionPoint.ContextProvider]: true;
+      }
+    : K extends "ResourceProvider"
+      ? LifecycleHandler<ResourceProviderRequest, ResourceProviderResult> & {
+        readonly [ExtensionPoint.ResourceProvider]: true;
       }
     : K extends "SessionLifecycle" ? LifecycleHandler<SessionLifecycleContext, void> & {
         readonly [ExtensionPoint.SessionLifecycle]: true;
@@ -1287,6 +1342,7 @@ async function initialize(entryUrl: string): Promise<void> {
   if (entryUrl.length === 0) {
     throw new Error("The init frame is missing the plugin entry URL.");
   }
+  installCancelListener();
   const namespace = (await import(entryUrl)) as Record<string, unknown>;
   linkedSurface = namespace;
   setNamespaceSurface(namespace);
@@ -1305,7 +1361,26 @@ async function initialize(entryUrl: string): Promise<void> {
       if (raw instanceof Promise) return raw;
       return raw;
     };
-    servingApi[name] = invoke;
+    if (name === "Command" || name === "ContextProvider" || name === "ResourceProvider") {
+      servingApi[name] = async (request: unknown) => {
+        if (
+          !request || typeof request !== "object" || !("callId" in request) ||
+          typeof request.callId !== "string"
+        ) {
+          throw new TypeError("invalid_provider_call");
+        }
+        const { callId, ...context } = request;
+        const { signal } = startCall(callId);
+        try {
+          signal.throwIfAborted();
+          const value = await invoke({ ...context, signal });
+          signal.throwIfAborted();
+          return value;
+        } finally {
+          finishCall(callId);
+        }
+      };
+    } else servingApi[name] = invoke;
   }
   // Internal host hook: a declared dependency provider stopped; drop its remote
   // contributions. Exposed on the RPC surface because the host notifies through

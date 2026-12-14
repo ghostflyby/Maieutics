@@ -141,6 +141,7 @@ internal static class FrontendTranscriptMapper
     internal static FrontendStructuredInput ToInput(AgentAuthoredInput input) =>
         new(input.Text, input.Context.Select<AgentAuthoredContext, FrontendInputContext>(item => item switch
         {
+            AgentAuthoredPlugin itemRef => new FrontendPluginContext(itemRef.Provider, itemRef.Name, itemRef.Reference),
             AgentAuthoredSkill skill => new FrontendSkillContext(skill.Name),
             AgentAuthoredPrompt prompt => new FrontendPromptContext(prompt.ServerId, prompt.Name, prompt.Arguments),
             AgentAuthoredObject attachment => new FrontendObjectContext(attachment.Sha256, attachment.MediaType, attachment.Name),

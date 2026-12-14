@@ -27,6 +27,11 @@ internal sealed class MaieuticsCommandExecutor(
     PermissionOverrideRegistry? permissionOverrides = null,
     PermissionPolicyAcquirer? permissionAcquirer = null)
 {
+    internal PluginHostManager? Plugins => pluginHosts;
+
+    internal bool IsCommand(string text) => MaieuticsCommandLanguage.IsCommandCell(text) ||
+        pluginHosts?.FindCommand(text) is not null;
+
     /// <summary>The command cell's markdown rendering plus whether this execution moved
     /// the foreground session (a switch the calling notebook should follow).</summary>
     internal sealed record MaieuticsCommandAnswer(string Markdown, bool MovedForeground);
@@ -46,6 +51,17 @@ internal sealed class MaieuticsCommandExecutor(
         cancellationToken.ThrowIfCancellationRequested();
         var originalArguments = code.Split((char[]?)null,
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (pluginHosts?.FindCommand(code) is { } command)
+        {
+            var input = code.TrimStart()[originalArguments[0].Length..].TrimStart();
+            if (input.Length <= 32_000 &&
+                await pluginHosts.InvokeProviderAsync(command,
+                    new("execute", command.Name, input, session?.Value.ToString("N")),
+                    cancellationToken).ConfigureAwait(false) is { } reply &&
+                PluginHostManager.ProviderField(reply, "markdown", 64_000) is { } markdown)
+                return new MaieuticsCommandAnswer(markdown, false);
+            throw new MaieuticsCommandException(MaieuticsCommandException.CommandError, "Plugin command unavailable.");
+        }
         var arguments = MaieuticsCommandLanguage.NormalizeCommandArguments(originalArguments);
         if (arguments is null)
             throw new MaieuticsCommandException(

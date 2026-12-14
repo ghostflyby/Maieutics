@@ -7,7 +7,11 @@ import { presentFrontendInput } from "./inputPresentation.ts";
 import { type EventFrame, FrontendError } from "./protocol.ts";
 import { waitForStartup } from "./startupWait.ts";
 import { QuickInputCoordinator } from "./quickInput.ts";
-import { isCommandInput, type StructuredInput } from "../maieutics-frontend/frontendInput.ts";
+import {
+  isCommandInput,
+  pluginCommandInput,
+  type StructuredInput,
+} from "../maieutics-frontend/frontendInput.ts";
 import { QueueDraftRecovery } from "../maieutics-ui/core/draft.ts";
 
 interface SessionView {
@@ -100,9 +104,16 @@ export class ConversationInteractions {
       );
     }
     const payload = structured && !command ? input : input.text;
-    const operation = this.runId && !command
-      ? client.enqueue(this.sessionId, payload, stream.owner.signal)
-      : client.submitTurn(this.sessionId, payload, stream.owner.signal);
+    const operation = (async () => {
+      if (this.runId && !command) {
+        const plugin = await pluginCommandInput(
+          input.text,
+          (leader) => client.complete(leader, leader.length, stream.owner.signal, this.sessionId),
+        );
+        if (!plugin) return await client.enqueue(this.sessionId, payload, stream.owner.signal);
+      }
+      return await client.submitTurn(this.sessionId, payload, stream.owner.signal);
+    })();
     const admission = operation.then(
       (answer) => {
         if (answer.kind === "queue") this.recovery.remember(this.sessionId, answer.itemId, input);

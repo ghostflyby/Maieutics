@@ -591,7 +591,12 @@ export class ConversationPanel {
       return answer;
     }
     if (request.method === "complete") {
-      return await client.complete(text(params.text, 64_000), Number(params.cursor), signal);
+      return await client.complete(
+        text(params.text, 64_000),
+        Number(params.cursor),
+        signal,
+        this.sessionId,
+      );
     }
     if (request.method === "reopenInput") {
       this.native?.quickInputs.reopen();

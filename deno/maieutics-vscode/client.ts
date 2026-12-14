@@ -707,8 +707,13 @@ export class FrontendClient {
   async prompts(signal?: AbortSignal): Promise<{ prompts: PromptChoice[] }> {
     return await this.get("/v1/prompts", signal);
   }
-  async complete(text: string, cursor: number, signal?: AbortSignal): Promise<CommandCompletion> {
-    return await this.post("/v1/agent/complete", { text, cursor }, signal);
+  async complete(
+    text: string,
+    cursor: number,
+    signal?: AbortSignal,
+    sessionId?: string,
+  ): Promise<CommandCompletion> {
+    return await this.post("/v1/agent/complete", { text, cursor, sessionId }, signal);
   }
   async queue(sessionId: string, signal?: AbortSignal): Promise<QueueState> {
     return await this.get(`/v1/agent/sessions/${sessionId}/queue`, signal);

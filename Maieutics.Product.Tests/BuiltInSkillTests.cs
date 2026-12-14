@@ -56,6 +56,10 @@ public sealed class BuiltInSkillTests
         Assert.DoesNotContain("skill://maieutics-rendering", child);
         Assert.DoesNotContain("skill://maieutics-repl", child);
         Assert.DoesNotContain("skill://maieutics-plugin-authoring", child);
+        var withoutTools = SkillPromptComposer.Compose(null, snapshot, target: AgentOutputTargetKind.Human);
+        Assert.NotNull(withoutTools);
+        Assert.Contains("skill://maieutics-commands", withoutTools);
+        Assert.DoesNotContain("skill://maieutics-repl", withoutTools);
         Assert.Null(SkillPromptComposer.Compose(null, snapshot, new HashSet<string>(),
             AgentModelCapabilities.None, AgentOutputTargetKind.Unattended));
     }

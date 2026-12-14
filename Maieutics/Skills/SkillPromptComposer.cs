@@ -23,8 +23,9 @@ internal static class SkillPromptComposer
         AgentOutputTargetKind? target = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        tools ??= System.Collections.Frozen.FrozenSet<string>.Empty;
         var applicable = snapshot.Skills.Where(skill => skill.BuiltIn is null ||
-            tools is not null && skill.BuiltIn.Matches(tools, capabilities, target)).ToArray();
+            skill.BuiltIn.Matches(tools, capabilities, target)).ToArray();
         if (applicable.Length == 0) return null;
 
         var output = new StringBuilder();

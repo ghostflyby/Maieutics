@@ -31,10 +31,16 @@ public sealed class CompileSkillGuides : Task
 
         if (Log.HasLoggedErrors) return false;
         var manifest = Path.Combine(Destination, "index.tsv");
-        File.WriteAllLines(manifest, index.Values);
+        WriteIfChanged(manifest, string.Concat(index.Values.Select(line => line + Environment.NewLine)));
         Resources = index.Keys.Select(name => name + ".md").Concat(new[] { "index.tsv" })
             .Select(name => new TaskItem(Path.Combine(Destination, name))).ToArray();
         return true;
+    }
+
+    private static void WriteIfChanged(string path, string content)
+    {
+        if (!File.Exists(path) || !string.Equals(File.ReadAllText(path), content, StringComparison.Ordinal))
+            File.WriteAllText(path, content);
     }
 
     private void Import(string path, IDictionary<string, string> index)
@@ -93,7 +99,7 @@ public sealed class CompileSkillGuides : Task
         index.Add(name, string.Join("\t", name, description, List(fields, "tools"),
             List(fields, "capabilities", "StreamingText", "FunctionCalling", "ImageInput", "DocumentInput"),
             List(fields, "outputTargets", "Human", "ParentAgent", "Unattended")));
-        File.WriteAllText(Path.Combine(Destination, name + ".md"), body);
+        WriteIfChanged(Path.Combine(Destination, name + ".md"), body);
     }
 
     private static string Scalar(Dictionary<string, string> fields, string key)

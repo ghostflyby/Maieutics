@@ -703,7 +703,7 @@ public sealed class PluginManifestTests
         Assert.Contains("FutureKind", diagnostic);
         Assert.Contains(
             $"known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
-            $"SystemPrompt, {ModelProviderContributionKind.Instance.KindName}, SandboxProfile",
+            $"SystemPrompt, {ModelProviderContributionKind.Instance.KindName}, Command, ContextProvider, ResourceProvider, SandboxProfile",
             diagnostic);
         Assert.DoesNotContain("recommended", diagnostic);
 

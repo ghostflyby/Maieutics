@@ -86,9 +86,9 @@ mounted project roots.
 
 ### Plugin toolchain profiles
 
-An `extensions.SandboxProfile` entry declares a name and absolute local
+An `extensions.SandboxProfile` entry declares a name and existing, absolute local
 `readOnlyRoots` or `cacheRoots`. The approval review shows the individual
-paths. Every declaration participates in the plugin approval fingerprint.
+paths. Roots must be directories and cannot themselves be symbolic links. Every declaration participates in the plugin approval fingerprint.
 Approved SDK directories contribute read access. Existing cache directories
 can join the writable mounts only under a policy that permits writes.
 Explicit denials, protected paths and launcher symlink checks still apply.

@@ -44,8 +44,9 @@ internal sealed class SandboxProfileContributionKind : ContributionKindContract
                     item.GetString() is not { Length: > 0 and <= 2048 } path || path.Any(char.IsControl) ||
                     !Path.IsPathFullyQualified(path) || path.StartsWith("//", StringComparison.Ordinal) ||
                     path.StartsWith(@"\\", StringComparison.Ordinal) ||
-                    Path.GetFullPath(path) != path || Path.GetPathRoot(path) == path)
-                    throw new JsonException("SandboxProfile requires normalized absolute local directories below the volume root.");
+                    Path.GetFullPath(path) != path || Path.GetPathRoot(path) == path ||
+                    !Directory.Exists(path) || new DirectoryInfo(path).LinkTarget is not null)
+                    throw new JsonException("SandboxProfile requires existing, normalized absolute local directories below the volume root.");
                 roots.Add(Path.TrimEndingDirectorySeparator(path));
             }
             return roots.Distinct(StringComparer.Ordinal).ToArray();

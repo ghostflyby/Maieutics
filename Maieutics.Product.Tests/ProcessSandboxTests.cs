@@ -82,6 +82,16 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.Empty(host.SnapshotSandboxProfiles());
     }
 
+    [Fact]
+    public void SandboxProfileCannotReserveAFutureDirectory()
+    {
+        var declaration = JsonSerializer.SerializeToElement(new
+        {
+            name = "test", cacheRoots = new[] { Path.Combine(_workspace.Path, "future-cache") }
+        });
+        Assert.Throws<JsonException>(() => SandboxProfileContributionKind.Parse(declaration));
+    }
+
     [Theory]
     [InlineData("""{"name":"test","cacheRoots":["../escape"]}""")]
     [InlineData("""{"name":"test","readOnlyRoots":["/"]}""")]

@@ -4,6 +4,16 @@ The product frontend is the custom web protocol consumed by the VS Code conversa
 browser application (`maieutics --web`). The reusable
 Jupyter libraries were extracted to the standalone JupyterSharp repository and are no longer part of this solution.
 
+## GUI Agent design documents (archived)
+
+- [GUI Agent Core Roadmap](gui-agent-roadmap.md) — shared workspace, conversation, model, tool, and management capabilities across both frontends
+- [Context Compaction, Window Visibility, and Persistent Memory](context-compaction-and-memory.md) — canonical replay, workspace instructions, and user and project memory
+- [Frontend Task and Terminal Surfaces](frontend-task-and-terminal-surfaces.md) — task-plane and terminal-view routes, frame semantics, ownership, and host surfaces
+- [Permissions & Sandbox Model](permissions-and-sandbox.md) — tiered workspace permission presets, default-on persistence, unified tool approval classification, cross-platform sandbox ergonomics, and GUI permission controls
+- [Plugin Architecture & Frontend Isolation](plugin-architecture-and-frontend-isolation.md) — HTTP/WS frontend communication boundary, Kestrel-proxied plugin UI isolation, shared worker component sandboxing, and core extension points including Model Providers
+- [Model Providers, Built-In Tools & Probing](providers-tools-and-probing.md) — provider capability matrix, Gemini/Azure support, three-tier endpoint capability probing and graceful fallback, and Model Provider plugin integration
+- [Performance, Dependencies & Documentation Platform](performance-dependencies-and-docs.md) — runtime/startup/SQLite/rendering performance, NativeAOT NuGet dependency policy, and VitePress + built-in Skill + `llms.txt` documentation platform
+
 ## Frontend
 
 - [Agent interaction design](frontend-agent-interaction-design.md) — user workflows, native VS Code surfaces, shared Web components, and proposed contracts

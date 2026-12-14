@@ -14,7 +14,9 @@ test("The deployed index addresses the original Markdown for each public route",
     path.endsWith(".html") && path !== "404.html" && !path.startsWith("plugin-sdk/")
   );
   assert.ok(pages.includes("index.html"));
+  assert.equal(existsSync(new URL("actor-and-host-refactoring.html", output)), false);
   for (const page of pages) {
+    assert.ok(page === "index.html" || page.startsWith("guides/"), `Unexpected published page: ${page}`);
     const mirror = page.replace(/\.html$/, ".md");
     const source = mirror === "index.md" ? "README.md" : mirror;
     assert.ok(index.includes(`](${base}${mirror})`), mirror);

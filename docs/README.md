@@ -1,6 +1,6 @@
 # Maieutics Documentation
 
-This directory describes Maieutics's GUI agent capabilities and architecture for the local browser application (`maieutics --web`) and the VS Code extension.
+Usage guides and Plugin SDK API reference for Maieutics.
 
 ## Runtime guides
 
@@ -10,20 +10,12 @@ This directory describes Maieutics's GUI agent capabilities and architecture for
 - [Management commands](guides/commands.md)
 - [Plugin authoring](guides/plugin-authoring.md)
 
-## Active Architecture & Roadmap Documents
+## Internal design documents (repository only)
 
-- [GUI Agent Core Roadmap](gui-agent-roadmap.md) — shared workspace, conversation, model, tool, and management capabilities across both frontends.
-- [Context Compaction, Window Visibility, and Persistent Memory](context-compaction-and-memory.md) — canonical replay, workspace instructions, and user and project memory.
-- [Frontend Task and Terminal Surfaces](frontend-task-and-terminal-surfaces.md) — task-plane and terminal-view routes, frame semantics, ownership, and host surfaces.
-- [Permissions & Sandbox Model](permissions-and-sandbox.md) — tiered workspace permission presets, default-on persistence, unified tool approval classification, cross-platform sandbox ergonomics, and GUI permission controls.
-- [Plugin Architecture & Frontend Isolation](plugin-architecture-and-frontend-isolation.md) — HTTP/WS frontend communication boundary, Kestrel-proxied plugin UI isolation, shared worker component sandboxing, and core extension points including Model Providers.
-- [Actor Runtime & Host Refactoring](actor-and-host-refactoring.md) — server-side-only actor boundary, retiring the VS Code Form Actor pipeline, preserving `actor-runtime` for future extraction, splitting `PluginHostManager`, and unifying duplicate IPC primitives.
-- [Model Providers, Built-In Tools & Probing](providers-tools-and-probing.md) — provider capability matrix, OpenAI/Anthropic fixes, Gemini/Azure support, three-tier endpoint capability probing and graceful fallback, and Model Provider plugin integration.
-- [Performance, Dependencies & Documentation Platform](performance-dependencies-and-docs.md) — runtime/startup/SQLite/rendering performance plan, NativeAOT NuGet dependency policy, and the unified VitePress (`vitepress@2.0.0-alpha.21`) + frontmatter-driven built-in Skill + `llms.txt` documentation architecture.
+Evolving architecture plans and historical design records stay in the repository and are not published to the documentation site:
 
-## Historical Archive
-
-All prior design documents, migration plans, and Architecture Decision Records (ADRs 0001–0059) are preserved verbatim under [archive/](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md).
+- [Actor Runtime & Host Refactoring](https://github.com/ghostflyby/Maieutics/blob/main/docs/actor-and-host-refactoring.md) — active refactoring plan for the server-side actor boundary, VS Code form bridge, plugin SDK, and `PluginHostManager`.
+- [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md) — completed GUI Agent design documents, migration plans, and Architecture Decision Records (ADRs 0001–0059).
 
 ## Build the documentation
 

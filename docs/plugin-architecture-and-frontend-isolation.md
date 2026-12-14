@@ -46,13 +46,20 @@ Revocation, removal and reload invalidate affected handles.
 their own approved hooks at profile acquisition, ordered by plugin ID and
 export name. Duplicate registrations deliver one event per export.
 
+Declare each authorized worker and hook in `maieutics.json`. Changing participation
+requires renewed approval. Only the declared worker can receive the listed events.
+
+```json
+{"inspections":{"agentHooks":{"main":["AgentToolPreInvoke","AgentToolPostInvoke","SessionLifecycle"]}}}
+```
+
 - `SessionLifecycle` receives `created`, `resumed` or `forked` once at the
   first admitted turn, followed by `turn.beforeSubmit` on each turn and
   `turn.completed` after the terminal commit decision. Session and run IDs
   correlate these events without disclosing conversation text.
 - `AgentToolPreInvoke` runs after tool approval and before any tool side effect.
   Every handler must return `{ "allow": true }`. A veto, invalid reply,
-  timeout or stale registration denies the call. Hooks cannot replace arguments,
+  or timeout from an active policy denies the call. Inactive registrations and their late replies are skipped. Hooks cannot replace arguments,
   bypass approval or grant permissions.
 - `AgentToolPostInvoke` observes each attempted invocation once. Tool events
   include the tool name and call ID. Only an approved `inspections.contentReadAll`

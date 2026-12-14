@@ -19,8 +19,8 @@ public sealed class PluginAgentHookTests
         await using var root = TempArea.Create("agent-hooks");
         await using var approvals = TempArea.Create("agent-approvals");
         await WritePluginAsync(root.Path, content
-            ? """{"entrypoints":{"worker":{"main":["./mod.ts"]}},"inspections":{"contentReadAll":true}}"""
-            : """{"entrypoints":{"worker":{"main":["./mod.ts"]}}}""", budget.Token);
+            ? """{"entrypoints":{"worker":{"main":["./mod.ts"]}},"inspections":{"contentReadAll":true,"agentHooks":{"main":["AgentToolPreInvoke","AgentToolPostInvoke"]}}}"""
+            : """{"entrypoints":{"worker":{"main":["./mod.ts"]}},"inspections":{"agentHooks":{"main":["AgentToolPreInvoke","AgentToolPostInvoke"]}}}""", budget.Token);
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, budget.Token,
             SeedApprovals(root.Path, approvals.Path));
         var manager = harness.Manager;
@@ -50,12 +50,30 @@ public sealed class PluginAgentHookTests
         Assert.True(await pending);
         pending = hook(before, budget.Token);
         invoke = await ReadInvokeAsync(harness, "AgentToolPreInvoke", budget.Token);
+        Reply(manager, invoke, """{"value":{"allow":false}}""");
+        Assert.False(await pending);
+        pending = hook(before, budget.Token);
+        invoke = await ReadInvokeAsync(harness, "AgentToolPreInvoke", budget.Token);
         if (reload) Register(manager, id, 1);
         else await manager.RevokeAsync(id, budget.Token);
         Reply(manager, invoke, """{"value":{"allow":true}}""");
-        Assert.False(await pending);
-        Assert.False(await hook(before, budget.Token));
+        Assert.True(await pending);
+        Assert.True(await hook(before, budget.Token));
         Assert.Equal(reload, manager.CaptureAgentHooks() is not null);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ApprovedWorkerCannotAddHooksWithoutDeclarationApproval()
+    {
+        RequireSimulatedHost();
+        var token = TestContext.Current.CancellationToken;
+        await using var root = TempArea.Create("agent-hooks");
+        await using var approvals = TempArea.Create("agent-approvals");
+        await WritePluginAsync(root.Path, """{"entrypoints":{"worker":{"main":["./mod.ts"]}}}""", token);
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, token,
+            SeedApprovals(root.Path, approvals.Path));
+        Register(harness.Manager, Path.GetFileName(root.Path), 0);
+        Assert.Null(harness.Manager.CaptureAgentHooks());
     }
 
     private static void Register(PluginHostManager manager, string id, int epoch) => manager.HandleHostMessage(

@@ -1,3 +1,4 @@
+using Maieutics.Control;
 using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Plugins.Contributions;
@@ -104,6 +105,9 @@ internal sealed class ContributionCoordinator
         {
             if (!owners.TryGetValue(registration.PluginId, out var owner) ||
                 !owner.Workers.Any(worker => worker.ExportName == registration.ExportName)) continue;
+            if (registration.ExtensionPoint is ReplExtensionPointName.AgentToolPreInvoke
+                    or ReplExtensionPointName.AgentToolPostInvoke or ReplExtensionPointName.SessionLifecycle &&
+                !owner.AgentHooks.Contains(new AgentHookGrant(registration.ExportName, registration.ExtensionPoint))) continue;
             _active.TryGetValue(registration, out var previous);
             var epoch = epochs is not null && epochs.TryGetValue(owner.Id, out var value) ? value : previous?.Epoch ?? 0;
             next[registration] = previous is not null && ReferenceEquals(previous.Descriptor, owner) && previous.Epoch == epoch

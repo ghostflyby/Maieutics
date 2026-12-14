@@ -42,6 +42,7 @@ internal static class PluginDeclarationFingerprint
                     trigger.Depth?.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" +
                     trigger.CronExpression + "|" +
                     trigger.IntervalSeconds?.ToString(System.Globalization.CultureInfo.InvariantCulture))})")));
+        foreach (var hook in descriptor.AgentHooks) items.Add(new("agentHook", hook.ExportName, hook.Point));
         if (descriptor.InspectionsContentReadAll) items.Add(new("observation", "contentReadAll"));
         return items.OrderBy(item => item.Kind, StringComparer.Ordinal)
             .ThenBy(item => item.Name, StringComparer.Ordinal)
@@ -206,6 +207,13 @@ internal static class PluginDeclarationFingerprint
 
         Add(";");
         Add(descriptor.InspectionsContentReadAll ? "inspections.contentReadAll" : string.Empty);
+        foreach (var hook in descriptor.AgentHooks.OrderBy(item => item.ExportName, StringComparer.Ordinal)
+                     .ThenBy(item => item.Point, StringComparer.Ordinal))
+        {
+            Add("inspections.agentHooks");
+            Add(hook.ExportName);
+            Add(hook.Point);
+        }
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
@@ -222,7 +230,7 @@ internal static class PluginDeclarationFingerprint
                descriptor.Extensions.Count == 0 &&
                descriptor.McpServers.Count == 0 &&
                descriptor.Triggers.Count == 0 &&
-               !descriptor.InspectionsContentReadAll &&
+               descriptor.AgentHooks.Count == 0 && !descriptor.InspectionsContentReadAll &&
                HasNoGrants(descriptor.Permissions);
     }
 

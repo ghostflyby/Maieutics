@@ -16,6 +16,8 @@ internal sealed partial class PluginHostManager
             var hooks = _contributions.ActiveExports
                 .Where(entry => entry.Registration.ExtensionPoint is ReplExtensionPointName.AgentToolPreInvoke
                     or ReplExtensionPointName.AgentToolPostInvoke or ReplExtensionPointName.SessionLifecycle)
+                .OrderBy(entry => entry.Registration.PluginId, StringComparer.Ordinal)
+                .ThenBy(entry => entry.Registration.ExportName, StringComparer.Ordinal)
                 .ToArray();
             if (hooks.Length == 0) return null;
 
@@ -42,11 +44,7 @@ internal sealed partial class PluginHostManager
                                 !IsApprovalBlockedLock(id) && _contributions.IsCurrent(hook);
                     }
 
-                    if (!Current())
-                    {
-                        if (veto) return false;
-                        continue;
-                    }
+                    if (!Current()) continue;
 
                     var payload = hook.Descriptor.InspectionsContentReadAll
                         ? notification : notification with { Arguments = null, Result = null };
@@ -57,9 +55,10 @@ internal sealed partial class PluginHostManager
                         var outcome = await InvokeExtensionPointAsync(id, registration.ExportName, point, request, budget.Token)
                             .ConfigureAwait(false);
                         cancellationToken.ThrowIfCancellationRequested();
+                        if (!Current()) continue;
                         if (outcome.IsError)
                             _logger.LogWarning("Agent hook {Point} failed for plugin {PluginId}.", point, id);
-                        if (veto && (outcome.IsError || !Current() ||
+                        if (veto && (outcome.IsError ||
                             outcome.Value is not { ValueKind: JsonValueKind.Object } reply ||
                             !reply.TryGetProperty("allow", out var allow) || allow.ValueKind != JsonValueKind.True))
                             return false;
@@ -70,17 +69,13 @@ internal sealed partial class PluginHostManager
                     }
                     catch (Exception)
                     {
+                        if (!Current()) continue;
                         _logger.LogWarning("Agent hook {Point} unavailable for plugin {PluginId}.", point, id);
                         if (veto || timeout.IsCancellationRequested) return false;
                     }
                 }
 
-                if (!veto) return true;
-                // A prior handler may have been revoked while another export was awaiting its reply.
-                lock (_gate)
-                    return _contributionsEnabled && !_lifetime.IsCancellationRequested &&
-                        hooks.Where(item => item.Registration.ExtensionPoint == point)
-                            .All(item => !IsApprovalBlockedLock(item.Registration.PluginId) && _contributions.IsCurrent(item));
+                return true;
             };
         }
     }

@@ -87,6 +87,12 @@ public sealed class PluginApprovalTests
             { "entrypoints": { "worker": { "main": ["./main.ts"] } } }
             """);
         var baselineFingerprint = PluginDeclarationFingerprint.Compute(baseline);
+        var observer = baseline with { AgentHooks = [new("main", "AgentToolPostInvoke")] };
+        var policy = baseline with { AgentHooks = [new("main", "AgentToolPreInvoke")] };
+        Assert.NotEqual(baselineFingerprint, PluginDeclarationFingerprint.Compute(observer));
+        Assert.NotEqual(PluginDeclarationFingerprint.Compute(observer), PluginDeclarationFingerprint.Compute(policy));
+        Assert.NotEqual(PluginDeclarationFingerprint.Compute(policy), PluginDeclarationFingerprint.Compute(
+            policy with { AgentHooks = [new("other", "AgentToolPreInvoke")] }));
 
         void AssertDiffers(string denoJson, string maieuticsJson) => Assert.NotEqual(baselineFingerprint, PluginDeclarationFingerprint.Compute(LoadManifest(denoJson, maieuticsJson)));
 

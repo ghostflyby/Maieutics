@@ -87,7 +87,9 @@ export const ExtensionPoint: {
   readonly McpDiscover: symbol;
   readonly McpAdjust: symbol;
   readonly PluginEvent: symbol;
+  /** Requires approval of AgentToolPreInvoke under inspections.agentHooks for this worker export. */
   readonly AgentToolPreInvoke: symbol;
+  /** Requires separate approval of AgentToolPostInvoke for this worker export. */
   readonly AgentToolPostInvoke: symbol;
   readonly SessionLifecycle: symbol;
   readonly ToolPreInvoke: symbol;

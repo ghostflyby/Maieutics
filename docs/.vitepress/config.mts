@@ -23,6 +23,16 @@ export default defineConfig({
   themeConfig: {
     sidebar: [
       { text: "Documentation", link: "/" },
+      {
+        text: "Runtime guides",
+        items: [
+          { text: "Deno REPL", link: "/guides/repl" },
+          { text: "Rendering replies", link: "/guides/rendering" },
+          { text: "Workspace resources", link: "/guides/workspace" },
+          { text: "Management commands", link: "/guides/commands" },
+          { text: "Plugin authoring", link: "/guides/plugin-authoring" },
+        ],
+      },
       { text: "Architecture and Roadmap", items: docsPages },
     ],
     nav: [{ text: "Plugin SDK API", link: "/plugin-sdk/index.html", target: "_blank" }],

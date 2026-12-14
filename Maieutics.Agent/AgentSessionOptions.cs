@@ -16,7 +16,7 @@ public sealed record AgentSessionOptions
     /// <summary>Gets the aggregate UTF-16 character limit for system instructions.</summary>
     public int MaxInstructionCharacters { get; init; } = 65_536;
 
-    internal Func<IReadOnlyList<AIFunction>, CancellationToken, Task<ImmutableArray<string>>>? ComposeInstructions { get; init; }
+    internal Func<IReadOnlyList<AIFunction>, CancellationToken, AgentModelCapabilities, AgentOutputTargetKind?, Task<ImmutableArray<string>>>? ComposeInstructions { get; init; }
     internal AgentLifecycleHook? Lifecycle { get; init; }
     internal AIFunction? SessionTitleTool { get; init; }
 

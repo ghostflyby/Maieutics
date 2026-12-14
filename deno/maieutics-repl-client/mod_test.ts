@@ -1,4 +1,4 @@
-import { connect, events } from "./mod.ts";
+import { connect, events, terminal } from "./mod.ts";
 
 Deno.test("connect fails without an env address", () => {
   const previous = Deno.env.get("MAIEUTICS_REPL_IPC");
@@ -46,5 +46,12 @@ Deno.test("connect returns a complete client shape", () => {
 Deno.test("module events is an EventTarget", () => {
   if (!(events instanceof EventTarget)) {
     throw new Error("module events is not an EventTarget");
+  }
+});
+
+Deno.test("the injected namespace exposes the same terminal methods as independent clients", () => {
+  const client = connect({ address: "/tmp/probe.sock" });
+  for (const name of Object.keys(client.terminal) as (keyof typeof terminal)[]) {
+    if (typeof terminal[name] !== "function") throw new Error("Missing terminal method " + name);
   }
 });

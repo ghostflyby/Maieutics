@@ -278,7 +278,7 @@ public sealed class AgentSession : IAgentSession
             }
             if (options.ComposeInstructions is { } compose)
             {
-                var sections = await compose(tools.Values.ToArray(), cancellationToken).ConfigureAwait(false);
+                var sections = await compose(tools.Values.ToArray(), cancellationToken, profile.Capabilities, options.OutputTarget?.Kind).ConfigureAwait(false);
                 options = options with { SystemInstructions = options.SystemInstructions.AddRange(sections) };
             }
             if (options.OutputTarget is { } outputTarget)

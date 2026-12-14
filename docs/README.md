@@ -2,6 +2,14 @@
 
 This directory holds the active architecture plans and development targets for turning Maieutics into a daily-usable, extensible GUI Agent across the local browser frontend (`maieutics --web`) and the VS Code extension.
 
+## Runtime guides
+
+- [Deno REPL](guides/repl.md)
+- [Rendering replies](guides/rendering.md)
+- [Workspace resources](guides/workspace.md)
+- [Management commands](guides/commands.md)
+- [Plugin authoring](guides/plugin-authoring.md)
+
 ## Active Architecture & Roadmap Documents
 
 - [GUI Agent Core Roadmap](gui-agent-roadmap.md) — baseline functional blockers and end-to-end GUI Agent capability goals (compaction, memory, checkpoints, usage, subagents, terminal UI, web fetch, UX parity).

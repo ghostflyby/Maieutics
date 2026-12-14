@@ -1,7 +1,6 @@
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Execution;
-using Maieutics.Plugins.Contributions;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -13,7 +12,7 @@ public sealed class OutputRenderingPromptTests
     [Theory(Timeout = 30_000)]
     [InlineData(null, false)]
     [InlineData("Configured user instructions", true)]
-    public async Task ConversationRequestsCarryOutputInstructionsWithoutChangingProfilesOrHistory(
+    public async Task ConversationRequestsIndexApplicableGuidesWithoutChangingProfilesOrHistory(
         string? basePrompt, bool withSkills)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -27,7 +26,7 @@ public sealed class OutputRenderingPromptTests
                 "---\nname: example\ndescription: Example task procedure\n---\nRead on demand.\n", budget.Token);
         }
         await using var catalog = SkillCatalog.Create(
-            [(SkillSource.Workspace, area.Path)], TimeProvider.System, NullLogger<SkillCatalog>.Instance);
+            [(SkillSource.Workspace, area.Path)], TimeProvider.System, NullLogger<SkillCatalog>.Instance, includeBuiltIns: true);
         var readText = new WorkspaceFunctions(Workspace.Create(area.Path, area.Path)).Functions
             .Single(tool => tool.Name == "read_text");
         using var client = new ScriptedChatClient((_, _) => Answer(), (_, _) => Answer());
@@ -36,8 +35,6 @@ public sealed class OutputRenderingPromptTests
         await using var manager = new MaieuticsAgentSessionManager(new FixedProfileProvider(profile),
             familiesRoot: null, storeFactory: null, NullLogger<MaieuticsAgentSessionManager>.Instance,
             skillCatalog: withSkills ? catalog : null,
-            systemPrompts: new SystemPromptCatalog(SystemPromptCatalog.ReadEmbeddedDeclaration(
-                "Deno/maieutics-output-renderer/system-prompt.json", "builtin:output-rendering")),
             readTextTool: readText);
 
         for (var index = 0; index < 2; index++)
@@ -53,13 +50,15 @@ public sealed class OutputRenderingPromptTests
         Assert.All(client.Requests, request =>
         {
             var sections = request.Where(message => message.Role == ChatRole.System).ToArray();
-            var prompt = Assert.Single(sections, message => message.Text.Contains("VitePress-based Markdown", StringComparison.Ordinal)).Text;
-            Assert.Contains("VitePress-based Markdown", prompt);
-            Assert.Contains("complete template prefix", prompt);
-            Assert.Contains("Template-only updates preserve client setup and state", prompt);
-            Assert.Contains("one complete script early", prompt);
-            Assert.Equal(2, prompt.Split("## Output rendering").Length);
-            if (withSkills) Assert.Contains(sections, message => message.Text.Contains("skill://example", StringComparison.Ordinal));
+            Assert.DoesNotContain(sections, message => message.Text.Contains("VitePress-based Markdown", StringComparison.Ordinal));
+            if (withSkills)
+            {
+                var prompt = Assert.Single(sections, message => message.Text.Contains("## Skills", StringComparison.Ordinal)).Text;
+                Assert.Contains("skill://example", prompt);
+                Assert.Contains("skill://maieutics-rendering", prompt);
+                Assert.DoesNotContain("skill://maieutics-repl", prompt);
+            }
+            else Assert.DoesNotContain(sections, message => message.Text.Contains("skill://", StringComparison.Ordinal));
         });
         Assert.Equal(basePrompt, profile.Options.SystemPrompt);
         await using var metadata = await manager.AcquireTitleProfileAsync(manager.Id, budget.Token);

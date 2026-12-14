@@ -189,11 +189,8 @@ It does not suppress bundler diagnostics or add unused native build dependencies
 
 ## Verification
 
-The renderer's model-facing instructions live in `system-prompt.json`, a static
-`extensions.SystemPrompt` declaration. The kernel composition root registers it through the generic
-system-instruction contribution pipeline. It is embedded separately from `dist/runtime/service.js`;
-the prompt remains separate from the compiled rendering implementation. External plugins can provide
-the same contribution under declaration approval (ADR 0049).
+The [rendering guide](../../docs/guides/rendering.md) describes model-facing output syntax. The
+kernel exposes it on demand through `skill://maieutics-rendering`.
 
 Initialize the submodule from the repository root (`git submodule update --init`), then run from
 this directory after installing the workspace's locked dependencies:

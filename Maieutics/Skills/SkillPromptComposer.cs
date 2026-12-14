@@ -1,4 +1,5 @@
 using System.Text;
+using Maieutics.Agent;
 
 namespace Maieutics.Skills;
 
@@ -17,10 +18,14 @@ internal static class SkillPromptComposer
     /// <summary>The character budget of the composed section, headers included.</summary>
     internal const int MaximumComposedCharacters = 32 * 1024;
 
-    internal static string? Compose(string? basePrompt, SkillCatalogSnapshot snapshot)
+    internal static string? Compose(string? basePrompt, SkillCatalogSnapshot snapshot,
+        IReadOnlySet<string>? tools = null, AgentModelCapabilities capabilities = AgentModelCapabilities.None,
+        AgentOutputTargetKind? target = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        if (snapshot.Skills.Length == 0) return null;
+        var applicable = snapshot.Skills.Where(skill => skill.BuiltIn is null ||
+            tools is not null && skill.BuiltIn.Matches(tools, capabilities, target)).ToArray();
+        if (applicable.Length == 0) return null;
 
         var output = new StringBuilder();
         if (basePrompt is { Length: > 0 } trimmed)
@@ -35,7 +40,7 @@ internal static class SkillPromptComposer
             "The following skills are available. Each is a named, reusable procedure; read its body with `read_text` on the `skill://` URI when a task matches.");
         var composed = 0;
         var omitted = 0;
-        foreach (var group in snapshot.Skills.GroupBy(static skill => skill.Source))
+        foreach (var group in applicable.GroupBy(static skill => skill.Source).OrderBy(static group => group.Key))
         {
             if (composed >= MaximumComposedEntries) break;
             output.AppendLine();
@@ -45,7 +50,7 @@ internal static class SkillPromptComposer
                 if (composed >= MaximumComposedEntries ||
                     output.Length + skill.Name.Length + skill.Description.Length > MaximumComposedCharacters)
                 {
-                    omitted = snapshot.Skills.Length - composed;
+                    omitted = applicable.Length - composed;
                     break;
                 }
 
@@ -68,6 +73,7 @@ internal static class SkillPromptComposer
             SkillSource.PluginDeclared => "Plugin skills",
             SkillSource.PluginGenerated => "Plugin-generated skills",
             SkillSource.PluginPublished => "Plugin-published skills",
+            SkillSource.BuiltIn => "Built-in guides",
             _ => "Skills"
         };
     }

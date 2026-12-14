@@ -1028,7 +1028,7 @@ public sealed class AgentSubagentTests
             SystemInstructions = ["Top-level instruction"],
             OutputTarget = AgentOutputTarget.Human(true),
             Subagents = childOptions,
-            ComposeInstructions = static (tools, _) => Task.FromResult<ImmutableArray<string>>(
+            ComposeInstructions = static (tools, _, _, _) => Task.FromResult<ImmutableArray<string>>(
                 tools.Any(tool => tool.Name == "agent_spawn")
                     ? ["Output instructions", "Spawn instructions"] : ["Output instructions"])
         };

@@ -308,7 +308,7 @@ public sealed class AgentSubagentFunctionsTests
         using var client = new RequestToolRecorder(new ScriptedChatClient((_, _) => StreamAsync("done"), (_, _) => StreamAsync("done")));
         var profile = new AgentRunProfile(client, new AgentSessionOptions
         {
-            ComposeInstructions = async (_, token) =>
+            ComposeInstructions = async (_, token, _, _) =>
             {
                 composing.TrySetResult();
                 await release.Task.WaitAsync(token);

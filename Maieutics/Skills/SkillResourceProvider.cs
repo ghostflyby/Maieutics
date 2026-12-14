@@ -55,6 +55,15 @@ internal sealed class SkillResourceProvider(SkillCatalog catalog) : IResourceCat
                 $"No usable skill named '{parsed.Host}' is in the current catalog.");
         }
 
+        if (descriptor.BuiltIn is { } guide)
+        {
+            var stream = guide.OpenBody();
+            if (stream.Length <= Math.Min(request.MaxBytes, MaximumSkillBytes))
+                return new ResourceReadResult(stream, MimeType);
+            await stream.DisposeAsync().ConfigureAwait(false);
+            throw new ResourceException("resource_too_large", $"The skill '{parsed.Host}' exceeds the read limit.");
+        }
+
         // Computed sources (plugin generators) carry their body inline; filesystem
         // sources stream fresh from disk.
         if (descriptor.BodyText is { } inline)

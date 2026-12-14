@@ -81,10 +81,10 @@ renderer for revision checks, pending preparation, diagnostics and source/respon
 
 The VS Code conversation webview compiles the shared renderer and conversation components into one
 browser bundle. The read-only snapshot editor uses the renderer's `offline` option to display
-passive Markdown with the bundled parser. The extension's Node runtime imports the shared Form Actor
-source directly and bundles it through native Deno tasks; no copied runtime bundle is maintained.
-Browser tests bundle `mod.ts` in a temporary directory and exercise Markdown, SSR, progressive
-state, forms, streaming fetch, and abort during preparation in real Chromium.
+passive Markdown with the bundled parser. The extension's Node runtime imports the shared form
+bridge source directly and bundles it through native Deno tasks; no copied runtime bundle is
+maintained. Browser tests bundle `mod.ts` in a temporary directory and exercise Markdown, SSR,
+progressive state, forms, streaming fetch, and abort during preparation in real Chromium.
 
 Run `deno task test:browser` for shared Markdown, SSR replies, form state, and native browser
 streaming. The runner needs a Chromium executable, loopback HTTP, and permission to read sources,
@@ -113,31 +113,6 @@ closure makes retained content readonly. Up to 128 views and 128 fields/options 
 accepted. The VS Code host translates the form contract to the existing authenticated session comm
 endpoint; generic action-result RPC is not supplied by this API.
 
-## Conversation form Actors
-
-The conversation webview uses `createActorFormRenderer`, backed by shared Vue components and the
-product-owned Actor runtime (ADR 0054). A standalone embedding host can use it too:
-
-```ts
-import { createActorFormRenderer } from "../maieutics-output-client/mod.ts";
-const client = createActorFormRenderer({ postMessage: (message) => channel.post(message) });
-const subscription = channel.subscribe((message) => client.receive(message));
-client.render("view-1", { version: 1, modelId: "form-1", state }, element);
-// On final view disposal:
-client.disposeOutput("view-1");
-// On containing scope disposal:
-subscription.dispose();
-await client.dispose();
-```
-
-The host imports `FormActorHost` from `formActorHost.ts` (typed by `formActorHost.d.ts`). It
-supplies editor identity, pinned-session lookup, visibility, message delivery and the existing form
-adapter's handle/release operations. Route renderer messages to `host.receive(editor, message)` and
-adapter state to `host.post(editor, message)`. Report visibility changes through `updateVisible`,
-revoke changed/closed pins through `releaseWhere`, and await `dispose`. This module contains no Vue,
-VS Code, process creation or Node adapter dependencies. The extension host bundles the shared TS
-source directly under its own `dist/`.
-
 Only live mounts request a host-issued connection. The advertised surfaces are form
 mount/unmount/events and browser state delivery. Correlated calls use the stock payload codecs over
 binary graph frames. The host provides a one-use scoped endpoint; no generic Actor acquire surface
@@ -160,25 +135,19 @@ host-issued endpoint and host CSP. Kernel Deno permission flags remain unchanged
 The extension build copies the original Actor runtime LICENSE/NOTICE into `dist/licenses/`;
 distribute them with bundled artifacts.
 
-The conversation form data channel uses `maieutics-binary-graph/1` over a one-use authenticated
-WebSocket (ADR 0055). The JSON renderer bridge carries request/offer/release/closed controls only.
-An embedding host supplies `FormActorHost`'s `listen(owner, signal, accept)` hook: return the
-host-authorized endpoint and pass an OPEN standard WebSocket to `accept`. Abort revokes that
-endpoint and closes the peer. Without `listen`, a standalone adapter must preserve native byte
-arrays in `postMessage`; a JSON message adapter is insufficient.
+The VS Code conversation webview and extension host share one trusted Actor connection over
+structured-clone `postMessage`. Form lifecycle calls use its `forms` surface and state returns
+through the webview's `view` surface. Frames travel in a private envelope so the versioned view
+protocol and Actor traffic share one channel without a loopback WebSocket or graph codec. Abort on
+panel reload, session switch or disposal cancels the connection and its calls; nothing replays.
 
-The VS Code extension owns a lazy loopback listener and uses `asExternalUri` for remote forwarding.
-Its narrow capability is independently authenticated and invalidated on visibility/session changes.
-Hosts must allow the chosen ws/wss connection in CSP. A failed/blocked data channel stays readonly
-with diagnostics; there is no JSON data fallback or automatic relaxation of host policy. This
-introduces a host-owned network listener, not a new kernel permission grant. The gateway's pinned ws
-dependency and MIT license are confined to the extension; the browser/runtime encoding adds no
-package dependency.
-
-Cyclic/shared graphs, undefined, Map/Set and native bytes survive this Actor hop. Typed views retain
-offsets and shared backing. Unexposed implicit backing spans reconstruct as zeros; explicitly
-passing a buffer includes its whole contents. Existing form field/comm schemas retain their data
-contract; this transport does not expose arbitrary REPL execution or expand form business types.
+Attachment bytes use a separate one-use loopback HTTP streaming endpoint owned by the extension. The
+host resolves it through `asExternalUri` for remote forwarding and must allow that origin in CSP.
+Every lease is independently authenticated, the body is bounded and streamed with backpressure, and
+abort or disposal revokes the URL. Binary never crosses JSON messages and no Base64 fallback exists;
+a failed upload keeps the rest of the view readonly. This host-owned listener adds no kernel
+permission grant. Existing form field/comm schemas retain their data contract; this transport does
+not expose arbitrary REPL execution or expand form business types.
 
 ## Plugin HTTP and Vue Fetch
 

@@ -23,6 +23,7 @@ import {
   type ViewResponse,
 } from "./conversationProtocol.ts";
 import { waitForStartup } from "./startupWait.ts";
+import { readActorEnvelope } from "./actorProtocol.ts";
 
 import { ConversationInteractions } from "./conversationInteractions.ts";
 import { ConversationPresentation } from "./conversationPresentation.ts";
@@ -336,6 +337,13 @@ export class ConversationPanel {
       localResourceRoots: [vscode.Uri.joinPath(root, "dist", "webview")],
     };
     this.listeners.push(panel.webview.onDidReceiveMessage((value) => {
+      const envelope = readActorEnvelope(value);
+      if (envelope) {
+        if (envelope.generation === this.address.generation) {
+          this.presentation?.receiveActor(value);
+        }
+        return;
+      }
       const request = readViewRequest(value, this.address);
       if (request) this.dispatch(request);
     }));
@@ -500,6 +508,7 @@ export class ConversationPanel {
     if (request.method === "ready") {
       if (this.ready) return null;
       this.ready = true;
+      this.presentation?.openActors();
       const client = await waitForStartup(this.clientOf(), signal);
       const capabilities = await client.capabilities(signal);
       signal.throwIfAborted();
@@ -1399,9 +1408,14 @@ export class ConversationPanel {
     const address = this.address;
     const presentation = new ConversationPresentation({
       sessionId: this.sessionId,
+      generation: address.generation,
       signal: this.owner.signal,
       client: this.clientOf,
       post: (value) => this.post({ ...address, event: "presentation", value }),
+      postFrame: (value) =>
+        address.generation === this.address.generation && !this.owner.signal.aborted
+          ? this.panel.webview.postMessage(value)
+          : undefined,
       externalUri: async (url) =>
         (await vscode.env.asExternalUri(vscode.Uri.parse(url))).toString(),
       writeClipboard: async (text) => await vscode.env.clipboard.writeText(text),
@@ -1410,13 +1424,13 @@ export class ConversationPanel {
     this.presentation = presentation;
     this.track(
       (async () => {
-        let connectionSource = "'none'";
+        let uploadSource = "'none'";
         try {
-          connectionSource = await presentation.connectionSource();
+          uploadSource = await presentation.uploadSource();
         } catch {
           if (!this.owner.signal.aborted) {
             this.log(
-              "Conversation forms are unavailable; retaining Markdown and readonly previews.",
+              "Attachment uploads are unavailable; retaining Markdown and readonly previews.",
             );
           }
         }
@@ -1430,12 +1444,12 @@ export class ConversationPanel {
           this.log("Component worker unavailable. Retaining static previews.");
         }
         if (this.owner.signal.aborted || address.generation !== this.address.generation) return;
-        this.renderDocument(connectionSource, new TextDecoder().decode(source));
+        this.renderDocument(uploadSource, new TextDecoder().decode(source));
       })(),
       address,
     );
   }
-  private renderDocument(connectionSource: string, workerSource = ""): void {
+  private renderDocument(uploadSource: string, workerSource = ""): void {
     const webview = this.panel.webview;
     const uri = (name: string) =>
       webview.asWebviewUri(vscode.Uri.joinPath(this.root, "dist", "webview", name)).toString();
@@ -1453,7 +1467,7 @@ export class ConversationPanel {
       }"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'${
         this.isLive ? " blob:; frame-src 'self'; worker-src blob:" : ""
-      }; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; img-src ${webview.cspSource} data:; connect-src ${connectionSource};">
+      }; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; img-src ${webview.cspSource} data:; connect-src ${uploadSource};">
 <link rel="stylesheet" href="${uri("conversation.css")}"><link rel="stylesheet" href="${
         uri("conversationTheme.css")
       }"><link id="output-theme" rel="stylesheet" href="${uri("conversationOutput.css")}"></head>

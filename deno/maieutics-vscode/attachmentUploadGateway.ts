@@ -1,19 +1,9 @@
-/** The extension owns this loopback-only, one-use capability endpoint; renderer messaging is bootstrap only. */
+/** One-use, loopback-only capability endpoint for streaming attachment bytes from the Webview. */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-// @deno-types="@types/ws"
-import { type WebSocket as ServerWebSocket, WebSocketServer } from "ws";
 import { waitForStartup } from "./startupWait.ts";
 
-interface Lease {
-  readonly token: Uint8Array;
-  readonly signal: AbortSignal;
-  readonly accept: (socket: WebSocket) => void;
-  readonly abort: () => void;
-  socket?: ServerWebSocket;
-  used: boolean;
-}
 interface UploadLease {
   readonly token: Uint8Array;
   readonly signal: AbortSignal;
@@ -24,7 +14,7 @@ interface UploadLease {
   cancel: (() => void) | undefined;
   used: boolean;
 }
-export interface FormActorGatewayOptions {
+export interface AttachmentUploadGatewayOptions {
   /** Resolve the listening loopback base through VS Code's remote port forwarding API. */
   externalUri?(url: string): Promise<string>;
   /** Maximum number of concurrent in-flight binary HTTP uploads. */
@@ -35,8 +25,7 @@ export interface FormActorGatewayOptions {
 const defaultMaxConcurrentUploads = 8;
 
 /** Starts lazily, grants no ambient authority, and joins every listener/socket on disposal. */
-export class FormActorGateway {
-  readonly #leases = new Map<string, Lease>();
+export class AttachmentUploadGateway {
   readonly #uploads = new Map<string, UploadLease>();
   readonly #inFlightUploads = new Set<Promise<void>>();
   readonly #sockets = new Set<Socket>();
@@ -44,22 +33,18 @@ export class FormActorGateway {
   readonly #failures: unknown[] = [];
   readonly #maxConcurrentUploads: number;
   #server: Server | undefined;
-  #websockets: WebSocketServer | undefined;
   #starting: Promise<string> | undefined;
   #closing: Promise<void> | undefined;
   #stopping: Promise<void> | undefined;
   #closed = false;
 
-  constructor(private readonly options: FormActorGatewayOptions) {
+  constructor(private readonly options: AttachmentUploadGatewayOptions) {
     this.#maxConcurrentUploads = options.maxConcurrentUploads ?? defaultMaxConcurrentUploads;
   }
 
-  /** Resolve the host-owned connection origins before the embedding document fixes its CSP. */
-  async connectionSource(signal: AbortSignal): Promise<string> {
-    const endpoint = new URL(await this.base(signal));
-    const httpOrigin = endpoint.origin;
-    endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
-    return `${endpoint.origin} ${httpOrigin}`;
+  /** Resolve the host-owned upload origin before the embedding document fixes its CSP. */
+  async uploadSource(signal: AbortSignal): Promise<string> {
+    return new URL(await this.base(signal)).origin;
   }
 
   /** Offer one authenticated streaming HTTP POST upload endpoint; abort revokes the URL and cancels in-flight transfer. */
@@ -74,8 +59,8 @@ export class FormActorGateway {
     const joined = AbortSignal.any([signal, this.#lifetime.signal]);
     const base = await this.base(joined);
     joined.throwIfAborted();
-    if (this.#leases.size + this.#uploads.size >= 128) {
-      throw new Error("Form Actor endpoint admission exceeded");
+    if (this.#uploads.size >= 128) {
+      throw new Error("Attachment upload endpoint admission exceeded");
     }
     const id = randomUUID(), token = randomBytes(32);
     const lease: UploadLease = {
@@ -111,38 +96,6 @@ export class FormActorGateway {
     return endpoint.href;
   }
 
-  /** Offer one authenticated connection; abort revokes the URL and terminates its accepted socket. */
-  async listen(signal: AbortSignal, accept: (socket: WebSocket) => void): Promise<string> {
-    signal.throwIfAborted();
-    this.#lifetime.signal.throwIfAborted();
-    const joined = AbortSignal.any([signal, this.#lifetime.signal]);
-    const base = await this.base(joined);
-    joined.throwIfAborted();
-    if (this.#leases.size + this.#uploads.size >= 128) {
-      throw new Error("Form Actor endpoint admission exceeded");
-    }
-    const id = randomUUID(), token = randomBytes(32);
-    const lease: Lease = {
-      token,
-      signal: joined,
-      accept,
-      used: false,
-      abort: () => {
-        if (this.#leases.get(id) !== lease) return;
-        this.#leases.delete(id);
-        joined.removeEventListener("abort", lease.abort);
-        lease.socket?.terminate();
-      },
-    };
-    this.#leases.set(id, lease);
-    joined.addEventListener("abort", lease.abort, { once: true });
-    const endpoint = new URL(base);
-    endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
-    endpoint.pathname = `${endpoint.pathname.replace(/\/$/, "")}/actor/${id}`;
-    endpoint.searchParams.set("actorToken", token.toString("hex"));
-    return endpoint.href;
-  }
-
   private async base(signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
     this.#lifetime.signal.throwIfAborted();
@@ -151,7 +104,7 @@ export class FormActorGateway {
       try {
         await this.#stopResources();
       } catch (cleanup) {
-        throw new AggregateError([error, cleanup], "Actor gateway startup cleanup failed", {
+        throw new AggregateError([error, cleanup], "Attachment upload startup cleanup failed", {
           cause: error,
         });
       }
@@ -172,81 +125,24 @@ export class FormActorGateway {
         this.#routeHttpRequest(request, response);
       },
     );
-    const websocket = new WebSocketServer({
-      noServer: true,
-      clientTracking: false,
-      perMessageDeflate: false,
-      maxPayload: 1024 * 1024,
-    });
     this.#server = server;
-    this.#websockets = websocket;
     server.maxConnections = 256;
     server.on("connection", (socket) => {
       this.#sockets.add(socket);
-      // Includes connections that never finish their HTTP upgrade.
+      // Includes connections that never finish their upload request.
       socket.setTimeout(5000, () => socket.destroy());
       socket.on("error", () => socket.destroy());
       socket.once("close", () => this.#sockets.delete(socket));
     });
     server.on("clientError", (_error, socket) => socket.destroy());
-    server.on("upgrade", (request, socket, head) => {
-      let path = "", credential = "";
-      try {
-        const url = new URL(request.url ?? "", "http://127.0.0.1");
-        path = url.pathname;
-        credential = url.searchParams.get("actorToken") ?? "";
-      } catch { /* Invalid requests receive the same denial as unknown capabilities. */ }
-      // Port-forwarding adapters may preserve a routing prefix before the capability suffix.
-      const match = /\/actor\/([a-f\d-]{36})$/.exec(path);
-      const lease = match ? this.#leases.get(match[1]) : undefined;
-      const provided = /^[a-f\d]{64}$/.test(credential)
-        ? Buffer.from(credential, "hex")
-        : undefined;
-      if (
-        this.#closed || !lease || lease.used || lease.signal.aborted || !provided ||
-        provided.length !== lease.token.length || !timingSafeEqual(provided, lease.token)
-      ) {
-        socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-        return;
-      }
-      // Consume before entering ws callbacks so a simultaneous second upgrade cannot reuse it.
-      lease.used = true;
-      try {
-        websocket.handleUpgrade(request, socket, head, (peer) => {
-          if (lease.signal.aborted || this.#closed) {
-            peer.terminate();
-            return;
-          }
-          lease.socket = peer;
-          peer.binaryType = "arraybuffer";
-          if ("setTimeout" in socket && typeof socket.setTimeout === "function") {
-            socket.setTimeout(0);
-          }
-          peer.on("error", () => peer.terminate());
-          peer.once("close", () => {
-            if (match && this.#leases.get(match[1]) === lease) this.#leases.delete(match[1]);
-            lease.signal.removeEventListener("abort", lease.abort);
-          });
-          try {
-            lease.accept(peer as unknown as WebSocket);
-          } catch (error) {
-            this.#record(error, "Form Actor binary peer admission failed.");
-            peer.terminate();
-          }
-        });
-      } catch {
-        lease.abort();
-        socket.destroy();
-      }
-    });
     let binding = true;
     server.on("error", (error) => {
       // The startup listener owns bind failures; keep this listener installed
       // across the listening callback and its asynchronous continuation.
       if (binding) return;
-      this.#record(error, "Form Actor binary listener failed.");
+      this.#record(error, "Attachment upload listener failed.");
       this.#closed = true;
-      this.#lifetime.abort(new Error("Actor gateway listener failed"));
+      this.#lifetime.abort(new Error("Attachment upload listener failed"));
       // Keep cleanup failure observable through the retained stopping task and dispose().
       void this.#stopResources().catch(() => {});
     });
@@ -261,7 +157,7 @@ export class FormActorGateway {
         server.removeListener("error", failed);
         const address = server.address();
         if (!address || typeof address === "string") {
-          reject(new Error("Missing Actor gateway address"));
+          reject(new Error("Missing attachment upload gateway address"));
         } else resolve(`http://127.0.0.1:${address.port}/`);
       });
     });
@@ -274,15 +170,14 @@ export class FormActorGateway {
       !["http:", "https:"].includes(resolved.protocol) || resolved.username || resolved.password ||
       resolved.hash
     ) {
-      throw new Error("Invalid external Actor gateway address");
+      throw new Error("Invalid external attachment upload address");
     }
     return resolved.href;
   }
 
   async #dispose(): Promise<void> {
     this.#closed = true;
-    this.#lifetime.abort(new Error("Actor gateway disposed"));
-    for (const lease of this.#leases.values()) lease.abort();
+    this.#lifetime.abort(new Error("Attachment upload gateway disposed"));
     for (const upload of this.#uploads.values()) upload.abort();
     await this.#starting?.catch(() => {});
     await this.#stopResources();
@@ -497,15 +392,6 @@ export class FormActorGateway {
       await Promise.allSettled(this.#inFlightUploads);
     }
     const errors = this.#failures;
-    if (this.#websockets) {
-      const websocket = this.#websockets;
-      await new Promise<void>((resolve) =>
-        websocket.close((error) => {
-          if (error) errors.push(error);
-          resolve();
-        })
-      );
-    }
     if (this.#server?.listening) {
       const server = this.#server;
       await new Promise<void>((resolve) =>
@@ -516,7 +402,7 @@ export class FormActorGateway {
       );
     }
     this.#sockets.clear();
-    if (errors.length) throw new AggregateError(errors, "Actor gateway cleanup failed");
+    if (errors.length) throw new AggregateError(errors, "Attachment upload gateway cleanup failed");
   }
 
   #record(error: unknown, message: string): void {

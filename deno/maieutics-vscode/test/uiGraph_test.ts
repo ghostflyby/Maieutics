@@ -41,6 +41,24 @@ for (
         );
         assertEquals(renderer.length, 1, "Browser output must compile the shared renderer source");
       }
+      if (entry === "maieutics-vscode/webview/conversation.ts") {
+        for (
+          const retired of [
+            /\/actor-runtime\/binary_graph\.ts$/,
+            /\/actor-runtime\/core\/binary_graph\.ts$/,
+            /\/maieutics-output-client\/formActor[^/]*\.ts$/,
+            /\/maieutics-output-client\/actorForms\.ts$/,
+            /\/maieutics-vscode\/attachmentUploadGateway\.ts$/,
+            /\/maieutics-vscode\/webviewActorServer\.ts$/,
+          ]
+        ) {
+          assertEquals(
+            sources.filter((source) => retired.test(source)),
+            [],
+            `Conversation webview must not bundle ${retired}`,
+          );
+        }
+      }
       assertEquals(
         sources.filter((source) => source.endsWith("/media/outputClient.js")),
         [],

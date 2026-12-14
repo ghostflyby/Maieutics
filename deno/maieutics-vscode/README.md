@@ -167,14 +167,15 @@ The tests use a loopback mock server, temporary bundles, and discovery files. Th
 connects to the executable over HTTP and WebSocket, and starts it via Node's child process API.
 
 Conversation assets are packaged locally. Kernel-authenticated HTTP/WebSocket activity remains in
-the extension host. For live forms, the webview CSP admits only the resolved origin of the
-extension-owned binary Actor gateway; the browser receives a generation-bound, one-use capability
-instead of kernel credentials. Copy uses the host clipboard only after the user's copy action. Vite
-uses build-tool permissions to read browser sources and dependencies, load its compiler, and write
-webview assets. The localization step reads the three source catalog directories, writes
-`dist/l10n/`, and removes the four retired generated paths under `dist/`. Build-time license staging
-reads the repository license, Actor LICENSE/NOTICE and authored `licenses/` files, and writes only
-`dist/licenses/`.
+the extension host. For live forms, the webview and extension host share a generation-bound Actor
+connection over `postMessage`; form lifecycle calls and state use it instead of a loopback socket.
+Attachment uploads use a separate extension-owned HTTP streaming gateway, and the webview CSP admits
+only its resolved origin; each upload URL is one-use and generation-bound instead of carrying kernel
+credentials. Copy uses the host clipboard only after the user's copy action. Vite uses build-tool
+permissions to read browser sources and dependencies, load its compiler, and write webview assets.
+The localization step reads the three source catalog directories, writes `dist/l10n/`, and removes
+the four retired generated paths under `dist/`. Build-time license staging reads the repository
+license, Actor LICENSE/NOTICE and authored `licenses/` files, and writes only `dist/licenses/`.
 
 The IDE file-system bridge receives standalone requests on the session socket even when no Agent
 turn is active, and serves them through the editor's workspace APIs under the kernel's existing

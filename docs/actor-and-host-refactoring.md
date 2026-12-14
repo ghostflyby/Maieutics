@@ -23,17 +23,18 @@ This document defines the refactoring plan for the Actor runtime, plugin SDK, VS
 
 ## 3. Unify the VS Code Extension Host ↔ Webview Bridge on `actor-runtime`
 
-Currently, three separate protocols cross the same Extension Host ↔ Webview boundary:
+Two hand-rolled protocols still cross the Extension Host ↔ Webview boundary:
 - `ViewRequests` / `ViewEvent` (`deno/maieutics-vscode/conversationProtocol.ts` + `webview/requests.ts`): hand-rolled `postMessage` RPC with 30 weakly typed (`Record<string, unknown>` / `unknown`) methods, manual `abort` frames, custom timeout/pending tracking, manual `ViewAddress` generation checks, and 9 push event types.
 - `OutputRenderingBridge` (`deno/maieutics-output-client/bridge.ts`): a second hand-rolled request/response/cancel correlation layer multiplexed onto the same `postMessage` channel.
-- The 7-hop form pipeline (`FormActorClient` → `maieutics-binary-graph/1` → `FormActorGateway` loopback WS → `FormActorHost` → `UiBridgeViews` → `UiBridge` → `ReplCommCodec` → Kestrel `/v1/.../comms`), whereas `maieutics-web` talks directly to `/v1/.../comms` via `UiBridge`.
+
+Forms already ride the trusted `postMessage` Actor connection into `UiBridgeViews`, and attachment bytes use the dedicated one-use upload gateway. `ViewRequests` / `ViewEvent` and `OutputRenderingBridge` migrate next.
 
 **Refactoring steps**:
 1. Establish a single bidirectional `createActorConnection` over `messageTransport` wrapping VS Code `webview.postMessage`. Because `createActorConnection` multiplexes channels in-band (`__mux`) over structured-clone / JSON messages, it works natively over VS Code `postMessage` without requiring `MessagePort` transfer or a loopback WebSocket.
 2. Expose strongly typed Extension Host actors (`session`, `management`, `rendering`, `forms`) and Webview callbacks / `AsyncIterable` streams / `ReactiveRef<T>` state (`profile`, `context`, `usage`, `plan`, `draft`), replacing the untyped `ViewRequests` / `ViewEvent` protocol and the `OutputRenderingBridge` correlation layer.
 3. Bind each `ActorConnection` lifetime (`AbortSignal`) to the active view/session generation so disposal and session switches automatically cancel in-flight calls and drop stale traffic instead of relying on manual `ViewAddress` checks.
-4. Route form lifecycle calls (`mount`, `unmount`, `event`) directly over the unified `postMessage` Actor connection into `UiBridgeViews`; delete `FormActorHost`, `FormActorClient`, `FormActorProtocol`, `actorForms.ts`, and the WebSocket `/actor/<id>` upgrade path in `FormActorGateway`, and remove `binary_graph.ts` from browser/Webview bundles.
-5. Narrow `FormActorGateway` into a tiny dedicated loopback binary streaming upload gateway (`AttachmentUploadGateway`) — or replace it entirely with Kestrel-proxied scoped binary uploads once plugin/upload proxy routes are unified — so attachment bytes always stay on a native binary streaming channel rather than being Base64-encoded over `postMessage`.
+4. Form lifecycle calls (`mount`, `unmount`, `event`) travel over the `postMessage` Actor connection into `UiBridgeViews`; `FormActorHost`, `FormActorClient`, `FormActorProtocol`, and `actorForms.ts` are deleted, the WebSocket `/actor/<id>` upgrade path is gone, and `binary_graph.ts` no longer reaches browser or Webview bundles.
+5. The former `FormActorGateway` is now `AttachmentUploadGateway`: a dedicated one-use loopback HTTP gateway that streams attachment bytes with bounds and revocation — or it can be replaced entirely with Kestrel-proxied scoped binary uploads once plugin/upload proxy routes are unified — so attachment bytes always stay on a native binary streaming channel rather than being Base64-encoded over `postMessage`.
 
 ## 4. Consolidate Duplicate SDK & IPC Primitives
 

@@ -25,6 +25,14 @@ import { ProtectedComponents } from "../../maieutics-output-client/protectedComp
 import { componentChannel } from "./componentChannel.ts";
 import { createConversationSurfaces } from "./presentation.ts";
 import { ViewRequests } from "./requests.ts";
+import { createActorConnection, messageTransport } from "@maieutics/plugin-sdk/actor/browser";
+import {
+  ACTOR_ENVELOPE,
+  actorEnvelope,
+  type ConversationActors,
+  readActorEnvelope,
+} from "../actorProtocol.ts";
+import { createConnectionFormRenderer, createDetachedFormRenderer } from "./formActors.ts";
 import { usageIndicator } from "../../maieutics-frontend/usage.ts";
 import { type DraftSnapshot, readDraftSnapshot } from "../../maieutics-ui/core/draft.ts";
 import type {
@@ -45,6 +53,35 @@ const config = JSON.parse(document.getElementById("configuration")!.textContent!
   & { readonly?: boolean };
 vscode.setState({ sessionId: config.sessionId, viewId: config.viewId });
 const owner = new AbortController();
+const actorTransport = config.readonly ? undefined : messageTransport({
+  maxChannels: 8,
+  maxPendingMessages: 256,
+  maxPendingBytes: 4 * 1024 * 1024,
+  send: (frame) => vscode.postMessage(actorEnvelope(frame, config.generation)),
+});
+let receiveFormState: (message: unknown) => void = () => {};
+const actors = actorTransport &&
+  createActorConnection<ConversationActors>(actorTransport, {
+    actors: {
+      view: {
+        receive: (message) => {
+          receiveFormState(message);
+          return Promise.resolve();
+        },
+      },
+    },
+    signal: owner.signal,
+    maxPendingCalls: 128,
+  });
+const forms = actors
+  ? createConnectionFormRenderer({
+    connection: actors,
+    signal: owner.signal,
+    localize,
+    log: (message) => console.warn(message),
+  })
+  : createDetachedFormRenderer(localize);
+receiveFormState = (message) => forms.receive(message);
 const requests = new ViewRequests(
   config,
   (value) => vscode.postMessage(value),
@@ -77,6 +114,7 @@ const surfaces = createConversationSurfaces(
   {
     mountVueIsland: (element, code, progressive, signal) =>
       components.mount(element, code, progressive, signal),
+    forms,
   },
 );
 
@@ -402,6 +440,13 @@ app.mount(appRoot);
 
 globalThis.addEventListener("message", (event: MessageEvent<ViewResponse | ViewEvent>) => {
   const message = event.data;
+  const envelope = readActorEnvelope(message);
+  if (envelope !== undefined) {
+    if (envelope.generation === config.generation) {
+      actorTransport?.deliver(envelope[ACTOR_ENVELOPE]);
+    }
+    return;
+  }
   if (
     !message || message.version !== 1 || message.viewId !== config.viewId ||
     message.sessionId !== config.sessionId || message.generation !== config.generation
@@ -458,6 +503,7 @@ globalThis.addEventListener("pagehide", () => {
   app.unmount();
   clear();
   components.dispose();
+  actors?.close();
   void surfaces.dispose().catch(fail);
   owner.abort();
 }, { once: true });

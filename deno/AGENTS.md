@@ -38,8 +38,8 @@
   snapshot application, progressive Vue hydration/state, built-in data-only Vue forms and disposal.
   Hosts supply message delivery, optional Markdown and action handling. The browser application and
   VS Code conversation webview compile its source directly into their own bundles, and the VS Code
-  extension host compiles `formActorHost.ts` from source; no standalone `dist/` build is maintained.
-  Never commit generated files.
+  extension host compiles its form bridge and upload gateway from source; no standalone `dist/`
+  build is maintained. Never commit generated files.
 - `maieutics-output-renderer/` — executable-owned passive Markdown, explicit data-template and Vue
   SSR primitives for `docs/archive/streaming-output-rendering-design.md`. Owns offline content
   rendering and highlighter lifetime. MSBuild generates `dist/runtime/service.js` and

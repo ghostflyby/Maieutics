@@ -138,14 +138,7 @@ export interface FormRenderer {
   dispose(): void;
 }
 
-/** Host bootstrap delivery; data uses the offered binary endpoint. Live mounts start the scope. */
-export interface ActorFormRendererOptions {
-  readonly localize?: OutputLocalizer;
-  postMessage(message: unknown): void | PromiseLike<unknown>;
-  log?(message: string): void;
-}
-
-/** Shared Vue forms connected to the embedding host through a generation-bound Actor capability. */
+/** Shared Vue forms connected to the embedding host through an owned Actor connection. */
 export interface ActorFormRenderer {
   render(id: string, value: unknown, element: HTMLElement): void;
   receive(message: unknown): void;
@@ -153,11 +146,6 @@ export interface ActorFormRenderer {
   /** Unmount all forms, cancel calls and join owned transport work; terminal and idempotent. */
   dispose(): Promise<void>;
 }
-
-/** Create a browser form scope; importing or constructing it starts no I/O. */
-export declare function createActorFormRenderer(
-  options: ActorFormRendererOptions,
-): ActorFormRenderer;
 
 /** Native HTTP semantics with paths resolved within the host-authorized plugin root. */
 export type PluginFetch = (path: string, init?: RequestInit) => Promise<Response>;

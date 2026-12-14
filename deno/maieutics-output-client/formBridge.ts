@@ -11,7 +11,8 @@ export interface UiBridgeOptions {
   post(message: unknown): void;
   log(message: string): void;
 }
-const SOURCE = "maieutics-form";
+/** Renderer-facing form message source shared by every host adapter. */
+export const FORM_RENDERER_SOURCE = "maieutics-form";
 const TARGET = "maieutics.form";
 
 export class UiBridge {
@@ -30,7 +31,7 @@ export class UiBridge {
 
   async handleRendererMessage(message: unknown): Promise<void> {
     if (
-      this.#closed || !isRecord(message) || message.source !== SOURCE ||
+      this.#closed || !isRecord(message) || message.source !== FORM_RENDERER_SOURCE ||
       typeof message.modelId !== "string" || !message.modelId ||
       typeof message.viewId !== "string" || !message.viewId
     ) return;
@@ -130,12 +131,17 @@ export class UiBridge {
   #postState(modelId: string): void {
     const state = this.#states.get(modelId);
     if (state && [...this.#views.values()].includes(modelId)) {
-      this.#options.post({ source: SOURCE, type: "state", modelId, state });
+      this.#options.post({ source: FORM_RENDERER_SOURCE, type: "state", modelId, state });
     }
   }
   #postClosed(modelId: string, code?: string): void {
     if ([...this.#views.values()].includes(modelId)) {
-      this.#options.post({ source: SOURCE, type: "closed", modelId, ...(code ? { code } : {}) });
+      this.#options.post({
+        source: FORM_RENDERER_SOURCE,
+        type: "closed",
+        modelId,
+        ...(code ? { code } : {}),
+      });
     }
   }
 }
@@ -171,7 +177,7 @@ export class UiBridgeRegistry<Owner> {
     message: unknown,
   ): Promise<void> {
     if (
-      this.#closed || !isRecord(message) || message.source !== SOURCE ||
+      this.#closed || !isRecord(message) || message.source !== FORM_RENDERER_SOURCE ||
       typeof message.modelId !== "string" || !message.modelId ||
       typeof message.viewId !== "string" || !message.viewId ||
       !["mount", "unmount", "event"].includes(String(message.type))
@@ -185,7 +191,7 @@ export class UiBridgeRegistry<Owner> {
       if (this.#scopes.size + this.#retiring.size >= 128) {
         this.options.log("form editor rejected: form_scope_limit");
         this.options.post(owner, {
-          source: SOURCE,
+          source: FORM_RENDERER_SOURCE,
           type: "closed",
           modelId: message.modelId,
           code: "form_scope_limit",
@@ -243,7 +249,7 @@ export class UiBridgeRegistry<Owner> {
     // Old receive pumps cannot publish into a replacement scope. Freeze retained views now.
     for (const modelId of new Set(scope.views.values())) {
       try {
-        this.options.post(owner, { source: SOURCE, type: "closed", modelId });
+        this.options.post(owner, { source: FORM_RENDERER_SOURCE, type: "closed", modelId });
       } catch {
         this.options.log("Form closure delivery failed.");
       }
@@ -286,7 +292,7 @@ export class UiBridgeViews<Owner extends object> {
 
   async handleRendererMessage(owner: Owner, message: unknown): Promise<void> {
     if (
-      this.#closed || !isRecord(message) || message.source !== SOURCE ||
+      this.#closed || !isRecord(message) || message.source !== FORM_RENDERER_SOURCE ||
       typeof message.modelId !== "string" || !message.modelId ||
       typeof message.viewId !== "string" || !message.viewId ||
       !["mount", "unmount", "event"].includes(String(message.type))
@@ -315,7 +321,7 @@ export class UiBridgeViews<Owner extends object> {
       if (message.type === "mount") {
         this.options.log("Form mount deferred until its editor is visible.");
         this.options.post(owner, {
-          source: SOURCE,
+          source: FORM_RENDERER_SOURCE,
           type: "closed",
           modelId: message.modelId,
           code: "form_view_inactive",
@@ -350,7 +356,7 @@ export class UiBridgeViews<Owner extends object> {
       for (const [viewId, modelId] of mounts.views) {
         pending.push(
           this.#registry.handleRendererMessage(owner, mounts.sessionId, {
-            source: SOURCE,
+            source: FORM_RENDERER_SOURCE,
             type: "mount",
             viewId,
             modelId,

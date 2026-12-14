@@ -563,36 +563,6 @@ async function forms(api: OutputClient): Promise<void> {
   }
 }
 
-async function localizedActorForm(api: OutputClient): Promise<void> {
-  const container = element();
-  const snapshotLabel = "Test Actor form snapshot label";
-  const renderer = api.createActorFormRenderer({
-    localize: (message) => message === messages.formSnapshot ? snapshotLabel : message,
-    postMessage() {
-      throw new Error("A snapshot must not contact the host");
-    },
-  });
-  try {
-    renderer.render("actor-snapshot", {
-      version: 1,
-      modelId: "actor-model",
-      snapshot: true,
-      state: { fields: [] },
-    }, container);
-    assertEquals(
-      find(formRoot(container), ".stale").textContent,
-      snapshotLabel,
-      "createActorFormRenderer must forward its localizer",
-    );
-  } finally {
-    try {
-      await renderer.dispose();
-    } finally {
-      container.remove();
-    }
-  }
-}
-
 async function readBytes(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   expected: number[],
@@ -972,7 +942,6 @@ export async function runBrowserConformance(): Promise<string[]> {
   await snapshotInteractions(api);
   await toolDisclosure(api);
   await forms(api);
-  await localizedActorForm(api);
   await nativeFetch(api);
   return [
     "shared Markdown is inert and template, SSR, and Vue replies replace their addressed output",

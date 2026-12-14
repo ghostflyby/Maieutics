@@ -5,7 +5,7 @@ import type {
   ConversationLocalizer,
   TextContent,
 } from "../maieutics-ui/mod.ts";
-import { createActorFormRenderer, createOutputRenderer } from "./mod.ts";
+import { createFormRenderer, createOutputRenderer } from "./mod.ts";
 
 import type { ActorFormRenderer, OutputRendererOptions } from "./types.d.ts";
 import { outputObjects, type PresentationResources } from "./resources.ts";
@@ -50,8 +50,7 @@ export function createConversationSurfaces(
     localize,
     offline: readonly,
   });
-  const forms = options.forms ??
-    createActorFormRenderer({ postMessage: readonly ? () => {} : post, localize });
+  const forms = options.forms ?? detachedForms(localize);
   return {
     mountBlock(element: HTMLElement): ConversationBlockSurface {
       let id: string | undefined;
@@ -166,6 +165,21 @@ export function createConversationSurfaces(
     async dispose(): Promise<void> {
       renderer.dispose();
       await forms.dispose();
+    },
+  };
+}
+/** Standalone surfaces render saved forms without a host attachment. */
+function detachedForms(localize: ConversationLocalizer): ActorFormRenderer {
+  const renderer = createFormRenderer({ sendMessage: () => {}, localize });
+  return {
+    render: renderer.render,
+    receive: (message) => {
+      void renderer.receive(message);
+    },
+    disposeOutput: renderer.disposeOutput,
+    dispose: () => {
+      renderer.dispose();
+      return Promise.resolve();
     },
   };
 }

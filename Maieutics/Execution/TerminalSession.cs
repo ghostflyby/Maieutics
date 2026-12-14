@@ -654,7 +654,7 @@ internal sealed class TerminalSession : IAsyncDisposable
                 }
 
                 // The child is reaped; let the pump drain the remaining output before capturing the final frame.
-                await WaitForSettleAsync(cancellationToken).ConfigureAwait(false);
+                await WaitForOutputDrainAsync(cancellationToken).ConfigureAwait(false);
                 int? completedExitCode;
                 lock (_stateGate)
                 {

@@ -50,6 +50,8 @@ public sealed class TerminalSessionTests
         IReadOnlyList<string> launchArguments,
         EffectivePolicy policy)
     {
+        var options = TestOptions();
+        if (kind == TerminalSessionKind.OneShot) options.SettleTimeout = TimeSpan.FromSeconds(5);
         return new TerminalSession(
             Guid.NewGuid().ToString("N"),
             true,
@@ -58,7 +60,7 @@ public sealed class TerminalSessionTests
             executable,
             launchArguments,
             policy,
-            TestOptions(),
+            options,
             new FakeTerminalProcessFactory(process),
             NullLogger<TerminalSession>.Instance,
             TestPermissionPolicies.ProcessSandboxOff());
@@ -541,9 +543,11 @@ public sealed class TerminalSessionTests
             new TerminalSnapshotRequest(),
             TestContext.Current.CancellationToken);
 
+        await WaitForStateAsync(session, "running", TestContext.Current.CancellationToken);
+        fake.RaiseExited(0);
+        await session.WaitExitedAsync(TestContext.Current.CancellationToken);
         fake.Emit("hi\r\n");
         fake.EndOfOutput();
-        fake.RaiseExited(0);
 
         var result = await run;
         Assert.Equal("completed", result.State);

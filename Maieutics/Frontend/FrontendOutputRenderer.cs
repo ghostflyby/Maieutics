@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
@@ -22,7 +23,8 @@ internal sealed class FrontendOutputRenderer(
 {
     private readonly Lock _disposeGate = new();
     private readonly Lock _stateGate = new();
-    private readonly SemaphoreSlim _requests = new(1, 1);
+    private readonly SemaphoreSlim _requests = new(4, 4);
+    private readonly SemaphoreSlim _startup = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly string _directory = Path.Combine(paths.OutputRendererStagingRoot, Guid.NewGuid().ToString("N"));
@@ -30,13 +32,27 @@ internal sealed class FrontendOutputRenderer(
     {
         UseProxy = false,
         ConnectTimeout = TimeSpan.FromSeconds(5)
-    }) { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = 32 * 1024 * 1024 };
+    })
+    { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = 32 * 1024 * 1024 };
     private Generation? _generation;
     private Task? _disposing;
     private Task? _shutdown;
     private int _queued;
     private bool _closed;
-    private string? _css;
+    private static readonly Lazy<(string Version, string Css)> Styles = new(() =>
+    {
+        using var stream = OpenResource("styles.css");
+        using var reader = new StreamReader(stream);
+        var css = reader.ReadToEnd();
+        return (Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(css))), css);
+    });
+
+    internal static FrontendRenderStyles? GetStyles(string version) =>
+        version == Styles.Value.Version ? new FrontendRenderStyles(Styles.Value.Css) : null;
+
+    private static GZipStream OpenResource(string name) => new(
+        typeof(FrontendOutputRenderer).Assembly.GetManifestResourceStream($"Deno/maieutics-output-renderer/{name}.gz")
+        ?? throw Unavailable(), CompressionMode.Decompress);
 
     internal int? ProcessId
     {
@@ -95,6 +111,7 @@ internal sealed class FrontendOutputRenderer(
             throw new FrontendFailureException("invalid_request", "Invalid progressive rendering request.");
         var lifetime = Admit();
         var entered = false;
+        Generation? generation = null;
         try
         {
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -102,9 +119,17 @@ internal sealed class FrontendOutputRenderer(
                 cancellationToken, lifetime, budget.Token);
             await _requests.WaitAsync(operation.Token).ConfigureAwait(false);
             entered = true;
-            var generation = await AcquireGenerationAsync(operation.Token).ConfigureAwait(false);
+            await _startup.WaitAsync(operation.Token).ConfigureAwait(false);
+            try
+            {
+                generation = await AcquireGenerationAsync(operation.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _startup.Release();
+            }
             using var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(
-                operation.Token, generation.Lifetime.Token);
+                operation.Token, generation.Token);
             int port;
             lock (_stateGate)
             {
@@ -140,17 +165,24 @@ internal sealed class FrontendOutputRenderer(
                  progressiveComponent.RenderCode is not { Length: <= 400_000 } ||
                  result.RenderedSource is null || !request.Source.StartsWith(result.RenderedSource, StringComparison.Ordinal)))
                 throw Unavailable();
-            return result with { Css = component ? _css + result.Css : _css, Diagnostics = ValidateDiagnostics(result.Diagnostics, request.Source) };
+            var styles = Styles.Value;
+            var scoped = component ? result.Css : string.Empty;
+            return result with
+            {
+                Css = request.ExternalStyles == true ? scoped : styles.Css + scoped,
+                StyleVersion = request.ExternalStyles == true ? styles.Version : null,
+                Diagnostics = ValidateDiagnostics(result.Diagnostics, request.Source)
+            };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            if (entered) await RetireCurrentAsync().ConfigureAwait(false);
+            if (generation is not null) await RetireAsync(generation).ConfigureAwait(false);
             throw Unavailable();
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException or PermissionException)
         {
             logger.LogWarning("Output rendering failed with {FailureType}.", exception.GetType().Name);
-            if (entered) await RetireCurrentAsync().ConfigureAwait(false);
+            if (generation is not null) await RetireAsync(generation).ConfigureAwait(false);
             throw Unavailable();
         }
         finally
@@ -184,22 +216,16 @@ internal sealed class FrontendOutputRenderer(
         {
             Directory.CreateDirectory(_directory);
             var entry = Path.Combine(_directory, "service.js");
-            await using (var source = typeof(FrontendOutputRenderer).Assembly.GetManifestResourceStream(
-                             "Deno/maieutics-output-renderer/service.js") ?? throw Unavailable())
+            await using (var source = OpenResource("service.js"))
             await using (var target = File.Create(entry))
                 await source.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
-            using (var styles = typeof(FrontendOutputRenderer).Assembly.GetManifestResourceStream(
-                       "Deno/maieutics-output-renderer/styles.css") ?? throw Unavailable())
-            using (var reader = new StreamReader(styles))
-                _css = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-
             var policy = policies.Acquire(PermissionBaseline.ForOutputRendererLayer(frontend.Port));
             var environment = new Dictionary<string, string>
             {
                 ["MAIEUTICS_RENDERER_CALLBACK"] = $"http://127.0.0.1:{frontend.Port}/v1/render/ready",
                 ["MAIEUTICS_RENDERER_TOKEN"] = frontend.Token,
                 ["MAIEUTICS_RENDERER_NONCE"] = generation.Nonce,
-                ["DENO_DIR"] = Path.Combine(_directory, "cache")
+                ["DENO_DIR"] = Path.Combine(paths.CacheRoot, "output-renderer", "deno")
             };
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("SYSTEMROOT") is { } systemRoot)
                 environment["SYSTEMROOT"] = systemRoot;
@@ -402,6 +428,7 @@ internal sealed class FrontendOutputRenderer(
             }
             finally
             {
+                _startup.Dispose();
                 _requests.Dispose();
                 _lifetime.Dispose();
             }
@@ -413,6 +440,12 @@ internal sealed class FrontendOutputRenderer(
         internal string Nonce { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         internal TaskCompletionSource<int> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal CancellationTokenSource Lifetime { get; } = new();
+        internal CancellationToken Token { get; }
+
+        internal Generation()
+        {
+            Token = Lifetime.Token;
+        }
         internal DenoRunProcess? Process { get; set; }
         internal Task Observation { get; set; } = Task.CompletedTask;
         internal Task? Retirement { get; set; }

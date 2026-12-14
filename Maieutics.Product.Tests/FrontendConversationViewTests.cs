@@ -489,6 +489,37 @@ public sealed class FrontendConversationViewTests
         finally { view.Unsubscribe(channel); }
     }
 
+    [Theory]
+    [InlineData("text.delta")]
+    [InlineData("reasoning.delta")]
+    public void LongOpenRowsAppendWithoutReplacingTheirStablePreview(string kind)
+    {
+        var view = new FrontendConversationView("session");
+        view.Start("run", "question");
+        var (snapshot, channel) = view.Subscribe();
+        try
+        {
+            var epoch = Assert.IsType<FrontendViewPage>(snapshot.Page).Epoch;
+            var frame = new FrontendEventFrame(kind, RunId: "run", MessageId: "answer", Text: new string('a', 240));
+            view.Publish(frame);
+            Assert.True(channel.Reader.TryRead(out var initial));
+            var row = Assert.IsType<FrontendViewEntry>(Assert.Single(Assert.IsType<FrontendViewChange>(initial.Change).Operations).Entry);
+            var delta = frame with { Text = "b" };
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            for (var index = 0; index < 10000; index++)
+            {
+                view.Publish(delta);
+                Assert.True(channel.Reader.TryRead(out var next));
+                Assert.Equal("append", Assert.Single(Assert.IsType<FrontendViewChange>(next.Change).Operations).Type);
+            }
+            TestContext.Current.TestOutputHelper?.WriteLine($"Ten thousand {kind} operations took {clock.Elapsed}");
+            var last = Assert.Single(view.Page(null, 80, epoch).Entries, entry => entry.Id == row.Id);
+            Assert.Same(row.Preview, last.Preview);
+            Assert.Equal(frame.Text + new string('b', 10000), view.Content(last.Id, last.ContentRevision, epoch).Text);
+        }
+        finally { view.Unsubscribe(channel); }
+    }
+
     [Fact]
     public void EmptyStreamingDeltasAdvanceNeitherTheRevisionNorTheSubscription()
     {

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -100,19 +101,54 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider? clo
         var name = asset ?? "";
         if (name is "" or "settings" || name.StartsWith("sessions/", StringComparison.Ordinal) ||
             name.StartsWith("snapshots/", StringComparison.Ordinal)) name = "index.html";
+        var chunk = name.StartsWith("shared-", StringComparison.Ordinal) &&
+            name.EndsWith(".js", StringComparison.Ordinal) && name.Length is > 10 and <= 96 &&
+            name[7..^3].All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
         var type = name switch
         {
             "index.html" => "text/html; charset=utf-8",
             "app.js" or "components.js" or "component-worker.js" => "text/javascript; charset=utf-8",
             "styles.css" or "conversation.css" or "output.css" => "text/css; charset=utf-8",
+            _ when chunk => "text/javascript; charset=utf-8",
             _ => null
         };
         if (type is null) return Results.NotFound();
         if (name == "component-worker.js")
             context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src 'unsafe-eval'; " +
                 "connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'";
-        var stream = typeof(BrowserFrontend).Assembly.GetManifestResourceStream($"Browser/{name}");
-        return stream is null ? Results.NotFound() : Results.Stream(stream, type);
+        var assembly = typeof(BrowserFrontend).Assembly;
+        var stream = assembly.GetManifestResourceStream($"Browser/{name}.gz");
+        if (stream is null) return Results.NotFound();
+        var headers = context.Response.Headers;
+        headers.Vary = "Accept-Encoding";
+        if (chunk) headers.CacheControl = "public, max-age=31536000, immutable";
+        else if (name != "index.html" && context.Request.Query.TryGetValue("v", out var version))
+        {
+            using var hash = assembly.GetManifestResourceStream($"Browser/{name}.sha256");
+            if (hash is not null)
+            {
+                using var reader = new StreamReader(hash);
+                if (version.Count == 1 && version[0] == reader.ReadToEnd())
+                    headers.CacheControl = "public, max-age=31536000, immutable";
+            }
+        }
+
+        var accepts = context.Request.GetTypedHeaders().AcceptEncoding;
+        double? Quality(string encoding) => accepts?.FirstOrDefault(item =>
+            string.Equals(item.Value.Value, encoding, StringComparison.OrdinalIgnoreCase)) is { } match
+            ? match.Quality ?? 1 : null;
+        var wildcard = Quality("*");
+        var gzip = Quality("gzip") ?? wildcard ?? 0;
+        var identity = Quality("identity") ?? (wildcard == 0 ? 0 : 1);
+        if (gzip > 0 && gzip >= identity)
+        {
+            headers.ContentEncoding = "gzip";
+            return Results.Stream(stream, type);
+        }
+        if (identity > 0) return Results.Stream(new GZipStream(stream, CompressionMode.Decompress), type);
+        stream.Dispose();
+        headers.CacheControl = "no-store";
+        return Results.StatusCode(StatusCodes.Status406NotAcceptable);
     }
 
     private void Headers(HttpContext context)

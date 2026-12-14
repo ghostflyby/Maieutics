@@ -73,7 +73,10 @@ const result = await runInBrowser({
       async route(request) {
         const url = new URL(request.url);
         const path = url.pathname;
-        if (path === "/components.js" || path === "/ui/app.js") {
+        if (
+          path === "/components.js" || path === "/ui/app.js" ||
+          /^\/(?:ui\/)?shared-[\w-]+\.js$/.test(path)
+        ) {
           return new Response(await Deno.readFile(new URL(path.split("/").at(-1) ?? "", dist)), {
             headers: { "content-type": "text/javascript" },
           });

@@ -166,6 +166,10 @@ internal sealed class FrontendHost : IAsyncDisposable
         var frontend = endpoints.MapGroup(string.Empty);
         frontend.WithMetadata(FrontendRouteMetadata.Instance);
         frontend.MapGet("/v1/agent/capabilities", HandleCapabilities);
+        frontend.MapGet("/v1/render/styles/{version}", (string version) =>
+            _outputRenderer is not null && FrontendOutputRenderer.GetStyles(version) is { } styles
+                ? Results.Json(styles, FrontendJsonContext.Default.FrontendRenderStyles)
+                : Results.NotFound());
         frontend.MapPost("/v1/render/markdown", HandleRenderMarkdown);
         frontend.MapPost("/v1/render/template", HandleRenderTemplate);
         frontend.MapPost("/v1/render/vue", HandleRenderVue);

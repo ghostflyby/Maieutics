@@ -78,3 +78,57 @@ export function readRenderedMarkdown(
     ...((options.vue || options.assistant) && result.vue ? { vue: result.vue } : {}),
   };
 }
+
+/** Per-transport stylesheet cache. Each waiting request can cancel independently. */
+export class RenderStyles {
+  #current?: { version: string; css: string };
+  readonly #pending = new Map<string, {
+    controller: AbortController;
+    result: Promise<unknown>;
+    users: number;
+  }>();
+
+  async expand(
+    body: unknown,
+    fetchStyles: (path: string, signal: AbortSignal) => Promise<unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    signal?.throwIfAborted();
+    if (!body || typeof body !== "object" || !("styleVersion" in body)) return body;
+    const version = body.styleVersion;
+    if (version == null) return body;
+    if (
+      typeof version !== "string" || !/^[0-9a-f]{64}$/.test(version) ||
+      !("css" in body) || typeof body.css !== "string" || body.css.length > 48000
+    ) return undefined;
+    if (this.#current?.version === version) return { ...body, css: this.#current.css + body.css };
+
+    let pending = this.#pending.get(version);
+    if (!pending) {
+      const controller = new AbortController();
+      const result = fetchStyles(`/v1/render/styles/${version}`, controller.signal);
+      pending = { controller, result, users: 0 };
+      this.#pending.set(version, pending);
+    }
+    pending.users++;
+    const cancelled = Promise.withResolvers<never>();
+    const abort = () => cancelled.reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      const value = await Promise.race([pending.result, cancelled.promise]);
+      signal?.throwIfAborted();
+      if (
+        !value || typeof value !== "object" || !("css" in value) || typeof value.css !== "string" ||
+        value.css.length > 48000
+      ) return undefined;
+      this.#current = { version, css: value.css };
+      return { ...body, css: value.css + body.css };
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      if (--pending.users === 0) {
+        this.#pending.delete(version);
+        if (signal?.aborted) pending.controller.abort();
+      }
+    }
+  }
+}

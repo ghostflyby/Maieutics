@@ -1,9 +1,10 @@
 <Project DefaultTargets="Build">
   <PropertyGroup>
-    <DenoResourceDirectory>dist</DenoResourceDirectory>
+    <DenoResourceDirectory>dist/embedded</DenoResourceDirectory>
     <DenoResourcePrefix>Browser/</DenoResourcePrefix>
   </PropertyGroup>
   <ItemGroup>
+    <DenoInput Include="../pack_assets.ts" />
     <DenoInput Include="../vite.ts" />
     <DenoSourceDirectory Include="../maieutics-frontend;../maieutics-ui;../maieutics-output-client;../maieutics-plugin-sdk/actor-runtime;../shared" />
   </ItemGroup>

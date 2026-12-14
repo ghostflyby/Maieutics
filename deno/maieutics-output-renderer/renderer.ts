@@ -1,34 +1,6 @@
 // @deno-types="@types/markdown-it"
 import MarkdownIt from "markdown-it";
-import { createHighlighterCore } from "shiki/core";
-import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
-import typescript from "@shikijs/langs/typescript";
-import javascript from "@shikijs/langs/javascript";
-import json from "@shikijs/langs/json";
-import python from "@shikijs/langs/python";
-import bash from "@shikijs/langs/bash";
-import csharp from "@shikijs/langs/csharp";
-import cpp from "@shikijs/langs/cpp";
-import c from "@shikijs/langs/c";
-import java from "@shikijs/langs/java";
-import go from "@shikijs/langs/go";
-import rust from "@shikijs/langs/rust";
-import sql from "@shikijs/langs/sql";
-import yamlLanguage from "@shikijs/langs/yaml";
-import toml from "@shikijs/langs/toml";
-import html from "@shikijs/langs/html";
-import css from "@shikijs/langs/css";
-import markdown from "@shikijs/langs/markdown";
-import diff from "@shikijs/langs/diff";
-import dockerfile from "@shikijs/langs/dockerfile";
-import xml from "@shikijs/langs/xml";
-import powershell from "@shikijs/langs/powershell";
-import ruby from "@shikijs/langs/ruby";
-import swift from "@shikijs/langs/swift";
-import kotlin from "@shikijs/langs/kotlin";
-import githubLight from "@shikijs/themes/github-light";
-import githubDark from "@shikijs/themes/github-dark";
-import { createSSRApp, h } from "vue";
+import type { HighlighterCore } from "shiki/core";
 import yaml from "js-yaml";
 import { frontmatterPlugin } from "@mdit-vue/plugin-frontmatter";
 import { componentPlugin } from "@mdit-vue/plugin-component";
@@ -38,8 +10,7 @@ import {
   compileVueComponent,
   VueComponentError,
 } from "./vueComponent.ts";
-import { renderVueComponent } from "./vueSsr.ts";
-import { renderToString } from "vue/server-renderer";
+import { VueWorkerPool } from "./vueSsr.ts";
 import { installCodeFences } from "./codeFences.ts";
 import { installDiagnostics, type RenderDiagnostic } from "./diagnostics.ts";
 import { installMath } from "./math.ts";
@@ -118,36 +89,22 @@ export const MaximumHtmlCharacters = 4_000_000;
  * Each renderer owns its parser and highlighter and must be disposed by its caller.
  */
 export async function createOutputRenderer(): Promise<OutputRenderer> {
-  const highlighter = await createHighlighterCore({
-    themes: [githubLight, githubDark],
-    langs: [
-      typescript,
-      javascript,
-      json,
-      python,
-      bash,
-      csharp,
-      cpp,
-      c,
-      java,
-      go,
-      rust,
-      sql,
-      yamlLanguage,
-      toml,
-      html,
-      css,
-      markdown,
-      diff,
-      dockerfile,
-      xml,
-      powershell,
-      ruby,
-      swift,
-      kotlin,
-    ],
-    engine: createJavaScriptRegexEngine(),
-  });
+  let highlighter: HighlighterCore | undefined;
+  let load: typeof import("./highlight.ts").loadGrammar | undefined;
+  async function prepareFences(source: string, signal?: AbortSignal) {
+    if (!highlighter && (source.includes("```") || source.includes("~~~"))) {
+      const module = await import("./highlight.ts");
+      signal?.throwIfAborted();
+      if (disposed) throw new OutputRenderingError("disposed");
+      highlighter ??= module.createFenceHighlighter();
+      load = module.loadGrammar;
+    }
+  }
+  function forFence(language: string) {
+    if (!highlighter || !load) throw new OutputRenderingError("disposed");
+    return load(highlighter, language);
+  }
+  let disposed = false;
   try {
     const markdown = (html: boolean) => {
       const md = new MarkdownIt({
@@ -203,7 +160,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         }
         return withMetadata(source, env);
       };
-      installCodeFences(md, highlighter);
+      installCodeFences(md, forFence);
       installCodeGroups(md);
       installMath(md);
       installDiagnostics(md);
@@ -278,8 +235,8 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
     const md = markdown(false);
     const vueMd = markdown(true);
 
-    let disposed = false;
     const componentLifetime = new AbortController();
+    const workers = new VueWorkerPool();
     const render = async (
       documentId: string,
       source: string,
@@ -301,16 +258,13 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         diagnostics?: RenderDiagnostic[];
         template?: TemplateEnvironment;
       } = { documentId, template };
+      await prepareFences(source, signal);
+      signal?.throwIfAborted();
+      if (disposed) throw new OutputRenderingError("disposed");
       const body = md.render(source, env);
       if (body.length > MaximumHtmlCharacters) throw new OutputRenderingError("output_too_large");
-      const html = await renderToString(createSSRApp({
-        render: () =>
-          h("div", {
-            class: "maieutics-output vp-doc",
-            "data-document": documentId,
-            innerHTML: body,
-          }),
-      }));
+      const html =
+        `<div class="maieutics-output vp-doc" data-document="${documentId}">${body}</div>`;
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
       if (html.length > MaximumHtmlCharacters) throw new OutputRenderingError("output_too_large");
@@ -329,7 +283,10 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         ...(template ? { expressions: template.expressions } : {}),
       };
     };
-    const prepareVueMarkdown = (documentId: string, source: string) => {
+    const prepareVueMarkdown = async (documentId: string, source: string, signal?: AbortSignal) => {
+      await prepareFences(source, signal);
+      signal?.throwIfAborted();
+      if (disposed) throw new OutputRenderingError("disposed");
       const env: {
         documentId: string;
         authoredScript?: boolean;
@@ -388,7 +345,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         throw new VueComponentError("invalid_component");
       }
       const markdown = format === "markdown" && prepared === undefined
-        ? prepareVueMarkdown(documentId, source)
+        ? await prepareVueMarkdown(documentId, source, signal)
         : undefined;
       const sfc = prepared ?? markdown?.source ?? source;
       const component = compileLocated(
@@ -401,7 +358,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       const active = signal
         ? AbortSignal.any([signal, componentLifetime.signal])
         : componentLifetime.signal;
-      const html = await renderVueComponent(component, active);
+      const html = await workers.render(component, active);
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
       return {
@@ -412,7 +369,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         diagnostics: diagnostics ?? markdown?.diagnostics,
       };
     };
-    return {
+    return await Promise.resolve<OutputRenderer>({
       render,
       async renderTemplate(documentId, source, context, signal) {
         return await render(documentId, source, signal, {
@@ -434,7 +391,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
             let component: CompiledVueComponent | undefined;
             let diagnostics: RenderDiagnostic[] | undefined;
             try {
-              const prepared = prepareVueMarkdown(documentId, candidate);
+              const prepared = await prepareVueMarkdown(documentId, candidate, signal);
               diagnostics = prepared.diagnostics;
               if (!prepared.scripted) return await render(documentId, source, signal);
               if (prepared.unsealedFrontmatter) {
@@ -455,7 +412,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
               candidate = candidate.slice(0, boundary);
               continue;
             }
-            const html = progressive.compileOnly ? "" : await renderVueComponent(
+            const html = progressive.compileOnly ? "" : await workers.render(
               component,
               signal
                 ? AbortSignal.any([signal, componentLifetime.signal])
@@ -483,7 +440,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         // The public SFC/component plugins see source after frontmatter removal. Their parser
         // distinguishes top-level scripts from fenced, escaped, inline and quoted examples.
         if (!/<script(?:\s|>)/i.test(source)) return await render(documentId, source, signal);
-        const prepared = prepareVueMarkdown(documentId, source);
+        const prepared = await prepareVueMarkdown(documentId, source, signal);
         if (prepared.unsealedFrontmatter) throw new OutputRenderingError("invalid_frontmatter");
         return prepared.scripted
           ? await renderVue(
@@ -502,11 +459,12 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         if (disposed) return;
         disposed = true;
         componentLifetime.abort();
-        highlighter.dispose();
+        workers[Symbol.dispose]();
+        highlighter?.dispose();
       },
-    };
+    });
   } catch (error) {
-    highlighter.dispose();
+    highlighter?.dispose();
     throw error;
   }
 }

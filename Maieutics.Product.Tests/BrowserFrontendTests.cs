@@ -116,6 +116,35 @@ public sealed class BrowserFrontendTests
             Assert.NotEmpty(content);
             Assert.DoesNotContain(harness.Token, Encoding.UTF8.GetString(content));
         }
+        var html = await client.GetStringAsync("/ui/", budget.Token);
+        var versioned = Assert.Single(html.Split('"'), part => part.StartsWith("/ui/app.js?v=", StringComparison.Ordinal));
+        using (var rejected = new HttpRequestMessage(HttpMethod.Get, versioned))
+        {
+            rejected.Headers.AcceptEncoding.ParseAdd("gzip;q=0, identity;q=0");
+            using var response = await client.SendAsync(rejected, budget.Token);
+            Assert.Equal(HttpStatusCode.NotAcceptable, response.StatusCode);
+            Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+        }
+        using (var request = new HttpRequestMessage(HttpMethod.Get, versioned))
+        {
+            request.Headers.AcceptEncoding.ParseAdd("gzip");
+            using var zipped = await client.SendAsync(request, budget.Token);
+            Assert.Contains("gzip", zipped.Content.Headers.ContentEncoding);
+            Assert.Contains("Accept-Encoding", zipped.Headers.Vary);
+            Assert.Contains("immutable", zipped.Headers.CacheControl?.ToString());
+            await using var gzip = new System.IO.Compression.GZipStream(
+                await zipped.Content.ReadAsStreamAsync(budget.Token), System.IO.Compression.CompressionMode.Decompress);
+            using var bytes = new MemoryStream();
+            await gzip.CopyToAsync(bytes, budget.Token);
+            Assert.Equal(await client.GetByteArrayAsync("/ui/app.js", budget.Token), bytes.ToArray());
+        }
+        using (var request = new HttpRequestMessage(HttpMethod.Get, versioned + "bad"))
+        {
+            request.Headers.AcceptEncoding.ParseAdd("gzip;q=0, *;q=1");
+            using var plain = await client.SendAsync(request, budget.Token);
+            Assert.Empty(plain.Content.Headers.ContentEncoding);
+            Assert.Equal("no-store", plain.Headers.CacheControl?.ToString());
+        }
         using (var worker = await client.GetAsync("/ui/component-worker.js", budget.Token))
         {
             Assert.Equal(HttpStatusCode.OK, worker.StatusCode);

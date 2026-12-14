@@ -55,6 +55,20 @@ public sealed class FrontendOutputRendererTests
             Assert.Contains("{{ report.total }}", output.Html);
             Assert.Contains("--vscode", output.Css);
             Assert.Equal("demo", output.DocumentId);
+            using var compact = await harness.Client.PostAsJsonAsync("/v1/render/markdown",
+                new FrontendRenderMarkdown(1, "demo", "compact", ExternalStyles: true),
+                FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            var snapshot = await compact.Content.ReadFromJsonAsync(
+                FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token);
+            Assert.NotNull(snapshot);
+            Assert.Equal(string.Empty, snapshot.Css);
+            Assert.NotNull(snapshot.StyleVersion);
+            var path = $"/v1/render/styles/{snapshot.StyleVersion}";
+            var styles = await harness.Client.GetFromJsonAsync(path,
+                FrontendJsonContext.Default.FrontendRenderStyles, budget.Token);
+            Assert.Equal(output.Css, styles?.Css);
+            using var missing = await harness.Client.GetAsync(path + "unknown", budget.Token);
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
             var math = await RenderAsync(harness, "$x^2$\n\n~~~py\nprint(42)\n~~~\n\n~~~md\nunclosed", budget.Token);
             Assert.Contains("<svg ", math.Html);
             Assert.Contains("code-copy", math.Html);
@@ -130,8 +144,14 @@ public sealed class FrontendOutputRendererTests
         Assert.NotNull(pending.Expressions);
         Assert.Equal(["pending", "ready"], pending.Expressions.Select(static item => item.State));
         using var total = JsonDocument.Parse("{\"total\":42}");
-        var readyRequest = request with { Template = template with { Bindings =
-            [new("report", "ready", total.RootElement.Clone()), new("empty", "ready", Undefined: true)] } };
+        var readyRequest = request with
+        {
+            Template = template with
+            {
+                Bindings =
+            [new("report", "ready", total.RootElement.Clone()), new("empty", "ready", Undefined: true)]
+            }
+        };
         using var readyResponse = await harness.Client.PostAsJsonAsync("/v1/render/template", readyRequest,
             FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         var ready = await readyResponse.Content.ReadFromJsonAsync(

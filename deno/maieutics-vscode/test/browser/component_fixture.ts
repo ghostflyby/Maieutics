@@ -15,13 +15,13 @@ export async function runBrowserConformance() {
       verdict.resolve(event.data);
     }
   };
-  window.addEventListener("message", receive);
+  globalThis.addEventListener("message", receive);
   document.body.append(frame);
   try {
     if (await verdict.promise !== "scoped,blocked,blocked") throw new Error("opaque plugin access");
     passed.push("opaque plugin reads");
   } finally {
-    window.removeEventListener("message", receive);
+    globalThis.removeEventListener("message", receive);
     frame.remove();
   }
   for (const mode of ["web", "webview"]) {

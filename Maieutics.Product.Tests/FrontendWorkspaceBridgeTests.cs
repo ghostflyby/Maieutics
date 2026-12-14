@@ -436,13 +436,19 @@ public sealed class FrontendWorkspaceBridgeTests
     [Fact]
     public void SearchGlobsFollowTheGitignoreNamingRule()
     {
-        Assert.True(SearchGlobs.Passes("src/a.ts", "a.ts", ["**/*.ts"], null));
-        Assert.False(SearchGlobs.Passes("src/a.js", "a.js", ["**/*.ts"], null), "include is a whitelist");
-        Assert.False(SearchGlobs.Passes("generated/x.ts", "x.ts", null, ["generated/**"]));
-        Assert.True(SearchGlobs.Passes("src/gen/x.ts", "x.ts", null, ["generated/**"]), "exclude needs the /** tail to reach descendants");
-        Assert.False(SearchGlobs.Passes("a/node_modules/x.js", "x.js", null, ["node_modules"]), "a separator-free glob names a segment at any depth");
-        Assert.True(SearchGlobs.Passes("a/modules/x.js", "x.js", null, ["node_modules"]));
-        Assert.True(SearchGlobs.Passes("anything.go", "anything.go", null, null), "no filters passes everything");
+        var typescript = new SearchGlobs(["**/*.ts"], null);
+        var skipGenerated = new SearchGlobs(null, ["generated/**"]);
+        var skipModules = new SearchGlobs(null, ["node_modules"]);
+        var all = new SearchGlobs(null, null);
+
+        Assert.True(typescript.Passes("src/a.ts", "a.ts"));
+        Assert.False(typescript.Passes("src/a.js", "a.js"), "include is a whitelist");
+        Assert.False(skipGenerated.Passes("generated/x.ts", "x.ts"));
+        Assert.True(skipGenerated.Passes("src/gen/x.ts", "x.ts"), "the exclude is relative to the workspace");
+        Assert.False(skipModules.Passes("a/node_modules/x.js", "x.js"), "a separator-free glob names a segment at any depth");
+        Assert.False(skipModules.Passes(@"a\NODE_MODULES\x.js", "x.js"));
+        Assert.True(skipModules.Passes("a/modules/x.js", "x.js"));
+        Assert.True(all.Passes("anything.go", "anything.go"));
     }
 
     [Fact(Timeout = 60_000)]

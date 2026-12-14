@@ -751,6 +751,7 @@ internal sealed class WorkspaceFunctions
         var matches = ImmutableArray.CreateBuilder<WorkspaceSearchMatch>();
         var statistics = new SearchStatistics();
         var truncated = false;
+        var globs = new SearchGlobs(include, exclude);
 
         foreach (var (file, fileSegments) in EnumerateFiles(snapshot, searchRoot, statistics, cancellationToken))
         {
@@ -773,7 +774,7 @@ internal sealed class WorkspaceFunctions
             // The filter contract is shared with the frontend's fast search: the
             // globs judge the file's relative path before its bytes are read.
             var relativePath = WorkspaceSnapshot.ToDisplayPath(fileSegments);
-            if (!SearchGlobs.Passes(relativePath, file.Name, include, exclude))
+            if (!globs.Passes(relativePath, file.Name))
             {
                 statistics.SkippedByFilter++;
                 continue;

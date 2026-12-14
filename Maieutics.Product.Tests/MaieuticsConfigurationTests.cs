@@ -533,6 +533,10 @@ public sealed class MaieuticsConfigurationTests
 
             var lease = await runtime.AcquireProfileAsync("@vendor/model-alpha", deadline.Token);
             Assert.NotNull(lease);
+            Assert.Equal(32000L, lease.Profile.ContextWindow);
+            Assert.Equal(32000L, runtime.GetContextWindow("@vendor/model-alpha"));
+            await using (var selected = await sessionManager.AcquireTitleProfileAsync(sessionId, deadline.Token))
+                Assert.Equal(32000L, selected.Profile.ContextWindow);
             Assert.Equal("model-alpha", lease.Profile.ModelIdentity?.Model);
             var client = Assert.IsType<TrackingChatClient>(lease.Profile.ChatClient);
 
@@ -2259,12 +2263,9 @@ public sealed class MaieuticsConfigurationTests
             Assert.DoesNotContain("ImageInput", capabilityInfo.HostedCapabilities);
             Assert.Contains("ImageInput", capabilityInfo.PotentialCapabilities);
             Assert.True(capabilityInfo.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
-            var expectsDocumentInput = provider == "Anthropic";
-            Assert.Equal(expectsDocumentInput,
-                capabilityInfo.Capabilities.HasFlag(AgentModelCapabilities.DocumentInput));
+            Assert.True(capabilityInfo.Capabilities.HasFlag(AgentModelCapabilities.DocumentInput));
             Assert.DoesNotContain("DocumentInput", capabilityInfo.HostedCapabilities);
-            Assert.Equal(expectsDocumentInput,
-                capabilityInfo.PotentialCapabilities.Contains("DocumentInput", StringComparer.Ordinal));
+            Assert.Contains("DocumentInput", capabilityInfo.PotentialCapabilities);
 
             var markdown = MaieuticsStatusRenderer.Render(new MaieuticsStatusSnapshot(
                 status,
@@ -2284,8 +2285,7 @@ public sealed class MaieuticsConfigurationTests
             await using var lease = await runtime.AcquireAsync(deadline.Token);
             Assert.Contains(lease.Profile.Tools, tool => tool.Name == "terminal_list");
             Assert.True(lease.Profile.Capabilities.HasFlag(AgentModelCapabilities.ImageInput));
-            Assert.Equal(expectsDocumentInput,
-                lease.Profile.Capabilities.HasFlag(AgentModelCapabilities.DocumentInput));
+            Assert.True(lease.Profile.Capabilities.HasFlag(AgentModelCapabilities.DocumentInput));
         }
         finally
         {
@@ -3215,7 +3215,7 @@ public sealed class MaieuticsConfigurationTests
             {
                 factory.DiscoveryCount++;
                 return new ValueTask<IReadOnlyList<AgentModelDescriptor>>([
-                    new AgentModelDescriptor("model-alpha", "Fake", "test-org"),
+                    new AgentModelDescriptor("model-alpha", "Fake", "test-org", contextWindow: 32000),
                     new AgentModelDescriptor("model-beta", "Fake")
                 ]);
             }

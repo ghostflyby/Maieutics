@@ -22,7 +22,7 @@ internal sealed record PluginModelProviderAuthResult(
 /// </summary>
 internal sealed class PluginModelProviderAuthHandler : DelegatingHandler
 {
-    private static readonly TimeSpan RefreshMargin = TimeSpan.FromSeconds(60);
+    private readonly PluginCredentialCache _credentials = new(TimeProvider.System);
 
     private readonly PluginModelProviderAuth _auth;
     private readonly string _headerName;
@@ -30,7 +30,6 @@ internal sealed class PluginModelProviderAuthHandler : DelegatingHandler
     private readonly string _providerId;
     private readonly string? _scheme;
     private readonly PluginHostManager _hosts;
-    private readonly SemaphoreSlim _refresh = new(1, 1);
     private readonly string? _staticValue;
 
     internal PluginModelProviderAuthHandler(
@@ -78,7 +77,7 @@ internal sealed class PluginModelProviderAuthHandler : DelegatingHandler
         PluginModelProviderAuthResult resolved;
         if (_auth.Kind == PluginModelProviderAuthKind.ResolveAuth)
         {
-            resolved = await ResolveAsync(cancellationToken).ConfigureAwait(false);
+            resolved = await _credentials.GetAsync(ResolveAsync, cancellationToken).ConfigureAwait(false);
         }
         else
         {
@@ -100,36 +99,54 @@ internal sealed class PluginModelProviderAuthHandler : DelegatingHandler
 
     private async Task<PluginModelProviderAuthResult> ResolveAsync(CancellationToken cancellationToken)
     {
+        var request = JsonSerializer.SerializeToElement(
+            new PluginModelProviderAuthRequest(_providerId, _pluginId),
+            PluginProviderJsonContext.Default.PluginModelProviderAuthRequest);
+        var outcome = await _hosts.InvokeExtensionPointAsync(
+                _pluginId,
+                _auth.Export ?? throw new InvalidOperationException(
+                    "The resolve-auth declaration has no export name."),
+                ReplExtensionPointName.ModelProviderAuth,
+                request,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (outcome.IsError || outcome.Value is not { } payload)
+            throw new InvalidOperationException(
+                $"The plugin model provider '{_providerId}' could not resolve its credentials.");
+
+        var result = payload.Deserialize(PluginProviderJsonContext.Default.PluginModelProviderAuthResult);
+        if (result?.Token is not { Length: > 0 })
+            throw new InvalidOperationException(
+                $"The plugin model provider '{_providerId}' returned no token.");
+        return result;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _credentials.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class PluginCredentialCache(TimeProvider time) : IDisposable
+{
+    private readonly SemaphoreSlim _refresh = new(1, 1);
+    private PluginModelProviderAuthResult? _cached;
+    private DateTimeOffset _expiresAt;
+
+    internal async Task<PluginModelProviderAuthResult> GetAsync(
+        Func<CancellationToken, Task<PluginModelProviderAuthResult>> resolve, CancellationToken cancellationToken)
+    {
         await _refresh.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var now = DateTimeOffset.UtcNow;
-            if (_cached is { } cached && _expiresAt > now + RefreshMargin) return cached;
-
-            var request = JsonSerializer.SerializeToElement(
-                new PluginModelProviderAuthRequest(_providerId, _pluginId),
-                PluginProviderJsonContext.Default.PluginModelProviderAuthRequest);
-            var outcome = await _hosts.InvokeExtensionPointAsync(
-                    _pluginId,
-                    _auth.Export ?? throw new InvalidOperationException(
-                        "The resolve-auth declaration has no export name."),
-                    ReplExtensionPointName.ModelProviderAuth,
-                    request,
-                    cancellationToken)
-                .ConfigureAwait(false);
-            if (outcome.IsError || outcome.Value is not { } payload)
-                throw new InvalidOperationException(
-                    $"The plugin model provider '{_providerId}' could not resolve its credentials.");
-
-            var result = payload.Deserialize(PluginProviderJsonContext.Default.PluginModelProviderAuthResult);
-            if (result?.Token is not { Length: > 0 })
-                throw new InvalidOperationException(
-                    $"The plugin model provider '{_providerId}' returned no token.");
-
+            if (_cached is { } cached && _expiresAt > time.GetUtcNow().AddMinutes(1)) return cached;
+            var result = await resolve(cancellationToken).ConfigureAwait(false);
+            var now = time.GetUtcNow();
+            var expiry = result.ExpiresAt is { } unix ? DateTimeOffset.FromUnixTimeSeconds(unix) : now.AddMinutes(5);
+            if (expiry <= now) throw new InvalidOperationException("The provider returned an expired credential.");
+            _expiresAt = expiry;
             _cached = result;
-            _expiresAt = result.ExpiresAt is { } unix
-                ? DateTimeOffset.FromUnixTimeSeconds(unix)
-                : now.AddMinutes(5);
             return result;
         }
         finally
@@ -138,14 +155,7 @@ internal sealed class PluginModelProviderAuthHandler : DelegatingHandler
         }
     }
 
-    private PluginModelProviderAuthResult? _cached;
-    private DateTimeOffset _expiresAt;
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) _refresh.Dispose();
-        base.Dispose(disposing);
-    }
+    public void Dispose() => _refresh.Dispose();
 }
 
 [JsonSourceGenerationOptions(

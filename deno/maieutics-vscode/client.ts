@@ -1,3 +1,4 @@
+import { probeRequest } from "../maieutics-frontend/modelProbes.ts";
 import type { CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
 import { managementClient } from "../maieutics-frontend/frontendManagement.ts";
 import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
@@ -29,6 +30,7 @@ import type {
   CommFrame,
   CommHello,
   CommMessage,
+  EndpointProbe,
   EventFrame,
   PluginsResponse,
   QueueState,
@@ -609,6 +611,21 @@ export class FrontendClient {
       signal,
     );
   }
+  async probeModelEndpoint(
+    sourceId: string,
+    model?: string,
+    signal?: AbortSignal,
+  ): Promise<EndpointProbe> {
+    const { path, body } = probeRequest(sourceId, model);
+    return await this.post(path, body, signal);
+  }
+  async endpointProbes(signal?: AbortSignal): Promise<EndpointProbe[]> {
+    return await this.get("/v1/model/probes", signal);
+  }
+  async clearEndpointProbes(signal?: AbortSignal): Promise<void> {
+    return await this.delete("/v1/model/probes", signal);
+  }
+
   async selectProfile(
     sessionId: string,
     profileId: string | null,

@@ -23,6 +23,7 @@ import {
   trustedPermissionUpdate,
 } from "./managementViews.ts";
 import { TerminalViews } from "./terminalView.ts";
+import { manageModelProbes } from "./modelProbes.ts";
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
@@ -401,6 +402,9 @@ export function activate(context: vscode.ExtensionContext): void {
       } finally {
         owner.abort();
       }
+    }),
+    vscode.commands.registerCommand("maieutics.manageModelProbes", async () => {
+      await manageModelProbes(await clientOf(), quickInputs, output);
     }),
     vscode.commands.registerCommand("maieutics.mountProject", async () => {
       const client = await clientOf();

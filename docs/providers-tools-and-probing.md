@@ -1,51 +1,47 @@
-# Model Providers, Built-In Tools & Capability Probing
+# Model Providers, Built-In Tools and Capability Probing
 
-This document maps the current state of model providers and provider-specific built-in tools, specifies immediate correctness fixes, and defines the target architecture for multi-provider expansion and runtime source probing.
+Profiles select a provider, model, output ceiling and reasoning settings. The CLI, Web and VS Code
+use the same source catalog. Streaming adapters share pooled HTTP transports and parse SSE events
+with bounded, cancellation-aware readers. The native executable uses source-generated JSON for
+protocol and persisted data.
 
-## 1. Current Provider & Built-In Tool Matrix
+## Provider behavior
 
-Four `IConfiguredChatClientFactory` implementations exist (`OpenAiChatClientFactory`, `AnthropicChatClientFactory`, `GeminiChatClientFactory`, and `PluginModelProviderFactory`). Key gaps and regressions identified in the codebase:
+| Provider | Model selection | Inputs and generation controls |
+| --- | --- | --- |
+| OpenAI Responses | `/v1/models` | Images, PDF documents, reasoning effort and optional summaries, `max_output_tokens` |
+| OpenAI Chat Completions | `/v1/models` | Images, PDF documents, reasoning effort, `max_completion_tokens` |
+| Anthropic Messages | `/v1/models` | Image and PDF blocks, thinking budget or adaptive effort, output ceiling of 8192 tokens by default |
+| Google Gemini | `/v1beta/models` | Inline images and PDFs, thinking budget or level, cached content and output ceiling |
+| Azure OpenAI | Explicit deployment | Controls of the configured OpenAI wire format |
+| Compatible gateways | Configured source or remote listing | Capabilities of the selected format and endpoint |
 
-| Capability / Built-In Tool | OpenAI Responses | OpenAI ChatCompletions | Anthropic Messages | OpenAI-Compatible Gateways | Gemini / Azure OpenAI |
-|---|---|---|---|---|---|
-| Streaming + Function Calling | Implemented | Implemented | Implemented (NativeAOT HTTP/SSE) | Implemented | Implemented (NativeAOT REST/SSE; Azure over the OpenAI adapters) |
-| Model Discovery (`/v1/models`) | Manual (`%model available`) | Manual | Manual | Manual | Implemented (`/v1beta/models`; Azure deployments are configured) |
-| Hosted `WebSearch` | Default on `api.openai.com` | Missing | `web_search_20250305` + citations | Off unless configured | `googleSearch` grounding + citations |
-| Native `apply_patch` | **Unconditionally attached** (bypasses `CapabilityRegistry`) | Hidden (`write_text`/`edit_text`) | Hidden (`write_text`/`edit_text`) | **Breaks incompatible Responses gateways** | Missing |
-| Local `Shell` (`terminal_*`) | **Bug: omitted from defaults** | **Bug: omitted from defaults** | **Bug: omitted from defaults** | Manual `Endpoints` only | Missing |
-| Native `ImageInput` | Implemented | Implemented | Implemented | Manual `Endpoints` only | Implemented (inline image/PDF parts) |
-| Reasoning / Thinking | Boolean summary only; stripped on persistence | Not supported | Implemented (`thinking` / `signature_delta`) | Missing | Implemented (`thinkingConfig`; Azure over OpenAI) |
-| Prompt Caching | Missing | Missing | Implemented (`cache_control` & cache tokens) | Missing | Cached-content token accounting (`cachedContent`) |
-| `MaxOutputTokens` / Sampling | Profile controls | Profile controls | Profile controls (default 8192) | Profile controls | Profile controls (Gemini default 8192) |
-| Document / PDF input | Missing | Missing | Implemented (`application/pdf`) | Missing | Implemented (inline PDF) |
-| Local `WebFetch` fallback | When no hosted `WebSearch` | When no hosted `WebSearch` | When no hosted `WebSearch` | When no hosted `WebSearch` | When no hosted `WebSearch` |
+Provider-private reasoning stays in the private transcript for compatible replay. This includes
+OpenAI reasoning text or encrypted items and Anthropic signed and redacted thinking blocks.
+Public messages, exports and ordinary events exclude these items. A requested public reasoning
+summary has its own presentation channel. Usage separates cached input and reasoning tokens.
+Anthropic cache breakpoints apply to system instructions, tool definitions and the recent turn
+boundary. Usage includes cache creation and cache reads.
 
-### Local web fallback
+## Built-in tools and local fallback
 
-`HostedToolCatalog` still maps only provider-hosted `WebSearch`. A run without that hosted capability receives the built-in `web_fetch` function instead: each redirect hop is re-authorized and re-resolved, private and metadata addresses are rejected, the connection is pinned to the validated address, and the decoded body is bounded before HTML-to-Markdown extraction. A plugin or MCP tool named `web_search` is the search fallback while it is connected; it is removed when the endpoint hosts `WebSearch` so the model never sees duplicate search tools. Because `web_fetch` is local egress, it requires an explicit `net` grant (`AllowAll` or a matching host allowlist); an empty network policy denies the call.
+The local `Shell` capability exposes terminal functions on function-capable sources. A vendor
+declaration can withhold it. Media input requires a matching capability and wire format.
+Responses advertises native `apply_patch` when the resolved profile includes `ApplyPatch`.
+Other editing paths use the ordinary `write_text` and `edit_text` functions.
 
-## 2. Immediate Fixes on Existing Providers
+`HostedToolCatalog` selects hosted tools by provider, profile and endpoint policy. Hosted calls
+share a per-turn ceiling across tool kinds. OpenAI Responses supports search, code interpreter
+and file search. Anthropic supports web search with citations, web fetch and code execution.
+Gemini uses Google Search grounding. Execution and file access require explicit profile opt-in.
 
-1. **Fix `CapabilityRegistry.BuiltInVendors` & `FormatCapabilities`**:
-   - Add `"ImageInput"` to `BuiltInVendors["api.openai.com"]` and `BuiltInVendors["api.anthropic.com"]`.
-   - Separate local kernel capabilities (such as `"Shell"` / `terminal_*`) from remote vendor capabilities—or include `"Shell"` cleanly by default—so local terminal tools are no longer silently hidden on default profiles.
-2. **Gate `ResponsesApplyPatchChatClient` on `CapabilityRegistry`**:
-   - Only attach `ResponsesApplyPatchChatClient` and hide `write_text`/`edit_text` when resolved capabilities include `"ApplyPatch"`, preventing Responses-flavor compatible gateways from failing on unrecognized `apply_patch` wire items.
-3. **Complete `AnthropicMessagesChatClient` for modern Claude models**:
-   - Make `MaxOutputTokens` configurable per source/profile (raising the default above 4096).
-   - Add `thinking` budget / effort configuration, handle `thinking_delta` + `signature_delta` + redacted thinking blocks, and preserve signed thinking blocks across persisted multi-turn replay.
-   - Add prompt caching (`cache_control` breakpoints on system instructions, tool definitions, and recent turn boundary) and extract `cache_creation_input_tokens` / `cache_read_input_tokens` into `UsageDetails`.
-   - Support PDF (`application/pdf`) document content blocks alongside images.
-   - Replace the manual SSE line reader with BCL `System.Net.ServerSentEvents.SseParser` and pool `SocketsHttpHandler` instances instead of allocating `new HttpClient()` per client.
-4. **Complete OpenAI Responses & ChatCompletions controls**:
-   - Expose `reasoning.effort` and `max_output_tokens` on profiles.
-   - Persist `TextReasoningContent` (or encrypted reasoning items where applicable) cleanly in `AgentTranscriptCodec`.
-   - Extract cached input tokens and reasoning tokens into `UsageDetails`.
-   - Generalize `BuiltinToolCallLimitChatClient` beyond `WebSearchToolCallContent` so future hosted tools share one bounded call-cap policy.
-5. **Expand hosted tools where valuable**:
-   - Wire provider-native hosted tools cleanly through `HostedToolCatalog` (e.g., Anthropic `web_fetch` / `code_execution`, OpenAI `code_interpreter` / `file_search`), gated explicitly by per-profile capability opt-in and call limits.
+A connected plugin or MCP `web_search` provides search when hosted search is unavailable.
+Hosted search suppresses duplicate search functions. Local `web_fetch` requires network access
+under the active permission policy. Each redirect receives a fresh authorization and address
+check. The connection uses the validated address, excludes private and metadata destinations
+and bounds the decoded response before extracting Markdown.
 
-## 3. First-Class Provider Expansion & Plugin Model Providers
+## Provider sources
 
 1. **Google Gemini (`GeminiChatClientFactory`)** — NativeAOT-safe REST + `SseParser` streaming over
    `generateContent`, with function calling, inline image/PDF parts, `thinkingConfig` budgets or
@@ -56,9 +52,7 @@ Four `IConfiguredChatClientFactory` implementations exist (`OpenAiChatClientFact
    `Authentication` (`ApiKey` or `EntraId`). The deployment URL is
    `{endpoint}/openai/deployments/{deployment}/`, every request carries `api-version`, API-key
    authentication sends the `api-key` header, and Entra ID obtains a bearer token from the
-   host-registered `IAzureOpenAiTokenProvider` seam. That seam intentionally has no default
-   binding in this repository: the executable registers no credential acquisition, so a host
-   chooses `Azure.Identity`, CLI, managed identity, or another token source without adding that
+   host-registered `IAzureOpenAiTokenProvider` seam. The host chooses `Azure.Identity`, CLI, managed identity, or another token source without adding that
    dependency to the provider. The same options work for Azure-compatible gateways. Azure
    deployments are configured explicitly; the data plane exposes no model catalog.
 3. **Plugin-contributed model providers** (see
@@ -98,29 +92,28 @@ Four `IConfiguredChatClientFactory` implementations exist (`OpenAiChatClientFact
    }
    ```
 
-## 4. Three-Tier Source & Capability Probing Model
+## Discovery and capability resolution
 
-Today, no runtime capability probing exists: `%model available` runs `GET /v1/models` reading only `{id, owned_by, created}`, and unknown gateways default to empty capabilities.
+Explicit endpoint and vendor settings in `maieutics.json` take precedence. Trusted vendor catalogs
+and plugin declarations supply defaults. For unknown gateways, model metadata and successful
+probes can enable compatible inputs and tools within the wire format's capabilities. Missing
+metadata leaves the profile usable. Automatic profiles retain the selected model's context window.
 
-Replace static guesswork with a **three-tier capability resolution & probing pipeline**:
+`%model available` and `POST /v1/model/sources/{sourceId}/discover` return the model identifier,
+owner, context window, maximum output tokens, input and output modalities and generation methods
+when supplied. Web Settings and the VS Code **Refresh Model Discovery** command refresh the list.
 
-### Tier 1 — Authoritative Static & Declarative Metadata
-- Built-in vendor catalogs (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`, Azure OpenAI) and plugin-declared provider manifests provide accurate baseline capabilities.
-- Explicit user overrides in `maieutics.json` (`Endpoints` / `Vendors`) always win.
+`POST /v1/model/sources/{sourceId}/probe` runs small requests on explicit demand or during
+user-initiated validation of a new endpoint. It checks Responses and Chat Completions routes,
+function calling, strict tool schemas, native patch support, images, reasoning and prompt caching.
+Web Settings and **Manage Model Endpoint Probes** in VS Code display and clear the cached results.
+`<DataRoot>/endpoint-probes.json` stores results by endpoint and model with timestamps and a
+24-hour lifetime. Credentials and upstream error text stay out of the cache.
 
-### Tier 2 — Metadata-Rich Discovery & On-Demand Endpoint Probing
-- **Rich model discovery**: Parse extended model metadata when returned by `/v1/models` or `/v1beta/models` (context window, max output tokens, input modalities, supported generation methods — common on Gemini, OpenRouter, LiteLLM, vLLM, and Ollama).
-- **GUI & API discovery trigger**: Add `POST /v1/model/sources/{sourceId}/discover` and `POST /v1/model/sources/{sourceId}/probe` so users can refresh models and probe a custom gateway from Web UI and VS Code (not just `%model available`).
-- **On-demand lightweight endpoint probe**:
-  - Triggered explicitly by the user (or once when adding a new unverified custom endpoint), never silently spamming external paid endpoints on every startup.
-  - Tests minimal cheap requests (e.g., `max_output_tokens: 1` or schema validation probes) to detect:
-    1. Supported wire flavor (`Responses` vs `ChatCompletions`)
-    2. Function calling & strict JSON Schema tool support
-    3. Native `apply_patch` item support (on Responses endpoints)
-    4. Image input (`ImageInput`) and reasoning/thinking parameter support
-  - Persists probe results with endpoint URL + model ID + timestamp in `<DataRoot>/endpoint-probes.json` (TTL-bound, inspectable and clearable from GUI).
-
-### Tier 3 — Runtime Graceful Degradation
-- When an active run encounters a deterministic capability rejection from an endpoint (e.g., HTTP 400 indicating `apply_patch` tool type unsupported, `reasoning` parameter rejected, or `Responses` route returning 404/405):
-  - Record a scoped negative capability entry in the probe cache for that `(endpoint, model)` pair.
-  - Automatically downgrade and retry once on the safe fallback path when safe to do so (for example, falling back from Responses `apply_patch` to standard `write_text` / `edit_text`), surfacing a concise non-fatal diagnostic notice to the user.
+A deterministic rejection identifies the affected route or feature. The client may retry once
+before any streamed output or side effect, with a user-visible notice. It can switch wire formats,
+use ordinary edit functions, relax strict tool declarations or omit rejected reasoning and cache
+parameters. A successful strict-schema probe enables strict declarations on the OpenAI wire copy.
+Each rejection expires independently. An explicit probe that verifies a rejected capability
+clears that rejection for the endpoint and model. The cache retains up to 512 pairs. Authentication failures, rate limits, unknown
+models and generic request errors propagate without recording a capability rejection.

@@ -902,7 +902,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 profile.Capabilities,
                 profile.HostedCapabilities,
                 profile.Tools,
-                profile.HostedTools);
+                profile.HostedTools, profile.ContextWindow);
             return new Lease(lease, adjusted);
         }
 

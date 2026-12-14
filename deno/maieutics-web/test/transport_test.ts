@@ -1,6 +1,31 @@
 import { assertEquals, assertRejects, assertStringIncludes } from "@std/assert";
 import { boundedBytes, boundedJson, BrowserConnection, BrowserError } from "../transport.ts";
 import { attachmentMarker } from "../attachments.ts";
+import { probeRequest } from "../../maieutics-frontend/modelProbes.ts";
+
+Deno.test("model endpoint probes preserve explicit model IDs and omit blank selections", async () => {
+  const server = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    async (request) =>
+      Response.json([request.method, new URL(request.url).pathname, await request.json()]),
+  );
+  try {
+    const connection = new BrowserConnection(
+      `http://127.0.0.1:${server.addr.port}`,
+      "a".repeat(64),
+    );
+    for (const model of ["  ", " vendor/model "]) {
+      const { path, body } = probeRequest("a/b", model);
+      assertEquals(await connection.request(path, new AbortController().signal, "POST", body), [
+        "POST",
+        "/v1/model/sources/a%2Fb/probe",
+        model.trim() ? { model: "vendor/model" } : {},
+      ]);
+    }
+  } finally {
+    await server.shutdown();
+  }
+});
 
 Deno.test("browser transport retains bearer auth, bounds reads, and never announces IDE", async () => {
   const closed = Promise.withResolvers<void>();

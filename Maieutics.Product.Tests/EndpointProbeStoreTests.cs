@@ -60,6 +60,36 @@ public sealed class EndpointProbeStoreTests
             new EndpointProbeReport(new EndpointProbeCapabilities(true, true, true, false, false, false, false, false)));
         Assert.Contains("ApplyPatch", replacement.Negative);
         Assert.True(replacement.Capabilities.ChatCompletions);
+        store.Save("https://GATEWAY.example:443/", "model-a",
+            new EndpointProbeReport(EndpointProbeCapabilities.None with { ApplyPatch = true }));
+        Assert.False(store.IsNegative("https://gateway.example", "model-a", "ApplyPatch"));
+    }
+
+    [Fact]
+    public void IndependentRejectionsAndExplicitProbesDoNotExtendEachOthersLifetime()
+    {
+        using var area = TemporaryWorkspace.Create();
+        var path = Path.Combine(area.Path, "probes.json");
+        var time = new FakeTimeProvider();
+        var store = new EndpointProbeStore(path, time);
+        const string endpoint = "https://gateway.example";
+        const string model = "model-a";
+        var report = new EndpointProbeReport(EndpointProbeCapabilities.None with { Responses = true });
+        store.Save(endpoint, model, report);
+        store.RecordNegative(endpoint, model, "Reasoning", "rejected");
+        time.Advance(TimeSpan.FromHours(12));
+        store.RecordNegative(endpoint, model, "ApplyPatch", "rejected");
+        time.Advance(TimeSpan.FromHours(12));
+        var reopened = new EndpointProbeStore(path, time);
+        var entry = Assert.IsType<EndpointProbeEntry>(reopened.TryGet(endpoint, model));
+        Assert.False(entry.Capabilities.Responses);
+        Assert.False(entry.IsNegative("Reasoning"));
+        Assert.True(entry.IsNegative("ApplyPatch"));
+        Assert.False(reopened.IsNegative(endpoint, "model-b", "ApplyPatch"));
+        reopened.Save(endpoint, model, report);
+        time.Advance(TimeSpan.FromHours(12));
+        Assert.False(reopened.IsNegative(endpoint, model, "ApplyPatch"));
+        Assert.True(Assert.Single(reopened.Snapshot()).Capabilities.Responses);
     }
 
     [Fact]

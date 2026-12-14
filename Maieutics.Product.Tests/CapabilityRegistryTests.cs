@@ -3,6 +3,7 @@ using Maieutics.Agent;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
 using Maieutics.Providers.OpenAI;
+using Maieutics.Providers.Probing;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 
@@ -10,6 +11,29 @@ namespace Maieutics.Product.Tests;
 
 public sealed class CapabilityRegistryTests
 {
+    [Fact]
+    public void GatewayEvidenceIsScopedToTheModelEndpointAndWireFormat()
+    {
+        const string endpoint = "https://gateway.example/v1/";
+        var registry = CreateRegistry("{}");
+        var source = CreateProviderSource("OpenAI", "Responses", endpoint);
+        var model = new AgentModelDescriptor("model", "OpenAI", inputModalities: ["image", "pdf"]);
+        var probe = new EndpointProbeEntry(endpoint, model.Id, DateTimeOffset.UtcNow,
+            EndpointProbeCapabilities.None with { Responses = true, ApplyPatch = true }, []);
+        var effective = registry.Resolve(source, model.Id, model, probe).Effective;
+        Assert.Contains("ImageInput", effective);
+        Assert.Contains("DocumentInput", effective);
+        Assert.Contains("ApplyPatch", effective);
+        Assert.DoesNotContain("WebSearch", effective);
+        Assert.DoesNotContain("ApplyPatch", registry.Resolve(source, model.Id, model,
+            probe with { Endpoint = "https://other.example/" }).Effective);
+        Assert.DoesNotContain("ApplyPatch", registry.Resolve(source, model.Id, model,
+            probe with { Negative = ["ApplyPatch"] }).Effective);
+        Assert.Equal(["Shell"], registry.Resolve(source, "other", model, probe).Effective);
+        var chat = CreateProviderSource("OpenAI", "ChatCompletions", endpoint);
+        Assert.DoesNotContain("ApplyPatch", registry.Resolve(chat, model.Id, model, probe).Effective);
+    }
+
     [Fact]
     public void BuiltInVendorResolvesLocalKernelCapabilitiesThroughTheFormat()
     {

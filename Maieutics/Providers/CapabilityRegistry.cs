@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Maieutics.Agent;
+using Maieutics.Providers.Probing;
 using Microsoft.Extensions.Configuration;
 
 namespace Maieutics.Providers;
@@ -50,7 +51,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
                 "openai",
                 [
                     "WebSearch", "FileSearch", "CodeInterpreter", "ComputerUse", "ImageGeneration",
-                    "ImageInput", "ApplyPatch", "Mcp"
+                    "ImageInput", "DocumentInput", "ApplyPatch", "Mcp"
                 ]),
             // The Anthropic Messages API serves its server-executed web search tool; it has no
             // equivalent for the other hosted names.
@@ -66,7 +67,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         "azure-openai",
         [
             "WebSearch", "FileSearch", "CodeInterpreter", "ComputerUse", "ImageGeneration",
-            "ImageInput", "ApplyPatch", "Mcp"
+            "ImageInput", "DocumentInput", "ApplyPatch", "Mcp"
         ]);
 
     private static readonly IReadOnlyList<BuiltInVendorSuffix> BuiltInVendorSuffixes =
@@ -108,7 +109,11 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
     ///     provider-side built-in tool calls, or null when no endpoint profile (or no limit) is
     ///     configured.
     /// </summary>
-    internal CapabilityResolution Resolve(IConfiguredChatClientSource source, string model)
+    internal CapabilityResolution Resolve(
+        IConfiguredChatClientSource source,
+        string model,
+        AgentModelDescriptor? discovered = null,
+        EndpointProbeEntry? probe = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
@@ -120,6 +125,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         var knownVendor = IsKnownVendor(vendorId) || declared.Count > 0;
         var endpointProfile = GetEndpointProfile(source.EndpointUri);
         var aggregate = ResolveAggregateCapabilities(source, model, vendorId);
+        if (vendorId is not null && _vendorProfiles.ContainsKey(vendorId)) declared = [];
         if (declared.Count > 0) aggregate = UnionCapabilities(aggregate, declared);
         var remote = UnionCapabilities(
             IntersectCapabilities(source.FormatCapabilities, aggregate),
@@ -129,6 +135,23 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         var effective = knownVendor
             ? UnionCapabilities(remote, endpointProfile?.Capabilities ?? [])
             : endpointProfile?.Capabilities ?? [];
+        if (!knownVendor && endpointProfile is null)
+        {
+            var observed = new List<string>();
+            var inputs = discovered?.Id == model ? discovered.InputModalities : [];
+            if (probe?.Model != model || source is not IEndpointProbeSource probeSource ||
+                probe.Endpoint != probeSource.ProbeEndpointUri.AbsoluteUri)
+                probe = null;
+            if (inputs.Contains("image", StringComparer.OrdinalIgnoreCase) || probe?.Capabilities.ImageInput == true)
+                observed.Add("ImageInput");
+            if (inputs.Contains("pdf", StringComparer.OrdinalIgnoreCase) ||
+                inputs.Contains("application/pdf", StringComparer.OrdinalIgnoreCase))
+                observed.Add("DocumentInput");
+            if (probe is { Capabilities: { Responses: true, ApplyPatch: true } } &&
+                !probe.IsNegative("ApplyPatch") && !probe.IsNegative("Responses"))
+                observed.Add("ApplyPatch");
+            effective = IntersectCapabilities(remote, observed);
+        }
         effective = UnionCapabilities(effective, local);
 
         return new CapabilityResolution(

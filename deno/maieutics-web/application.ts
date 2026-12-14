@@ -1,4 +1,5 @@
 /// <reference path="../vue-shims.d.ts" />
+import { probeRequest } from "../maieutics-frontend/modelProbes.ts";
 import { type App, createApp, ref, type ShallowRef, shallowRef } from "vue";
 import {
   type CommandCompletion,
@@ -18,6 +19,7 @@ import {
 } from "./localize.ts";
 import type {
   Capabilities,
+  EndpointProbe,
   PluginsResponse,
   SessionInfo,
 } from "../maieutics-frontend/frontendProtocol.ts";
@@ -37,7 +39,7 @@ import type {
   BrowserBranchDialogModel,
   BrowserHistoryDialogModel,
 } from "./appModel.ts";
-import type { Artifact, ArtifactPreviewModel, EndpointProbeView } from "./contracts.ts";
+import type { Artifact, ArtifactPreviewModel } from "./contracts.ts";
 import type { ManagementRequest } from "../maieutics-frontend/frontendManagement.ts";
 import type { BranchTarget, CommittedInput } from "../maieutics-frontend/frontendConversation.ts";
 import type { HistoryHit, HistorySearchPage } from "../maieutics-frontend/frontendConversation.ts";
@@ -94,7 +96,7 @@ export class BrowserApplication {
   private capabilities: Capabilities | undefined;
   private profiles: { id: string; provider: string; model: string }[] = [];
   private modelSources: string[] = [];
-  private endpointProbes: EndpointProbeView[] = [];
+  private endpointProbes: EndpointProbe[] = [];
   private discoveryNotice = "";
   private viewModel: ShallowRef<BrowserAppModel> | undefined;
   private app: App | undefined;
@@ -344,27 +346,19 @@ export class BrowserApplication {
     this.changed();
   }
   /** Explicitly probes one source endpoint; the kernel records the result in its cache. */
-  private async probeEndpoint(sourceId: string) {
+  private async probeEndpoint(sourceId: string, model?: string) {
     if (!this.connection) return;
     this.discoveryNotice = this.localize("probingEndpoint", sourceId);
     this.changed();
     try {
-      const probe = await this.connection.request<{
-        responses: boolean;
-        chatCompletions: boolean;
-        functionCalling: boolean;
-        strictSchema: boolean;
-        applyPatch: boolean;
-        imageInput: boolean;
-        reasoning: boolean;
-        promptCaching: boolean;
-        detail?: string | null;
-      }>(
-        `/v1/model/sources/${encodeURIComponent(sourceId)}/probe`,
+      const { path, body } = probeRequest(sourceId, model);
+      const probe = await this.connection.request<EndpointProbe>(
+        path,
         this.owner.signal,
         "POST",
-        {},
+        body,
       );
+      await this.refreshProbes();
       const supported = [
         probe.responses ? "Responses" : "",
         probe.chatCompletions ? "ChatCompletions" : "",
@@ -386,7 +380,7 @@ export class BrowserApplication {
   private async refreshProbes() {
     if (!this.connection) return;
     try {
-      const probes = await this.connection.request<EndpointProbeView[]>(
+      const probes = await this.connection.request<EndpointProbe[]>(
         "/v1/model/probes",
         this.owner.signal,
       );
@@ -1115,7 +1109,8 @@ export class BrowserApplication {
               return current?.profile(id) ?? Promise.resolve();
             }),
           onDiscover: (sourceId: string) => this.act(() => this.discoverModels(sourceId)),
-          onProbe: (sourceId: string) => this.act(() => this.probeEndpoint(sourceId)),
+          onProbe: (sourceId: string, model?: string) =>
+            this.act(() => this.probeEndpoint(sourceId, model)),
           onRefreshProbes: () => this.act(() => this.refreshProbes()),
           onClearProbes: () => this.act(() => this.clearProbes()),
         }

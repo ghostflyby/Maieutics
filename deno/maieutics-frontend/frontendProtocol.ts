@@ -186,6 +186,21 @@ export interface UsageSummary {
 }
 
 /** The configured model identity that produced a run. */
+export interface EndpointProbe {
+  endpoint: string;
+  model: string;
+  probedAt: string;
+  responses: boolean;
+  chatCompletions: boolean;
+  functionCalling: boolean;
+  strictSchema: boolean;
+  applyPatch: boolean;
+  imageInput: boolean;
+  reasoning: boolean;
+  promptCaching: boolean;
+  negative: readonly string[];
+  detail?: string | null;
+}
 export interface ModelIdentity {
   profileId: string;
   provider: string;

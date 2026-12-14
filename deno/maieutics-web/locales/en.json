@@ -31,6 +31,7 @@
   "modelProfile": "Model profile",
   "modelSource": "Model source",
   "discoverModels": "Discover models",
+  "probeModel": "Model to probe (leave blank for the source default)",
   "probeEndpoint": "Probe endpoint",
   "discoveringModels": "Discovering models for {0}…",
   "discoveredModels": "Discovered {0} model(s).",

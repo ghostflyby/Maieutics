@@ -106,11 +106,12 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                 "ComputerUse",
                 "ImageGeneration",
                 "ImageInput",
+                "DocumentInput",
                 "Shell",
                 "ApplyPatch",
                 "Mcp"
             ],
-            OpenAiApiFlavor.ChatCompletions => ["ImageInput", "Shell"],
+            OpenAiApiFlavor.ChatCompletions => ["ImageInput", "DocumentInput", "Shell"],
             _ => throw new UnreachableException()
         };
 
@@ -135,7 +136,10 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
             if (flavor == OpenAiApiFlavor.Responses &&
                 probes?.IsNegative(endpointKey, model, "Responses") == true)
                 flavor = OpenAiApiFlavor.ChatCompletions;
-            if (probes?.IsNegative(endpointKey, model, "Reasoning") == true) reasoningEffort = null;
+            var reasoningRejected = probes?.IsNegative(endpointKey, model, "Reasoning") == true;
+            if (reasoningRejected) reasoningEffort = null;
+            var requestSummary = flavor == OpenAiApiFlavor.Responses &&
+                                 options.RequestReasoningSummary && !reasoningRejected;
 
             var applyPatch = flavor == OpenAiApiFlavor.Responses &&
                              resolvedCapabilities.Contains("ApplyPatch", StringComparer.Ordinal) &&
@@ -182,7 +186,7 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                 model,
                 flavor == OpenAiApiFlavor.Responses ? "Responses" : "ChatCompletions",
                 applyPatch,
-                reasoningEffort is not null,
+                reasoningEffort is not null || requestSummary,
                 promptCachingEnabled: false,
                 fallbackOptions: null,
                 flavorFallback,
@@ -232,13 +236,13 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                                                 new CreateResponseOptions { StoredOutputEnabled = false };
                                 if (maxOutputTokens is { } responseMax)
                                     responses.MaxOutputTokenCount = responseMax;
-                                if (effectiveReasoning is not null || options.RequestReasoningSummary)
+                                if (!disableReasoning && (effectiveReasoning is not null || requestSummary))
                                 {
                                     var reasoningOptions = new ResponseReasoningOptions();
                                     if (effectiveReasoning is not null)
                                         reasoningOptions.ReasoningEffortLevel =
                                             new ResponseReasoningEffortLevel(effectiveReasoning);
-                                    if (options.RequestReasoningSummary)
+                                    if (requestSummary)
                                         reasoningOptions.ReasoningSummaryVerbosity =
                                             ResponseReasoningSummaryVerbosity.Concise;
                                     responses.ReasoningOptions = reasoningOptions;

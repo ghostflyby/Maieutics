@@ -171,7 +171,7 @@ internal static class AgentMedia
                 seen.Add(reference.Sha256);
                 if (isImage) images++;
                 else documents++;
-                return new DataContent(bytes, mediaType);
+                return new DataContent(bytes, mediaType) { Name = isDocument ? "document.pdf" : null };
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
             {

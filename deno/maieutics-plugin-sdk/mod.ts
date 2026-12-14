@@ -678,23 +678,33 @@ type LifecycleHandler<T, R> = ((context: T) => R | Promise<R>) | {
   handler(context: T): R | Promise<R>;
 };
 
-interface AgentEventIdentity {
+/** Shared session and run correlation fields on Agent lifecycle events. */
+export interface AgentEventIdentity {
+  /** Owning Agent session identifier. */
   readonly sessionId: string;
+  /** Owning Agent run identifier. */
   readonly runId: string;
 }
 
 /** Agent tool metadata after approval. Arguments require inspections.contentReadAll. */
 export interface AgentToolContext extends AgentEventIdentity {
+  /** Lifecycle event discriminator. */
   readonly event: "tool.before";
+  /** Tool call identifier. */
   readonly callId: string;
+  /** Provider-visible tool name. */
   readonly tool: string;
+  /** Tool arguments, present only when `inspections.contentReadAll` is approved. */
   readonly arguments?: unknown;
 }
 
 /** Only content observers receive the tool result envelope. */
 export interface AgentToolResultContext extends Omit<AgentToolContext, "event"> {
+  /** Lifecycle event discriminator. */
   readonly event: "tool.after";
+  /** Terminal outcome of the tool invocation. */
   readonly status: "succeeded" | "failed" | "cancelled";
+  /** Tool result envelope, present only when `inspections.contentReadAll` is approved. */
   readonly result?: unknown;
 }
 
@@ -706,6 +716,7 @@ export type SessionLifecycleContext =
     | { readonly event: "turn.completed"; readonly status: "succeeded" | "failed" | "cancelled" }
   );
 
+/** Request sent to a plugin slash-command provider. */
 export type CommandRequest = {
   readonly signal: AbortSignal;
   operation: "complete" | "execute";
@@ -713,7 +724,9 @@ export type CommandRequest = {
   input: string;
   sessionId?: string;
 };
+/** Response returned by a plugin slash-command provider. */
 export type CommandResult = { matches: string[] } | { markdown: string };
+/** Request sent to a plugin `@` context provider. */
 export type ContextProviderRequest = {
   readonly signal: AbortSignal;
   operation: "suggest" | "resolve";
@@ -721,7 +734,9 @@ export type ContextProviderRequest = {
   input: string;
   sessionId: string;
 };
+/** Response returned by a plugin `@` context provider. */
 export type ContextProviderResult = { matches: string[] } | { text: string };
+/** Request sent to a plugin virtual resource provider. */
 export type ResourceProviderRequest =
   | { operation: "list"; name: string; readonly signal: AbortSignal }
   | {
@@ -731,6 +746,7 @@ export type ResourceProviderRequest =
     maxBytes: number;
     readonly signal: AbortSignal;
   };
+/** Response returned by a plugin virtual resource provider. */
 export type ResourceProviderResult =
   | { resources: { uri: string; name?: string; mimeType?: string }[] }
   | { text: string; mimeType?: string }

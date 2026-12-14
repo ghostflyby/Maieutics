@@ -279,6 +279,12 @@ HTTP service contributions retain their one-root registration across `undefined`
 contribution change streams encode every item through the collection codec, including function
 handler replacements; they are not limited to structured-clone values.
 
+## Read-only IDE queries
+
+Declare `ide.query` in the plugin manifest's `capabilities` list. An approved plugin worker can call
+`capabilities.ide.query("ide_diagnostics")` from `@maieutics/plugin-sdk` to receive a tool result
+envelope. Pass the tool's argument object as the second parameter when the query requires it.
+
 ## Deno permissions
 
 The SDK module itself performs no runtime I/O and requires no permissions to import. Plugins

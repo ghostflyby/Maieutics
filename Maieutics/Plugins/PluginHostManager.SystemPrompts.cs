@@ -46,7 +46,7 @@ internal sealed partial class PluginHostManager
         }
         lock (_gate)
         {
-            sources = _descriptors.Where(descriptor => !IsApprovalBlockedLock(descriptor.Id))
+            sources = (_contributions?.ActiveDescriptors ?? []).Where(descriptor => !IsApprovalBlockedLock(descriptor.Id))
                 .OrderBy(descriptor => descriptor.Id, StringComparer.Ordinal)
                 .Select(descriptor => (descriptor, descriptor.Extensions
                     .Where(entry => entry.Kind == ReplExtensionPointName.SystemPrompt &&

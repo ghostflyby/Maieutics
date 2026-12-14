@@ -1,3 +1,4 @@
+using Maieutics.Control;
 using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Plugins.Contributions;
@@ -81,6 +82,41 @@ internal interface IContributionDelivery
 /// statements ran. The flight gate is never held across an await.</para></summary>
 internal sealed class ContributionCoordinator
 {
+    internal sealed record Export(PluginRegistration Registration, PluginDescriptor Descriptor, int Epoch);
+
+    private Dictionary<PluginRegistration, Export> _active = [];
+
+    internal IReadOnlyList<PluginDescriptor> ActiveDescriptors { get; private set; } = [];
+
+    internal IEnumerable<Export> ActiveExports => _active.Values;
+
+    internal bool IsCurrent(Export export) =>
+        _active.TryGetValue(export.Registration, out var current) && ReferenceEquals(export, current);
+
+    /// <summary>Publishes approved worker exports under the host gate. Unchanged exports retain
+    /// identity across unrelated frames. Revocation and reload invalidate captured handles.</summary>
+    internal void PublishExports(IEnumerable<PluginRegistration> registrations, IEnumerable<PluginDescriptor> descriptors,
+        IReadOnlyDictionary<string, int>? epochs = null)
+    {
+        var owners = descriptors.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        var next = new Dictionary<PluginRegistration, Export>();
+        foreach (var registration in registrations.Distinct().OrderBy(item => item.PluginId, StringComparer.Ordinal)
+                     .ThenBy(item => item.ExportName, StringComparer.Ordinal).ThenBy(item => item.ExtensionPoint, StringComparer.Ordinal))
+        {
+            if (!owners.TryGetValue(registration.PluginId, out var owner) ||
+                !owner.Workers.Any(worker => worker.ExportName == registration.ExportName)) continue;
+            if (registration.ExtensionPoint is ReplExtensionPointName.AgentToolPreInvoke
+                    or ReplExtensionPointName.AgentToolPostInvoke or ReplExtensionPointName.SessionLifecycle &&
+                !owner.AgentHooks.Contains(new AgentHookGrant(registration.ExportName, registration.ExtensionPoint))) continue;
+            _active.TryGetValue(registration, out var previous);
+            var epoch = epochs is not null && epochs.TryGetValue(owner.Id, out var value) ? value : previous?.Epoch ?? 0;
+            next[registration] = previous is not null && ReferenceEquals(previous.Descriptor, owner) && previous.Epoch == epoch
+                ? previous : new Export(registration, owner, epoch);
+        }
+        ActiveDescriptors = owners.Values.OrderBy(item => item.Id, StringComparer.Ordinal).ToArray();
+        _active = next;
+    }
+
     private readonly ILogger _logger;
     private readonly Lock _flightGate = new();
 
@@ -231,6 +267,8 @@ internal sealed class ContributionCoordinator
     /// former field clears (in-flight passes die with their generation token).</summary>
     public void Reset()
     {
+        _active.Clear();
+        ActiveDescriptors = [];
         _hostReloadEpochs.Clear();
         _pendingReloadForces.Clear();
         _retryPending.Clear();

@@ -6,6 +6,38 @@ namespace Maieutics.Agent.Tests;
 
 public sealed class AgentSessionResumeTests
 {
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestoredSessionsIdentifyTheirOpeningAtFirstSubmission(bool fork)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var store = new InMemoryTranscriptStore();
+        var original = new AgentSession(new ScriptedChatClient((_, _) => StreamAsync("first")), transcriptStore: store);
+        await using var run = await original.StartTurnAsync(AgentTurn.FromText("one"), token);
+        await ReadEventsAsync(run, token);
+        await run.Completion.WaitAsync(token);
+
+        var events = new List<AgentLifecycleEvent>();
+        var provider = new FixedProfileProvider(new AgentRunProfile(new ScriptedChatClient((_, _) => StreamAsync("next")),
+            new AgentSessionOptions
+            {
+                Lifecycle = (item, _) =>
+                {
+                    events.Add(item);
+                    return Task.FromResult(true);
+                }
+            }));
+        var session = fork ? AgentSession.Fork(provider, store, original.Id, AgentSessionId.Create(), 1)
+            : AgentSession.Resume(provider, store, original.Id);
+        Assert.Empty(events);
+        await using var next = await session.StartTurnAsync(AgentTurn.FromText("two"), token);
+        await ReadEventsAsync(next, token);
+        await next.Completion.WaitAsync(token);
+        Assert.Equal([fork ? "forked" : "resumed", "turn.beforeSubmit", "turn.completed"], events.Select(item => item.Event));
+        Assert.All(events, item => Assert.Equal(session.Id.Value, item.SessionId));
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task ResumeRestoresCommittedHistoryAndContinuesAppendingToTheStore()
     {

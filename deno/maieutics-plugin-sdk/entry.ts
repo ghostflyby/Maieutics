@@ -98,6 +98,7 @@ export { ExtensionPoint } from "./mod.ts";
 // —— Kernel capability surface (ADR 0020 §7.2; deny-by-default) ——
 
 export { callCapability, capabilities } from "./mod.ts";
+export type { IdeQueryToolName } from "./mod.ts";
 
 // —— Types ——
 
@@ -114,6 +115,8 @@ export type {
   RemoteActor,
 } from "./mod.ts";
 export type {
+  AgentToolContext,
+  AgentToolResultContext,
   ChatProvider,
   ChatProviderChunk,
   ChatProviderContent,
@@ -149,6 +152,7 @@ export type {
   PluginEventInput,
   PluginEventObject,
   PluginEventObjectInput,
+  SessionLifecycleContext,
   SkillGeneration,
   Skills,
   SkillsContext,

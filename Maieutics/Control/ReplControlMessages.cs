@@ -206,6 +206,9 @@ internal static class ReplExtensionPointName
     public const string SystemPrompt = "SystemPrompt";
     public const string McpDiscover = "McpDiscover";
     public const string McpAdjust = "McpAdjust";
+    public const string AgentToolPreInvoke = "AgentToolPreInvoke";
+    public const string AgentToolPostInvoke = "AgentToolPostInvoke";
+    public const string SessionLifecycle = "SessionLifecycle";
     public const string ToolPreInvoke = "ToolPreInvoke";
     public const string ToolPostInvoke = "ToolPostInvoke";
 
@@ -236,19 +239,7 @@ internal static class ReplExtensionPointName
     /// explicit approval that lets its worker talk to the endpoint.</summary>
     public const string ChatProvider = "ChatProvider";
 
-    public static bool IsKnown(string name)
-    {
-        return name.Equals(McpDiscover, StringComparison.OrdinalIgnoreCase) ||
-               name.Equals(McpAdjust, StringComparison.OrdinalIgnoreCase) ||
-               name.Equals(ToolPreInvoke, StringComparison.OrdinalIgnoreCase) ||
-               name.Equals(ToolPostInvoke, StringComparison.OrdinalIgnoreCase) ||
-               name.Equals(Tool, StringComparison.OrdinalIgnoreCase) ||
-               name.Equals(UiEvent, StringComparison.OrdinalIgnoreCase) ||
-               name.Equals(Skills, StringComparison.OrdinalIgnoreCase) ||
-               name.Equals(SystemPrompt, StringComparison.OrdinalIgnoreCase) ||
-               name.Equals(ModelProviderAuth, StringComparison.OrdinalIgnoreCase) ||
-               name.Equals(ChatProvider, StringComparison.OrdinalIgnoreCase);
-    }
+    public static bool IsKnown(string name) => Canonicalize(name) is not null;
 
     /// <summary>The canonical constant for a known name (any spelling), or null.
     /// Registrations record the canonical spelling so downstream exact comparisons stay
@@ -256,7 +247,7 @@ internal static class ReplExtensionPointName
     public static string? Canonicalize(string name)
     {
         foreach (var candidate in (string[])[McpDiscover, McpAdjust, ToolPreInvoke, ToolPostInvoke, Tool, UiEvent,
-                     Skills, SystemPrompt, ModelProviderAuth, ChatProvider])
+                     Skills, SystemPrompt, ModelProviderAuth, ChatProvider, AgentToolPreInvoke, AgentToolPostInvoke, SessionLifecycle])
             if (name.Equals(candidate, StringComparison.OrdinalIgnoreCase))
                 return candidate;
         return null;

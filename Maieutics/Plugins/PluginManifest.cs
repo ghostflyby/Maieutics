@@ -23,7 +23,12 @@ internal sealed record PluginDescriptor(
     IReadOnlyList<string> ExtensionDiagnostics,
     bool InspectionsContentReadAll,
     string? McpServersError = null,
-    PluginUiFormDefinition? UiForm = null);
+    PluginUiFormDefinition? UiForm = null)
+{
+    internal IReadOnlyList<AgentHookGrant> AgentHooks { get; init; } = [];
+}
+
+internal sealed record AgentHookGrant(string ExportName, string Point);
 
 /// <summary>One declarative extension entry from the manifest's `extensions` section:
 /// a kernel-known kind plus the raw data the kind's kernel interpreter consumes.
@@ -351,9 +356,30 @@ internal static class PluginManifest
         // Inspections are the content-observation declaration (ADR 0032): a plugin that
         // declares contentReadAll receives tool results in its post-invoke hooks. Absence
         // means the hooks fire without result payloads.
+        var agentHooks = new List<AgentHookGrant>();
         var contentReadAll = false;
         if (pluginManifest.Inspections is { ValueKind: JsonValueKind.Object } inspections)
         {
+            if (inspections.TryGetProperty("agentHooks", out var hooks))
+            {
+                error = "inspections.agentHooks must map declared workers to unique Agent hook names.";
+                if (hooks.ValueKind != JsonValueKind.Object) return false;
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var entry in hooks.EnumerateObject())
+                {
+                    if (!seen.Add(entry.Name) || !workers.Any(worker => worker.ExportName == entry.Name) ||
+                        entry.Value.ValueKind != JsonValueKind.Array || entry.Value.GetArrayLength() == 0) return false;
+                    foreach (var value in entry.Value.EnumerateArray())
+                    {
+                        if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } point ||
+                            point is not (ReplExtensionPointName.AgentToolPreInvoke or ReplExtensionPointName.AgentToolPostInvoke
+                                or ReplExtensionPointName.SessionLifecycle)) return false;
+                        var grant = new AgentHookGrant(entry.Name, point);
+                        if (agentHooks.Contains(grant)) return false;
+                        agentHooks.Add(grant);
+                    }
+                }
+            }
             if (inspections.TryGetProperty("contentReadAll", out var readAll))
             {
                 if (readAll.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
@@ -402,7 +428,8 @@ internal static class PluginManifest
             declarativeDiagnostics,
             contentReadAll,
             mcpServersError,
-            uiForm);
+            uiForm)
+        { AgentHooks = agentHooks.ToArray() };
         error = string.Empty;
         return true;
     }

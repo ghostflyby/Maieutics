@@ -161,6 +161,8 @@ internal sealed class PluginModelProviderSource(
 
     public string? Vendor => null;
 
+    public bool SupportsHostedTools => TryResolveDefinition() is { Protocol: not PluginModelProviderProtocol.Worker };
+
     public IReadOnlyList<string> DeclaredCapabilities => TryResolveDefinition()?.Capabilities ?? [];
 
     public IReadOnlyList<string> FormatCapabilities

@@ -943,6 +943,14 @@ public sealed class AgentSessionTests
         Assert.Equal("Done.", result.AssistantMessage.Text);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void OptionsRejectNonPositiveBuiltinLimits(int limit)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new AgentSessionOptions { MaxBuiltinToolCalls = limit }.Validate());
+    }
+
     [Fact]
     public void OptionsRejectNegativeTurnDuration()
     {

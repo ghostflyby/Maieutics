@@ -112,6 +112,8 @@ public sealed record AgentSessionOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxModelIterationsPerTurn, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxTurnDuration, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolCallsPerTurn, 1);
+        if (MaxBuiltinToolCalls is { } limit)
+            ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1, nameof(MaxBuiltinToolCalls));
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolArgumentsBytes, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolResultBytes, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolProgressEventsPerCall, 1);

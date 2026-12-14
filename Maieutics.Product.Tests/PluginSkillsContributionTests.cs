@@ -911,6 +911,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
 
             // Isolation is approval-bearing. Revoke the outgoing worker and its generated
             // contribution even though the replacement cannot run in-process.
+            var restarted = manager.RegistryChangesReplaced;
             var applied = manager.ReloadApplied;
             await File.WriteAllTextAsync(
                 Path.Combine(root, "maieutics.json"),
@@ -922,10 +923,22 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
                 """, TestContext.Current.CancellationToken);
             await PluginWatcherTestWaits.AwaitReloadAppliedByAdvancingAsync(
                 manager, clock, applied, TestContext.Current.CancellationToken);
-            using var stop = JsonDocument.Parse(await fakeSocket.ReadAsync(TestContext.Current.CancellationToken));
-            Assert.Equal("plugin.reload", stop.RootElement.GetProperty("type").GetString());
-            Assert.True(stop.RootElement.GetProperty("payload").GetProperty("stop").GetBoolean());
-            Assert.Equal(PluginApprovalState.PendingApproval, Assert.Single(manager.ListPluginApprovals()).State);
+            if (removeWorkers)
+            {
+                await restarted.WaitAsync(TestContext.Current.CancellationToken);
+                await attach.WaitAsync(TestContext.Current.CancellationToken);
+                await manager.WaitUntilReadyAsync(TestContext.Current.CancellationToken);
+                Assert.False(manager.GetStatus().HostProcessRequired);
+                Assert.False(manager.GetStatus().ControlConnected);
+                Assert.Empty(manager.ListPluginApprovals());
+            }
+            else
+            {
+                using var stop = JsonDocument.Parse(await fakeSocket.ReadAsync(TestContext.Current.CancellationToken));
+                Assert.Equal("plugin.reload", stop.RootElement.GetProperty("type").GetString());
+                Assert.True(stop.RootElement.GetProperty("payload").GetProperty("stop").GetBoolean());
+                Assert.Equal(PluginApprovalState.PendingApproval, Assert.Single(manager.ListPluginApprovals()).State);
+            }
             await AwaitCatalogAsync(catalog, snapshot => snapshot.Skills.All(skill => skill.Name != "gen-skill"),
                 TestContext.Current.CancellationToken);
             Assert.Equal(1, fakeSocket.TotalSkillInvokes);

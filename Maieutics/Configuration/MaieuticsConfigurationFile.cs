@@ -115,6 +115,12 @@ internal sealed class MaieuticsConfigurationFileProvider : IDisposable
 
     internal static MaieuticsConfigurationFileProvider Create(string? path)
     {
+        var polling = Environment.GetEnvironmentVariable("DOTNET_USE_POLLING_FILE_WATCHER");
+        return Create(path, polling == "1" || string.Equals(polling, "true", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static MaieuticsConfigurationFileProvider Create(string? path, bool usePolling)
+    {
         if (path is null)
             return new MaieuticsConfigurationFileProvider(
                 new NullFileProvider(),
@@ -134,6 +140,19 @@ internal sealed class MaieuticsConfigurationFileProvider : IDisposable
             directory = parent.FullName;
         }
 
+        if (!usePolling)
+        {
+            var native = new PhysicalFileProvider(directory);
+            try
+            {
+                _ = native.Watch(relativePath);
+                return new MaieuticsConfigurationFileProvider(native, relativePath, native);
+            }
+            catch (Exception error) when (error is IOException or NotSupportedException or UnauthorizedAccessException)
+            {
+                native.Dispose();
+            }
+        }
         var provider = new PollingFileProvider(directory, TimeSpan.FromMilliseconds(250));
         return new MaieuticsConfigurationFileProvider(provider, relativePath, provider);
     }

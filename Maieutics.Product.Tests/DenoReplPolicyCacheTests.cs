@@ -79,7 +79,7 @@ public sealed class DenoReplPolicyCacheTests
         await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         var root = CreateProbeRoot();
-        var modules = new DenoReplModule();
+        using var modules = new DenoReplModule();
         try
         {
             var policy = await DenoReplPolicyCache.PrepareAsync(
@@ -131,7 +131,7 @@ public sealed class DenoReplPolicyCacheTests
         await using var broker = DenoPermissionBroker.Create(NullLogger<DenoPermissionBroker>.Instance);
         var manager = CreateManager(registry, broker);
         var root = CreateProbeRoot();
-        var modules = new DenoReplModule();
+        using var modules = new DenoReplModule();
         try
         {
             var policy = await DenoReplPolicyCache.PrepareAsync(

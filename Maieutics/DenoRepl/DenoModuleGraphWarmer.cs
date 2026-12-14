@@ -25,7 +25,7 @@ internal sealed class DenoModuleGraphWarmer(
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        _warming = WarmAsync();
+        if (options.AutoInstallModuleGraph) _warming = modules.StartWarmup(WarmAsync);
         return Task.CompletedTask;
     }
 
@@ -51,6 +51,7 @@ internal sealed class DenoModuleGraphWarmer(
 
     private async Task WarmAsync()
     {
+        await Task.Yield();
         try
         {
             var startInfo = new ProcessStartInfo

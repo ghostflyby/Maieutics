@@ -12,15 +12,13 @@ This document covers three foundational engineering tracks: resolving concrete r
   - Switch `FrontendConversationView` to `StringBuilder`-backed block accumulation and emit true incremental `append` operations for open streaming blocks.
   - Optimize `deno/maieutics-ui/core/projection.ts` so `append` updates the target row in place without cloning/re-sorting the entire `#slots` map.
 
-### 1.2 Startup Latency & Deno Process Fan-Out
-- **Root causes**:
-  - `PluginHostModule` and `DenoReplModule` extract overlapping embedded `.ts` trees into fresh random GUID temp directories on every boot, invalidating Deno's `file://` module and V8 bytecode caches (`DenoReplModule` also leaks its temp dir).
-  - `PluginHostManager.StartAsync` blocks host startup on sequential `deno info --json` discovery and spawns the Deno plugin host unconditionally even when 0 plugins are installed.
-  - `DenoModuleGraphWarmer` concurrently runs `deno cache` at boot; `MaieuticsHost` enables global 4 s polling file watching (`DOTNET_USE_POLLING_FILE_WATCHER=1`) and uses `WebApplication.CreateBuilder` instead of `CreateSlimBuilder`.
-- **Target**:
-  - Extract embedded Deno packages once into a **content-addressed** cache directory (`<CacheRoot>/runtime/<sha256>/`) shared between `PluginHost` and `DenoRepl` so Deno's bytecode cache hits across restarts.
-  - Make `PluginHost` lazy when zero plugins exist; run `deno info` in parallel with bounded concurrency only when manifests/lockfiles change.
-  - Switch `MaieuticsHost` to `WebApplication.CreateSlimBuilder` and use OS native file watchers by default (falling back to polling only when explicitly configured or on unsupported mounts).
+### 1.2 Startup and Deno processes
+
+- The slim ASP.NET Core host loads framework configuration and watches the active application configuration with native file notifications. Set `DOTNET_USE_POLLING_FILE_WATCHER=1` or `true` to select content-aware polling. Unsupported watchers fall back to polling.
+- The REPL and plugin host share a content-addressed runtime tree across launches. A complete tree becomes visible atomically. A changed package gets a distinct tree. Host import maps and writable REPL locks are isolated from the shared sources.
+- Plugin discovery and file watching stay active without a Deno plugin host. The first worker starts a host and removing the final worker retires it. Declarative contributions remain available independently.
+- Registry discovery runs up to four independent queries concurrently and applies results in manifest order. Unchanged imports reuse available package locations across host restarts. A changed lock or missing cached location triggers fresh resolution.
+- REPL graph warming runs in the background and stops with the host.
 
 ### 1.3 Output Renderer (`service.js`) & Frontend Bundle Optimization
 - **Root causes**:
@@ -35,7 +33,7 @@ This document covers three foundational engineering tracks: resolving concrete r
   - Set `__VUE_OPTIONS_API__: false` and enable shared chunk splitting in `deno/vite.ts`.
 
 ### 1.4 REPL Policy & SQLite Persistence Optimization
-- **REPL policy**: Cache the resolved `esbuild.wasm` path in memory and reuse the computed `DenoReplPolicy` inside `DenoReplProcess.StartAsync` instead of running `DenoReplPolicyBuilder.BuildAsync` (spawning `deno eval` + walking up to 10,000 workspace entries) 2–3 times per REPL launch.
+- **REPL policy**: Reuse the resolved `esbuild.wasm` path for matching toolchain, directory and dependency inputs. Capture the workspace and authorization snapshot for each REPL generation and use the same effective policy for host and kernel launch paths.
 - **SQLite connections & history paging**:
   - Maintain a lightweight central session catalog (or bounded LRU cache for family `SqliteConnection` instances) so `ListStoredSessions` / `ResolveFamily` never open and pin hundreds of SQLite WAL connections forever.
   - Eliminate redundant `FindCommittedTurnBoundaries` queries on view open and single-pass serialize `FrontendCommittedHistory` pages instead of serializing twice to count bytes.

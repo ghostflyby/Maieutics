@@ -55,38 +55,31 @@ public sealed partial class DenoEmbeddedModulesTests
     public async Task EveryRelativeImportInTheMaterializedTreeResolves()
     {
         var modules = new PluginHostModule();
-        try
-        {
-            var missing = new List<string>();
+        var missing = new List<string>();
 
-            foreach (var file in Directory.EnumerateFiles(
-                         modules.ModuleDirectory,
-                         "*.ts",
-                         SearchOption.AllDirectories))
+        foreach (var file in Directory.EnumerateFiles(
+                     modules.ModuleDirectory,
+                     "*.ts",
+                     SearchOption.AllDirectories))
+        {
+            var source = await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken);
+            foreach (var match in ImportPattern().EnumerateMatches(source.AsSpan()))
             {
-                var source = await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken);
-                foreach (var match in ImportPattern().EnumerateMatches(source.AsSpan()))
+                var specifier = source.Substring(match.Index + 1, match.Length - 2);
+                if (!specifier.StartsWith("./", StringComparison.Ordinal) &&
+                    !specifier.StartsWith("../", StringComparison.Ordinal))
                 {
-                    var specifier = source.Substring(match.Index + 1, match.Length - 2);
-                    if (!specifier.StartsWith("./", StringComparison.Ordinal) &&
-                        !specifier.StartsWith("../", StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-
-                    var resolved = Path.GetFullPath(
-                        Path.Combine(Path.GetDirectoryName(file)!, specifier));
-                    if (!File.Exists(resolved))
-                        missing.Add($"{Path.GetRelativePath(modules.ModuleDirectory, file)} -> {specifier}");
+                    continue;
                 }
-            }
 
-            Assert.Empty(missing);
+                var resolved = Path.GetFullPath(
+                    Path.Combine(Path.GetDirectoryName(file) ?? throw new InvalidDataException(), specifier));
+                if (!File.Exists(resolved))
+                    missing.Add($"{Path.GetRelativePath(modules.ModuleDirectory, file)} -> {specifier}");
+            }
         }
-        finally
-        {
-            await TempArea.DeleteAsync(modules.ModuleDirectory, CancellationToken.None);
-        }
+
+        Assert.Empty(missing);
     }
 
     [GeneratedRegex("""from\s+["']([^"']+)["']""")]

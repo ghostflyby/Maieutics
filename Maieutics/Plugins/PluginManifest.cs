@@ -275,8 +275,11 @@ internal static class PluginManifest
         MaieuticsManifestFile pluginManifest;
         try
         {
+            // Editors replace the watched file atomically while a scan can still read the old version.
+            using var stream = File.Open(pluginConfigPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(stream);
             pluginManifest = JsonSerializer.Deserialize(
-                                 File.ReadAllText(pluginConfigPath),
+                                 reader.ReadToEnd(),
                                  PluginManifestJsonContext.Default.MaieuticsManifestFile) ??
                              throw new JsonException("The manifest is null.");
         }

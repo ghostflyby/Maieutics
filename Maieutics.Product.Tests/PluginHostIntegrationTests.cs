@@ -61,15 +61,12 @@ public sealed class PluginHostIntegrationTests
 
             await manager.StartAsync(deadline.Token);
             await manager.WaitUntilReadyAsync(deadline.Token);
-            // The host always starts, even with zero plugins: the plugins root is
-            // a resident empty deno project and built-in functionality is planned
-            // to ship as plugins. ControlConnected is not asserted because the
-            // host's control-channel attach races the status read.
             var status = manager.GetStatus();
             Assert.Equal(PluginHostState.Ready, status.State);
             Assert.Equal(0, status.PluginCount);
             Assert.Equal(0, status.RegistrationCount);
-            Assert.True(status.HostProcessRequired);
+            Assert.False(status.HostProcessRequired);
+            Assert.False(status.ControlConnected);
             await Task.WhenAll(
                 manager.StopAsync(deadline.Token),
                 manager.DisposeAsync().AsTask());
@@ -85,7 +82,7 @@ public sealed class PluginHostIntegrationTests
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task StartCreatesTheEmptyDenoProjectSkeletonAndRunsTheHost()
+    public async Task StartCreatesTheEmptyDenoProjectSkeletonWithoutStartingAHost()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
@@ -114,13 +111,49 @@ public sealed class PluginHostIntegrationTests
             Assert.True(File.Exists(Path.Combine(pluginsRoot, "maieutics.json")));
             Assert.Equal(1, manager.GetStatus().PluginCount); // the skeleton project itself
             Assert.Equal(0, manager.GetStatus().RegistrationCount);
-            Assert.True(manager.GetStatus().HostProcessRequired);
+            Assert.False(manager.GetStatus().HostProcessRequired);
         }
         finally
         {
             await manager.DisposeAsync();
             if (Directory.Exists(pluginsRoot)) await TempArea.DeleteAsync(pluginsRoot, CancellationToken.None);
         }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task FirstAndLastWorkerTransitionsReplaceTheHostGeneration()
+    {
+        await using var area = TempArea.Create("plugin-transitions");
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Combine(area.Path, "plugins");
+        await using var manager = new PluginHostManager(root, Path.Combine(area.Path, "data"),
+            ReplControlHost.CreateSocketPath(), new DenoReplOptions { Executable = FakeDenoExecutable.Path },
+            new PluginHostModule(), new ReplControlSessionRegistry(), NullLogger<PluginHostManager>.Instance,
+            NullLoggerFactory.Instance, TimeProvider.System);
+        await manager.StartAsync(token);
+        Assert.False(manager.GetStatus().HostProcessRequired);
+        var manifest = Path.Combine(root, "maieutics.json");
+        var empty = await File.ReadAllTextAsync(manifest, token);
+        await File.WriteAllTextAsync(Path.Combine(root, "mod.ts"), "export {};", token);
+        async Task ReplaceManifestAsync(string contents)
+        {
+            var staging = Path.Combine(area.Path, "staged.json");
+            await File.WriteAllTextAsync(staging, contents, token);
+            File.Move(staging, manifest, overwrite: true);
+        }
+
+        var added = manager.RegistryChangesReplaced;
+        await ReplaceManifestAsync("""{"entrypoints":{"worker":{"main":["./mod.ts"]}}}""");
+        await added.WaitAsync(token);
+        await manager.WaitUntilReadyAsync(token);
+        Assert.True(manager.GetStatus().HostProcessRequired);
+        _ = manager.RegistryChangesReplaced;
+        var removed = manager.RegistryChangesReplaced;
+        await ReplaceManifestAsync(empty);
+        await removed.WaitAsync(token);
+        await manager.WaitUntilReadyAsync(token);
+        Assert.False(manager.GetStatus().HostProcessRequired);
+        Assert.Equal(PluginHostState.Ready, manager.GetStatus().State);
     }
 
     [Fact(Timeout = 30_000)]
@@ -179,7 +212,8 @@ public sealed class PluginHostIntegrationTests
         File.Move(PluginApprovalSeeds.SeedLocalPlugins(root), approvals);
         var registry = new ReplControlSessionRegistry();
         var socket = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule();
+        var modules = new PluginHostModule(new Maieutics.DenoExecution.DenoModuleCache(
+            ApplicationPaths.Resolve() with { CacheRoot = Path.Combine(area.Path, "runtime-cache") }));
         // This entry exercises the real PluginHost/SDK/control bus with eager startAll and
         // registry publication deliberately absent. Kernel collection must wake the worker.
         await File.WriteAllTextAsync(new Uri(modules.HostUrl).LocalPath, """
@@ -406,10 +440,11 @@ public sealed class PluginHostIntegrationTests
             Assert.NotEmpty(registrations);
 
             var options = new DenoReplOptions();
+            using var replModules = new DenoReplModule();
             var factory = new LocalDenoReplSessionFactory(
                 options,
                 controlHost,
-                new DenoReplModule(),
+                replModules,
                 evalHost,
                 outputHost,
                 registry,
@@ -498,10 +533,11 @@ public sealed class PluginHostIntegrationTests
             Assert.NotEmpty(registrations);
 
             var options = new DenoReplOptions();
+            using var replModules = new DenoReplModule();
             var factory = new LocalDenoReplSessionFactory(
                 options,
                 controlHost,
-                new DenoReplModule(),
+                replModules,
                 evalHost,
                 outputHost,
                 registry,
@@ -975,7 +1011,7 @@ public sealed class PluginHostIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
-    public async Task ReloadWarnsWhenThePluginImportMapChanges()
+    public async Task RegistryImportChangesRestartTheHost()
     {
         var logger = new CollectingLogger<PluginHostManager>();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -999,9 +1035,7 @@ public sealed class PluginHostIntegrationTests
             await manager.StartAsync(timeout.Token);
             await manager.WaitUntilReadyAsync(timeout.Token);
 
-            // Change the plugin's import map; the process map is fixed at host start. The
-            // watched change's debounce rides the fake clock: advance past it (and any
-            // re-armed burst event) until the reload applies, then read the warned state.
+            var restarted = manager.RegistryChangesReplaced;
             var applied = manager.ReloadApplied;
             var denoJsonPath = Path.Combine(pluginsRoot, "deno.json");
             var updated = File.ReadAllText(denoJsonPath).Replace(
@@ -1011,7 +1045,9 @@ public sealed class PluginHostIntegrationTests
             await PluginWatcherTestWaits.AwaitReloadAppliedByAdvancingAsync(
                 manager, clock, applied, timeout.Token);
 
-            Assert.True(logger.Lines.Any(line => line.Contains("Restart the host process")), "the reload must warn that the host process restart is required");
+            await restarted.WaitAsync(timeout.Token);
+            await manager.WaitUntilReadyAsync(timeout.Token);
+            Assert.True(manager.GetStatus().HostProcessRequired);
         }
         finally
         {

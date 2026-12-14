@@ -25,7 +25,8 @@ internal sealed record DenoReplProcessOptions(
     bool RestrictNativeRun = false,
     string? ProcessSandboxMode = null,
     WorkspaceSnapshot? WorkspaceSnapshot = null,
-    PermissionPreset? Preset = null);
+    PermissionPreset? Preset = null,
+    EffectivePolicy? PreparedPolicy = null);
 
 /// <summary>Thin adapter over <see cref="DenoRunProcess"/> for the Deno REPL child. Owns the
 /// REPL-specific concerns — esbuild-wasm resolution, module-graph install, and the launch-time
@@ -64,7 +65,7 @@ internal sealed class DenoReplProcess : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(logger);
-        var policy = await DenoReplPolicyBuilder.BuildAsync(
+        var policy = options.PreparedPolicy ?? await DenoReplPolicyBuilder.BuildAsync(
                 options.Executable,
                 options.ModuleDirectory,
                 options.WorkingDirectory,

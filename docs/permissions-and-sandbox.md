@@ -19,9 +19,9 @@ The plugin declaration fingerprint in `PluginApprovalStore` governs plugin grant
 
 ### 2.2 Tiered Workspace Permission Presets
 
-Three inspectable permission presets supply the baseline for workspace tools, the Deno REPL broker, and the process sandbox. Configuration and session overrides layer on top of the selected preset.
+Three permission presets govern workspace tools and the process sandbox. The Deno REPL inherits the workspace read and write grants. Configuration and session overrides layer on top of the selected preset.
 
-| Preset                        | Workspace & Mounted Projects                                                                  | Shell / Process Execution                                                                                   | Network                                                                   | Mutating / External Approvals                                                                                                                                                               |
+| Preset                        | Workspace & Mounted Projects                                                                  | Shell / Process Execution                                                                                   | Workspace and process network                                             | Mutating / External Approvals                                                                                                                                                               |
 | ----------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Read-Only**                 | Read `<DataRoot>/workspaces` + mounted `projects/<name>`; all writes denied                   | Read-only / inspection commands sandboxed; writes denied                                                    | Denied                                                                    | Prompt for any write, destructive action, or outside-sandbox execution                                                                                                                      |
 | **Workspace-Write (Default)** | Read & write `<DataRoot>/workspaces` + mounted `projects/<name>`                              | Sandboxed with writable mounts for `<DataRoot>/workspaces`, mounted `projects/<name>`, and private temp dir | Off in sandbox by default; interactive prompt or explicit grant to enable | Prompt for destructive/high-risk operations (deletes, outside-workspace writes, outside-sandbox commands, destructive MCP/plugin tools)                                                     |
@@ -29,7 +29,9 @@ Three inspectable permission presets supply the baseline for workspace tools, th
 
 `WorkspaceWrite` and `FullAccess` permit sandboxed Git commands to update repository metadata. The model file tools protect `.git`. Instruction surfaces such as `AGENTS.md` and `.agents/**` require explicit instruction-surface permission. The Deno REPL applies the derived instruction write policy.
 
-`FullAccess` grants network access by default. Explicit `net` denials take precedence. Access to a host path outside the workspace and its mounted projects requires an explicit `permissions.json` rule or session allowance.
+The REPL broker maintains a separate network baseline for every preset, including `FullAccess`. It permits `jsr.io:443` for module loading and the local control transport (the configured loopback endpoint or the Unix socket and `localhost:80`). Other destinations require a separate REPL network grant.
+
+`FullAccess` grants network access to workspace tools, including `web_fetch`, and terminal processes by default. Explicit `net` denials take precedence. Access to a host path outside the workspace and its mounted projects requires an explicit `permissions.json` rule or session allowance.
 
 ## 3. Unified Tool Approval Classification
 

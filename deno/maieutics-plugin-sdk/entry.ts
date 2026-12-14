@@ -131,6 +131,7 @@ export type {
   McpAdjustInput,
   McpAdjustObject,
   McpAdjustObjectInput,
+  McpAdjustServer,
   McpDiscover,
   McpDiscoverFunction,
   McpDiscoverFunctionInput,

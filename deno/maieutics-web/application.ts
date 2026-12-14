@@ -38,6 +38,7 @@ import type {
   BrowserAppModel,
   BrowserBranchDialogModel,
   BrowserHistoryDialogModel,
+  InspectorTab,
 } from "./appModel.ts";
 import type { Artifact, ArtifactPreviewModel } from "./contracts.ts";
 import type { ManagementRequest } from "../maieutics-frontend/frontendManagement.ts";
@@ -50,8 +51,6 @@ import {
   locateHit,
   readSearch,
 } from "../maieutics-frontend/frontendHistory.ts";
-
-type InspectorTab = "run" | "queue" | "artifacts" | "tasks" | "terminals";
 
 /** The application owns adapters and routes; independent view components receive plain bindings. */
 export class BrowserApplication {
@@ -1123,7 +1122,6 @@ export class BrowserApplication {
         ? {
           sessionId: current.state.info.id,
           request: this.managementRequest,
-          memoryEnabled: this.capabilities?.memory?.version === 1,
         }
         : undefined,
       pluginNotice: this.pendingPlugins.length > 0 && !this.pluginsDismissed
@@ -1340,6 +1338,9 @@ export class BrowserApplication {
             onCancel: (entry) => this.act(() => current.cancelTask(entry)),
             onCloseDetail: () => current.closeTaskDetail(),
           },
+          memory: this.capabilities?.memory?.version === 1
+            ? { sessionId: current.state.info.id, request: this.managementRequest }
+            : undefined,
           terminalPlane: {
             terminals: state.terminals,
             selectedId: state.terminal?.id,

@@ -60,7 +60,12 @@ internal static class FrontendTranscriptMapper
         (sanitize ? AgentTranscriptCodec.CreatePublicMessages(turn.Messages) : turn.Messages).Select(ToMessage).ToArray(),
         turn.AuthoredInput is { } input ? ToInput(input) : null,
         turn.IsSummary,
-        ToUsage(turn.Usage, turn.ModelIdentity));
+        ToUsage(turn.Usage, turn.ModelIdentity),
+        turn.SummaryCoverage is { } coverage
+            ? new FrontendSummaryCoverage(
+                coverage.ReplacedRunIds.Select(static id => id.ToString("N")).ToArray(),
+                coverage.RetainedRunIds.Select(static id => id.ToString("N")).ToArray())
+            : null);
 
     /// <summary>Projects a committed turn's usage onto the wire shape.</summary>
     internal static FrontendUsage? ToUsage(AgentTurnUsage? usage, AgentModelIdentity? model) => usage is null

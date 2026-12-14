@@ -45,14 +45,42 @@ public sealed class AgentHistoryCompactionTests
         var stored = Assert.IsType<AgentTranscript>(store.LoadTranscript(session.Id));
         Assert.Equal(4, stored.Turns.Length);
         Assert.Single(stored.Turns.Where(static turn => turn.IsSummary));
+        var coverage = Assert.IsType<AgentSummaryCoverage>(snapshot.Turns[0].SummaryCoverage);
+        Assert.Equal(stored.Turns.Take(2).Select(static turn => turn.RunId.Value), coverage.ReplacedRunIds);
+        Assert.Equal([stored.Turns[2].RunId.Value], coverage.RetainedRunIds);
 
-        // The next provider request replays the summary plus the retained turn, not the
-        // replaced raw turns.
-        await CompleteTurnAsync(session, "four", token);
+        var resumed = AgentSession.Resume(
+            new FixedProfileProvider(new AgentRunProfile(client,
+                new AgentSessionOptions { CompactionRetainTurns = 2 })),
+            store,
+            session.Id);
+        var resumedSnapshot = resumed.GetTranscriptSnapshot();
+        Assert.Equal(stored.Version, resumedSnapshot.Version);
+        Assert.Equal(snapshot.Turns.Select(static turn => turn.RunId),
+            resumedSnapshot.Turns.Select(static turn => turn.RunId));
+        await CompleteTurnAsync(resumed, "four", token);
         var requestTexts = client.LastStreamingRequest.Select(static message => message.Text).ToArray();
         Assert.Contains(requestTexts, text => text.Contains("earlier work was summarized", StringComparison.Ordinal));
         Assert.DoesNotContain("one", requestTexts);
         Assert.DoesNotContain("two", requestTexts);
+        Assert.Contains("three", requestTexts);
+
+        await resumed.CompactHistoryAsync("test", token);
+        var fork = AgentSession.Fork(new FixedProfileProvider(client), store, session.Id,
+            AgentSessionId.Create(), forkPointSeq: 6);
+        var forked = fork.GetTranscriptSnapshot();
+        Assert.Equal(6, forked.Version);
+        var nextCoverage = Assert.IsType<AgentSummaryCoverage>(forked.Turns[0].SummaryCoverage);
+        Assert.Equal([snapshot.Turns[0].RunId.Value], nextCoverage.ReplacedRunIds);
+        Assert.Equal(forked.Turns.Skip(1).Select(static turn => turn.RunId.Value), nextCoverage.RetainedRunIds);
+        var historicalFork = AgentSession.Fork(new FixedProfileProvider(client), store, session.Id,
+            AgentSessionId.Create(), forkPointSeq: 3);
+        Assert.Equal(stored.Turns.Take(3).Select(static turn => turn.RunId),
+            historicalFork.GetTranscriptSnapshot().Turns.Select(static turn => turn.RunId));
+        Assert.Equal(resumed.GetTranscriptSnapshot().Turns.Select(static turn => turn.RunId),
+            forked.Turns.Select(static turn => turn.RunId));
+        Assert.Equal("three", forked.Turns[1].Messages[0].Text);
+        Assert.Equal("four", forked.Turns[2].Messages[0].Text);
     }
 
     [Fact(Timeout = 30_000)]

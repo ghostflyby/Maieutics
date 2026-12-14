@@ -89,6 +89,18 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         var wireCoverage = Assert.IsType<FrontendSummaryCoverage>(wire.SummaryCoverage);
         Assert.Equal([turns[0].RunId.ToString()], wireCoverage.ReplacedRunIds);
         Assert.Equal([turns[1].RunId.ToString()], wireCoverage.RetainedRunIds);
+
+        using var client = new Maieutics.Testing.ScriptedChatClient();
+        var profiles = new Maieutics.Testing.FixedProfileProvider(client);
+        var resumed = AgentSession.Resume(profiles, reopened, fork).GetTranscriptSnapshot();
+        var branched = AgentSession.Fork(profiles, reopened, root, AgentSessionId.Create(), 3).GetTranscriptSnapshot();
+        foreach (var context in new[] { resumed, branched })
+        {
+            Assert.Equal(3, context.Version);
+            Assert.Equal([turns[2].RunId, turns[1].RunId], context.Turns.Select(turn => turn.RunId));
+        }
+        var before = AgentSession.Fork(profiles, reopened, root, AgentSessionId.Create(), 2).GetTranscriptSnapshot();
+        Assert.Equal([turns[0].RunId, turns[1].RunId], before.Turns.Select(turn => turn.RunId));
     }
 
     [Theory]

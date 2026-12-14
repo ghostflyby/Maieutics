@@ -101,7 +101,7 @@ public sealed class AgentSession : IAgentSession
     /// <param name="tools">The immutable set of tools available to the session.</param>
     /// <param name="objectStore">The optional object store the restored session binds for blob
     /// content and object views; null when object persistence is unavailable.</param>
-    /// <returns>A session whose committed history contains every stored turn of the session.</returns>
+    /// <returns>A session whose context starts at the latest summary, includes its retained turns and subsequent turns, and whose version counts all stored turns.</returns>
     /// <exception cref="AgentSessionNotFoundException">The store holds no session with this identity.</exception>
     /// <exception cref="AgentContentCompatibilityException">A stored turn cannot be represented canonically.</exception>
     public static AgentSession Resume(

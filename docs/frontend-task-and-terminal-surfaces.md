@@ -7,27 +7,34 @@ source-generated JSON for the NativeAOT publish path.
 
 ## Task plane
 
-The task plane is the session-scoped view of running work a session spawned (ADR 0028, ADR 0030). A
-session address is resolved before any task logic runs, so an unknown session is the usual typed
+The task plane is the session-scoped view of live tasks and retained reports (ADR 0028, ADR 0030).
+A session address is resolved before any task logic runs, so an unknown session is the usual typed
 `404 not_found` and another session's task is `403 task_forbidden` on cancel.
 
-| Route                                            | Semantics                                                                                                                                                             |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/agent/sessions/{sid}/tasks`             | Lists the addressed session's live tasks (`terminal` one-shots and `agent` child runs).                                                                               |
-| `GET /v1/agent/sessions/{sid}/tasks/{taskId}`    | Reads one fresh task snapshot from its path identifier; unknown is `404 resource_not_found` and an identifier shared by two live authorities is `409 task_ambiguous`. |
-| `POST /v1/agent/sessions/{sid}/tasks/{taskId}`   | Cancels one task from its path identifier and answers its terminal snapshot; an already-terminal task answers unchanged (idempotent).                                 |
-| `GET /v1/agent/sessions/{sid}/tasks/{kind}/{id}` | Reads one fresh task snapshot by explicit authority and path id; a task that left the plane is `404 resource_not_found`.                                              |
-| `POST /v1/agent/sessions/{sid}/tasks/cancel`     | Cancels one task by URI; an already-terminal task answers unchanged (idempotent).                                                                                     |
+| Route | Semantics |
+| --- | --- |
+| `GET /v1/agent/sessions/{sid}/tasks` | Lists live tasks first, then retained child reports, up to 256 entries. |
+| `GET /v1/agent/sessions/{sid}/tasks/{taskId}` | Reads one fresh task snapshot from its path identifier; unknown is `404 resource_not_found` and an identifier shared by two authorities is `409 task_ambiguous`. |
+| `POST /v1/agent/sessions/{sid}/tasks/{taskId}` | Cancels one task from its path identifier and answers its terminal snapshot; an already-terminal task answers unchanged (idempotent). |
+| `GET /v1/agent/sessions/{sid}/tasks/{kind}/{id}` | Reads one fresh task snapshot by explicit authority and path id; a task that left the plane is `404 resource_not_found`. |
+| `POST /v1/agent/sessions/{sid}/tasks/cancel` | Cancels one task by URI; an already-terminal task answers unchanged (idempotent). |
 
 The `{taskId}` form is the child run id for an `agent` task and the terminal session id for a
 `terminal` task. It is resolved inside the addressed session only, so a task owned by another
 session is the typed 404 rather than a distinguishable denial; the explicit `{kind}/{id}` route
 remains for callers that must be unambiguous.
 
+A committed parent turn retains up to 64 child results, including nested runs. Each result carries
+the terminal status, a report preview of up to 2,000 UTF-16 code units, a truncation flag and
+available token counts. Retained snapshots carry `historical: true`. Waiting or cancelling returns
+the settled snapshot unchanged. A fork sees only the reports of turns in its visible lineage.
+Durable reports survive a restart and expire with their stored turn. In-memory sessions retain
+up to 256 reports within the retained turns.
+
 `FrontendConversationView` projects each child run into one bounded `child-run` row. The shared
 `maieutics-ui` conversation surface renders those rows as collapsible activity cards in both hosts,
 so child transcripts never enter the parent conversation and a child's token stream cannot grow or
-seal the parent's rows. The Web inspector's Tasks tab reuses the shared `ConversationTasks`
+seal the parent's rows. A settled child activity row includes a bounded final report and token usage. The Web inspector's Tasks tab reuses the shared `ConversationTasks`
 component and `core/taskPlane.ts` presentation helpers; VS Code keeps its quick-pick surface over
 the same helpers. Task reads are pull-only by design (the plane has no push); the clients refresh on
 run/tool lifecycle edges and on explicit demand.

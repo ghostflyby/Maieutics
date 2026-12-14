@@ -20,9 +20,26 @@ internal sealed record StoredTurnUsage(AgentModelIdentity? Model, AgentTurnUsage
 ///     power loss may drop the most recent commits. Schema changes are versioned through
 ///     <c>PRAGMA user_version</c>; a database written by a newer build is refused.
 /// </summary>
-internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
+internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedReportStore, IDisposable
 {
-    private const int CurrentSchemaVersion = 12;
+    private const int CurrentSchemaVersion = 13;
+    private const string ChildReportSchema = """
+        CREATE TABLE IF NOT EXISTS turn_child_reports (
+            session_id TEXT NOT NULL,
+            turn_seq INTEGER NOT NULL,
+            ordinal INTEGER NOT NULL,
+            child_run_id TEXT NOT NULL,
+            report TEXT NOT NULL,
+            PRIMARY KEY (session_id, turn_seq, ordinal),
+            FOREIGN KEY (session_id, turn_seq) REFERENCES turns(session_id, seq) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS detached_child_reports (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            child_run_id TEXT NOT NULL,
+            committed_count INTEGER NOT NULL,
+            report TEXT NOT NULL,
+            PRIMARY KEY (session_id, child_run_id));
+        CREATE INDEX IF NOT EXISTS child_reports_by_run ON turn_child_reports(session_id, child_run_id);
+        """;
 
     /// <summary>Bounded display metadata: the preview (first user text) and the title cap at
     /// this many characters.</summary>
@@ -201,7 +218,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                 : DBNull.Value);
             append.ExecuteNonQuery();
 
-            if (objectReferences.Count > 0)
+            if (objectReferences.Count > 0 || !turn.ChildReports.IsDefaultOrEmpty)
             {
                 var seq = _connection.CreateCommand();
                 seq.Transaction = transaction;
@@ -225,6 +242,24 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     reference.Parameters.AddWithValue("$seq", turnSeq);
                     reference.Parameters.AddWithValue("$sha256", sha256);
                     reference.ExecuteNonQuery();
+                }
+
+                for (var index = 0; index < turn.ChildReports.Length; index++)
+                {
+                    var report = turn.ChildReports[index];
+                    using var save = _connection.CreateCommand();
+                    save.Transaction = transaction;
+                    save.CommandText = """
+                        INSERT INTO turn_child_reports(session_id, turn_seq, ordinal, child_run_id, report)
+                        VALUES($id, $seq, $ordinal, $run, $report);
+                        """;
+                    save.Parameters.AddWithValue("$id", familyId);
+                    save.Parameters.AddWithValue("$seq", turnSeq);
+                    save.Parameters.AddWithValue("$ordinal", index);
+                    save.Parameters.AddWithValue("$run", report.RunId.ToString("N"));
+                    save.Parameters.AddWithValue("$report",
+                        JsonSerializer.Serialize(report, ChildRunHistoryJsonContext.Default.AgentChildRunReport));
+                    save.ExecuteNonQuery();
                 }
             }
 
@@ -400,6 +435,78 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             for (var index = Math.Max(0, builder.Count - 2048); index < builder.Count; index++)
                 RememberBoundary(sessionId, builder[index].RunId, index + 1);
             return new AgentTranscript(sessionId, builder.Count, builder.ToImmutable());
+        }
+    }
+
+    public void SaveDetachedReport(AgentSessionId sessionId, AgentChildRunReport report)
+    {
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var transaction = _connection.BeginTransaction();
+            using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO sessions(id, created_at, last_activity_at, turn_count, workspace_root)
+                VALUES($id, $now, $now, 0, $workspace) ON CONFLICT(id) DO NOTHING;
+                INSERT INTO detached_child_reports(session_id, child_run_id, committed_count, report)
+                SELECT id, $run, turn_count, $report FROM sessions WHERE id = $id AND deleted_at IS NULL
+                ON CONFLICT(session_id, child_run_id) DO NOTHING;
+                DELETE FROM detached_child_reports WHERE rowid IN (
+                    SELECT rowid FROM detached_child_reports WHERE session_id = $id
+                    ORDER BY rowid DESC LIMIT -1 OFFSET $limit);
+                """;
+            command.Parameters.AddWithValue("$id", sessionId.ToString());
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            command.Parameters.AddWithValue("$run", report.RunId.ToString("N"));
+            command.Parameters.AddWithValue("$report",
+                JsonSerializer.Serialize(report, ChildRunHistoryJsonContext.Default.AgentChildRunReport));
+            command.Parameters.AddWithValue("$limit", AgentChildRunReport.MaximumSessionReports);
+            command.ExecuteNonQuery();
+            transaction.Commit();
+        }
+    }
+
+    internal IReadOnlyList<AgentChildRunReport> ReadChildReports(
+        AgentSessionId sessionId, AgentRunId? childRunId, int maximumCount)
+    {
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            if (ReadLineage(sessionId.ToString()) is not { } segments) return [];
+            var results = new List<AgentChildRunReport>();
+            foreach (var segment in segments.AsEnumerable().Reverse())
+            {
+                if (results.Count >= maximumCount) break;
+                using var command = _connection.CreateCommand();
+                var childFilter = childRunId.HasValue ? "AND child_run_id = $run" : "";
+                command.CommandText = $"""
+                    SELECT report FROM (
+                        SELECT report, turn_seq * 2 + 1 AS position, ordinal
+                        FROM turn_child_reports
+                        WHERE session_id = $id AND turn_seq < $end {childFilter}
+                        UNION ALL
+                        SELECT report, committed_count * 2 AS position, rowid AS ordinal
+                        FROM detached_child_reports
+                        WHERE session_id = $id AND session_id = $owner {childFilter}
+                    ) ORDER BY position DESC, ordinal DESC LIMIT $limit;
+                    """;
+                command.Parameters.AddWithValue("$owner", sessionId.ToString());
+                command.Parameters.AddWithValue("$id", segment.Id);
+                command.Parameters.AddWithValue("$end", segment.Count);
+                command.Parameters.AddWithValue("$limit", maximumCount - results.Count);
+                if (childRunId is { } run) command.Parameters.AddWithValue("$run", run.ToString());
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                    if (JsonSerializer.Deserialize(reader.GetString(0),
+                            ChildRunHistoryJsonContext.Default.AgentChildRunReport) is { } report)
+                        results.Add(report);
+            }
+
+            return results;
         }
     }
 
@@ -887,7 +994,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             if (current == CurrentSchemaVersion)
             {
                 using var recover = _connection.CreateCommand();
-                recover.CommandText = """
+                recover.CommandText = ChildReportSchema + """
                     UPDATE sessions SET title_initial = 'settled', title_revision = title_revision + 1,
                         title_control = title_control + 1 WHERE title_initial = 'pending';
                     """;
@@ -1002,10 +1109,15 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     """;
             }
 
-            script += $"""
-                ALTER TABLE turns ADD COLUMN summary_coverage TEXT;
-                PRAGMA user_version={CurrentSchemaVersion};
-                """;
+            if (current < 12)
+            {
+                script += """
+                    ALTER TABLE turns ADD COLUMN summary_coverage TEXT;
+                    """;
+            }
+
+            script += ChildReportSchema;
+            script += $"PRAGMA user_version={CurrentSchemaVersion};";
             migrate.CommandText = script;
             migrate.ExecuteNonQuery();
             using var recoverPending = _connection.CreateCommand();

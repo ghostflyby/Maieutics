@@ -48,18 +48,20 @@ public sealed class AgentSubagentFunctionsTests
         Assert.True(terminal.TryGetProperty("usage", out var usage));
         Assert.Equal(JsonValueKind.Null, usage.ValueKind);
 
-        // The spawned child streamed its activity into the display-plane buffer, which
-        // outlives the join: the parent run forgot the child at commit, and later turns
-        // refetch the report from this envelope instead of the plane.
         var item = Assert.Single(harness.Buffer.KnownChildren);
         Assert.NotEmpty(harness.Buffer.Read(item));
+        Assert.Empty(session.SubagentHost.ListChildren());
 
-        // After the turn the child is no longer on the plane (join-before-complete), and the
-        // plane reports that as a typed miss rather than a stale snapshot.
-        Assert.Equal("resource_not_found", (await Assert.ThrowsAnyAsync<ResourceException>(async () =>
-        {
-            await harness.Provider.WaitTaskAsync(taskUri, TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
-        })).Code);
+        var token = TestContext.Current.CancellationToken;
+        var retained = await harness.Provider.WaitTaskAsync(taskUri, TimeSpan.FromSeconds(1), token);
+        Assert.True(retained.Historical);
+        Assert.Equal("complete", retained.Status);
+        Assert.Equal("child report", retained.Agent?.Report);
+        Assert.Equal(retained, await harness.Provider.ReadSnapshotAsync(taskUri, token));
+        Assert.Equal(retained, await harness.Provider.CancelTaskAsync(taskUri, session.Id, token));
+        var denied = await Assert.ThrowsAsync<ResourceException>(() =>
+            harness.Provider.CancelTaskAsync(taskUri, AgentSessionId.Create(), token).AsTask());
+        Assert.Equal("task_forbidden", denied.Code);
     }
 
     [Fact(Timeout = 30_000)]

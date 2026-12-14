@@ -18,7 +18,11 @@ internal interface ITaskResourceSource
     /// <summary>Lists the source's live task resources for the <c>list_resources</c> catalog.</summary>
     ImmutableArray<ResourceCatalogEntry> ListTasks(CancellationToken cancellationToken);
 
-    /// <summary>Reads one live task snapshot; returns null when the URI names no live task.</summary>
+    /// <summary>Lists settled task reports visible to the addressed session.</summary>
+    IReadOnlyList<TaskResourceSnapshot> ListHistory(
+        AgentSessionId sessionId, int limit, CancellationToken cancellationToken) => [];
+
+    /// <summary>Reads the named live task or a visible settled report.</summary>
     ValueTask<TaskResourceSnapshot?> ReadTaskAsync(Uri uri, CancellationToken cancellationToken);
 
     /// <summary>Waits until the task reaches a terminal status and returns its terminal
@@ -51,12 +55,14 @@ internal interface ITaskResourceSource
 /// the MCP tasks extension's lifecycle vocabulary.</param>
 /// <param name="Terminal">Terminal one-shot detail; null for other kinds.</param>
 /// <param name="Agent">Subagent run detail; null for other kinds.</param>
+/// <param name="Historical">Whether this snapshot comes from the session's committed history.</param>
 internal sealed record TaskResourceSnapshot(
     string Uri,
     string Kind,
     string Status,
     TerminalTaskDetail? Terminal,
-    AgentSubagentDetail? Agent = null);
+    AgentSubagentDetail? Agent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Historical = false);
 
 /// <summary>Terminal one-shot detail carried in a task snapshot.</summary>
 /// <param name="AgentSessionId">The owning Agent session, as written into the task URI.</param>
@@ -145,7 +151,7 @@ internal sealed class TaskResourceProvider : IResourceCatalogProvider
         return new ResourceReadResult(new MemoryStream(body, writable: false), MimeType);
     }
 
-    /// <summary>Reads one live task snapshot without materializing its resource body.</summary>
+    /// <summary>Reads one task snapshot without materializing its resource body.</summary>
     internal async ValueTask<TaskResourceSnapshot?> ReadSnapshotAsync(
         string uri,
         CancellationToken cancellationToken)
@@ -175,6 +181,16 @@ internal sealed class TaskResourceProvider : IResourceCatalogProvider
 
             var snapshot = await ReadSnapshotAsync(entry.Uri, cancellationToken).ConfigureAwait(false);
             if (snapshot is not null) snapshots.Add(snapshot);
+        }
+
+        var seen = snapshots.Select(static snapshot => snapshot.Uri).ToHashSet(StringComparer.Ordinal);
+        foreach (var source in _sourcesByAuthority.Values)
+        {
+            var remaining = MaximumListedTasks - snapshots.Count;
+            if (remaining <= 0) break;
+            foreach (var snapshot in source.ListHistory(sessionId, remaining, cancellationToken).Take(remaining))
+                if (seen.Add(snapshot.Uri))
+                    snapshots.Add(snapshot);
         }
 
         return snapshots.ToImmutable();
@@ -262,7 +278,7 @@ internal sealed class TaskResourceProvider : IResourceCatalogProvider
             if (match is not null)
                 throw new ResourceException(
                     "task_ambiguous",
-                    $"'{taskId}' names live tasks in more than one authority of the addressed session.");
+                    $"'{taskId}' names tasks in more than one authority of the addressed session.");
             match = snapshot;
             matchUri = uri;
         }
@@ -270,7 +286,7 @@ internal sealed class TaskResourceProvider : IResourceCatalogProvider
         if (match is null || matchUri is null)
             throw new ResourceException(
                 "resource_not_found",
-                $"No live task '{taskId}' exists in the addressed Agent session.");
+                $"No task '{taskId}' exists in the addressed Agent session.");
 
         return (match, matchUri);
     }
@@ -528,23 +544,25 @@ internal sealed class TerminalTaskResourceSource(TerminalRegistry registry) : IT
 /// model addresses a child run it spawned by session and run identifier, with the plane's
 /// uniform wait and cancel resolving onto the child run's own lifetime. Snapshots are bounded
 /// — lifecycle status, a truncated report preview, and usage — and never carry the child
-/// transcript. Children vanish from the plane when their parent run joins them, and later
-/// turns refetch reports from the parent transcript instead.</summary>
+/// transcript. After the parent joins its children and commits, their retained reports
+/// remain visible within the session lineage.</summary>
 internal sealed class AgentTaskResourceSource : ITaskResourceSource
 {
     internal const string AgentAuthority = "agent";
 
-    private const int ReportPreviewCharacters = 2_000;
-
     private readonly Func<AgentSessionId, AgentSession?> _resolveSession;
     private readonly Func<IReadOnlyList<AgentSessionId>> _listLiveSessions;
+    private readonly Func<AgentSessionId, AgentRunId?, int, IReadOnlyList<AgentChildRunReport>> _readHistory;
 
     public AgentTaskResourceSource(
         Func<AgentSessionId, AgentSession?> resolveSession,
-        Func<IReadOnlyList<AgentSessionId>> listLiveSessions)
+        Func<IReadOnlyList<AgentSessionId>> listLiveSessions,
+        Func<AgentSessionId, AgentRunId?, int, IReadOnlyList<AgentChildRunReport>>? readHistory = null)
     {
         _resolveSession = resolveSession ?? throw new ArgumentNullException(nameof(resolveSession));
         _listLiveSessions = listLiveSessions ?? throw new ArgumentNullException(nameof(listLiveSessions));
+        _readHistory = readHistory ?? ((id, child, limit) => _resolveSession(id)?.GetRecentChildReports()
+            .Where(report => child is not { } run || report.RunId == run.Value).Take(limit).ToArray() ?? []);
     }
 
     public string Authority => AgentAuthority;
@@ -559,7 +577,7 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
             if (session is null)
                 continue;
 
-            foreach (var record in session.SubagentHost.ListChildren())
+            foreach (var record in session.SubagentHost.EnumerateChildrenDeep())
                 entries.Add(new ResourceCatalogEntry(
                     "task",
                     ComposeUri(sessionId, record.RunId),
@@ -578,12 +596,12 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
     public ValueTask<TaskResourceSnapshot?> ReadTaskAsync(Uri uri, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var target = ParseTaskUri(uri);
-        var record = target is null ? null : FindRecord(target.Value);
-        if (record is null)
+        if (ParseTaskUri(uri) is not { } target)
             return ValueTask.FromResult<TaskResourceSnapshot?>(null);
-
-        return ValueTask.FromResult<TaskResourceSnapshot?>(ToSnapshot(target!.Value.sessionId, record));
+        var record = FindRecord(target);
+        return ValueTask.FromResult(record is null
+            ? FindReport(target)
+            : ToSnapshot(target.sessionId, record));
     }
 
     public async ValueTask<TaskResourceSnapshot> WaitTaskAsync(
@@ -592,7 +610,8 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
         CancellationToken cancellationToken)
     {
         var target = RequireTaskUri(uri);
-        var record = RequireRecord(target);
+        if (FindRecord(target) is not { } record)
+            return FindReport(target) ?? throw MissingTask(target);
         await record.Completion.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
         return ToSnapshot(target.sessionId, record);
     }
@@ -600,11 +619,19 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
     public async ValueTask<TaskResourceSnapshot> CancelTaskAsync(Uri uri, CancellationToken cancellationToken)
     {
         var target = RequireTaskUri(uri);
-        var record = RequireRecord(target);
+        if (FindRecord(target) is not { } record)
+            return FindReport(target) ?? throw MissingTask(target);
         if (!record.Completion.IsCompleted)
             await record.Run.CancelAsync(cancellationToken).ConfigureAwait(false);
         await record.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
         return ToSnapshot(target.sessionId, record);
+    }
+
+    public IReadOnlyList<TaskResourceSnapshot> ListHistory(
+        AgentSessionId sessionId, int limit, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _readHistory(sessionId, null, limit).Select(report => ToSnapshot(sessionId, report)).ToArray();
     }
 
     internal static string ComposeUri(AgentSessionId sessionId, AgentRunId runId)
@@ -615,16 +642,16 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
     private AgentSubagentHost.ChildRecord? FindRecord((AgentSessionId sessionId, AgentRunId runId) target)
     {
         var session = _resolveSession(target.sessionId);
-        return session?.SubagentHost.FindChild(target.runId);
+        return session?.SubagentHost.FindChildDeep(target.runId);
     }
 
-    private AgentSubagentHost.ChildRecord RequireRecord((AgentSessionId sessionId, AgentRunId runId) target)
-    {
-        return FindRecord(target) ??
-               throw new ResourceException(
-                   "resource_not_found",
-                   $"No live subagent run matches '{target.runId.Value.ToString("N")}' on session '{target.sessionId}'.");
-    }
+    private TaskResourceSnapshot? FindReport((AgentSessionId sessionId, AgentRunId runId) target) =>
+        _readHistory(target.sessionId, target.runId, 1).FirstOrDefault() is { } report
+            ? ToSnapshot(target.sessionId, report)
+            : null;
+
+    private static ResourceException MissingTask((AgentSessionId sessionId, AgentRunId runId) target) =>
+        new("resource_not_found", $"No subagent run matches '{target.runId}' on session '{target.sessionId}'.");
 
     internal static (AgentSessionId sessionId, AgentRunId runId)? ParseTaskUri(Uri uri)
     {
@@ -674,9 +701,9 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
                 (int?)result.Usage.TotalTokenCount);
         var report = result?.Report;
         var truncated = false;
-        if (report is { Length: > ReportPreviewCharacters } overlong)
+        if (report is { Length: > AgentChildRunReport.MaximumReportCharacters } overlong)
         {
-            report = overlong[..ReportPreviewCharacters];
+            report = overlong[..AgentChildRunReport.MaximumReportCharacters];
             truncated = true;
         }
 
@@ -692,6 +719,23 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
                 truncated,
                 usage,
                 result?.Images is { Count: > 0 } images ? images : null));
+    }
+
+    private static TaskResourceSnapshot ToSnapshot(AgentSessionId sessionId, AgentChildRunReport report)
+    {
+        var runId = new AgentRunId(report.RunId);
+        var status = report.Status switch
+        {
+            AgentSubagentStatus.Completed => "complete",
+            AgentSubagentStatus.Failed => "fail",
+            _ => "cancel"
+        };
+        return new TaskResourceSnapshot(ComposeUri(sessionId, runId), AgentAuthority, status, Terminal: null,
+            new AgentSubagentDetail(sessionId.ToString(), runId.ToString(), report.Report, report.ReportTruncated,
+                report.Usage is { } usage
+                    ? new SubagentTaskUsage((int?)usage.InputTokens, (int?)usage.OutputTokens, (int?)usage.TotalTokens)
+                    : null),
+            Historical: true);
     }
 }
 

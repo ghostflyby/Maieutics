@@ -53,3 +53,24 @@ Deno.test("detail text carries identity, terminal state, and description only", 
   assertStringIncludes(text, "terminal session terminal-id is completed (exit 0)");
   assertStringIncludes(text, "sleep 60");
 });
+
+Deno.test("retained child reports show history, preview bounds and usage", () => {
+  const task: TaskListEntry = {
+    ...agentTask,
+    status: "complete",
+    historical: true,
+    agent: {
+      agentSessionId: "session",
+      runId: "0123456789abcdef0123456789abcdef",
+      report: "child answer",
+      reportTruncated: true,
+      usage: { inputTokens: 3, outputTokens: 4 },
+    },
+  };
+  assertEquals(taskStatusLabel(task), "complete · history");
+  assertEquals(isSettled(task.status), true);
+  const detail = taskDetailText(task);
+  assertStringIncludes(detail, "child answer");
+  assertStringIncludes(detail, "(report preview truncated)");
+  assertStringIncludes(detail, "3 in / 4 out");
+});

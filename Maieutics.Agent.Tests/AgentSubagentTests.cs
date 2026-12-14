@@ -96,9 +96,11 @@ public sealed class AgentSubagentTests
         var client = new ScriptedChatClient(
             (_, _) => StreamAsync(ToolCallUpdate("call", "agent_spawn")),
             (_, _) => StreamAsync("child report"),
-            (_, _) => StreamAsync("done"));
+            (_, _) => StreamAsync("done"),
+            (_, _) => StreamAsync("next"));
         var session = new AgentSession(client, new AgentSessionOptions
         {
+            MaxRetainedTurns = 1,
             Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = sink }
         }, [spawnTool]);
 
@@ -108,6 +110,11 @@ public sealed class AgentSubagentTests
         await sink.Settled.Task.WaitAsync(TestContext.Current.CancellationToken);
 
         var handle = await handleSource.Task.WaitAsync(TestContext.Current.CancellationToken);
+        var report = Assert.Single(session.GetRecentChildReports());
+        Assert.Equal(handle.RunId.Value, report.RunId);
+        Assert.Equal(AgentSubagentStatus.Completed, report.Status);
+        Assert.Equal("child report", report.Report);
+        Assert.Empty(session.SubagentHost.ListChildren());
         var notifications = sink.Notifications;
         Assert.Contains("started", notifications.Select(notification => notification.Kind));
         Assert.Contains("event", notifications.Select(notification => notification.Kind));
@@ -119,6 +126,12 @@ public sealed class AgentSubagentTests
             Assert.Equal(handle.SessionId, notification.ChildSessionId);
             Assert.Equal(handle.RunId, notification.ChildRunId);
         }
+
+        var token = TestContext.Current.CancellationToken;
+        await using var next = await session.StartTurnAsync(AgentTurn.FromText("Another turn"), token);
+        await ReadEventsAsync(next, token);
+        await next.Completion.WaitAsync(token);
+        Assert.Empty(session.GetRecentChildReports());
     }
 
     [Fact(Timeout = 30_000)]
@@ -158,6 +171,10 @@ public sealed class AgentSubagentTests
         await ReadEventsAsync(run, budget.Token);
         await run.Completion.WaitAsync(budget.Token);
         var grandchildHandle = await grandchild.Task.WaitAsync(budget.Token);
+        var reports = session.GetRecentChildReports();
+        Assert.Equal(2, reports.Length);
+        Assert.Contains(reports, report => report.RunId == grandchildHandle.RunId.Value &&
+                                           report.Report == "grandchild report");
 
         // Every frame of the spawn tree rolls up to the top-level display owner, so a nested
         // child never addresses an intermediate session that has no frontend stream.
@@ -274,6 +291,7 @@ public sealed class AgentSubagentTests
         var handle = await handleSource.Task.WaitAsync(TestContext.Current.CancellationToken);
         var childResult = await handle.Completion.WaitAsync(TestContext.Current.CancellationToken);
         Assert.Equal(AgentSubagentStatus.Cancelled, childResult.Status);
+        Assert.Equal(AgentSubagentStatus.Cancelled, Assert.Single(session.GetRecentChildReports()).Status);
         var turn = Assert.Single(session.GetTranscriptSnapshot().Turns);
         Assert.True(turn.Truncated);
         Assert.Equal("Spawn", turn.Messages[0].Text);
@@ -348,6 +366,7 @@ public sealed class AgentSubagentTests
         var childResult = await childResults.Task.WaitAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(AgentSubagentStatus.Failed, childResult.Status);
+        Assert.Equal(AgentSubagentStatus.Failed, Assert.Single(session.GetRecentChildReports()).Status);
         Assert.IsType<AgentToolInvocationException>(childResult.Failure);
         var item = Assert.Single(events.OfType<AgentToolFinished>());
         Assert.Equal(nameof(AgentToolInvocationException), item.Result.GetProperty("value")
@@ -843,6 +862,48 @@ public sealed class AgentSubagentTests
 
         Assert.Equal(new[] { "started", "event", "settled" }, collector.Order);
         Assert.Equal(AgentSubagentStatus.Completed, collector.SettledStatus);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task DetachedReportSurvivesSettlementAfterSessionTurnCommit()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var collector = new EventCollector();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async IAsyncEnumerable<ChatResponseUpdate> Detached([EnumeratorCancellation] CancellationToken cancellation)
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(cancellation);
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "late report");
+        }
+
+        using var client = new ScriptedChatClient((_, cancellation) => Detached(cancellation),
+            (_, _) => StreamAsync("parent committed"));
+        var options = new AgentSessionOptions
+        {
+            Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = collector }
+        };
+        var session = new AgentSession(client, options);
+        var child = await session.SubagentHost.StartDetachedChildAsync(
+            new AgentSubagentSpec { Input = "detached" }, options, [], token);
+        try
+        {
+            await started.Task.WaitAsync(token);
+            await using var run = await session.StartTurnAsync(AgentTurn.FromText("parent"), token);
+            await ReadEventsAsync(run, token);
+            await run.Completion.WaitAsync(token);
+            Assert.Empty(session.GetRecentChildReports());
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await collector.Settled.Task.WaitAsync(token);
+        var report = Assert.Single(session.GetRecentChildReports());
+        Assert.Equal(child.RunId.Value, report.RunId);
+        Assert.Equal("late report", report.Report);
+        Assert.Single(session.GetTranscriptSnapshot().Turns);
     }
 
     [Fact(Timeout = 30_000)]

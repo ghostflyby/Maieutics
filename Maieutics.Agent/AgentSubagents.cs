@@ -108,6 +108,21 @@ public interface IAgentSubagentLifecycleSink
         AgentRunId childRunId,
         AgentSubagentStatus status,
         CancellationToken cancellationToken);
+
+    /// <summary>Notifies a sink of a settled child and its final report and token usage.
+    /// Sinks that consume only the terminal status can keep implementing
+    /// <see cref="OnSubagentSettledAsync" />.</summary>
+    /// <param name="ownerSessionId">The session whose stream displays the child.</param>
+    /// <param name="ownerRunId">The outermost spawning run, or null for a detached child.</param>
+    /// <param name="result">The settled child's result.</param>
+    /// <param name="cancellationToken">Cancels the notification; the child run is unaffected.</param>
+    ValueTask OnSubagentResultAsync(
+        AgentSessionId ownerSessionId,
+        AgentRunId? ownerRunId,
+        AgentSubagentResult result,
+        CancellationToken cancellationToken) =>
+        OnSubagentSettledAsync(ownerSessionId, ownerRunId, result.SessionId, result.RunId, result.Status,
+            cancellationToken);
 }
 
 /// <summary>Describes one child run to spawn. The child inherits the parent run's model client
@@ -579,19 +594,18 @@ internal sealed class AgentSubagentHost(
     /// session's own host, so the root session descends through each live child's retained
     /// session; the display tap rolls nested frames up to the root and the cancel endpoint
     /// resolves the addressed run through this search.</summary>
-    public ChildRecord? FindChildDeep(AgentRunId childRunId)
+    public ChildRecord? FindChildDeep(AgentRunId childRunId) =>
+        EnumerateChildrenDeep().FirstOrDefault(record => record.RunId == childRunId);
+
+    internal IEnumerable<ChildRecord> EnumerateChildrenDeep()
     {
-        var pending = new Stack<ChildRecord>(ListChildren());
-        while (pending.Count > 0)
+        var pending = new Stack<ChildRecord>(ListChildren().Reverse());
+        while (pending.TryPop(out var record))
         {
-            var record = pending.Pop();
-            if (record.RunId == childRunId)
-                return record;
-            foreach (var nested in record.ChildSession.SubagentHost.ListChildren())
+            yield return record;
+            foreach (var nested in record.ChildSession.SubagentHost.ListChildren().Reverse())
                 pending.Push(nested);
         }
-
-        return null;
     }
 
     /// <summary>Enumerates every live child of this session, across all parent runs plus the
@@ -929,15 +943,16 @@ internal sealed class AgentSubagentHost(
             {
             }
 
+            var result = await Completion.ConfigureAwait(false);
+            owner.RecordResult?.Invoke(result);
             if (lifecycle is not null)
             {
                 // Fired after the event stream drained, so a surface can close its view on the
                 // terminal notification. A notification failure escapes only into the join's
                 // observation path (the pump task is awaited there); the child is already
                 // settled and its result observed either way.
-                var result = await Completion.ConfigureAwait(false);
                 await lifecycle
-                    .OnSubagentSettledAsync(OwnerSessionId, OwnerRunId, SessionId, RunId, result.Status, CancellationToken.None)
+                    .OnSubagentResultAsync(OwnerSessionId, OwnerRunId, result, CancellationToken.None)
                     .ConfigureAwait(false);
             }
         }

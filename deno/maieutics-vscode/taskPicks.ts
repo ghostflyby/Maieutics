@@ -34,8 +34,8 @@ export interface TaskPick {
 
 /** Why the task list is empty, so the surface explains itself: a fresh install has
  * no subagent activity yet, and one-shot terminals only surface on timeout. */
-export const TasksEmptyHint = "Subagent runs appear here while they execute; " +
-  "timed-out one-shot terminal commands appear until closed.";
+export const TasksEmptyHint = "Subagent runs and retained reports appear here. " +
+  "Timed-out one-shot terminal commands appear until closed.";
 
 /** The quick-pick rows, server order (newest children first is the server's
  * choice, not ours). */

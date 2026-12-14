@@ -281,14 +281,14 @@ export interface AgentSubagentDetail {
   usage?: SubagentTaskUsage;
 }
 
-/** One full task snapshot as the task plane serves it: a fresh read of one
- * live resource (children leave the plane when their parent run joins them,
- * so any snapshot can be the last). */
+/** One fresh task snapshot, either a live resource or a settled report
+ * retained by the addressed session's committed history. */
 export interface TaskSnapshot {
   uri: string;
   /** The owning authority ("agent", "terminal", …); unknown kinds tolerated. */
   kind: string;
   status: TaskStatus;
+  historical?: boolean;
   terminal?: TerminalTaskDetail;
   agent?: AgentSubagentDetail;
 }
@@ -300,6 +300,7 @@ export interface TaskListEntry {
   uri: string;
   kind: string;
   status?: TaskStatus;
+  historical?: boolean;
   name?: string;
   description?: string;
   terminal?: TerminalTaskDetail;

@@ -845,7 +845,9 @@ public static class MaieuticsHost
                     return null;
                 }
             },
-            () => services.GetRequiredService<MaieuticsAgentSessionManager>().ListLiveSessionIds());
+            () => services.GetRequiredService<MaieuticsAgentSessionManager>().ListLiveSessionIds(),
+            (sessionId, childRunId, maximumCount) => services.GetRequiredService<MaieuticsAgentSessionManager>()
+                .ReadChildReports(sessionId, childRunId, maximumCount));
     }
 
     private static FrontendSessionService CreateFrontendSessionService(IServiceProvider services)

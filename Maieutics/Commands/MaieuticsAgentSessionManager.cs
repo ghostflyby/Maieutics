@@ -689,6 +689,26 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             ? RequiredStore(family).FindCommittedTurnBoundaries(sessionId, runIds)
             : [];
 
+    internal IReadOnlyList<AgentChildRunReport> ReadChildReports(
+        AgentSessionId id, AgentRunId? childRunId, int maximumCount)
+    {
+        if (_storeFactory is not null && ResolveFamily(id) is { } family)
+        {
+            var store = RequiredStore(family);
+            return store.IsSessionDeleted(id) ? [] : store.ReadChildReports(id, childRunId, maximumCount);
+        }
+
+        AgentSession? session;
+        lock (_gate)
+            session = _live.GetValueOrDefault(id.ToString())?.Session is TitledAgentSession { Inner: AgentSession runtime }
+                ? runtime
+                : null;
+        return session?.GetRecentChildReports()
+            .Where(report => childRunId is not { } run || report.RunId == run.Value)
+            .Take(maximumCount)
+            .ToArray() ?? [];
+    }
+
     internal (long Count, System.Collections.Immutable.ImmutableArray<AgentTranscriptTurn> Turns)? ReadStoredHistory(
         AgentSessionId sessionId, long offset, int count, long? capturedCount) =>
         _storeFactory is not null && ResolveFamily(sessionId) is { } family

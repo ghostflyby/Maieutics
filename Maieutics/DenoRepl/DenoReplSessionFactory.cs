@@ -116,7 +116,6 @@ internal sealed class LocalDenoReplSessionFactory(
             // arrives — the policy is computed here and re-uses the same esbuild-wasm resolution
             // the kernel-derived start below performs. A resolution failure only disables the
             // pre-cache for this session; the start itself is unchanged.
-            await _modules.WaitForWarmupAsync(startup.Token).ConfigureAwait(false);
             var policy = await DenoReplPolicyCache.PrepareAsync(
                 _replPolicyRegistrar,
                 _options.Executable,

@@ -15,11 +15,6 @@ internal sealed class DenoReplModule(DenoModuleCache? cache = null) : IDisposabl
         lock (_gate) return _warmup ??= warm();
     }
 
-    internal Task WaitForWarmupAsync(CancellationToken token)
-    {
-        lock (_gate) return _warmup?.WaitAsync(token) ?? Task.CompletedTask;
-    }
-
     internal string ClientUrl => _modules.Value.ClientUrl;
 
     internal string MainUrl => _modules.Value.MainUrl;

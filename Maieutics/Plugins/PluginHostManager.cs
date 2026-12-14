@@ -2278,8 +2278,12 @@ internal sealed partial class PluginHostManager(
         CancellationToken generation;
         lock (_lifecycleGate)
         {
-            if (_stopping is not null) return;
-            generation = _lifetime.Token;
+            generation = _stopping is null ? _lifetime.Token : new CancellationToken(canceled: true);
+        }
+        if (generation.IsCancellationRequested)
+        {
+            socket.Abort();
+            return;
         }
         using var receive = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation);
         bool refused;

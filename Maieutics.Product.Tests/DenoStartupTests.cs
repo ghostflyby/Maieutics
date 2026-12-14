@@ -111,19 +111,19 @@ public sealed class DenoStartupTests
     }
 
     [Fact(Timeout = 10_000)]
-    public async Task CancelledWaitDoesNotCancelOrDuplicateTheWarmup()
+    public async Task ConcurrentWarmupRequestsShareOneTask()
     {
         using var modules = new DenoReplModule();
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var task = modules.StartWarmup(() => completion.Task);
         Assert.Same(task, modules.StartWarmup(() => throw new InvalidOperationException()));
         using var cancellation = new CancellationTokenSource();
-        var wait = modules.WaitForWarmupAsync(cancellation.Token);
+        var wait = task.WaitAsync(cancellation.Token);
         await cancellation.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
         Assert.False(task.IsCompleted);
         completion.SetResult();
-        await modules.WaitForWarmupAsync(TestContext.Current.CancellationToken);
+        await task.WaitAsync(TestContext.Current.CancellationToken);
     }
 
     [Theory(Timeout = 20_000)]

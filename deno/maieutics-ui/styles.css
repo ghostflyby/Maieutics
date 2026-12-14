@@ -1324,6 +1324,18 @@
 }
 
 @layer maieutics {
+  .mui-plugin-rail:not(:empty) {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    float: left;
+    display: grid;
+    max-width: 32%;
+    background: var(--mui-surface-elevated);
+  }
+  #plugin-inspector.mui-plugin-rail {
+    float: right;
+  }
   .mui-plugin-view {
     position: fixed;
     inset: 3.5rem 1rem auto auto;

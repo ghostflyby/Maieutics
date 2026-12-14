@@ -41,6 +41,7 @@ const { onKeydown } = useFocusTrap(root, toRef(props, "modal"), () => props.onCl
         class="mweb-mobile mweb-ghost"
         @click="onClose"
       ><UiIcon name="close" :size="14" />{{ t("closeNavigation") }}</button>
+      <span id="plugin-sidebar"></span>
     </header>
     <p class="mweb-workspace" :title="workspace">{{ workspace }}</p>
     <label class="mweb-sidebar-search">

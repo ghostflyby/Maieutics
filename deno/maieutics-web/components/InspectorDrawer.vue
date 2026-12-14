@@ -100,6 +100,7 @@ const { onKeydown } = useFocusTrap(root, toRef(props, "modal"), () => props.onCl
         :data-active="tab === 'memory' ? 'true' : undefined"
         @click="onSelectTab('memory')"
       >{{ t("memory") }}</button>
+      <span id="plugin-inspector" role="tablist"></span>
     </nav>
     <RunDetails v-if="tab === 'run'" :localize="t" :model="runDetails" />
     <QueuePanel v-else-if="tab === 'queue'" :localize="t" :model="queueModel" />

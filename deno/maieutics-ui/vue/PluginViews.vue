@@ -20,7 +20,18 @@ const notice = ref("");
 const result = ref("");
 const owner = new AbortController();
 const lifetime = AbortSignal.any([owner.signal, props.signal]);
-const header = shallowRef<HTMLElement>();
+const regions = shallowRef<Partial<Record<PluginSlot, HTMLElement>>>({});
+function bindRegions() {
+  regions.value = {
+    sidebarView: document.getElementById("plugin-sidebar") ?? undefined,
+    inspectorTab: document.getElementById("plugin-inspector") ?? undefined,
+    toolbarAction: document.getElementById("plugin-toolbar") ?? undefined,
+  };
+}
+const panel = computed(() => {
+  const slot = current.value?.slot;
+  return slot === "sidebarView" || slot === "inspectorTab" ? regions.value[slot] : document.body;
+});
 const entries = computed(() =>
   catalog.value.flatMap((plugin) => {
     const slots = plugin.slots?.length
@@ -31,7 +42,7 @@ const entries = computed(() =>
     return slots.map((slot) => ({ slot, plugin }));
   })
 );
-const toolbar = computed(() => entries.value.filter((item) => item.slot !== "composerAction"));
+const external = computed(() => entries.value.filter((item) => item.slot !== "composerAction"));
 const composer = computed(() => entries.value.filter((item) => item.slot === "composerAction"));
 const failed = () => {
   if (!lifetime.aborted) notice.value = props.localize(messages.pluginViewError);
@@ -140,7 +151,16 @@ async function submit() {
   }
 }
 onMounted(() => {
-  header.value = document.getElementById("plugin-toolbar") ?? undefined;
+  bindRegions();
+  const shell = document.querySelector(".mweb-shell");
+  if (shell) {
+    const observer = new MutationObserver(() => {
+      bindRegions();
+      if (current.value?.slot === "inspectorTab" && !regions.value.inspectorTab) close("unmount");
+    });
+    observer.observe(shell, { childList: true });
+    lifetime.addEventListener("abort", () => observer.disconnect(), { once: true });
+  }
   void load().then(() => {
     if (!lifetime.aborted) props.host.observe?.(show, lifetime);
   });
@@ -151,18 +171,21 @@ onScopeDispose(() => owner.abort());
 </script>
 
 <template>
-  <Teleport v-if="toolbar.length" :to="header ?? 'body'" :disabled="!header">
-    <button v-for="{plugin,slot} in toolbar" :key="plugin.id+slot"
-      type="button" class="mui-plugin-action" :data-plugin-slot="slot"
-      :aria-expanded="current?.slot===slot && current.plugin.id===plugin.id"
-      @click="select(plugin,slot)">
-      {{ plugin.name }} · {{ localize(messages[slot]) }}
-    </button>
-  </Teleport>
+  <template v-for="{plugin,slot} in external" :key="plugin.id+slot">
+    <Teleport v-if="regions[slot]" :to="regions[slot]">
+      <button type="button" class="mui-plugin-action" :data-plugin-slot="slot"
+        :role="slot==='inspectorTab' ? 'tab' : undefined"
+        :aria-selected="slot==='inspectorTab' ? current?.slot===slot && current.plugin.id===plugin.id : undefined"
+        :aria-expanded="current?.slot===slot && current.plugin.id===plugin.id"
+        @click="select(plugin,slot)">
+        {{ plugin.name }} · {{ localize(messages[slot]) }}
+      </button>
+    </Teleport>
+  </template>
   <button v-for="{plugin,slot} in composer" :key="plugin.id" type="button"
     :data-plugin-slot="slot" class="mui-plugin-action"
     @click="select(plugin,slot)">{{ plugin.name }}</button>
-  <Teleport to="body">
+  <Teleport v-if="panel" :to="panel">
     <aside v-if="current" class="mui-plugin-view" :data-slot="current.slot"
       :aria-label="current.plugin.name" @keydown.esc="close()">
       <header>
@@ -170,12 +193,6 @@ onScopeDispose(() => owner.abort());
         <button type="button"
           @click="close()">{{ current.plugin.form?.cancelLabel ?? localize(messages.closePlugin) }}</button>
       </header>
-      <div v-if="current.slot==='inspectorTab'" role="tablist">
-        <button v-for="entry in toolbar.filter(item=>item.slot==='inspectorTab')"
-          :key="entry.plugin.id"
-          role="tab" type="button" :aria-selected="entry.plugin.id===current.plugin.id"
-          @click="select(entry.plugin,entry.slot)">{{ entry.plugin.name }}</button>
-      </div>
       <button v-if="current.plugin.pageUrl" type="button"
         @click="host.open(current.plugin.id,current.owner.signal).catch(failed)">{{ localize(messages.pluginPage) }}</button>
       <form v-if="current.viewId && current.plugin.form" @submit.prevent="submit">

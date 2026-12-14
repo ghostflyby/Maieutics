@@ -579,7 +579,7 @@ public static class MaieuticsHost
             // ReplControlHost factory (its own factory resolves the control host).
             var pluginUiManager = services.GetRequiredService<PluginHostManager>();
             pluginUiManager.FormToolExecutor = (tool, arguments, session, token) =>
-                controlHost.InvokeScriptToolAsync(tool, arguments, token, session);
+                controlHost.InvokeFormToolAsync(tool, arguments, session, token);
             pluginUiManager.UiFrameSink = (pluginId, frame, cancellationToken) =>
             {
                 // Frontend comm and sessions are unconditionally registered when the

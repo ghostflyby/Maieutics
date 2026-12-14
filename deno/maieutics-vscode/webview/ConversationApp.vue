@@ -92,6 +92,8 @@ defineProps<{
     </template>
   </ConversationToolbar>
   <div id="history">
+    <aside id="plugin-sidebar" class="mui-plugin-rail"></aside>
+    <aside id="plugin-inspector" class="mui-plugin-rail" role="tablist"></aside>
     <ConversationHistory
       v-if="state.view && state.host"
       :view="state.view"

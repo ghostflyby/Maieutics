@@ -23,7 +23,11 @@ export async function runBrowserConformance() {
   const root = document.createElement("div");
   const toolbar = document.createElement("div");
   toolbar.id = "plugin-toolbar";
-  document.body.append(toolbar, root);
+  const navigation = document.createElement("aside");
+  navigation.id = "plugin-sidebar";
+  const inspector = document.createElement("aside");
+  inspector.id = "plugin-inspector";
+  document.body.append(toolbar, navigation, inspector, root);
   const calls: PluginViewRequest[] = [];
   const closed = Promise.withResolvers<void>();
   const service: PluginViews = {
@@ -70,7 +74,12 @@ export async function runBrowserConformance() {
   });
   try {
     const sidebar = await find('[data-plugin-slot="sidebarView"]');
-    if (!toolbar.contains(sidebar) || toolbar.textContent?.includes("Blocked")) {
+    if (
+      !navigation.contains(sidebar) || toolbar.textContent?.includes("Blocked") ||
+      !inspector.contains(await find('[data-plugin-slot="inspectorTab"]')) ||
+      !toolbar.contains(await find('[data-plugin-slot="toolbarAction"]')) ||
+      !root.contains(await find('[data-plugin-slot="composerAction"]'))
+    ) {
       throw new Error("invalid toolbar");
     }
     sidebar.click();
@@ -99,6 +108,8 @@ export async function runBrowserConformance() {
     view.dispose();
     await runtime.dispose();
     toolbar.remove();
+    navigation.remove();
+    inspector.remove();
     root.remove();
   }
   if (calls.at(-1)?.action !== "unmount" || document.querySelector(".mui-plugin-view")) {

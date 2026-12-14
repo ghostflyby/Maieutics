@@ -206,9 +206,6 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                     _ => throw new UnreachableException()
                 };
 
-                // The Responses API executes built-in tools server-side and has no wire cap for
-                // them, so a configured endpoint limit is enforced by counting the built-in calls
-                // the response surfaces. It wraps the raw mapping so no projection can hide a call.
                 core = new BuiltinToolCallLimitChatClient(core);
                 if (requestedFlavor == OpenAiApiFlavor.Responses)
                     core = new ResponsesReasoningSummaryChatClient(core);
@@ -234,6 +231,9 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
                             case OpenAiApiFlavor.Responses:
                                 var responses = raw as CreateResponseOptions ??
                                                 new CreateResponseOptions { StoredOutputEnabled = false };
+                                if (chatOptions.AdditionalProperties?.TryGetValue(
+                                        AgentChatOptionKeys.MaxBuiltinToolCalls, out var limit) == true && limit is int max)
+                                    responses.MaxToolCallCount = max;
                                 if (maxOutputTokens is { } responseMax)
                                     responses.MaxOutputTokenCount = responseMax;
                                 if (!disableReasoning && (effectiveReasoning is not null || requestSummary))

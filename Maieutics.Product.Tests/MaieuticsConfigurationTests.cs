@@ -2189,7 +2189,9 @@ public sealed class MaieuticsConfigurationTests
                     ["gpt"] = new JsonObject
                     {
                         ["Source"] = "fake",
-                        ["Model"] = "test-model"
+                        ["Model"] = "test-model",
+                        ["EnableCodeInterpreter"] = true,
+                        ["FileSearchVectorStoreId"] = "vs_fixture"
                     }
                 },
             }
@@ -2211,6 +2213,8 @@ public sealed class MaieuticsConfigurationTests
 
         await using var lease = await runtime.AcquireAsync(deadline.Token);
         Assert.Equal(ResponsesFormatCapabilities, lease.Profile.HostedCapabilities);
+        Assert.Single(lease.Profile.HostedTools.OfType<HostedCodeInterpreterTool>());
+        Assert.Single(lease.Profile.HostedTools.OfType<HostedFileSearchTool>());
         Assert.DoesNotContain(lease.Profile.Tools, static tool => tool.Name == "web_fetch");
     }
 

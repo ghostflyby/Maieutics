@@ -41,6 +41,24 @@ public sealed class FrontendConversationViewTests
     }
 
     [Fact]
+    public void FetchDiagnosticsSurviveTheConversationDisplayLimit()
+    {
+        const string toolResult = """
+            {"status":"ok","value":{"contentType":"text/html","truncated":true,"bodyTruncated":true,"contentTruncated":false,"content":"PAYLOAD"}}
+            """;
+        using var result = JsonDocument.Parse(toolResult.Replace("PAYLOAD", new string('x', 70_000),
+            StringComparison.Ordinal));
+        var view = new FrontendConversationView("session");
+        view.Start("run", "input");
+        view.Publish(new FrontendEventFrame("tool.started", RunId: "run", CallId: "fetch", Tool: "web_fetch"));
+        view.Publish(new FrontendEventFrame("tool.finished", RunId: "run", CallId: "fetch", Result: result.RootElement));
+
+        var row = Assert.Single(view.Page(null, 80, null).Entries, entry => entry.Kind == "tool");
+        Assert.True(row.Truncated);
+        Assert.Equal(new FrontendFetchDiagnostics("text/html", true, true, false), row.Fetch);
+    }
+
+    [Fact]
     public void SeededTurnsCarryTheirUsageOnTheReplyRowAndLiveRunsAttachItOnCompletion()
     {
         var usage = new FrontendUsage(80, 20, 100, 40, 6, 3);

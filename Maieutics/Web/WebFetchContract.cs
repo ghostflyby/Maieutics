@@ -85,6 +85,8 @@ internal interface IWebFetchTransport
 /// <param name="Bytes">The number of decoded body bytes read.</param>
 /// <param name="Redirects">The number of redirect hops followed.</param>
 /// <param name="FileName">A safe file name from Content-Disposition, when the response declared one.</param>
+/// <param name="BodyTruncated">Whether the decoded body exceeded the byte limit.</param>
+/// <param name="ContentTruncated">Whether the extracted text exceeded the character limit.</param>
 internal sealed record WebFetchResult(
     string Url,
     int StatusCode,
@@ -95,7 +97,9 @@ internal sealed record WebFetchResult(
     bool Truncated,
     int Bytes,
     int Redirects,
-    string? FileName = null);
+    string? FileName = null,
+    bool BodyTruncated = false,
+    bool ContentTruncated = false);
 
 [JsonSourceGenerationOptions(
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,

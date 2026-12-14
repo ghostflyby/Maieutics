@@ -114,6 +114,10 @@ internal sealed class GeminiChatClient : IChatClient
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         var reasoning = new ReasoningAccumulator();
         var citations = new List<AIAnnotation>();
+        var queries = new HashSet<string>(StringComparer.Ordinal);
+        var searchLimit = options?.AdditionalProperties?.TryGetValue(
+            AgentChatOptionKeys.MaxBuiltinToolCalls, out var limit) == true ? limit as int? : null;
+        var budget = new AgentBuiltinToolBudget(searchLimit);
         GeminiUsage? usage = null;
         var callSequence = 0;
         await foreach (var item in SseStreams.Create(stream).EnumerateAsync(cancellationToken)
@@ -141,7 +145,19 @@ internal sealed class GeminiChatClient : IChatClient
             var candidate = candidates[0];
             if (candidate.TryGetProperty("groundingMetadata", out var grounding) &&
                 grounding.ValueKind == JsonValueKind.Object)
+            {
                 ReadGroundingCitations(grounding, citations);
+                if (grounding.TryGetProperty("webSearchQueries", out var searches) &&
+                    searches.ValueKind == JsonValueKind.Array)
+                    foreach (var search in searches.EnumerateArray())
+                    {
+                        if (search.ValueKind != JsonValueKind.String || search.GetString() is not { Length: > 0 } query ||
+                            !queries.Add(query)) continue;
+                        var call = new WebSearchToolCallContent($"grounding_{queries.Count}") { Queries = [query] };
+                        budget.Observe([call]);
+                        yield return new ChatResponseUpdate(ChatRole.Assistant, [call]);
+                    }
+            }
 
             if (candidate.TryGetProperty("content", out var content) &&
                 content.TryGetProperty("parts", out var parts) &&
@@ -411,6 +427,7 @@ internal sealed class GeminiChatClient : IChatClient
                 writer.WriteEndObject();
                 writer.WriteEndObject();
                 break;
+            case WebSearchToolCallContent:
             case UsageContent:
                 break;
             default:

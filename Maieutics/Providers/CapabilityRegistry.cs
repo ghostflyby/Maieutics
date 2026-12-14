@@ -24,6 +24,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
     private static readonly IReadOnlyList<string> CanonicalCapabilityNames =
     [
         "WebSearch",
+        "WebFetch",
         "FileSearch",
         "CodeInterpreter",
         "Shell",
@@ -53,9 +54,8 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
                     "WebSearch", "FileSearch", "CodeInterpreter", "ComputerUse", "ImageGeneration",
                     "ImageInput", "DocumentInput", "ApplyPatch", "Mcp"
                 ]),
-            // The Anthropic Messages API serves its server-executed web search tool; it has no
-            // equivalent for the other hosted names.
-            ["api.anthropic.com"] = new("anthropic", ["WebSearch", "ImageInput", "DocumentInput"]),
+            ["api.anthropic.com"] = new("anthropic",
+                ["WebSearch", "WebFetch", "CodeInterpreter", "ImageInput", "DocumentInput"]),
             ["generativelanguage.googleapis.com"] = new("google",
                 ["WebSearch", "ImageInput", "DocumentInput"])
         };
@@ -153,6 +153,12 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
             effective = IntersectCapabilities(remote, observed);
         }
         effective = UnionCapabilities(effective, local);
+        if (source is IDeclaredCapabilitySource { SupportsHostedTools: false })
+        {
+            static bool Supported(string name) => name is "ImageInput" or "DocumentInput" or "Shell";
+            potential = potential.Where(Supported).ToArray();
+            effective = effective.Where(Supported).ToArray();
+        }
 
         return new CapabilityResolution(
             vendorId,
@@ -577,6 +583,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
 /// endpoint host is unknown to the built-in catalog.</summary>
 internal interface IDeclaredCapabilitySource
 {
+    bool SupportsHostedTools => true;
     IReadOnlyList<string> DeclaredCapabilities { get; }
 }
 

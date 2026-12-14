@@ -142,6 +142,12 @@ public sealed class PluginModelProviderTests
         Assert.Contains("WebSearch", resolution.Effective);
         Assert.Contains("ImageInput", resolution.Effective);
         Assert.Contains("Shell", resolution.Effective);
+
+        var functions = registry.Resolve(new DeclaredSource { SupportsHostedTools = false }, "model");
+        Assert.DoesNotContain("WebSearch", functions.Potential);
+        Assert.DoesNotContain("WebFetch", functions.Effective);
+        Assert.Contains("ImageInput", functions.Effective);
+        Assert.Contains("Shell", functions.Effective);
     }
 
     [Fact(Timeout = 60_000)]
@@ -395,7 +401,8 @@ public sealed class PluginModelProviderTests
 
         public IReadOnlyList<string> FormatCapabilities => ["Shell", "ImageInput"];
 
-        public IReadOnlyList<string> DeclaredCapabilities => ["WebSearch", "ImageInput"];
+        public bool SupportsHostedTools { get; init; } = true;
+        public IReadOnlyList<string> DeclaredCapabilities => ["WebSearch", "WebFetch", "ImageInput"];
 
         public IChatClient Create(string model, IReadOnlyList<string> resolvedCapabilities)
         {

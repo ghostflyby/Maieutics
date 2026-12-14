@@ -6,6 +6,7 @@ import {
   formatConversationMessage,
   historyErrorMessageKey,
 } from "../localization.ts";
+import { fetchDiagnosticText } from "../core/fetchDiagnostics.ts";
 import { branchNeighbors } from "../core/branches.ts";
 import { ConversationRuntime, ConversationViewState, isActivity } from "../core/runtime.ts";
 import type { ConversationEntry, TextContent } from "../core/types.ts";
@@ -172,6 +173,7 @@ const textValue = computed(() => {
   if (collapsed.value) return current.preview;
   return content.value?.text;
 });
+const fetchDetails = computed(() => fetchDiagnosticText(entry.value?.fetch, localize));
 const showHeading = computed(() => !props.joinsPreviousTool || activity.value || writing.value);
 const usage = computed(() => usageIndicator(entry.value?.usage));
 const navigation = computed(() => entry.value?.branch?.navigation);
@@ -287,6 +289,7 @@ const measureRef = (element: unknown) => {
       >{{ localize(messages.writing) }}</span>
       <span v-if="usage" class="mui-usage" :title="usage.title">{{ usage.text }}</span>
     </header>
+    <p v-if="fetchDetails" class="mui-truncated">{{ fetchDetails }}</p>
     <div v-if="rich" ref="body" class="mui-rendered" />
     <div
       v-else-if="textValue !== undefined"

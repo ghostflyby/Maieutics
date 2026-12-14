@@ -25,20 +25,28 @@ internal static class WebToolSelection
     internal static IReadOnlyList<AIFunction> Compose(
         IEnumerable<AIFunction> tools,
         bool hostedSearch,
-        IEnumerable<AIFunction>? fetchTools)
+        IEnumerable<AIFunction>? fetchTools, bool hostedFetch = false)
     {
         ArgumentNullException.ThrowIfNull(tools);
         var selected = new List<AIFunction>();
+        var searchAdded = hostedSearch;
+        var fetchAdded = hostedFetch;
         foreach (var tool in tools)
         {
-            if (hostedSearch && string.Equals(tool.Name, SearchToolName, StringComparison.Ordinal))
-                continue;
+            if (tool.Name == SearchToolName)
+            {
+                if (searchAdded) continue;
+                searchAdded = true;
+            }
+            if (tool.Name == FetchToolName)
+            {
+                if (fetchAdded) continue;
+                fetchAdded = true;
+            }
             selected.Add(tool);
         }
 
-        if (hostedSearch) return selected;
-        if (selected.Any(static tool => string.Equals(tool.Name, FetchToolName, StringComparison.Ordinal)))
-            return selected;
+        if (hostedSearch || fetchAdded) return selected;
         if (fetchTools is not null) selected.AddRange(fetchTools);
         return selected;
     }

@@ -41,6 +41,27 @@ under the active permission policy. Each redirect receives a fresh authorization
 check. The connection uses the validated address, excludes private and metadata destinations
 and bounds the decoded response before extracting Markdown.
 
+### Hosted tool selection
+
+`EnableCodeInterpreter` opts a profile into OpenAI code interpreter or Anthropic code execution.
+`EnableWebFetch` selects Anthropic web fetch. `FileSearchVectorStoreId` selects the OpenAI vector
+store for file search. These settings require a compatible wire format and endpoint capability.
+Web search, web fetch and execution each have a single visible declaration.
+Declarative Anthropic sources use the native Messages adapter. Scripted worker sources
+receive function declarations and retain local fetch under the session network policy.
+
+`MaxBuiltinToolCalls` bounds distinct provider calls across model iterations. Responses receives
+`max_tool_calls` and Anthropic search and fetch receive `max_uses`. The runtime counts reported
+calls and stops a turn that exceeds its ceiling. Repeated updates for a single call count once.
+For providers without native limits, accounting occurs when the provider reports usage.
+A response can include several completed calls before the runtime enforces the turn limit.
+Gemini grounding queries and their citations accompany the answer.
+
+Local fetch allows five redirects, a 20-second overall deadline and a 2 MiB decoded body. Text
+defaults to 50,000 characters with a maximum of 200,000. Binary responses provide a summary.
+Web and VS Code show the media type and distinguish byte and text truncation alongside the
+tool's running or error state.
+
 ## Provider sources
 
 1. **Google Gemini (`GeminiChatClientFactory`)** — NativeAOT-safe REST + `SseParser` streaming over

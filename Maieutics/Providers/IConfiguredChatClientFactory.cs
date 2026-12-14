@@ -52,12 +52,19 @@ internal interface IConfiguredChatClientSource
 
 /// <summary>Request controls a model profile can override on its source. A null member keeps
 /// the source's configured value.</summary>
-internal sealed record ChatClientProfileSettings(int? MaxOutputTokens = null, string? ReasoningEffort = null)
+internal sealed record ChatClientProfileSettings(
+    int? MaxOutputTokens = null,
+    string? ReasoningEffort = null,
+    bool EnableWebFetch = false,
+    bool EnableCodeInterpreter = false,
+    string? FileSearchVectorStoreId = null)
 {
     internal static ChatClientProfileSettings Default { get; } = new();
 
     internal void Validate()
     {
+        if (FileSearchVectorStoreId is not null && string.IsNullOrWhiteSpace(FileSearchVectorStoreId))
+            throw new ArgumentException("A file search vector store id must be nonempty.", nameof(FileSearchVectorStoreId));
         if (MaxOutputTokens is { } maxOutputTokens and < 1)
             throw new ArgumentOutOfRangeException(
                 nameof(MaxOutputTokens),

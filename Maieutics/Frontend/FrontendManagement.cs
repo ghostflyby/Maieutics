@@ -451,14 +451,57 @@ internal sealed class FrontendManagement(
         CancellationToken cancellationToken)
     {
         var (id, review) = ResolveCheckpoint(sessionId, checkpointId);
-        if (sessions.IsRunInProgress(sessionId) ||
-            sessions.IsRunInProgress(review.Summary.SessionId.Value.ToString("N")))
-            throw new FrontendFailureException(FrontendErrors.Busy,
-                "A run is active in this session; wait for it to settle before restoring a checkpoint.");
-        WorkspaceCheckpointReview restored;
+        using var reservation = sessions.ReserveWorkspaceMutation(id);
+        using var owner = review.Summary.SessionId == id
+            ? null
+            : sessions.ReserveWorkspaceMutation(review.Summary.SessionId);
+        var restored = await RestoreCheckpointFilesAsync(id, checkpointId, expectedRevision, cancellationToken)
+            .ConfigureAwait(false);
+
+        var workspace = status.Capture().Workspace;
+        var git = await WorkspaceGitProbe.InspectAsync(workspace,
+            restored.Files.Select(static file => file.PhysicalPath).ToArray(), cancellationToken)
+            .ConfigureAwait(false);
+        return new FrontendCheckpointRestoreResponse(ToCheckpoint(restored.Summary), ToGit(git));
+    }
+
+    internal async Task<FrontendForkResponse> ForkWithCheckpointAsync(
+        string sessionId,
+        FrontendForkRequest request,
+        FrontendCheckpointForkRequest checkpoint,
+        CancellationToken cancellationToken)
+    {
+        if (checkpoint.Id == Guid.Empty || string.IsNullOrWhiteSpace(checkpoint.ExpectedRevision) ||
+            request.Seq.HasValue || !Guid.TryParse(request.RunId, out var run))
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest,
+                "A checkpoint fork requires the checkpoint id and revision and its committed run id.");
+
+        var (id, review) = ResolveCheckpoint(sessionId, checkpoint.Id);
+        if (review.Summary.RunId.Value != run || !sessions.HasCommittedRun(sessionId, review.Summary.RunId))
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest,
+                "The checkpoint must match the committed turn before which the session is forked.");
+
+        using var reservation = sessions.ReserveWorkspaceMutation(id);
+        using var owner = review.Summary.SessionId == id
+            ? null
+            : sessions.ReserveWorkspaceMutation(review.Summary.SessionId);
+
+        AgentSessionId fork = default;
+        await RestoreCheckpointFilesAsync(id, checkpoint.Id, checkpoint.ExpectedRevision, cancellationToken,
+            () => fork = sessions.CreateFork(sessionId, request, cancellationToken)).ConfigureAwait(false);
+        return sessions.DescribeFork(fork);
+    }
+
+    private async Task<WorkspaceCheckpointReview> RestoreCheckpointFilesAsync(
+        AgentSessionId sessionId,
+        Guid checkpointId,
+        string expectedRevision,
+        CancellationToken cancellationToken,
+        Action? commit = null)
+    {
         try
         {
-            restored = await edits.RestoreCheckpointAsync(id, checkpointId, expectedRevision, cancellationToken)
+            return await edits.RestoreCheckpointAsync(sessionId, checkpointId, expectedRevision, cancellationToken, commit)
                 .ConfigureAwait(false);
         }
         catch (WorkspaceException exception)
@@ -474,12 +517,6 @@ internal sealed class FrontendManagement(
             throw new FrontendFailureException("workspace_checkpoint_restore_failed",
                 "The workspace checkpoint could not be restored.");
         }
-
-        var workspace = status.Capture().Workspace;
-        var git = await WorkspaceGitProbe.InspectAsync(workspace,
-            restored.Files.Select(static file => file.PhysicalPath).ToArray(), cancellationToken)
-            .ConfigureAwait(false);
-        return new FrontendCheckpointRestoreResponse(ToCheckpoint(restored.Summary), ToGit(git));
     }
 
     internal async Task<FrontendGitStatus> WorkspaceGitStatusAsync(string sessionId, CancellationToken cancellationToken)

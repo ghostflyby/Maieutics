@@ -514,6 +514,19 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _ => null
     };
 
+    internal IDisposable ReserveMutation(AgentSessionId id)
+    {
+        var session = RuntimeSession(id) ??
+                      throw new AgentSessionNotFoundException(id);
+        lock (_gate)
+        {
+            if (!_live.TryGetValue(id.ToString(), out var live) ||
+                live.Session is not TitledAgentSession wrapper || !ReferenceEquals(wrapper.Inner, session))
+                throw new AgentTurnInProgressException();
+            return session.ReserveMutation();
+        }
+    }
+
     /// <summary>Acquires the addressed session's selected model for a metadata-only request.</summary>
     internal Task<IAgentRunProfileLease> AcquireTitleProfileAsync(AgentSessionId sessionId, CancellationToken cancellationToken)
     {

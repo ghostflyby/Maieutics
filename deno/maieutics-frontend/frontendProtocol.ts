@@ -16,7 +16,7 @@ export const ProtocolVersion = 1;
 export interface Capabilities {
   sessionProfile?: { version: number };
   history?: { version: number };
-  management?: { version: number };
+  management?: { version: number; checkpointFork?: boolean };
   memory?: { version: number };
   context?: { version: number };
   /** Session-owned terminal list, streaming screen frames, input, interrupt, and resize. */

@@ -13,6 +13,28 @@ namespace Maieutics.Product.Tests;
 public sealed class WorkspaceCheckpointTests
 {
     [Fact(Timeout = 30_000)]
+    public async Task RestoreAcquiresEachSharedDiskGateOnlyOnce()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var token = TestContext.Current.CancellationToken;
+        var edits = new WorkspaceEditFunctions(Workspace.Create(workspace.Path, workspace.Path));
+        var session = AgentSessionId.Create();
+        var arguments = ContextArguments(session);
+
+        // More files than the 32 disk gates guarantee a collision for every path hash seed.
+        for (var index = 0; index < 33; index++)
+            await InvokeAsync(edits, "write_text",
+                $$"""{"uri":"workspace://local/file-{{index}}.txt","content":"created"}""", arguments, token);
+
+        var run = AgentToolContext.GetRequired(arguments).RunId;
+        var checkpoint = Assert.Single(edits.Checkpoints.ReadSummaries(session, run));
+        Assert.Equal(33, checkpoint.FileCount);
+        var restored = await edits.RestoreCheckpointAsync(session, checkpoint.Id, checkpoint.Revision, token);
+        Assert.True(restored.Summary.Restored);
+        Assert.Empty(Directory.EnumerateFiles(workspace.Path, "file-*.txt"));
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task WholeCheckpointRestoresMultiFileTurnAndInspectsItsCombinedDiff()
     {
         using var workspace = TemporaryWorkspace.Create();

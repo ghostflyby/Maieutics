@@ -1002,6 +1002,24 @@ public sealed class AgentSession : IAgentSession
         return true;
     }
 
+    internal IDisposable ReserveMutation()
+    {
+        if (Interlocked.CompareExchange(ref _runInProgress, 1, 0) != 0)
+            throw new AgentTurnInProgressException();
+        return new MutationReservation(this);
+    }
+
+    private sealed class MutationReservation(AgentSession session) : IDisposable
+    {
+        private AgentSession? _session = session;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _session, null) is { } active)
+                Volatile.Write(ref active._runInProgress, 0);
+        }
+    }
+
     private void ReleaseRun()
     {
         Volatile.Write(ref _activeRun, null);

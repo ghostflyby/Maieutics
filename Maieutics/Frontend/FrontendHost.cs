@@ -732,7 +732,12 @@ internal sealed class FrontendHost : IAsyncDisposable
         if (request is null) return;
 
         await GuardAsync(context, async () => Results.Json(
-            await _service.ForkAsync(sessionId, request, context.RequestAborted).ConfigureAwait(false),
+            request.Checkpoint is { } checkpoint
+                ? await (_management ?? throw new FrontendFailureException(FrontendErrors.InvalidRequest,
+                        "Checkpoint restoration is unavailable."))
+                    .ForkWithCheckpointAsync(sessionId, request, checkpoint, context.RequestAborted)
+                    .ConfigureAwait(false)
+                : await _service.ForkAsync(sessionId, request, context.RequestAborted).ConfigureAwait(false),
             FrontendJsonContext.Default.FrontendForkResponse));
     }
 

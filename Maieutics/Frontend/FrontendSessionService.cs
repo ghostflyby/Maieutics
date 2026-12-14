@@ -259,9 +259,22 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             Plan: DescribePlan(id.Value.ToString("N")));
     }
 
-    /// <summary>Whether a session currently holds its single-run gate, so a workspace restore
-    /// must not race an active mutation.</summary>
-    internal bool IsRunInProgress(string sessionId) => ResolveSession(sessionId).IsRunInProgress;
+    internal IDisposable ReserveWorkspaceMutation(AgentSessionId sessionId)
+    {
+        try
+        {
+            return _sessionManager.ReserveMutation(sessionId);
+        }
+        catch (AgentSessionNotFoundException)
+        {
+            throw new FrontendFailureException(FrontendErrors.NotFound, $"No stored session matches '{sessionId}'.");
+        }
+        catch (AgentTurnInProgressException)
+        {
+            throw new FrontendFailureException(FrontendErrors.Busy,
+                "This session has an active mutation. Wait for it to settle before restoring a checkpoint.");
+        }
+    }
 
     /// <summary>Whether one committed run is visible in a session's fork lineage. Used to
     /// scope persisted workspace checkpoints addressed from a fork.</summary>
@@ -607,7 +620,16 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// <exception cref="FrontendFailureException">Persistence is disabled, the session id or
     /// fork point is invalid, the source is unknown, the referenced run never committed, or
     /// the requested profile is unknown.</exception>
-    public async Task<FrontendForkResponse> ForkAsync(
+    public Task<FrontendForkResponse> ForkAsync(
+        string sessionId,
+        FrontendForkRequest request,
+        CancellationToken cancellationToken)
+    {
+        var fork = CreateFork(sessionId, request, cancellationToken);
+        return Task.FromResult(DescribeFork(fork));
+    }
+
+    internal AgentSessionId CreateFork(
         string sessionId,
         FrontendForkRequest request,
         CancellationToken cancellationToken)
@@ -618,10 +640,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var forkId = _sessionManager.Fork(id, forkPointSeq, profileId: request.ProfileId);
-            var title = _sessionManager.FindDescriptor(forkId)?.Title;
-            RefreshCachedBranchNavigation();
-            return new FrontendForkResponse(forkId.Value.ToString("N"), title);
+            return _sessionManager.Fork(id, forkPointSeq, profileId: request.ProfileId);
         }
         catch (AgentSessionNotFoundException)
         {
@@ -636,6 +655,13 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         {
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
         }
+    }
+
+    internal FrontendForkResponse DescribeFork(AgentSessionId id)
+    {
+        var title = _sessionManager.FindDescriptor(id)?.Title;
+        RefreshCachedBranchNavigation();
+        return new FrontendForkResponse(id.ToString(), title);
     }
 
     /// <summary>Recomputes inline sibling navigation for every cached projection after a fork

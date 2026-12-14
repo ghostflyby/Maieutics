@@ -307,6 +307,8 @@
   "checkpointIncompleteReason": "Incomplete: {0}",
   "noCheckpoints": "No workspace checkpoint is retained for this scope.",
   "restoreCheckpoint": "Restore workspace to this checkpoint",
+  "restoreCheckpointAndFork": "Restore checkpoint and fork",
+  "confirmRestoreCheckpointAndFork": "Restore the files in this checkpoint and fork before run {0}? If any captured file changed after the checkpoint, nothing is restored.",
   "confirmRestoreCheckpoint": "Restore the workspace to before run {0}? Files that changed since the checkpoint are left untouched.",
   "gitStatus": "Git status",
   "gitClean": "clean",

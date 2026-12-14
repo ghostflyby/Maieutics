@@ -307,6 +307,8 @@
   "checkpointIncompleteReason": "不完整：{0}",
   "noCheckpoints": "此范围内没有保留的工作区检查点。",
   "restoreCheckpoint": "将工作区恢复到此检查点",
+  "restoreCheckpointAndFork": "恢复检查点并分叉",
+  "confirmRestoreCheckpointAndFork": "恢复此检查点中的文件，并在运行 {0} 之前创建分支？如果任何记录的文件随后被修改，恢复将取消。",
   "confirmRestoreCheckpoint": "将工作区恢复到运行 {0} 之前？检查点之后更改的文件将保持不变。",
   "gitStatus": "Git 状态",
   "gitClean": "干净",

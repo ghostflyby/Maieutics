@@ -9,6 +9,7 @@ const props = defineProps<{
   sessionId: string;
   runId?: string;
   request: ManagementRequest;
+  onFork?: (id: string) => void;
   onClose: () => void;
 }>();
 
@@ -31,6 +32,7 @@ const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key,
       :request="request"
       mode="changes"
       :run-id="runId"
+      :on-fork="onFork"
       :localize="t"
     />
   </section>

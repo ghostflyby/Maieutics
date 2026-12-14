@@ -84,6 +84,7 @@ export interface BrowserFileReviewDialogModel {
   readonly sessionId: string;
   readonly runId?: string;
   readonly request: ManagementRequest;
+  readonly onFork?: (id: string) => void;
   readonly onClose: () => void;
 }
 

@@ -115,6 +115,7 @@ export type {
   RemoteActor,
 } from "./mod.ts";
 export type {
+  AgentEventIdentity,
   AgentToolContext,
   AgentToolResultContext,
   ChatProvider,

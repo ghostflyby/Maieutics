@@ -113,5 +113,7 @@ Web Settings and **Manage Model Endpoint Probes** in VS Code display and clear t
 A deterministic rejection identifies the affected route or feature. The client may retry once
 before any streamed output or side effect, with a user-visible notice. It can switch wire formats,
 use ordinary edit functions, relax strict tool declarations or omit rejected reasoning and cache
-parameters. Each rejection expires independently. Authentication failures, rate limits, unknown
+parameters. A successful strict-schema probe enables strict declarations on the OpenAI wire copy.
+Each rejection expires independently. An explicit probe that verifies a rejected capability
+clears that rejection for the endpoint and model. The cache retains up to 512 pairs. Authentication failures, rate limits, unknown
 models and generic request errors propagate without recording a capability rejection.

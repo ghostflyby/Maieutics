@@ -103,9 +103,26 @@ internal static class ProviderErrors
     {
         if (root.ValueKind != JsonValueKind.Object) return null;
         if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object) root = error;
+        if (root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String)
+        {
+            var reason = message.GetString()?.Trim();
+            if (root.TryGetProperty("type", out var category) && category.ValueKind == JsonValueKind.String && category.ValueEquals("invalid_request_error"))
+            {
+                if (reason is "thinking: Extra inputs are not permitted" or "thinking is not supported for this model")
+                    return "unsupported_reasoning";
+                if (reason is "cache_control: Extra inputs are not permitted" or "prompt caching is not supported for this model")
+                    return "unsupported_prompt_caching";
+            }
+            if (root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String &&
+                status.ValueEquals("INVALID_ARGUMENT") &&
+                reason is "Thinking is not supported for this model." or
+                    "Invalid JSON payload received. Unknown name \"thinkingConfig\" at 'generation_config': Cannot find field.")
+                return "unsupported_reasoning";
+        }
         if (root.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)
         {
             var value = code.GetString();
+            if (value is "route_not_found" or "unsupported_endpoint") return "unsupported_route";
             if (value is "unsupported_parameter" or "unknown_parameter" &&
                 root.TryGetProperty("param", out var parameter) && parameter.ValueKind == JsonValueKind.String)
                 return parameter.GetString() switch

@@ -143,14 +143,18 @@ public sealed class CapabilityDegradationChatClientTests
             YieldAsync("fallback", token), YieldAsync("cached", token));
         using var client = new CapabilityDegradationChatClient(
             inner, store, "https://gateway.example", "model-a", "Responses", true, true, false, null, null, null);
-        var function = new StrictFunction(AIFunctionFactory.Create(static () => "ok", "lookup"));
+        store.Save("https://GATEWAY.example:443/", "model-a",
+            new EndpointProbeReport(EndpointProbeCapabilities.None with { StrictSchema = true }));
+        var function = AIFunctionFactory.Create(static () => "ok", "lookup");
         var options = new ChatOptions { Tools = [function] };
         for (var call = 0; call < 2; call++)
             await foreach (var _ in client.GetStreamingResponseAsync("hello", options, token))
             {
             }
         Assert.Equal(3, attempts.Count);
-        Assert.True(Assert.IsType<bool>(function.AdditionalProperties["strict"]));
+        Assert.False(function.AdditionalProperties.ContainsKey("strict"));
+        Assert.True(Assert.IsType<bool>(Assert.Single(Assert.IsAssignableFrom<IList<AITool>>(
+            attempts[0]?.Tools)).AdditionalProperties["strict"]));
         Assert.All(attempts.Skip(1), attempt =>
         {
             Assert.NotNull(attempt);
@@ -162,10 +166,15 @@ public sealed class CapabilityDegradationChatClientTests
         Assert.Equal("StrictSchema", Assert.Single(Assert.Single(store.Snapshot()).Negative));
     }
 
-    private sealed class StrictFunction(AIFunction inner) : DelegatingAIFunction(inner)
+    [Theory]
+    [InlineData("""{"error":{"type":"invalid_request_error","message":"thinking: Extra inputs are not permitted"}}""", "unsupported_reasoning")]
+    [InlineData("""{"error":{"type":"invalid_request_error","message":"cache_control: Extra inputs are not permitted"}}""", "unsupported_prompt_caching")]
+    [InlineData("""{"error":{"status":"INVALID_ARGUMENT","message":"Thinking is not supported for this model."}}""", "unsupported_reasoning")]
+    [InlineData("""{"error":{"status":"INVALID_ARGUMENT","message":"Invalid thinking budget"}}""", null)]
+    [InlineData("""{"error":{"code":"route_not_found"}}""", "unsupported_route")]
+    public void NativeProviderRejectionsRequireSpecificEvidence(string json, string? expected)
     {
-        public override IReadOnlyDictionary<string, object?> AdditionalProperties { get; } =
-            new Dictionary<string, object?> { ["strict"] = true };
+        Assert.Equal(expected, ProviderErrors.ReadCode(System.Text.Encoding.UTF8.GetBytes(json)));
     }
 
     [Theory]

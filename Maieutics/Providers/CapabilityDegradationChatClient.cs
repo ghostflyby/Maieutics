@@ -185,10 +185,17 @@ internal sealed class CapabilityDegradationChatClient(
         return false;
     }
 
-    private ChatOptions? ApplyCachedSchemaPolicy(ChatOptions? options) =>
-        options?.Tools?.Any(IsStrictFunction) == true && probes?.IsNegative(endpoint, model, "StrictSchema") == true
-            ? WithoutStrictFunctions(options)
-            : options;
+    private ChatOptions? ApplyCachedSchemaPolicy(ChatOptions? options)
+    {
+        if (wireFlavor is null || options?.Tools is not { Count: > 0 } tools ||
+            probes?.TryGet(endpoint, model) is not { } entry) return options;
+        if (entry.IsNegative("StrictSchema")) return WithoutStrictFunctions(options);
+        if (!entry.Capabilities.StrictSchema) return options;
+        var clone = options.Clone();
+        clone.Tools = tools.Select(static tool => tool is AIFunction function &&
+            !function.AdditionalProperties.ContainsKey("strict") ? new SchemaFunction(function, true) : tool).ToList();
+        return clone;
+    }
 
     private static bool IsStrictFunction(AITool tool) =>
         tool is AIFunction && tool.AdditionalProperties.TryGetValue("strict", out var value) && value is true;
@@ -198,14 +205,14 @@ internal sealed class CapabilityDegradationChatClient(
         if (options?.Tools is not { } tools) return options;
         var clone = options.Clone();
         clone.Tools = tools.Select(static tool =>
-            tool is AIFunction function && IsStrictFunction(function) ? new RelaxedFunction(function) : tool).ToList();
+            tool is AIFunction function ? new SchemaFunction(function, false) : tool).ToList();
         return clone;
     }
 
-    private sealed class RelaxedFunction(AIFunction inner) : DelegatingAIFunction(inner)
+    private sealed class SchemaFunction(AIFunction inner, bool strict) : DelegatingAIFunction(inner)
     {
         public override IReadOnlyDictionary<string, object?> AdditionalProperties { get; } =
-            new Dictionary<string, object?>(inner.AdditionalProperties) { ["strict"] = false };
+            new Dictionary<string, object?>(inner.AdditionalProperties) { ["strict"] = strict };
     }
 
     private void Report(DegradationDecision decision)

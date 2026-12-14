@@ -19,7 +19,7 @@ internal sealed record EndpointProbeCapabilities(
 
 /// <summary>One persisted probe result. <see cref="Negative" /> carries capability names the
 /// runtime learned were rejected after a deterministic failure; a probe report replaces the
-/// positive flags but keeps those learned entries until the entry expires.</summary>
+/// positive flags and clears rejections disproved by the new report.</summary>
 internal sealed record EndpointProbeEntry(
     string Endpoint,
     string Model,
@@ -90,8 +90,7 @@ internal sealed class EndpointProbeStore
         }
     }
 
-    /// <summary>Stores a report, preserving negative capabilities learned since the report was
-    /// requested.</summary>
+    /// <summary>Stores a report and clears only rejections contradicted by positive probes.</summary>
     internal EndpointProbeEntry Save(string endpoint, string model, EndpointProbeReport report)
     {
         lock (_gate)
@@ -101,6 +100,13 @@ internal sealed class EndpointProbeStore
             var negatives = entries.TryGetValue(key, out var previous)
                 ? LiveRejections(previous)
                 : new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+            var verified = report.Capabilities;
+            if (verified.Responses) negatives.Remove("Responses");
+            if (verified.ChatCompletions) negatives.Remove("ChatCompletions");
+            if (verified.Reasoning) negatives.Remove("Reasoning");
+            if (verified.StrictSchema) negatives.Remove("StrictSchema");
+            if (verified.PromptCaching) negatives.Remove("PromptCaching");
+            if (verified.ApplyPatch) negatives.Remove("ApplyPatch");
             var entry = new EndpointProbeEntry(
                 endpoint,
                 model,
@@ -191,6 +197,8 @@ internal sealed class EndpointProbeStore
 
     private static string Key(string endpoint, string model)
     {
+        if (Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            endpoint = uri.AbsoluteUri;
         return string.Concat(endpoint.Trim(), "\0", model.Trim());
     }
 
@@ -211,6 +219,7 @@ internal sealed class EndpointProbeStore
             {
                 if (IsExpired(entry)) continue;
                 _entries[Key(entry.Endpoint, entry.Model)] = entry;
+                if (_entries.Count > 512) Trim(_entries);
             }
         }
         catch (Exception exception) when (
@@ -223,8 +232,18 @@ internal sealed class EndpointProbeStore
         return _entries;
     }
 
+    private static void Trim(Dictionary<string, EndpointProbeEntry> entries)
+    {
+        if (entries.Count <= 512) return;
+        foreach (var key in entries.OrderBy(pair => pair.Value.RejectedAt?.Values
+                     .Append(pair.Value.ProbedAt).Max() ?? pair.Value.ProbedAt)
+                 .Take(entries.Count - 512).Select(pair => pair.Key).ToArray())
+            entries.Remove(key);
+    }
+
     private void PersistLocked(Dictionary<string, EndpointProbeEntry> entries)
     {
+        Trim(entries);
         var live = entries.Values.Where(entry => !IsExpired(entry))
             .OrderBy(static entry => entry.Endpoint, StringComparer.Ordinal)
             .ThenBy(static entry => entry.Model, StringComparer.Ordinal)

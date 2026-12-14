@@ -60,6 +60,9 @@ public sealed class EndpointProbeStoreTests
             new EndpointProbeReport(new EndpointProbeCapabilities(true, true, true, false, false, false, false, false)));
         Assert.Contains("ApplyPatch", replacement.Negative);
         Assert.True(replacement.Capabilities.ChatCompletions);
+        store.Save("https://GATEWAY.example:443/", "model-a",
+            new EndpointProbeReport(EndpointProbeCapabilities.None with { ApplyPatch = true }));
+        Assert.False(store.IsNegative("https://gateway.example", "model-a", "ApplyPatch"));
     }
 
     [Fact]

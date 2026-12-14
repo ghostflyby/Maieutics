@@ -407,8 +407,8 @@ worker with `deno.permissions:"none"`, a five-second deadline and a private tran
 Authored global `postMessage` cannot forge the private result. The worker has no filesystem,
 network, environment or process-launch permissions; failures expose fixed diagnostics. Deno's
 self-signal exception can nevertheless terminate the renderer process, as documented below. Cancellation and
-renderer disposal terminate the worker and close its ports. Only one request is active under the
-existing service gate. The trusted worker runtime is bundled ahead of time, embedded as JavaScript
+renderer disposal terminate the worker and close its ports. The service admits up to eight requests and runs up to four concurrently.
+Each Vue worker pool evaluates at most two documents concurrently. The trusted worker runtime is bundled ahead of time, embedded as JavaScript
 text, and loaded from a module data URL: there is no runtime download or binary-to-text transfer.
 The deadline is a CPU/lifetime bound, not a memory quota or a claim of protection against runtime bugs.
 

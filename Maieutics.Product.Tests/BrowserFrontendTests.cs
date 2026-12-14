@@ -118,6 +118,13 @@ public sealed class BrowserFrontendTests
         }
         var html = await client.GetStringAsync("/ui/", budget.Token);
         var versioned = Assert.Single(html.Split('"'), part => part.StartsWith("/ui/app.js?v=", StringComparison.Ordinal));
+        using (var rejected = new HttpRequestMessage(HttpMethod.Get, versioned))
+        {
+            rejected.Headers.AcceptEncoding.ParseAdd("gzip;q=0, identity;q=0");
+            using var response = await client.SendAsync(rejected, budget.Token);
+            Assert.Equal(HttpStatusCode.NotAcceptable, response.StatusCode);
+            Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+        }
         using (var request = new HttpRequestMessage(HttpMethod.Get, versioned))
         {
             request.Headers.AcceptEncoding.ParseAdd("gzip");

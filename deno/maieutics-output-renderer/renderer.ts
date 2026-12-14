@@ -88,7 +88,7 @@ export const MaximumHtmlCharacters = 4_000_000;
  * SSR in owned permissionless workers. File includes and external imports are unavailable.
  * Each renderer owns its parser and highlighter and must be disposed by its caller.
  */
-export function createOutputRenderer(): Promise<OutputRenderer> {
+export async function createOutputRenderer(): Promise<OutputRenderer> {
   let highlighter: HighlighterCore | undefined;
   let load: typeof import("./highlight.ts").loadGrammar | undefined;
   async function prepareFences(source: string, signal?: AbortSignal) {
@@ -369,7 +369,7 @@ export function createOutputRenderer(): Promise<OutputRenderer> {
         diagnostics: diagnostics ?? markdown?.diagnostics,
       };
     };
-    return Promise.resolve<OutputRenderer>({
+    return await Promise.resolve<OutputRenderer>({
       render,
       async renderTemplate(documentId, source, context, signal) {
         return await render(documentId, source, signal, {

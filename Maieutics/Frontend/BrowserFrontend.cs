@@ -147,6 +147,7 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider? clo
         }
         if (identity > 0) return Results.Stream(new GZipStream(stream, CompressionMode.Decompress), type);
         stream.Dispose();
+        headers.CacheControl = "no-store";
         return Results.StatusCode(StatusCodes.Status406NotAcceptable);
     }
 

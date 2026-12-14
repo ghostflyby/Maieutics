@@ -37,11 +37,8 @@ export class VueWorkerPool implements Disposable {
       return await evaluate(worker, component, active);
     } finally {
       this.#active--;
-      const next = this.#waiting.values().next().value;
-      if (next) {
-        this.#waiting.delete(next);
-        next();
-      }
+      for (const wake of this.#waiting) wake();
+      this.#waiting.clear();
       if (!lifetime.aborted && this.#active + this.#idle.length < 2) {
         const replacement = spawn();
         replacement.onerror = (event) => {

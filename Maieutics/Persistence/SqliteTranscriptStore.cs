@@ -41,8 +41,12 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
 
     private readonly Lock _gate = new();
     private readonly SqliteConnection _connection;
+    private TranscriptConnectionCache? _cache;
+    private readonly Dictionary<(AgentSessionId Session, AgentRunId Run), int> _boundaries = [];
+    internal Action? BoundaryQueryStarted { get; init; }
     private readonly Func<string?>? _workspaceRootAccessor;
     private bool _disposed;
+    private bool _initialized;
 
     public SqliteTranscriptStore(
         string databasePath,
@@ -50,36 +54,76 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         _workspaceRootAccessor = workspaceRootAccessor;
-        // Register the provider and SQLite's serialized threading default before opening: a
-        // process that reached Microsoft.Data.Sqlite without this assembly's module initializer
-        // having run would otherwise open connections with no mutex on a multi-thread engine.
-        SqliteProviderInit.EnsureInitialized();
-        var directory = Path.GetDirectoryName(Path.GetFullPath(databasePath));
-        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-        // Pooling disabled: each family store holds exactly one connection for its lifetime, and
-        // pooled handles would keep deleted family directories locked on Windows.
-        _connection = new SqliteConnection($"Data Source={databasePath};Pooling=False");
+        _connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.GetFullPath(databasePath),
+            Pooling = false
+        }.ToString());
+    }
+
+    internal void UseCache(TranscriptConnectionCache cache)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_cache is not null) throw new InvalidOperationException("The store already has a connection cache.");
+            if (_initialized) throw new InvalidOperationException("Cannot change ownership after first use.");
+            _cache = cache;
+        }
+    }
+
+    private void OpenConnection()
+    {
+        if (!_initialized)
+        {
+            SqliteProviderInit.EnsureInitialized();
+            if (Path.GetDirectoryName(_connection.DataSource) is { Length: > 0 } directory)
+                Directory.CreateDirectory(directory);
+        }
+        _connection.Open();
+        using var pragmas = _connection.CreateCommand();
+        pragmas.CommandText = """
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA foreign_keys=ON;
+            """;
+        pragmas.ExecuteNonQuery();
+    }
+
+    private TranscriptConnectionCache.Reservation? Reserve()
+    {
+        if (_cache is not { } cache) return null;
+        var pending = cache.ReserveAsync();
+        return pending.IsCompletedSuccessfully ? pending.Result : pending.AsTask().GetAwaiter().GetResult();
+    }
+
+    private TranscriptConnectionCache.Lease Enter()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var lease = _cache?.Enter(_connection) ?? default;
         try
         {
-            _connection.Open();
-            using var pragmas = _connection.CreateCommand();
-            // Journal mode is queried back to fail loudly on filesystems (network shares) that
-            // cannot provide WAL, instead of silently degrading to rollback-journal locking.
-            pragmas.CommandText = """
-                PRAGMA journal_mode=WAL;
-                PRAGMA synchronous=NORMAL;
-                PRAGMA foreign_keys=ON;
-                """;
-            pragmas.ExecuteNonQuery();
-            Migrate();
+            // Reopening an evicted handle must not settle an in-flight title transaction.
+            if (_connection.State != System.Data.ConnectionState.Open) OpenConnection();
+            if (!_initialized)
+            {
+                Migrate();
+                _initialized = true;
+            }
+            return lease;
         }
         catch
         {
-            // A rejected store must not leak its open handle: on Windows it would keep the
-            // database file locked after the constructor failed.
-            _connection.Dispose();
+            try { _connection.Close(); }
+            finally { lease.Dispose(); }
             throw;
         }
+    }
+
+    private void RememberBoundary(AgentSessionId session, AgentRunId run, int keep)
+    {
+        if (_boundaries.Count >= 2048) _boundaries.Clear();
+        _boundaries.TryAdd((session, run), keep);
     }
 
     public void AppendTurn(AgentSessionId sessionId, AgentTranscriptTurn turn, IReadOnlyList<string> objectReferences)
@@ -92,8 +136,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             ? JsonSerializer.SerializeToUtf8Bytes(input, AuthoredInputJsonContext.Default.AgentAuthoredInput)
             : null;
         var familyId = sessionId.Value.ToString("N");
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var transaction = _connection.BeginTransaction();
             var session = _connection.CreateCommand();
             session.Transaction = transaction;
@@ -193,8 +239,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     public void SetTitle(AgentSessionId sessionId, string? title)
     {
         var id = sessionId.Value.ToString("N");
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var transaction = _connection.BeginTransaction();
             var command = _connection.CreateCommand();
             command.Transaction = transaction;
@@ -221,8 +269,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// <summary>Reads the title's ownership and revision for optimistic metadata updates.</summary>
     internal SessionTitleState GetTitleState(AgentSessionId sessionId)
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var query = _connection.CreateCommand();
             query.CommandText = "SELECT title, title_manual, title_revision, title_mode, title_control, title_initial, title_source FROM sessions WHERE id = $id;";
             query.Parameters.AddWithValue("$id", sessionId.Value.ToString("N"));
@@ -237,8 +287,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// <summary>Atomically replaces title metadata using its visible revision as a CAS token.</summary>
     internal bool TrySetTitleState(AgentSessionId sessionId, SessionTitleState expected, SessionTitleState next)
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var transaction = _connection.BeginTransaction();
             if (expected.Revision == 0)
             {
@@ -291,8 +343,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
             throw new ArgumentOutOfRangeException(nameof(forkPointSeq), forkPointSeq,
                 "The fork point cannot be negative.");
 
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             // parent_session_id carries no foreign key (an ALTER TABLE cannot add
             // one), so the parent's presence is enforced explicitly at creation
             // time; a parent that vanishes later still fails the chain walk.
@@ -335,12 +389,16 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     public AgentTranscript? LoadTranscript(AgentSessionId sessionId)
     {
         var id = sessionId.Value.ToString("N");
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             if (ReadLineage(id) is not { } segments) return null;
             var builder = ImmutableArray.CreateBuilder<AgentTranscriptTurn>();
             foreach (var segment in segments)
                 AppendTurns(segment.Id, 0, segment.Count, builder);
+            for (var index = Math.Max(0, builder.Count - 2048); index < builder.Count; index++)
+                RememberBoundary(sessionId, builder[index].RunId, index + 1);
             return new AgentTranscript(sessionId, builder.Count, builder.ToImmutable());
         }
     }
@@ -350,8 +408,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfNegative(count);
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             if (ReadLineage(sessionId.ToString()) is not { } segments) return null;
             var total = segments.Sum(static segment => segment.Count);
             var upper = Math.Min(total, capturedCount ?? total);
@@ -367,14 +427,18 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                 if (from < to) AppendTurns(segment.Id, from - segmentStart, to - segmentStart, builder);
                 segmentStart = segmentEnd;
             }
+            for (var index = 0; index < builder.Count && offset + index < int.MaxValue; index++)
+                RememberBoundary(sessionId, builder[index].RunId, (int)offset + index + 1);
             return (total, builder.ToImmutable());
         }
     }
 
     internal (int KeepCount, AgentAuthoredInput? Input)? FindCommittedTurn(AgentSessionId sessionId, AgentRunId runId)
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             if (ReadLineage(sessionId.ToString()) is not { } segments) return null;
             var offset = 0L;
             foreach (var segment in segments)
@@ -390,7 +454,11 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                 command.Parameters.AddWithValue("$end", segment.Count);
                 using var reader = command.ExecuteReader();
                 if (reader.Read())
-                    return (checked((int)(offset + reader.GetInt64(0) + 1)), ReadAuthoredInput(reader, 1));
+                {
+                    var keep = checked((int)(offset + reader.GetInt64(0) + 1));
+                    RememberBoundary(sessionId, runId, keep);
+                    return (keep, ReadAuthoredInput(reader, 1));
+                }
                 offset += segment.Count;
             }
             return null;
@@ -402,10 +470,19 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     {
         Dictionary<AgentRunId, int> boundaries = [];
         if (runIds.Count == 0) return boundaries;
+        using var reservation = Reserve();
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var remaining = new HashSet<AgentRunId>();
+            foreach (var run in runIds)
+            {
+                if (_boundaries.TryGetValue((sessionId, run), out var keep)) boundaries[run] = keep;
+                else remaining.Add(run);
+            }
+            if (remaining.Count == 0) return boundaries;
+            using var lease = Enter();
             if (ReadLineage(sessionId.ToString()) is not { } segments) return boundaries;
-            var remaining = runIds.ToHashSet();
             var offset = 0L;
             foreach (var segment in segments)
             {
@@ -415,6 +492,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     using var command = _connection.CreateCommand();
                     command.Parameters.AddWithValue("$id", segment.Id);
                     command.Parameters.AddWithValue("$end", segment.Count);
+                    BoundaryQueryStarted?.Invoke();
                     var names = new string[batch.Length];
                     for (var index = 0; index < batch.Length; index++)
                     {
@@ -431,8 +509,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
                     while (reader.Read())
                     {
                         var runId = new AgentRunId(Guid.ParseExact(reader.GetString(0), "N"));
-                        if (remaining.Remove(runId))
-                            boundaries.Add(runId, checked((int)(offset + reader.GetInt64(1) + 1)));
+                        if (!remaining.Remove(runId)) continue;
+                        var keep = checked((int)(offset + reader.GetInt64(1) + 1));
+                        RememberBoundary(sessionId, runId, keep);
+                        boundaries.Add(runId, keep);
                     }
                 }
                 if (remaining.Count == 0) break;
@@ -478,8 +558,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// <summary>Checks stored membership without decoding any transcript messages.</summary>
     internal bool ContainsSession(AgentSessionId sessionId)
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             return ReadSessionRow(sessionId.Value.ToString("N")) is not null;
         }
     }
@@ -576,8 +658,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// absent from the result.</summary>
     internal IReadOnlyList<StoredTurnUsage> ReadSessionTurnUsages(AgentSessionId sessionId)
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             if (ReadLineage(sessionId.Value.ToString("N")) is not { } segments) return [];
             var rows = new List<StoredTurnUsage>();
             foreach (var segment in segments)
@@ -627,8 +711,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
 
     public IReadOnlyList<AgentSessionDescriptor> ListSessions()
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var query = _connection.CreateCommand();
             query.CommandText = """
                 SELECT id, created_at, last_activity_at, turn_count, title, preview, workspace_root,
@@ -664,8 +750,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// <inheritdoc />
     public bool SetSessionRetention(AgentSessionId sessionId, bool? archived = null, bool? pinned = null)
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var command = _connection.CreateCommand();
             command.CommandText = """
                 UPDATE sessions
@@ -684,8 +772,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// <inheritdoc />
     public bool DeleteSession(AgentSessionId sessionId)
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var command = _connection.CreateCommand();
             command.CommandText = """
                 UPDATE sessions SET deleted_at = $now
@@ -700,8 +790,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// <inheritdoc />
     public bool HasChildSessions(AgentSessionId sessionId)
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var command = _connection.CreateCommand();
             command.CommandText = """
                 SELECT 1 FROM sessions
@@ -716,8 +808,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// <inheritdoc />
     public bool IsSessionDeleted(AgentSessionId sessionId)
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var command = _connection.CreateCommand();
             command.CommandText = "SELECT deleted_at IS NOT NULL FROM sessions WHERE id = $id;";
             command.Parameters.AddWithValue("$id", sessionId.Value.ToString("N"));
@@ -729,8 +823,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// across family databases is the live set for object garbage collection.</summary>
     internal IReadOnlyCollection<string> GetReferencedObjectIds()
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var query = _connection.CreateCommand();
             query.CommandText = "SELECT DISTINCT sha256 FROM blob_refs;";
             using var reader = query.ExecuteReader();
@@ -745,8 +841,10 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
     /// derived inspection view is rebuilt from these pairs.</summary>
     internal IReadOnlyList<(AgentSessionId Session, string Sha256)> GetSessionObjectReferences()
     {
+        using var reservation = Reserve();
         lock (_gate)
         {
+            using var lease = Enter();
             using var query = _connection.CreateCommand();
             query.CommandText = "SELECT session_id, sha256 FROM blob_refs ORDER BY session_id, seq;";
             using var reader = query.ExecuteReader();
@@ -767,6 +865,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDisposable
         if (Interlocked.Exchange(ref _disposed, true)) return;
         lock (_gate)
         {
+            _cache?.Remove(_connection);
             _connection.Dispose();
         }
     }

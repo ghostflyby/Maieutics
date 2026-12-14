@@ -33,26 +33,23 @@ The executable embeds gzip assets. The browser host negotiates gzip and identity
 ### 1.4 REPL Policy & SQLite Persistence Optimization
 - **REPL policy**: Reuse the resolved `esbuild.wasm` path for matching toolchain, directory and dependency inputs. Capture the workspace and authorization snapshot for each REPL generation and use the same effective policy for host and kernel launch paths.
 - **SQLite connections & history paging**:
-  - Maintain a lightweight central session catalog (or bounded LRU cache for family `SqliteConnection` instances) so `ListStoredSessions` / `ResolveFamily` never open and pin hundreds of SQLite WAL connections forever.
-  - Eliminate redundant `FindCommittedTurnBoundaries` queries on view open and single-pass serialize `FrontendCommittedHistory` pages instead of serializing twice to count bytes.
-- **Search globs**: Cache compiled `Regex` instances in `Maieutics/Execution/SearchGlobs.cs` instead of recompiling per visited file.
+  - A session manager opens up to eight family databases at once. Idle connections are evicted in least-recently-used order. A branch refresh reads only its family.
+  - Transcript and history reads share committed run positions with branch lookups. History pages contain up to 32 turns and count up to 6 MiB of encoded turn data. Each turn is encoded once. Durable cursors retain the original prefix across new commits.
+- **Search globs** reuse each compiled pattern across the files visited by a search.
 
 ---
 
-## 2. NativeAOT-First NuGet Dependency Policy
+## 2. NativeAOT dependency policy
 
-Maieutics maintains a lean, zero-trimming-warning NativeAOT runtime dependency set (currently 7 runtime NuGet packages). Changes should follow strict AOT and security criteria:
+Runtime dependencies must support NativeAOT without trimming warnings. The executable uses the following boundaries to keep resource limits and permissions explicit.
 
-### Recommended Additions / Replacements
-1. **BCL `System.Net.ServerSentEvents.SseParser`** (built into `net10.0`, zero external package): Replace the manual SSE line parser in `AnthropicMessagesChatClient` and share it with the upcoming Gemini provider.
-2. **`Microsoft.ML.Tokenizers`** (`TiktokenTokenizer`, NativeAOT-compatible): Adopt when implementing local pre-flight token budgeting and context compaction rather than hand-rolling BPE tokenization.
-
-### Keep Hand-Rolled (Do Not Replace With Heavy Libraries)
-- **Diff / Patch (`UnifiedDiff`, `ApplyPatchParser`, `GitDiffParser`)**: Security-bounded Myers diff with explicit byte/line/file caps and OpenAI V4A format support not matched by AOT-clean NuGets.
-- **Permission & Frontmatter Parsers (`PermissionMatching`, `SkillFrontmatter`)**: Deliberately restricted, reflection-free security subsets; full YAML libraries add reflection/AOT friction and alias/anchor attack surface.
-- **SQLite Access (`Microsoft.Data.Sqlite.Core` direct ADO.NET)**: Minimal overhead and full NativeAOT predictability compared to ORMs.
-- **OS Sandboxing & PTY Key Encoding**: Platform-specific Seatbelt / Bubblewrap / seccomp BPF / peer-credential P/Invokes and terminal input DSL atop `Ghostflyby.Pty` + `XTerm.NET`.
-- **Flat CLI Options & `SearchGlobs`**: Tiny footprints (<100 LOC); simply add Regex caching to `SearchGlobs`.
+- **Provider streams.** Anthropic and Gemini use the BCL `System.Net.ServerSentEvents.SseParser` through `SseStreams`. The shared adapter delivers the final event even when a response ends without a blank line. Provider clients reuse HTTP handlers across requests.
+- **Context budgeting.** The [context estimate](context-compaction-and-memory.md) rounds UTF-8 JSON bytes divided by four up to the next integer. Compaction and the context indicator use this estimate. Provider usage determines billing estimates.
+- **Patches.** `UnifiedDiff`, `ApplyPatchParser` and `GitDiffParser` enforce byte, line and file limits while supporting bounded Myers diffs and V4A patches.
+- **Permissions and skills.** Permission matching and skill frontmatter use restricted grammars. Bundled guides carry a compact index and separate read-only Markdown resources.
+- **Persistence.** Direct ADO.NET access through `Microsoft.Data.Sqlite.Core` keeps transactions, schema migration and connection lifetimes explicit.
+- **Process isolation and terminals.** Native platform interfaces provide sandboxing and peer identity checks. Terminal input uses the key encoding supported by `Ghostflyby.Pty` and `XTerm.NET`.
+- **CLI and workspace search.** Flat command options and search patterns use the runtime's built-in parsing and regular expression APIs.
 
 ---
 

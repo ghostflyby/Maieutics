@@ -68,6 +68,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly SystemPromptComposer? _promptComposer;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
+    internal const int FamilyConnectionCapacity = 8;
+    private readonly TranscriptConnectionCache _connections = new(FamilyConnectionCapacity);
+    private readonly Dictionary<AgentSessionId, AgentSessionId> _familyOwners = [];
+    internal int OpenFamilyConnections => _connections.OpenCount;
+    private bool _storesDisposed;
+
     private readonly Dictionary<string, SqliteTranscriptStore> _stores = new(StringComparer.Ordinal);
     private IAgentSession _foreground;
     private readonly Dictionary<AgentSessionId, SessionTitleState> _volatileTitles = [];
@@ -349,6 +355,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         {
             store.CreateForkSession(forkId, sourceId, forkPointSeq, effectiveTitle,
                 manualTitle: title is not null, titleMode: Titles.Mode(inherited));
+            _familyOwners[forkId] = familyId;
             _live[forkId.Value.ToString("N")] = new LiveSession(forked, wrapper);
             MoveForegroundLocked(forked);
         }
@@ -412,7 +419,15 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         {
             if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var familyId)) continue;
 
-            descriptors.AddRange(RequiredStore(new AgentSessionId(familyId)).ListSessions());
+            var family = new AgentSessionId(familyId);
+            if (!File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, family))) continue;
+            var members = RequiredStore(family).ListSessions();
+            lock (_gate)
+            {
+                foreach (var member in members)
+                    if (member.Id != family) _familyOwners[member.Id] = family;
+            }
+            descriptors.AddRange(members);
         }
 
         return
@@ -665,6 +680,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             ? RequiredStore(family).ReadSessionTurnUsages(sessionId)
             : [];
 
+    internal IReadOnlyList<AgentSessionDescriptor> ListFamily(AgentSessionId id) =>
+        _storeFactory is not null && ResolveFamily(id) is { } family ? RequiredStore(family).ListSessions() : [];
+
     internal Dictionary<AgentRunId, int> FindCommittedTurnBoundaries(
         AgentSessionId sessionId, IReadOnlyCollection<AgentRunId> runIds) =>
         _storeFactory is not null && runIds.Count > 0 && ResolveFamily(sessionId) is { } family
@@ -689,7 +707,10 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 if (store is IDisposable disposable) disposable.Dispose();
             }
 
+            _storesDisposed = true;
             _stores.Clear();
+            _familyOwners.Clear();
+            _connections.Dispose();
         }
     }
 
@@ -1101,9 +1122,16 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_storesDisposed, this);
             if (_stores.TryGetValue(familyId.Value.ToString("N"), out var existing)) return existing;
 
             var store = _storeFactory(familyId);
+            try { store.UseCache(_connections); }
+            catch
+            {
+                store.Dispose();
+                throw;
+            }
             _stores[familyId.Value.ToString("N")] = store;
             return store;
         }
@@ -1123,15 +1151,22 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         if (_familiesRoot is null) return null;
         if (File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, sessionId))) return sessionId;
 
+        lock (_gate)
+        {
+            if (_familyOwners.TryGetValue(sessionId, out var owner) &&
+                File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, owner))) return owner;
+        }
         if (Directory.Exists(_familiesRoot))
         {
             foreach (var directory in Directory.EnumerateDirectories(_familiesRoot))
             {
                 if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var familyId)) continue;
-
-                if (RequiredStore(new AgentSessionId(familyId)).ContainsSession(sessionId))
+                var family = new AgentSessionId(familyId);
+                if (File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, family)) &&
+                    RequiredStore(family).ContainsSession(sessionId))
                 {
-                    return new AgentSessionId(familyId);
+                    lock (_gate) _familyOwners[sessionId] = family;
+                    return family;
                 }
             }
         }

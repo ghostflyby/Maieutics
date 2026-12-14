@@ -221,8 +221,8 @@ internal sealed class FrontendHost : IAsyncDisposable
                     FrontendJsonContext.Default.FrontendCommittedInput))));
         frontend.MapGet("/v1/agent/sessions/{sessionId}/history",
             (HttpContext context, string sessionId, string? cursor, int? limit, long? start) => GuardAsync(context, () =>
-                Task.FromResult(Results.Json(_service.History.Read(sessionId, cursor, limit ?? 8, start ?? 0),
-                    FrontendJsonContext.Default.FrontendHistoryPage))));
+                Task.FromResult(Results.Bytes(_service.History.Read(sessionId, cursor, limit ?? 8, start ?? 0),
+                    "application/json; charset=utf-8"))));
         frontend.MapGet("/v1/agent/sessions/{sessionId}/search",
             (HttpContext context, string sessionId, string? q, string? cursor, int? limit) => GuardAsync(context, () =>
                 Task.FromResult(Results.Json(_service.History.Search(sessionId, q ?? "", cursor, limit ?? 16),

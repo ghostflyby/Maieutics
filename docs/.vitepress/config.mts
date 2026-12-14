@@ -3,22 +3,11 @@ import { dirname, resolve } from "node:path";
 import { defineConfig } from "vitepress";
 import { buildSdkReference } from "./sdk-reference.mts";
 
-const docsPages = [
-  { text: "GUI Agent Core Roadmap", link: "/gui-agent-roadmap" },
-  { text: "Context Compaction and Memory", link: "/context-compaction-and-memory" },
-  { text: "Frontend Task and Terminal Surfaces", link: "/frontend-task-and-terminal-surfaces" },
-  { text: "Permissions and Sandbox", link: "/permissions-and-sandbox" },
-  { text: "Plugin Architecture and Frontend Isolation", link: "/plugin-architecture-and-frontend-isolation" },
-  { text: "Actor Runtime and Host Refactoring", link: "/actor-and-host-refactoring" },
-  { text: "Model Providers, Built-In Tools and Probing", link: "/providers-tools-and-probing" },
-  { text: "Performance, Dependencies and Documentation", link: "/performance-dependencies-and-docs" },
-];
-
 export default defineConfig({
   title: "Maieutics",
-  description: "Architecture and development documentation for the Maieutics GUI Agent.",
+  description: "Usage guides and Plugin SDK reference for Maieutics.",
   base: process.env.DOCS_BASE ?? "/",
-  srcExclude: ["archive/**"],
+  srcExclude: ["archive/**", "!(README).md"],
   rewrites: { "README.md": "index.md" },
   themeConfig: {
     sidebar: [
@@ -33,14 +22,15 @@ export default defineConfig({
           { text: "Plugin authoring", link: "/guides/plugin-authoring" },
         ],
       },
-      { text: "Architecture and Roadmap", items: docsPages },
     ],
     nav: [{ text: "Plugin SDK API", link: "/plugin-sdk/index.html", target: "_blank" }],
     socialLinks: [{ icon: "github", link: "https://github.com/ghostflyby/Maieutics" }],
   },
   async buildEnd({ srcDir, outDir, site, pages: routes }) {
     const pages = await Promise.all(routes.map(async (source) => {
-      if (source.startsWith("archive/")) throw new Error("The archive is excluded from the site.");
+      if (source !== "README.md" && !source.startsWith("guides/")) {
+        throw new Error(`Design documents are excluded from the site: ${source}`);
+      }
       const content = await readFile(resolve(srcDir, source), "utf8");
       const mirror = source === "README.md" ? "index.md" : source;
       const target = resolve(outDir, mirror);
@@ -57,7 +47,7 @@ export default defineConfig({
       [
         "# Maieutics",
         "",
-        "> Architecture and development documentation for the Maieutics GUI Agent.",
+        "> Usage guides and Plugin SDK reference for Maieutics.",
         "",
         "## Documentation",
         "",

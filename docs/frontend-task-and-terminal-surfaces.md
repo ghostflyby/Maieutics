@@ -63,7 +63,9 @@ the lifetime of the terminal.
 
 The first frame of a connection is `terminal.snapshot`. Later redraws use `terminal.frame`. On
 terminal end, `terminal.closed` carries the final bounded screen and the exit code when the process
-reports one. Each frame carries the session state, exit code, screen dimensions, cursor address and
+reports one. The viewer leaves an unknown exit status unset. Output drains until the pump
+finishes or the configured settle timeout elapses, since descendants may retain the PTY.
+Each frame carries the session state, exit code, screen dimensions, cursor address and
 content window, alternate-buffer flag, and the bounded row set. A frame is a complete bounded
 redraw: `TerminalSession.CaptureViewFrame` captures it without touching the snapshot baseline the
 model tools diff against, so a viewer and `terminal_*` calls never consume each other's changed

@@ -6,7 +6,7 @@ import type { FrontendClient } from "./client.ts";
 /** One attached terminal session as a VS Code pseudoterminal. */
 export class SessionTerminal implements vscode.Pseudoterminal, vscode.Disposable {
   private readonly writes = new vscode.EventEmitter<string>();
-  private readonly closes = new vscode.EventEmitter<number>();
+  private readonly closes = new vscode.EventEmitter<number | void>();
   private readonly owner = new AbortController();
   private closed = false;
   private columns = 0;
@@ -79,7 +79,7 @@ export class SessionTerminal implements vscode.Pseudoterminal, vscode.Disposable
   }
 
   private async pump(): Promise<void> {
-    let exitCode = 0;
+    let exitCode: number | undefined;
     try {
       for await (
         const frame of this.client.terminalFrames(
@@ -91,7 +91,7 @@ export class SessionTerminal implements vscode.Pseudoterminal, vscode.Disposable
         if (this.closed) return;
         this.writes.fire(renderTerminalFrame(frame));
         if (frame.type === "terminal.closed") {
-          exitCode = frame.exitCode ?? 0;
+          exitCode = frame.exitCode ?? undefined;
           return;
         }
       }

@@ -433,6 +433,20 @@ public sealed class FrontendWorkspaceBridgeTests
         Assert.True(result.GetProperty("skippedByFilter").GetInt32() >= 1);
     }
 
+    [Theory]
+    [InlineData("src/?.ts", "src/X.ts", true)]
+    [InlineData("src/?.ts", "src/xy.ts", false)]
+    [InlineData("src/a?b.ts", "src/a/b.ts", false)]
+    [InlineData("src/*.ts", "src/a/b.ts", false)]
+    [InlineData("src/**/*.ts", "SRC/lib/nested/B.TS", true)]
+    [InlineData("Src/Foo.Bar", "sRC/fOO.bAR", true)]
+    public void SearchGlobsRespectSegmentBoundariesAndCase(string pattern, string path, bool matches)
+    {
+        var name = Path.GetFileName(path);
+        Assert.Equal(matches, new SearchGlobs([pattern], null).Passes(path, name));
+        Assert.Equal(!matches, new SearchGlobs(null, [pattern]).Passes(path, name));
+    }
+
     [Fact]
     public void SearchGlobsFollowTheGitignoreNamingRule()
     {

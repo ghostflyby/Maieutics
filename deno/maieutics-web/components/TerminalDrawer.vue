@@ -10,6 +10,7 @@ const props = defineProps<{
 
 const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key, ...args);
 const input = ref("");
+const closed = computed(() => props.model.terminal?.frame?.type === "terminal.closed");
 
 const screen = computed(() => {
   const frame = props.model.terminal?.frame;
@@ -24,7 +25,7 @@ const screen = computed(() => {
 });
 
 const send = () => {
-  if (!input.value || props.model.disabled) return;
+  if (closed.value || !input.value || props.model.disabled) return;
   const text = input.value;
   input.value = "";
   props.model.onInput(`${text}\n`);
@@ -62,9 +63,29 @@ const send = () => {
       <p v-if="model.terminal.error" class="mweb-detail-note" role="alert">
         {{ formatMessage(t, model.terminal.error) }}
       </p>
+      <button
+        v-if="model.onLoadScrollback && !closed"
+        type="button"
+        class="mweb-ghost"
+        :disabled="model.disabled"
+        @click="model.onLoadScrollback"
+      >{{ t("loadTerminalScrollback") }}</button>
+      <pre
+        v-if="model.terminal.scrollback?.length"
+        class="mweb-terminal-screen"
+        :aria-label="t('terminalScrollback')"
+      >{{ model.terminal.scrollback.join("\n") }}</pre>
+      <p v-else-if="model.terminal.scrollback"
+        class="mweb-muted">{{ t("noTerminalScrollback") }}</p>
       <pre class="mweb-terminal-screen" :aria-label="t('terminalScreen')">{{ screen }}</pre>
+      <p v-if="closed" class="mweb-muted" role="status">
+        {{ model.terminal.frame?.exitCode == null
+          ? t("terminalEnded")
+          : t("terminalExited", model.terminal.frame.exitCode) }}
+      </p>
       <form class="mweb-terminal-input" @submit.prevent="send">
         <input
+          v-if="!closed"
           v-model="input"
           type="text"
           :placeholder="t('terminalInputPlaceholder')"
@@ -73,14 +94,22 @@ const send = () => {
           autocomplete="off"
           spellcheck="false"
         >
-        <button type="submit"
+        <button v-if="!closed" type="submit"
           :disabled="model.disabled || !input">{{ t("sendTerminalInput") }}</button>
         <button
           type="button"
+          v-if="!closed"
           class="mweb-stop"
           :disabled="model.disabled"
           @click="model.onInterrupt"
         >{{ t("interruptTerminal") }}</button>
+        <button
+          v-if="model.onEnd && model.selectedId && !closed"
+          type="button"
+          class="mweb-stop"
+          :disabled="model.disabled"
+          @click="model.onEnd?.(model.terminal.id)"
+        >{{ t("endTerminal") }}</button>
         <button type="button" class="mweb-ghost" @click="model.onClose">
           {{ t("closeTerminal") }}
         </button>

@@ -39,9 +39,12 @@ Deno.test("terminal frames redraw every row and place the cursor", () => {
   assertStringIncludes(rendered, "\x1b[2;3H");
 });
 
-Deno.test("terminal close frames end the redraw instead of keeping stale rows", () => {
+Deno.test("terminal close frames render the final screen and exit result", () => {
+  const rendered = renderTerminalFrame(frame({ type: "terminal.closed", exitCode: 7 }));
+  assertStringIncludes(rendered, "first\r\n\r\nthird\r\n[terminal exited with code 7]\r\n");
+  assertEquals(rendered.includes("\x1b[2;3H"), false);
   assertEquals(
-    renderTerminalFrame(frame({ type: "terminal.closed" })),
+    renderTerminalFrame(frame({ type: "terminal.closed", rows: 0, lines: [] })),
     "\r\n[terminal closed]\r\n",
   );
 });

@@ -110,13 +110,67 @@ public sealed class FrontendTerminalViewTests
         var first = await ReceiveAsync(socket, token);
         Assert.Equal("terminal.snapshot", first.GetProperty("type").GetString());
 
-        await fixture.Terminals.CloseAsync(owner, run.SessionId, token);
+        var other = fixture.Manager.StartNew();
+        using var foreign = await fixture.Client.DeleteAsync(
+            $"/v1/agent/sessions/{other.Value:N}/terminals/{run.SessionId}", token);
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal("terminal_session_not_found", await ErrorCodeAsync(foreign, token));
+
+        fixture.Process.Emit("last screen before close");
+        await fixture.ReceiveUntilAsync(socket, body => ContainsLine(body, "last screen before close"), token);
+        fixture.Process.ExitCodeOnDispose = 17;
+        var path = $"/v1/agent/sessions/{owner.Value:N}/terminals/{run.SessionId}";
+        using var answer = await fixture.Client.DeleteAsync(path, token);
+        Assert.Equal(HttpStatusCode.NoContent, answer.StatusCode);
+        using var gone = await fixture.Client.DeleteAsync(path, token);
+        Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
         var closed = await fixture.ReceiveUntilAsync(
             socket,
             body => body.GetProperty("type").GetString() == "terminal.closed",
             token);
         Assert.Equal("terminal.closed", closed.GetProperty("type").GetString());
         Assert.Equal("closed", closed.GetProperty("state").GetString());
+        Assert.Equal(17, closed.GetProperty("exitCode").GetInt32());
+        Assert.True(ContainsLine(closed, "last screen before close"));
+        await ExpectSocketCloseAsync(socket, token);
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NaturalExitDrainsFinalOutputAndPublishesTheExitCode(bool oneShot)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        await using var fixture = await TerminalViewFixture.StartAsync(token);
+        var owner = fixture.Manager.Id;
+        var run = await fixture.Terminals.RunOnceAsync(
+            owner, "sh", [], oneShot ? TimeSpan.Zero : null, new TerminalSnapshotRequest(), token);
+
+        using var socket = await fixture.ConnectAsync(owner, run.SessionId, token);
+        Assert.Equal("terminal.snapshot", (await ReceiveAsync(socket, token)).GetProperty("type").GetString());
+
+        fixture.Process.RaiseExited(23);
+        fixture.Process.Emit("last output after reaping");
+        fixture.Process.EndOfOutput();
+
+        var closed = await fixture.ReceiveUntilAsync(
+            socket, body => body.GetProperty("type").GetString() == "terminal.closed", token);
+        Assert.Equal("closed", closed.GetProperty("state").GetString());
+        Assert.Equal(23, closed.GetProperty("exitCode").GetInt32());
+        Assert.True(ContainsLine(closed, "last output after reaping"));
+        await ExpectSocketCloseAsync(socket, token);
+    }
+
+    private static bool ContainsLine(JsonElement frame, string text) =>
+        frame.GetProperty("lines").EnumerateArray().Any(row => row.GetProperty("text").GetString() == text);
+
+    private static async Task ExpectSocketCloseAsync(ClientWebSocket socket, CancellationToken token)
+    {
+        var result = await socket.ReceiveAsync(new byte[1024].AsMemory(), token);
+        Assert.Equal(WebSocketMessageType.Close, result.MessageType);
+        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, token);
     }
 
     [Fact(Timeout = 30_000)]
@@ -146,6 +200,40 @@ public sealed class FrontendTerminalViewTests
         using var foreign = await fixture.PostResizeAsync(other, run.SessionId, 100, 40, token);
         Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
         Assert.Equal("terminal_session_not_found", await ErrorCodeAsync(foreign, token));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ViewerScrollbackKeepsOnlyBoundedOutputAboveItsScreen()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        await using var fixture = await TerminalViewFixture.StartAsync(token);
+        var owner = fixture.Manager.Id;
+        var other = fixture.Manager.StartNew();
+        var run = await fixture.StartPersistentAsync(owner, token);
+        using var socket = await fixture.ConnectAsync(owner, run.SessionId, token);
+        var screen = await ReceiveAsync(socket, token);
+        var height = screen.GetProperty("rows").GetInt32();
+        var total = height + TerminalSession.ScrollbackLines + 5;
+        fixture.Process.Emit(string.Join("\r\n", Enumerable.Range(0, total).Select(static i => $"line {i}")));
+        await fixture.ReceiveUntilAsync(socket,
+            body => body.GetProperty("lines").EnumerateArray()
+                .Any(row => row.GetProperty("text").GetString() == $"line {total - 1}"),
+            token);
+
+        using var foreign = await fixture.Client.GetAsync(
+            $"/v1/agent/sessions/{other.Value:N}/terminals/{run.SessionId}/scrollback", token);
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal("terminal_session_not_found", await ErrorCodeAsync(foreign, token));
+
+        using var response = await fixture.Client.GetAsync(
+            $"/v1/agent/sessions/{owner.Value:N}/terminals/{run.SessionId}/scrollback", token);
+        response.EnsureSuccessStatusCode();
+        var history = await response.Content.ReadFromJsonAsync<JsonElement>(token);
+        var lines = history.GetProperty("lines").EnumerateArray().Select(static line => line.GetString());
+        Assert.Equal(Enumerable.Range(5, TerminalSession.ScrollbackLines).Select(static i => $"line {i}"),
+            lines);
     }
 
     private static async Task<string?> ErrorCodeAsync(HttpResponseMessage response, CancellationToken token)
@@ -303,7 +391,7 @@ public sealed class FrontendTerminalViewTests
             var process = new FakeTerminalProcess();
             var terminals = new TerminalRegistry(
                 Workspace.Create(workspace.Path, workspace.Path),
-                new TerminalOptions { SettleTimeout = TimeSpan.FromMilliseconds(30) },
+                new TerminalOptions { SettleTimeout = TimeSpan.FromMilliseconds(500) },
                 new FakeTerminalProcessFactory(process),
                 NullLogger<TerminalSession>.Instance,
                 TestPermissionPolicies.Unconfigured(),

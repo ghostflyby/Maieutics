@@ -153,7 +153,7 @@ internal sealed class TerminalSession : IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            // Descendants can keep the slave PTY open after the reaper reports the child's exit.
+            _logger.LogDebug("Terminal {SessionId} reached the output drain deadline after child exit.", SessionId);
         }
     }
 

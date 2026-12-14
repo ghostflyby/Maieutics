@@ -817,9 +817,10 @@ internal sealed class WorkspaceEditFunctions
                     {
                         if (plan.Target is not { } target) throw CheckpointConflict();
                         if (!target.Exists) WorkspaceSnapshot.EnsureParentDirectories(target);
+                        var writeIndex = written.Count;
                         await WriteFileAsync(snapshot, target, before, create: !target.Exists, cancellationToken,
                             () => written.Add((plan, false))).ConfigureAwait(false);
-                        written[^1] = (plan, true);
+                        written[writeIndex] = (plan, true);
                     }
                     else if (plan.Target is { Exists: true } target)
                     {
@@ -833,7 +834,15 @@ internal sealed class WorkspaceEditFunctions
             }
             catch (Exception failure)
             {
-                await RollBackCheckpointAsync(written, maximumRead).ConfigureAwait(false);
+                try
+                {
+                    await RollBackCheckpointAsync(written, maximumRead).ConfigureAwait(false);
+                }
+                catch (Exception rollback)
+                {
+                    throw new WorkspaceException("workspace_checkpoint_restore_failed",
+                        "Checkpoint restoration and rollback both failed.", new AggregateException(failure, rollback));
+                }
                 if (failure is WorkspaceException { Code: "workspace_write_conflict" }) throw CheckpointConflict();
                 throw;
             }
@@ -878,7 +887,7 @@ internal sealed class WorkspaceEditFunctions
         List<(CheckpointPlan Plan, bool Complete)> written,
         int maximumRead)
     {
-        var failed = false;
+        List<Exception> failures = [];
         for (var index = written.Count - 1; index >= 0; index--)
         {
             var (plan, complete) = written[index];
@@ -912,13 +921,11 @@ internal sealed class WorkspaceEditFunctions
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
                                                   WorkspaceException)
             {
-                failed = true;
+                failures.Add(exception);
             }
         }
 
-        if (failed)
-            throw new WorkspaceException("workspace_checkpoint_restore_failed",
-                "The checkpoint could not be restored and at least one file could not be rolled back.");
+        if (failures.Count > 0) throw new AggregateException(failures);
     }
 
     private static WorkspaceException CheckpointConflict() =>

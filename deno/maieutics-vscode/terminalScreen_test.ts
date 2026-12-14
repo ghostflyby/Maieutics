@@ -1,3 +1,4 @@
+/// <reference lib="deno.ns" />
 import { assertEquals, assertStringIncludes } from "@std/assert";
 import { renderTerminalFrame } from "./terminalScreen.ts";
 import type { TerminalFrame } from "./protocol.ts";

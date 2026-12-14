@@ -6,6 +6,32 @@
  * inside an envelope so it cannot be mistaken for the versioned view protocol.
  */
 
+import type {
+  HistoryLocation,
+  ViewContent,
+  ViewFrame,
+  ViewPage,
+} from "../maieutics-frontend/frontendConversation.ts";
+import type {
+  CommandCompletion,
+  InputContext,
+  PromptChoice,
+  StructuredInput,
+} from "../maieutics-frontend/frontendInput.ts";
+import type {
+  ContextUsage,
+  PlanState,
+  PluginInfo,
+  PluginViewRequest,
+  PluginViewResponse,
+  SessionProfile,
+  UsageSummary,
+} from "../maieutics-frontend/frontendProtocol.ts";
+import type { ComposerContextCatalog } from "../maieutics-ui/core/completion.ts";
+import type { DraftSnapshot } from "../maieutics-ui/core/draft.ts";
+import type { FormRendererMessage } from "../maieutics-output-client/formBridge.ts";
+import type { OutputMessage, OutputResponse } from "../maieutics-output-client/types.d.ts";
+
 /** Form lifecycle calls served by the Extension Host over the connection. */
 export type FormSurfaceActions = {
   mount(modelId: string, viewId: string): Promise<void>;
@@ -18,15 +44,139 @@ export type FormSurfaceActions = {
   ): Promise<void>;
 };
 
-/** Host-to-renderer form state, delivered through the Webview's `view` actor. */
-export type FormSurfaceUpdates = {
-  receive(message: unknown): Promise<void>;
+export type SubmitAnswer =
+  | { kind: "command"; markdown: string; sessionId?: string }
+  | { kind: "turn"; runId: string }
+  | { kind: "queue"; itemId: string };
+
+export interface ReadyState {
+  admissionUnknown: boolean;
+  history: boolean;
+  management: boolean;
+  context?: ContextUsage;
+  usage?: UsageSummary;
+  plan?: PlanState;
+}
+
+export type ContextChoice = InputContext | { kind: "file"; handle: string; name: string };
+
+export interface QueueRecovery {
+  input?: StructuredInput;
+  draft?: DraftSnapshot;
+  itemId?: string;
+  releaseUnknown?: boolean;
+}
+
+export interface PluginViewsState {
+  selected?: string;
+  plugins: (PluginInfo & { pageUrl: string | null })[];
+}
+
+export interface DraftUpdate {
+  snapshot?: unknown;
+  text?: string;
+  saved?: unknown;
+  recoveredItemId?: string;
+}
+
+/** Business failures cross as data; actor errors would lose the frontend code/status. */
+export type SessionResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: { code: string; message: string; status?: number } };
+
+type Rpc<T> = Promise<SessionResult<T>>;
+
+/** Session capabilities served by the Extension Host. */
+export type SessionSurface = {
+  ready(signal?: AbortSignal): Rpc<ReadyState | null>;
+  reload(): Rpc<void>;
+  page(offset: number, limit: number, signal?: AbortSignal): Rpc<ViewPage>;
+  content(
+    id: string,
+    revision: string,
+    signal?: AbortSignal,
+  ): Rpc<ViewContent>;
+  submit(input: StructuredInput, signal?: AbortSignal): Rpc<SubmitAnswer | null>;
+  cancel(signal?: AbortSignal): Rpc<void>;
+  copy(text: string): Rpc<void>;
+  draft(update: DraftUpdate): Rpc<void>;
+  context(signal?: AbortSignal): Rpc<ContextChoice | undefined>;
+  pluginViews(signal?: AbortSignal): Rpc<PluginViewsState>;
+  pluginView(
+    plugin: string,
+    body: PluginViewRequest,
+    signal?: AbortSignal,
+  ): Rpc<PluginViewResponse>;
+  pluginPage(plugin: string, signal?: AbortSignal): Rpc<void>;
+  catalog(signal?: AbortSignal): Rpc<ComposerContextCatalog>;
+  selectPrompt(prompt: PromptChoice, signal?: AbortSignal): Rpc<InputContext | undefined>;
+  upload(
+    handle: string,
+    itemId: string,
+    attempt: string,
+    signal?: AbortSignal,
+  ): Rpc<InputContext>;
+  prepareUpload(
+    name: string,
+    mediaType: string,
+    size: number | undefined,
+    signal?: AbortSignal,
+  ): Rpc<{ url: string }>;
+  uploadUri(uri: string, signal?: AbortSignal): Rpc<InputContext>;
+  complete(text: string, cursor: number, signal?: AbortSignal): Rpc<CommandCompletion>;
+  queue(signal?: AbortSignal): Rpc<QueueRecovery | undefined>;
+  reopenInput(): Rpc<void>;
+  branch(runId: string, signal?: AbortSignal): Rpc<void>;
+  switchBranch(sessionId: string, signal?: AbortSignal): Rpc<void>;
+  continueTurn(runId: string, signal?: AbortSignal): Rpc<void>;
+};
+
+/** Session-management pickers and history actions served by the Extension Host. */
+export type ManagementSurface = {
+  profile(signal?: AbortSignal): Rpc<void>;
+  search(signal?: AbortSignal): Rpc<HistoryLocation | undefined>;
+  exportHistory(signal?: AbortSignal): Rpc<void>;
+  fileChanges(signal?: AbortSignal): Rpc<void>;
+  checkpoints(signal?: AbortSignal): Rpc<void>;
+};
+
+type Client<T> = {
+  [K in keyof T]: T[K] extends (
+    ...args: infer A
+  ) => Promise<SessionResult<infer R>> ? (...args: A) => Promise<R>
+    : never;
+};
+
+/** Browser-facing projection: results are unwrapped into values or typed errors. */
+export type SessionClient = Client<SessionSurface>;
+export type ManagementClient = Client<ManagementSurface>;
+
+/** Browser-to-host output rendering messages. */
+export type RenderingSurface = {
+  deliver(message: OutputMessage): Promise<void>;
+};
+
+/** Host-to-Webview events and rendering responses. */
+export type ViewSurface = {
+  frame(value: ViewFrame): Promise<void>;
+  draft(value: unknown): Promise<void>;
+  failure(value: { message: string; code?: string }): Promise<void>;
+  profile(value: SessionProfile): Promise<void>;
+  context(value: ContextUsage): Promise<void>;
+  usage(value: UsageSummary | null): Promise<void>;
+  plan(value: PlanState | null): Promise<void>;
+  plugin(value: string): Promise<void>;
+  presentation(value: OutputResponse): Promise<void>;
+  form(value: FormRendererMessage): Promise<void>;
 };
 
 /** Surfaces each side advertises during the connection handshake. */
 export type ConversationActors = {
+  session: SessionSurface;
+  management: ManagementSurface;
   forms: FormSurfaceActions;
-  view: FormSurfaceUpdates;
+  rendering: RenderingSurface;
+  view: ViewSurface;
 };
 
 /** Envelope key shared by both transports; never appears in view protocol messages. */

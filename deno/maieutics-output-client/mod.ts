@@ -26,6 +26,7 @@ export type {
   OutputMessage,
   OutputRenderer,
   OutputRendererOptions,
+  OutputResponse,
   VueIslandDisposer,
 } from "./types.d.ts";
 

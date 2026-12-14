@@ -15,18 +15,15 @@ import * as vscode from "vscode";
 import { randomUUID } from "node:crypto";
 import type { FrontendClient } from "./client.ts";
 import { FrontendError } from "./protocol.ts";
-import {
-  readViewRequest,
-  type ViewAddress,
-  type ViewEvent,
-  type ViewRequest,
-  type ViewResponse,
-} from "./conversationProtocol.ts";
+import { type ViewAddress } from "./conversationProtocol.ts";
 import { waitForStartup } from "./startupWait.ts";
 import { readActorEnvelope } from "./actorProtocol.ts";
 
 import { ConversationInteractions } from "./conversationInteractions.ts";
 import { ConversationPresentation } from "./conversationPresentation.ts";
+import { createFormSurface } from "./conversationFormsSurface.ts";
+import { WebviewActorServer } from "./webviewActorServer.ts";
+import type { ManagementSurface, SessionResult, SessionSurface } from "./actorProtocol.ts";
 import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
 import { SessionActivity } from "./runActivity.ts";
 import { SnapshotConversation } from "../maieutics-frontend/snapshotConversation.ts";
@@ -264,14 +261,13 @@ export class ConversationPanel {
   private address: ViewAddress;
   private owner = new AbortController();
   private readonly tasks = new Set<Promise<void>>();
-  private readonly requests = new Map<number, AbortController>();
   private readonly listeners: vscode.Disposable[] = [];
   private epoch = "";
   private activeRunId: string | undefined;
   private draft: DraftSnapshot = { text: "", items: [] };
   private structured = false;
   private admissionUnknown = false;
-  private readonly admissionRequests = new Set<number>();
+  private submissions = 0;
   private readonly files = new Map<string, vscode.Uri>();
   private readonly savedDrafts: DraftSnapshot[] = [];
   private profileRead = 0;
@@ -281,11 +277,11 @@ export class ConversationPanel {
   private branchUnknown = false;
   private branching = false;
   private presentation: ConversationPresentation | undefined;
+  private actors: WebviewActorServer | undefined;
   private ready = false;
   private suspended = false;
   private readonly native?: ConversationInteractions;
   private readonly viewId = randomUUID();
-  private lastRequestId = 0;
 
   constructor(
     readonly panel: vscode.WebviewPanel,
@@ -317,17 +313,17 @@ export class ConversationPanel {
         visible: () => panel.visible,
         title: (value) => panel.title = value,
         contextChanged: (usage) => {
-          void this.post({ ...this.address, event: "context", value: usage }).catch(() => {});
+          this.actors?.notifyView("context", usage);
         },
         usageChanged: (usage) => {
-          void this.post({ ...this.address, event: "usage", value: usage ?? null }).catch(() => {});
+          this.actors?.notifyView("usage", usage ?? null);
         },
         planChanged: (plan) => {
-          void this.post({ ...this.address, event: "plan", value: plan ?? null }).catch(() => {});
+          this.actors?.notifyView("plan", plan ?? null);
         },
         profilesChanged: (client) => {
           if (this.typedProfile && !this.owner.signal.aborted) {
-            this.track(this.refreshProfile(client, this.address, this.owner.signal), this.address);
+            this.track(this.refreshProfile(client, this.owner.signal), this.address);
           }
         },
       });
@@ -338,14 +334,7 @@ export class ConversationPanel {
     };
     this.listeners.push(panel.webview.onDidReceiveMessage((value) => {
       const envelope = readActorEnvelope(value);
-      if (envelope) {
-        if (envelope.generation === this.address.generation) {
-          this.presentation?.receiveActor(value);
-        }
-        return;
-      }
-      const request = readViewRequest(value, this.address);
-      if (request) this.dispatch(request);
+      if (envelope?.generation === this.address.generation) this.actors?.receive(value);
     }));
     this.listeners.push(panel.onDidChangeViewState(() => {
       if (!panel.visible) this.stop();
@@ -382,11 +371,10 @@ export class ConversationPanel {
   }
 
   private newAddress(): ViewAddress {
-    this.lastRequestId = 0;
     return { version: 1, sessionId: this.sessionId, viewId: this.viewId, generation: randomUUID() };
   }
   private stop(): void {
-    if (this.admissionRequests.size) this.admissionUnknown = true;
+    if (this.submissions > 0) this.admissionUnknown = true;
     this.owner.abort();
     this.activeRunId = undefined;
     this.epoch = "";
@@ -394,8 +382,10 @@ export class ConversationPanel {
       this.closing(this.presentation.dispose());
       this.presentation = undefined;
     }
-    for (const controller of this.requests.values()) controller.abort();
-    this.requests.clear();
+    if (this.actors) {
+      this.closing(this.actors.dispose());
+      this.actors = undefined;
+    }
     this.files.clear();
     this.closing(Promise.all([...this.tasks]).then(() => {}));
   }
@@ -407,91 +397,88 @@ export class ConversationPanel {
           error instanceof FrontendError ? error.code : "view_error"
         }`,
       );
-      this.trackFailure(this.post({
-        ...address,
-        event: "failure",
-        value: { message: vscode.l10n.t(messages.reconnect) },
-      }));
+      this.actors?.notifyView("failure", { message: vscode.l10n.t(messages.reconnect) });
     }).finally(() => this.tasks.delete(observed));
     this.tasks.add(observed);
   }
-  private dispatch(request: ViewRequest): void {
-    const address = this.address;
-    if (this.owner.signal.aborted) return;
-    // Moving a visible WebviewPanel across editor groups reloads its iframe in place with the same
-    // generation and resets client request IDs back to 1.
-    if (request.method === "ready" && request.id === 1 && this.ready && !this.suspended) {
-      this.reload();
-      return;
-    }
-    if (request.id <= this.lastRequestId) return;
-    this.lastRequestId = request.id;
-    if (request.method === "reload") {
-      this.reload();
-      return;
-    }
-    if (request.method === "abort") {
-      if (this.admissionRequests.has(Number(request.params?.requestId))) {
-        this.admissionUnknown = true;
-      }
-      this.requests.get(Number(request.params?.requestId))?.abort();
-      return;
-    }
-    if (this.requests.size >= 64) {
-      this.trackFailure(
-        this.post({
-          ...address,
-          id: request.id,
-          error: { code: "request_capacity", message: vscode.l10n.t(messages.capacity) },
-        }),
-      );
-      return;
-    }
-    const controller = new AbortController();
-    const signal = AbortSignal.any([this.owner.signal, controller.signal]);
-    this.requests.set(request.id, controller);
-    if (request.method === "submit") this.admissionRequests.add(request.id);
-    const task = (async () => {
+  /** Runs one typed session call, preserving frontend error codes across the Actor boundary. */
+  private async run<T>(
+    method: string,
+    params: Record<string, unknown> = {},
+    signal?: AbortSignal,
+  ): Promise<SessionResult<T>> {
+    const combined = signal ? AbortSignal.any([signal, this.owner.signal]) : this.owner.signal;
+    try {
+      combined.throwIfAborted();
+      if (method === "submit") this.submissions++;
       try {
-        const result = await this.execute(request, signal);
-        if (!signal.aborted) await this.post({ ...address, id: request.id, result });
-      } catch (error) {
-        if (!signal.aborted) {
-          await this.post({
-            ...address,
-            id: request.id,
-            error: {
-              code: error instanceof FrontendError ? error.code : "view_error",
-              status: error instanceof FrontendError ? error.status : 0,
-              message: error instanceof Error
-                ? error.message
-                : vscode.l10n.t(messages.operationFailed),
-            },
-          });
-        }
+        return { ok: true, value: await this.execute(method, params, combined) as T };
       } finally {
-        this.admissionRequests.delete(request.id);
-        if (this.requests.get(request.id) === controller) this.requests.delete(request.id);
+        if (method === "submit") this.submissions--;
       }
-    })();
-    this.track(task, address);
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: error instanceof FrontendError ? error.code : "view_error",
+          status: error instanceof FrontendError ? error.status : 0,
+          message: error instanceof Error ? error.message : vscode.l10n.t(messages.operationFailed),
+        },
+      };
+    }
   }
-  private trackFailure(post: Promise<void>): void {
-    const observed = post.catch(() => this.log("Conversation diagnostic delivery failed"))
-      .finally(() => this.tasks.delete(observed));
-    this.tasks.add(observed);
+  private sessionSurface(): SessionSurface {
+    return {
+      ready: (signal) => this.run("ready", {}, signal),
+      reload: () => {
+        setTimeout(() => this.reload(), 0);
+        return Promise.resolve({ ok: true, value: undefined });
+      },
+      page: (offset, limit, signal) => this.run("page", { offset, limit }, signal),
+      content: (id, revision, signal) => this.run("content", { id, revision }, signal),
+      submit: (input, signal) => this.run("submit", { input }, signal),
+      cancel: (signal) => this.run("cancel", {}, signal),
+      copy: (text) => this.run("copy", { text }),
+      draft: (update) => this.run("draft", { ...update }),
+      context: (signal) => this.run("context", {}, signal),
+      pluginViews: (signal) => this.run("pluginViews", {}, signal),
+      pluginView: (plugin, body, signal) => this.run("pluginView", { plugin, body }, signal),
+      pluginPage: (plugin, signal) => this.run("pluginPage", { plugin }, signal),
+      catalog: (signal) => this.run("catalog", {}, signal),
+      selectPrompt: (prompt, signal) => this.run("selectPrompt", { prompt }, signal),
+      upload: (handle, itemId, attempt, signal) =>
+        this.run("upload", { handle, itemId, attempt }, signal),
+      prepareUpload: (name, mediaType, size, signal) =>
+        this.run("prepareUpload", { name, mediaType, size }, signal),
+      uploadUri: (uri, signal) => this.run("uploadUri", { uri }, signal),
+      complete: (text, cursor, signal) => this.run("complete", { text, cursor }, signal),
+      queue: (signal) => this.run("queue", {}, signal),
+      reopenInput: () => this.run("reopenInput", {}),
+      branch: (runId, signal) => this.run("branch", { runId }, signal),
+      switchBranch: (sessionId, signal) => this.run("switchBranch", { sessionId }, signal),
+      continueTurn: (runId, signal) => this.run("continueTurn", { runId }, signal),
+    };
   }
-  private async execute(request: ViewRequest, signal: AbortSignal): Promise<unknown> {
-    const params = request.params ?? {};
+  private managementSurface(): ManagementSurface {
+    return {
+      profile: (signal) => this.run("profile", {}, signal),
+      search: (signal) => this.run("search", {}, signal),
+      exportHistory: (signal) => this.run("exportHistory", {}, signal),
+      fileChanges: (signal) => this.run("fileChanges", {}, signal),
+      checkpoints: (signal) => this.run("checkpoints", {}, signal),
+    };
+  }
+  private async execute(
+    method: string,
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    const request = { method, params };
     if (request.method === "copy") {
       await vscode.env.clipboard.writeText(text(params.text, 8_000_000));
       return null;
     }
     if (this.snapshot) return await this.executeSnapshot(request.method, params, this.snapshot);
-    if (request.method === "presentation") {
-      await this.presentation?.receive(params.message);
-      return null;
-    }
     if (request.method === "draft") {
       this.draft = params.snapshot
         ? readDraftSnapshot(params.snapshot)
@@ -506,9 +493,12 @@ export class ConversationPanel {
       return null;
     }
     if (request.method === "ready") {
-      if (this.ready) return null;
+      if (this.ready) {
+        // A document reloaded in place needs a fresh generation and event stream.
+        setTimeout(() => this.reload(), 0);
+        return null;
+      }
       this.ready = true;
-      this.presentation?.openActors();
       const client = await waitForStartup(this.clientOf(), signal);
       const capabilities = await client.capabilities(signal);
       signal.throwIfAborted();
@@ -527,11 +517,11 @@ export class ConversationPanel {
       this.checkpointFork = capabilities.management?.checkpointFork === true &&
         session.persistenceEnabled && this.openBranch !== undefined;
       this.panel.title = session.title || "Maieutics";
-      if (this.typedProfile) await this.postProfile(session, this.address);
-      await this.post({ ...this.address, event: "draft", value: this.draft });
+      if (this.typedProfile) await this.postProfile(session);
+      this.actors?.notifyView("draft", this.draft);
       // The native stream announces IDE capability before the browser can submit.
       await this.native?.ready(client, signal);
-      this.track(this.pump(client, signal), this.address);
+      this.track(this.pump(client, this.owner.signal), this.address);
       return {
         admissionUnknown: this.admissionUnknown,
         history: capabilities.history?.version === 1,
@@ -1032,12 +1022,11 @@ export class ConversationPanel {
 
   private async refreshProfile(
     client: FrontendClient,
-    address: ViewAddress,
     signal: AbortSignal,
   ): Promise<void> {
     const stamp = ++this.profileRead;
     const session = await client.sessionInfo(this.sessionId, signal);
-    if (stamp === this.profileRead && !signal.aborted) await this.postProfile(session, address);
+    if (stamp === this.profileRead && !signal.aborted) await this.postProfile(session);
   }
 
   private async postProfile(
@@ -1045,15 +1034,10 @@ export class ConversationPanel {
       import("../maieutics-frontend/frontendProtocol.ts").SessionInfo,
       "overrideProfileId" | "effectiveProfileId"
     >,
-    address: ViewAddress,
   ): Promise<void> {
-    await this.post({
-      ...address,
-      event: "profile",
-      value: {
-        overrideProfileId: profile.overrideProfileId,
-        effectiveProfileId: profile.effectiveProfileId,
-      },
+    await this.actors?.postView("profile", {
+      overrideProfileId: profile.overrideProfileId ?? null,
+      effectiveProfileId: profile.effectiveProfileId ?? null,
     });
   }
 
@@ -1089,7 +1073,7 @@ export class ConversationPanel {
     );
     if (!selected) return;
     await client.selectProfile(this.sessionId, selected.profileId, signal);
-    await this.refreshProfile(client, this.address, signal);
+    await this.refreshProfile(client, signal);
   }
 
   /** Resumes and opens one sibling branch picked by the inline switcher. */
@@ -1349,18 +1333,20 @@ export class ConversationPanel {
     }
   }
 
-  private async executeSnapshot(
-    method: ViewRequest["method"],
+  private executeSnapshot(
+    method: string,
     params: Record<string, unknown>,
     snapshot: SnapshotConversation,
-  ): Promise<unknown> {
+  ): unknown {
     if (method === "ready") {
-      if (this.ready) return null;
+      if (this.ready) {
+        setTimeout(() => this.reload(), 0);
+        return null;
+      }
       this.ready = true;
-      await this.post({
-        ...this.address,
-        event: "frame",
-        value: { type: "view.snapshot", page: snapshot.page(undefined, 80) },
+      this.actors?.notifyView("frame", {
+        type: "view.snapshot",
+        page: snapshot.page(undefined, 80),
       });
       return null;
     }
@@ -1377,13 +1363,12 @@ export class ConversationPanel {
   }
 
   private async pump(client: FrontendClient, signal: AbortSignal): Promise<void> {
-    const address = this.address;
     for await (const frame of client.conversationEvents(this.sessionId, signal)) {
       if (signal.aborted) return;
       if (frame.type === "view.snapshot") this.epoch = frame.page.epoch;
       this.activeRunId = frame.activeRunId;
       if (frame.activeRunId) this.native?.observeRun(frame.activeRunId);
-      await this.post({ ...address, event: "frame", value: frame });
+      await this.actors?.postView("frame", frame);
     }
   }
   private requestedPlugin?: string;
@@ -1393,40 +1378,54 @@ export class ConversationPanel {
       this.requestedPlugin = id;
       return;
     }
-    await this.post({ ...this.address, event: "plugin", value: id });
-  }
-
-  private async post(message: ViewResponse | ViewEvent): Promise<void> {
-    if (message.generation !== this.address.generation || this.owner.signal.aborted) return;
-    await this.panel.webview.postMessage(message);
+    await this.actors?.postView("plugin", id);
   }
   private render(): void {
-    if (this.snapshot) {
-      this.renderDocument("'none'");
-      return;
-    }
     const address = this.address;
-    const presentation = new ConversationPresentation({
-      sessionId: this.sessionId,
+    const presentation: { current?: ConversationPresentation } = {};
+    const actors = new WebviewActorServer({
       generation: address.generation,
       signal: this.owner.signal,
-      client: this.clientOf,
-      post: (value) => this.post({ ...address, event: "presentation", value }),
-      postFrame: (value) =>
+      actors: {
+        session: this.sessionSurface(),
+        management: this.managementSurface(),
+        forms: createFormSurface((message) =>
+          presentation.current?.handleFormMessage(message) ?? Promise.resolve()
+        ),
+        rendering: {
+          deliver: async (message) => {
+            await presentation.current?.receive(message);
+          },
+        },
+      },
+      post: (value) =>
         address.generation === this.address.generation && !this.owner.signal.aborted
           ? this.panel.webview.postMessage(value)
           : undefined,
+      log: this.log,
+    });
+    this.actors = actors;
+    const current = new ConversationPresentation({
+      sessionId: this.sessionId,
+      signal: this.owner.signal,
+      client: this.clientOf,
+      actors,
       externalUri: async (url) =>
         (await vscode.env.asExternalUri(vscode.Uri.parse(url))).toString(),
       writeClipboard: async (text) => await vscode.env.clipboard.writeText(text),
       log: this.log,
     });
-    this.presentation = presentation;
+    presentation.current = current;
+    this.presentation = current;
+    if (this.snapshot) {
+      this.renderDocument("'none'");
+      return;
+    }
     this.track(
       (async () => {
         let uploadSource = "'none'";
         try {
-          uploadSource = await presentation.uploadSource();
+          uploadSource = await current.uploadSource();
         } catch {
           if (!this.owner.signal.aborted) {
             this.log(

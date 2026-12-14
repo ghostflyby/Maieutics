@@ -13,6 +13,21 @@ export interface UiBridgeOptions {
 }
 /** Renderer-facing form message source shared by every host adapter. */
 export const FORM_RENDERER_SOURCE = "maieutics-form";
+
+/** State and closure updates delivered to the shared Vue form renderer. */
+export type FormRendererMessage =
+  | {
+    readonly source: "maieutics-form";
+    readonly type: "state";
+    readonly modelId: string;
+    readonly state: Record<string, unknown>;
+  }
+  | {
+    readonly source: "maieutics-form";
+    readonly type: "closed";
+    readonly modelId: string;
+    readonly code?: string;
+  };
 const TARGET = "maieutics.form";
 
 export class UiBridge {

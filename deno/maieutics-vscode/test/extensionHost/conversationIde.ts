@@ -9,8 +9,9 @@ export async function testHiddenConversationIdeAsync(): Promise<void> {
   const extension = vscode.extensions.getExtension("ghostflyby.maieutics-vscode");
   if (!extension) throw new Error("Maieutics extension missing");
   const deadline = new AbortController();
+  let stage = "projection";
   const timer = setTimeout(
-    () => deadline.abort(new Error("Hidden-view IDE conformance exceeded its budget")),
+    () => deadline.abort(new Error(`Hidden-view IDE conformance exceeded its budget: ${stage}`)),
     20_000,
   );
   const owner = new IdeRequestOwner();
@@ -35,12 +36,12 @@ export async function testHiddenConversationIdeAsync(): Promise<void> {
     sessionInfo: () => Promise.resolve({ id: sessionId, turns: 0 }),
     async *conversationEvents(_id: string, signal: AbortSignal) {
       projectionStarted.resolve();
+      signal.addEventListener("abort", () => projectionClosed.resolve(), { once: true });
       yield {
         type: "view.snapshot",
         page: { sessionId, epoch: "hidden", revision: "0", total: 0, entries: [] },
       };
       await abort(signal);
-      projectionClosed.resolve();
     },
     async *events(_id: string, options: { signal: AbortSignal }) {
       yield { type: "hello" };
@@ -92,8 +93,10 @@ export async function testHiddenConversationIdeAsync(): Promise<void> {
       (task) => cleanup.push(task),
     );
     await waitForStartup(projectionStarted.promise, deadline.signal);
+    stage = "action";
     announce.resolve();
     const actionSignal = await waitForStartup(actionStarted.promise, deadline.signal);
+    stage = "hide";
     cover = vscode.window.createWebviewPanel(
       "maieutics-cover",
       "Hide observer",
@@ -101,11 +104,13 @@ export async function testHiddenConversationIdeAsync(): Promise<void> {
       {},
     );
     await waitForStartup(projectionClosed.promise, deadline.signal);
+    stage = "execute";
     if (actionSignal.aborted || observerSignal?.aborted !== false) {
       throw new Error("Hiding a webview cancelled its connection-owned edit");
     }
     actionFinished.resolve({ applied: true });
     await waitForStartup(answered.promise, deadline.signal);
+    stage = "replay";
     await owner.respond(request, {
       execute: () => {
         throw new Error("An edit was replayed");

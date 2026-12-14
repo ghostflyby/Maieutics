@@ -1,18 +1,17 @@
 import type { FrontendClient } from "./client.ts";
 import { OutputRenderingBridge } from "./outputRendering.ts";
 import { AttachmentUploadGateway } from "./attachmentUploadGateway.ts";
-import { WebviewActorServer } from "./webviewActorServer.ts";
+import type { WebviewActorServer } from "./webviewActorServer.ts";
 import { UiBridgeViews } from "./uiBridge.ts";
 import { waitForStartup } from "./startupWait.ts";
+import type { FormRendererMessage } from "../maieutics-output-client/formBridge.ts";
+import type { OutputResponse } from "../maieutics-output-client/types.d.ts";
 
 interface Options {
   readonly sessionId: string;
-  readonly generation: string;
   readonly signal: AbortSignal;
   client(): Promise<FrontendClient>;
-  post(message: unknown): Promise<void>;
-  /** Raw Webview delivery for Actor frames (the envelope is added by the server). */
-  postFrame(message: unknown): void | PromiseLike<unknown>;
+  readonly actors: WebviewActorServer;
   externalUri(url: string): Promise<string>;
   writeClipboard(text: string): Promise<void>;
   log(message: string): void;
@@ -22,7 +21,6 @@ interface Options {
 export class ConversationPresentation {
   private readonly uploads: AttachmentUploadGateway;
   private readonly rendering: OutputRenderingBridge;
-  private readonly actors: WebviewActorServer<object>;
   private readonly forms: UiBridgeViews<object>;
   private readonly owner = {};
   private closing: Promise<void> | undefined;
@@ -50,7 +48,7 @@ export class ConversationPresentation {
           capabilities.rendering.progressiveVersion === 1 ? progressive : undefined,
         );
       },
-      post: options.post,
+      post: (message) => options.actors.postView("presentation", message as OutputResponse),
       log: options.log,
     });
     this.forms = new UiBridgeViews({
@@ -63,17 +61,14 @@ export class ConversationPresentation {
         if (!capabilities.comm) throw new Error("comm_unavailable");
         return client.commSocket(sessionId, { signal });
       },
-      post: (_owner, message) => this.actors.post(message),
+      post: (_owner, message) => options.actors.notifyView("form", message as FormRendererMessage),
       log: options.log,
     });
-    this.actors = new WebviewActorServer({
-      generation: options.generation,
-      owner: this.owner,
-      handleFormMessage: (owner, message) => this.forms.handleRendererMessage(owner, message),
-      post: options.postFrame,
-      signal: options.signal,
-      log: options.log,
-    });
+  }
+  /** Serves the host form surface; the connection immediately precedes this instance. */
+  async handleFormMessage(message: unknown): Promise<void> {
+    if (this.options.signal.aborted) return;
+    await this.forms.handleRendererMessage(this.owner, message);
   }
   uploadSource(): Promise<string> {
     return this.uploads.uploadSource(this.options.signal);
@@ -89,13 +84,6 @@ export class ConversationPresentation {
       handle,
     );
   }
-  receiveActor(value: unknown): boolean {
-    if (this.options.signal.aborted) return false;
-    return this.actors.receive(value);
-  }
-  openActors(): void {
-    if (!this.options.signal.aborted) this.actors.open();
-  }
   async receive(message: unknown): Promise<void> {
     if (this.options.signal.aborted) return;
     await this.rendering.handle(message, { waitForIdle: false });
@@ -104,7 +92,6 @@ export class ConversationPresentation {
     this.closing ??= (async () => {
       const results = await Promise.allSettled([
         this.rendering.dispose(),
-        this.actors.dispose(),
         this.forms.dispose(),
         this.uploads.dispose(),
       ]);

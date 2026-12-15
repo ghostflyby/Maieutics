@@ -3,6 +3,8 @@ import {
   defineExtensionPoint,
   defineTool,
   schema,
+  type SystemPrompt,
+  type Tool,
   ToolError,
 } from "@maieutics/plugin-sdk";
 
@@ -70,7 +72,7 @@ function formatSection(
   return header + bounded;
 }
 
-export const instructions = defineExtensionPoint("SystemPrompt", async (context) => {
+export const instructions: SystemPrompt = defineExtensionPoint("SystemPrompt", async (context) => {
   const options = readPromptOptions(context.options);
   let roots: readonly { uri: string; kind: "workspace" | "project"; name: string }[];
   try {
@@ -154,7 +156,7 @@ function isAbsentFileError(code: string | undefined): boolean {
     code === "workspace_symbolic_link_not_allowed";
 }
 
-export const readInstructions = defineTool({
+export const readInstructions: Tool = defineTool({
   name: TOOL_NAME,
   description: "Reads bounded workspace AGENTS.md instructions for a directory and its " +
     "ancestors. Call it before changing files in an unfamiliar subtree; nested " +

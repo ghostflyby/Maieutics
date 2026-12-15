@@ -4,7 +4,7 @@
  * the renderer bridge stay injectable and unit-tested.
  */
 
-import { pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
+import { pluginApprovalActive, pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
 import type { PluginInfo } from "./protocol.ts";
 
 /** Approval states the surface reports; unknown states read as pending. */
@@ -47,8 +47,7 @@ export function pluginPicks(plugins: readonly PluginInfo[]): PluginPick[] {
     return rank(left) - rank(right) || left.id.localeCompare(right.id);
   });
   return ranked.map((plugin) => {
-    const approved = plugin.approvalState === "Approved" ||
-      plugin.approvalState === "Exempt" || plugin.approvalState === "BuiltIn";
+    const approved = pluginApprovalActive(plugin.approvalState);
     const actionable = approved && (plugin.form !== null && plugin.form !== undefined ||
       (plugin.pageUrl !== null && plugin.pageUrl !== undefined && plugin.pageUrl.length > 0));
     return {

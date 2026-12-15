@@ -1,6 +1,6 @@
 /// <reference path="../vue-shims.d.ts" />
 import { probeRequest } from "../maieutics-frontend/modelProbes.ts";
-import { pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
+import { pluginApprovalActive, pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
 import type { PluginViewResponse, PluginViews } from "../maieutics-frontend/frontendProtocol.ts";
 import { type App, createApp, ref, type ShallowRef, shallowRef } from "vue";
 import {
@@ -1199,7 +1199,7 @@ export class BrowserApplication {
                 );
                 const selected = result?.plugins?.find((item) => item.id === plugin);
                 const page = pluginPagePath(selected?.pageUrl, plugin);
-                if (!page || selected?.approvalState !== "Approved") {
+                if (!page || !pluginApprovalActive(selected?.approvalState)) {
                   throw new Error(
                     "unavailable_plugin_page",
                   );

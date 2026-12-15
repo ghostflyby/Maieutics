@@ -9,3 +9,8 @@ export function pluginPagePath(value: unknown, id: string): string | undefined {
   if (!value.startsWith(prefix) || !/^\d+-[0-9a-f]{64}\/$/.test(value.slice(prefix.length))) return;
   return value;
 }
+
+/** Whether a plugin's approval state may expose interactive plugin surfaces. */
+export function pluginApprovalActive(state: string | undefined): boolean {
+  return state === "Approved" || state === "Exempt" || state === "BuiltIn";
+}

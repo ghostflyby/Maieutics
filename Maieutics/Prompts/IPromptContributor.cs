@@ -9,7 +9,9 @@ internal sealed record PromptSegmentCandidate(
     PromptPhase? Phase = null,
     int? Priority = null,
     PromptApplicability? AppliesTo = null,
-    bool Truncated = false);
+    bool Truncated = false,
+    string? Source = null,
+    PromptSourceKind? SourceKind = null);
 
 /// <summary>Resolved per-contributor configuration from the active configuration snapshot.</summary>
 internal sealed record PromptContributorConfig

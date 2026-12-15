@@ -1,6 +1,7 @@
 using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.Persistence;
+using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Prompts;
 using Maieutics.Skills;
@@ -99,7 +100,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         ISystemPromptSource? systemPrompts = null,
         AgentInteractionTools? interactionTools = null,
         AIFunction? readTextTool = null,
-        Execution.WorkspaceInstructions? instructions = null,
         Memory.MemoryStore? memory = null,
         Execution.WorkspaceCheckpointStore? checkpoints = null,
         Execution.AgentPlanStore? plans = null,
@@ -127,11 +127,10 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         {
             new SessionTitlePromptContributor(),
             new SubagentTaskPromptContributor(),
-            new OutputTargetPromptContributor()
+            new OutputTargetFallbackPromptContributor(OutputTargetFallbackNeeded)
         };
         if (skillCatalog is not null) contributors.Add(new SkillsPromptContributor(skillCatalog, readTextTool));
         if (memory is not null) contributors.Add(new MemoryPromptContributor(memory));
-        if (instructions is not null) contributors.Add(new WorkspaceInstructionsPromptContributor(instructions));
         if (systemPrompts is not null)
             contributors.Add(new PluginPromptContributor(systemPrompts, runtimeConfiguration));
         _promptOrchestrator = new PromptOrchestrator(contributors, runtimeConfiguration, PromptReports);
@@ -141,6 +140,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     internal SessionTitleService Titles { get; }
 
     internal PromptCompositionReportStore PromptReports { get; }
+
+    private bool OutputTargetFallbackNeeded()
+    {
+        return _systemPrompts is not PluginHostManager pluginHosts ||
+               !pluginHosts.IsBuiltInPluginAvailable("builtin:output-target");
+    }
 
     public bool PersistenceEnabled => _storeFactory is not null;
 

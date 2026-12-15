@@ -25,6 +25,7 @@ internal static class ContributionKindCatalog
         InstructionSurfaceContributionKind.Instance,
         ModelProviderContributionKind.Instance,
         new WorkerProviderKind(Control.ReplExtensionPointName.Command),
+        new WorkerProviderKind(Control.ReplExtensionPointName.Tool),
         new WorkerProviderKind(Control.ReplExtensionPointName.ContextProvider),
         new WorkerProviderKind(Control.ReplExtensionPointName.ResourceProvider),
         SandboxProfileContributionKind.Instance,

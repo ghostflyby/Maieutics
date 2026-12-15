@@ -544,7 +544,7 @@ public sealed class WorkspaceToolsTests
             using var commandHost = commandBuilder.Build();
             Assert.Equal(commandRoot, commandHost.Services.GetRequiredService<Workspace>().Capture().RootPath);
             Assert.Equal([
-                "list_directory", "read_text", "search_text", "read_instructions", "memory_list",
+                "list_directory", "read_text", "search_text", "memory_list",
                 "memory_write", "memory_delete", "write_text", "edit_text", "apply_patch", "list_resources",
                 "repl_execute", "repl_create", "repl_list", "repl_restart", "repl_close", "agent_spawn",
                 "task_wait", "task_cancel", "update_plan",

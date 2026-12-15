@@ -99,11 +99,14 @@ internal sealed class PromptOrchestrator
                 var candidatePhase = config?.Phase ?? candidate.Phase ?? contributor.Phase;
                 var candidatePriority = ClampPriority(
                     config?.Priority ?? candidate.Priority ?? contributor.Priority);
+                var candidateSource = candidate.Source ?? contributor.Source;
+                var candidateSourceKind = candidate.SourceKind ?? contributor.SourceKind;
                 if (candidate.AppliesTo is { } applicability && !applicability.Matches(context))
                 {
                     composed.Add(new ComposedSegment(
                         Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
-                            PromptEntryStatus.Filtered, "not applicable to this run", 0, false),
+                            PromptEntryStatus.Filtered, "not applicable to this run", 0, false,
+                            candidateSource, candidateSourceKind),
                         null));
                     continue;
                 }
@@ -112,7 +115,7 @@ internal sealed class PromptOrchestrator
                 {
                     composed.Add(new ComposedSegment(
                         Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
-                            PromptEntryStatus.Empty, null, 0, false),
+                            PromptEntryStatus.Empty, null, 0, false, candidateSource, candidateSourceKind),
                         null));
                     continue;
                 }
@@ -126,7 +129,8 @@ internal sealed class PromptOrchestrator
                     {
                         composed.Add(new ComposedSegment(
                             Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
-                                PromptEntryStatus.BudgetExceeded, "contributor character budget exhausted", 0, false),
+                                PromptEntryStatus.BudgetExceeded, "contributor character budget exhausted", 0, false,
+                                candidateSource, candidateSourceKind),
                             null));
                         continue;
                     }
@@ -141,14 +145,14 @@ internal sealed class PromptOrchestrator
                 }
 
                 contributedCharacters += content.Length;
-                var section = contributor.SourceKind == PromptSourceKind.Plugin
-                    ? $"SystemPrompt {JsonEncodedText.Encode(contributor.Source)}/{candidate.Name}\n\n{content}"
+                var section = candidateSourceKind == PromptSourceKind.Plugin
+                    ? $"SystemPrompt {JsonEncodedText.Encode(candidateSource)}/{candidate.Name}\n\n{content}"
                     : content;
                 composed.Add(new ComposedSegment(
                     Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
                         PromptEntryStatus.Included,
                         truncated ? "truncated by the contributor character budget" : null,
-                        content.Length, truncated),
+                        content.Length, truncated, candidateSource, candidateSourceKind),
                     section));
             }
         }
@@ -215,13 +219,15 @@ internal sealed class PromptOrchestrator
         PromptEntryStatus status,
         string? reason,
         int characters,
-        bool truncated)
+        bool truncated,
+        string? source = null,
+        PromptSourceKind? sourceKind = null)
     {
         return new PromptCompositionEntryReport(
             contributor.Id,
-            contributor.Source,
+            source ?? contributor.Source,
             name,
-            contributor.SourceKind,
+            sourceKind ?? contributor.SourceKind,
             phase,
             priority,
             status,

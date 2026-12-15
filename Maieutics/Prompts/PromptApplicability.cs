@@ -24,6 +24,26 @@ internal sealed record PromptApplicability(
                 (context.OutputTarget is { } target && OutputTargets.Contains(target.Kind))) &&
                (Capabilities is null || Capabilities.Any(context.CapabilityNames.Contains));
     }
+
+    internal static PromptApplicability? Combine(PromptApplicability? first, PromptApplicability? second)
+    {
+        if (first is null) return second;
+        if (second is null) return first;
+        return new PromptApplicability(
+            Intersect(first.Tools, second.Tools),
+            Intersect(first.Mcp, second.Mcp),
+            Intersect(first.Extensions, second.Extensions),
+            Intersect(first.RunKinds, second.RunKinds),
+            Intersect(first.OutputTargets, second.OutputTargets),
+            Intersect(first.Capabilities, second.Capabilities));
+    }
+
+    private static IReadOnlyCollection<T>? Intersect<T>(IReadOnlyCollection<T>? first, IReadOnlyCollection<T>? second)
+    {
+        if (first is null) return second;
+        if (second is null) return first;
+        return first.Where(second.Contains).ToArray();
+    }
 }
 
 internal static class PromptCapabilityNames

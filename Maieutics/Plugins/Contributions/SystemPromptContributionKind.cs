@@ -48,7 +48,8 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
 
     internal static bool TryRead(JsonElement value, string source,
         out IReadOnlyList<SystemPromptContribution> entries, out string? error,
-        PromptPhase defaultPhase = PromptPhase.Session, int defaultPriority = 0)
+        PromptPhase defaultPhase = PromptPhase.Session, int defaultPriority = 0,
+        PromptApplicability? defaultApplicability = null)
     {
         entries = [];
         error = "Expected a bounded array of unique named system instructions with supported fields.";
@@ -103,7 +104,8 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
 
             characters += content.Length;
             if (characters > MaximumSourceCharacters) return false;
-            result.Add(new(source, name, content, appliesTo, phase ?? defaultPhase, priority ?? defaultPriority,
+            result.Add(new(source, name, content, PromptApplicability.Combine(appliesTo, defaultApplicability),
+                phase ?? defaultPhase, priority ?? defaultPriority,
                 truncated));
         }
         entries = result.ToArray();
@@ -111,7 +113,7 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
         return true;
     }
 
-    private static bool TryReadApplicability(JsonElement value, out PromptApplicability? applicability)
+    internal static bool TryReadApplicability(JsonElement value, out PromptApplicability? applicability)
     {
         applicability = null;
         if (value.ValueKind != JsonValueKind.Object) return false;

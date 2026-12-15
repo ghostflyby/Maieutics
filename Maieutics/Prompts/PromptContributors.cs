@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
-using Maieutics.Execution;
 using Maieutics.Memory;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Skills;
@@ -119,8 +118,10 @@ internal sealed class SubagentTaskPromptContributor : IPromptContributor
     }
 }
 
-/// <summary>The output consumer's media capabilities, emitted for every run target.</summary>
-internal sealed class OutputTargetPromptContributor : IPromptContributor
+/// <summary>Fallback for the output-target capabilities when the built-in Deno plugin is
+/// unavailable, such as in a minimal host without a plugin host or with plugin
+/// contributions disabled.</summary>
+internal sealed class OutputTargetFallbackPromptContributor(Func<bool> shouldEmit) : IPromptContributor
 {
     public string Id => "builtin:output-target";
     public string Source => "builtin:output-target";
@@ -134,37 +135,11 @@ internal sealed class OutputTargetPromptContributor : IPromptContributor
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (!shouldEmit()) return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
         return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>(
             context.OutputTarget is { } target
                 ? [new PromptSegmentCandidate("output-target", target.Instructions)]
                 : []);
-    }
-}
-
-/// <summary>Workspace and mounted-project instruction files.</summary>
-internal sealed class WorkspaceInstructionsPromptContributor(WorkspaceInstructions instructions) : IPromptContributor
-{
-    public string Id => "builtin:agents-md";
-    public string Source => "builtin:agents-md";
-    public PromptSourceKind SourceKind => PromptSourceKind.BuiltInCSharp;
-    public PromptPhase Phase => PromptPhase.Workspace;
-    public int Priority => 0;
-
-    public async Task<IReadOnlyList<PromptSegmentCandidate>> CollectAsync(
-        PromptComposeContext context,
-        PromptContributorConfig? config,
-        CancellationToken cancellationToken)
-    {
-        var sections = await instructions.ComposeAsync(cancellationToken).ConfigureAwait(false);
-        var candidates = new List<PromptSegmentCandidate>(sections.Length);
-        for (var index = 0; index < sections.Length; index++)
-        {
-            candidates.Add(new PromptSegmentCandidate(
-                index == 0 ? "workspace" : $"workspace-{index + 1}",
-                sections[index]));
-        }
-
-        return candidates;
     }
 }
 
@@ -197,7 +172,11 @@ internal sealed class PluginPromptContributor(
                 entryConfig?.Phase ?? entry.Phase,
                 entryConfig?.Priority ?? entry.Priority,
                 entry.AppliesTo,
-                entry.Truncated));
+                entry.Truncated,
+                entry.Source,
+                entry.Source.StartsWith("builtin:", StringComparison.Ordinal)
+                    ? PromptSourceKind.BuiltInPlugin
+                    : PromptSourceKind.Plugin));
         }
 
         return candidates;

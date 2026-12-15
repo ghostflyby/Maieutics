@@ -661,10 +661,6 @@ public static class MaieuticsHost
                 // the legacy containment-only posture.
                 acquirer: services.GetRequiredService<PermissionPolicyAcquirer>(),
                 imageStore: services.GetService<IAgentObjectStore>()));
-        builder.Services.AddSingleton(static services =>
-            new WorkspaceInstructions(
-                services.GetRequiredService<Workspace>(),
-                services.GetRequiredService<PermissionPolicyAcquirer>()));
         builder.Services.AddSingleton(static services => new MemoryStore(
             services.GetRequiredService<ApplicationPaths>().AgentMemoryPath,
             () => services.GetService<Workspace>()?.RootPath));
@@ -703,7 +699,6 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<IReadOnlyList<AIFunction>>(static services =>
         [
             .. services.GetRequiredService<WorkspaceFunctions>().Functions,
-            .. services.GetRequiredService<WorkspaceInstructions>().Functions,
             .. services.GetRequiredService<MemoryFunctions>().Functions,
             .. services.GetRequiredService<WorkspaceEditFunctions>().Functions,
             .. services.GetRequiredService<ResourceFunctions>().Functions,
@@ -930,7 +925,6 @@ public static class MaieuticsHost
             services.GetService<Skills.SkillCatalog>(), titleMode,
             services.GetRequiredService<ISystemPromptSource>(), interactionTools,
             services.GetRequiredService<WorkspaceFunctions>().Functions.Single(static tool => tool.Name == "read_text"),
-            services.GetRequiredService<WorkspaceInstructions>(),
             services.GetRequiredService<MemoryStore>(),
             services.GetRequiredService<WorkspaceCheckpointStore>(),
             plans: services.GetService<AgentPlanStore>(),

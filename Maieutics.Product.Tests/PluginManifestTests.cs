@@ -704,7 +704,7 @@ public sealed class PluginManifestTests
         Assert.Contains(
             $"known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
             $"SystemPrompt, {InstructionSurfaceContributionKind.ExtensionKind}, " +
-            $"{ModelProviderContributionKind.Instance.KindName}, Command, ContextProvider, ResourceProvider, SandboxProfile",
+            $"{ModelProviderContributionKind.Instance.KindName}, Command, Tool, ContextProvider, ResourceProvider, SandboxProfile",
             diagnostic);
         Assert.DoesNotContain("recommended", diagnostic);
 
@@ -715,7 +715,7 @@ public sealed class PluginManifestTests
         Assert.EndsWith(
             $"(known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
             $"SystemPrompt, {InstructionSurfaceContributionKind.ExtensionKind}, " +
-            $"{ModelProviderContributionKind.Instance.KindName}, Command, ContextProvider, ResourceProvider, SandboxProfile).",
+            $"{ModelProviderContributionKind.Instance.KindName}, Command, Tool, ContextProvider, ResourceProvider, SandboxProfile).",
             diagnostic);
     }
 

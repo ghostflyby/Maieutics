@@ -113,7 +113,7 @@ public sealed class PluginSystemPromptTests
         await using var root = TempArea.Create("system-prompt-context");
         await using var approvals = TempArea.Create("system-prompt-approvals");
         await WritePluginAsync(root.Path,
-            """{"entrypoints":{"worker":{"main":["./mod.ts"]}},"extensions":{"SystemPrompt":[{"provider":"main","phase":"workspace","priority":3}]}}""",
+            """{"entrypoints":{"worker":{"main":["./mod.ts"]}},"extensions":{"SystemPrompt":[{"provider":"main","phase":"workspace","priority":3,"appliesTo":{"runKinds":["root"]}}]}}""",
             budget.Token);
         await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, budget.Token,
             SeedApprovals(root.Path, approvals.Path));
@@ -151,6 +151,7 @@ public sealed class PluginSystemPromptTests
         Assert.Equal("generated", capturedEntry.Content);
         Assert.Equal(PromptPhase.Workspace, capturedEntry.Phase);
         Assert.Equal(3, capturedEntry.Priority);
+        Assert.Equal([AgentRunKind.Root], capturedEntry.AppliesTo?.RunKinds);
     }
 
     [Theory(Timeout = 60_000)]

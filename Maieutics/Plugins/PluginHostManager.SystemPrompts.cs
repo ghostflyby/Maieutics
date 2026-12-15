@@ -68,6 +68,19 @@ internal sealed partial class PluginHostManager
         }
     }
 
+    /// <summary>Whether the named embedded built-in plugin is present and its contributions
+    /// are currently enabled. Used by the host fallback for semantics that survive a
+    /// missing or disabled plugin host (for example the output-target instruction).</summary>
+    internal bool IsBuiltInPluginAvailable(string pluginId)
+    {
+        lock (_gate)
+        {
+            if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return false;
+            return _descriptors.Any(descriptor =>
+                descriptor.Id == pluginId && descriptor.IsBuiltIn);
+        }
+    }
+
     private async Task<IReadOnlyList<SystemPromptContribution>> CollectSystemPromptsAsync(
         PromptComposeContext? context,
         JsonElement? options,
@@ -140,7 +153,7 @@ internal sealed partial class PluginHostManager
                     request, budget.Token, cancellationToken).ConfigureAwait(false);
                 if (outcome?.Value is not { } value) continue;
                 if (SystemPromptContributionKind.TryRead(value, descriptor.Id, out var parsed, out var error,
-                        providerDeclaration.Phase, providerDeclaration.Priority))
+                        providerDeclaration.Phase, providerDeclaration.Priority, providerDeclaration.AppliesTo))
                     entries.AddRange(parsed);
                 else
                     _logger.LogWarning("Plugin '{PluginId}' SystemPrompt hook rejected: {Reason}", descriptor.Id, error);
@@ -202,6 +215,7 @@ internal sealed partial class PluginHostManager
 
         var phase = PromptPhase.Session;
         var priority = 0;
+        PromptApplicability? appliesTo = null;
         var fields = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in entry.Data.EnumerateObject())
         {
@@ -220,15 +234,19 @@ internal sealed partial class PluginHostManager
                         !property.Value.TryGetInt32(out priority) ||
                         priority is < -1000 or > 1000) return null;
                     break;
+                case "appliesTo":
+                    if (!SystemPromptContributionKind.TryReadApplicability(property.Value, out appliesTo)) return null;
+                    break;
                 default:
                     return null;
             }
         }
 
-        return new SystemPromptProviderDeclaration(export, phase, priority);
+        return new SystemPromptProviderDeclaration(export, phase, priority, appliesTo);
     }
 
-    private sealed record SystemPromptProviderDeclaration(string Export, PromptPhase Phase, int Priority);
+    private sealed record SystemPromptProviderDeclaration(
+        string Export, PromptPhase Phase, int Priority, PromptApplicability? AppliesTo);
 
     private async Task<ExtensionCallOutcome?> InvokeSystemPromptAsync(PluginDescriptor descriptor, PluginRegistration registration,
         JsonElement request, CancellationToken budget, CancellationToken caller)

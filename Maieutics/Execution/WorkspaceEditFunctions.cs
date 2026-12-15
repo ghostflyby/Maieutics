@@ -36,6 +36,7 @@ internal sealed class WorkspaceEditFunctions
     private readonly int _maximumDiffBytes;
     private readonly int _maximumDiffLines;
     private readonly IWorkspaceIoBridge? _bridge;
+    private readonly InstructionSurfaceRegistry _instructionSurfaces;
     private readonly SemaphoreSlim[] _diskEdits = Enumerable.Range(0, 32)
         .Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
@@ -51,12 +52,14 @@ internal sealed class WorkspaceEditFunctions
         int maximumDiffBytes = DefaultMaximumDiffBytes,
         int maximumDiffLines = DefaultMaximumDiffLines,
         IWorkspaceIoBridge? bridge = null,
-        WorkspaceCheckpointStore? checkpoints = null)
+        WorkspaceCheckpointStore? checkpoints = null,
+        InstructionSurfaceRegistry? instructionSurfaces = null)
     {
         Changes = new WorkspaceChangeJournal(checkpoints);
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _acquirer = acquirer;
         _bridge = bridge;
+        _instructionSurfaces = instructionSurfaces ?? InstructionSurfaceRegistry.Core;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumWriteBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumEditedFileBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumDiffBytes);
@@ -164,7 +167,7 @@ internal sealed class WorkspaceEditFunctions
         // An empty relative path (the bare workspace://local/ prefix) is no instruction
         // surface; the URI resolution produces its own typed failure later.
         if (string.IsNullOrWhiteSpace(relativePath) ||
-            !InstructionSurface.IsInstructionSurface(relativePath))
+            !_instructionSurfaces.IsInstructionSurface(relativePath))
         {
             return;
         }
@@ -173,7 +176,8 @@ internal sealed class WorkspaceEditFunctions
                         AgentSessionId.TryParse(text, out var parsed)
             ? parsed
             : (AgentSessionId?)null;
-        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, relativePath, sessionId);
+        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, relativePath, sessionId,
+            _instructionSurfaces);
     }
 
     /// <summary>Enforces the session's write policy on one workspace write target — the
@@ -640,7 +644,8 @@ internal sealed class WorkspaceEditFunctions
             if (snapshot.Version != change.WorkspaceVersion || snapshot.ToPhysicalPath(path.Segments) != change.PhysicalPath)
                 throw ReviewConflict();
             _ = snapshot.ResolveWriteTarget(change.Uri);
-            WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, WorkspaceRelativePath(change.Uri) ?? "", sessionId);
+            WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, WorkspaceRelativePath(change.Uri) ?? "",
+                sessionId, _instructionSurfaces);
             WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Write,
                 change.PhysicalPath, change.Path, sessionId);
             WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Read,
@@ -728,7 +733,8 @@ internal sealed class WorkspaceEditFunctions
             if (!string.Equals(physical, file.PhysicalPath, StringComparison.Ordinal))
                 throw CheckpointConflict();
             var relative = WorkspaceRelativePath(file.Uri) ?? "";
-            WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, relative, sessionId);
+            WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, relative, sessionId,
+                _instructionSurfaces);
             WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Write,
                 physical, file.Path, sessionId);
             WorkspacePermissionSurface.Enforce(_acquirer, _workspace, PermissionKind.Read,

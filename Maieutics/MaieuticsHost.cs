@@ -16,6 +16,7 @@ using Maieutics.Permissions;
 using Maieutics.Persistence;
 using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
+using Maieutics.Prompts;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
 using Maieutics.Providers.Gemini;
@@ -462,7 +463,8 @@ public static class MaieuticsHost
                 services.GetRequiredService<PermissionPolicyAcquirer>(),
                 // Broker parity for the script surface: judge against the session's cached
                 // REPL policy when one exists (the same snapshot its child resolves through).
-                services.GetRequiredService<ReplOwnerPolicyCache>().TryGet));
+                services.GetRequiredService<ReplOwnerPolicyCache>().TryGet,
+                services.GetRequiredService<InstructionSurfaceRegistry>()));
         // Deferred: resolving the real presenter here would close a construction cycle
         // back into MaieuticsRuntimeConfiguration (it consumes IMcpElicitationPresenter).
         builder.Services.AddSingleton<IMcpElicitationPresenter>(static services =>
@@ -522,14 +524,22 @@ public static class MaieuticsHost
             pluginApprovalsPath,
             services.GetService<Skills.SkillCatalog>(),
             BuildPluginManifestVariables(services, pluginsRoot),
-            () => services.GetRequiredService<Workspace>().RootPath));
+            () => services.GetRequiredService<Workspace>().RootPath,
+            new PluginWorkspaceCapabilities(
+                services.GetRequiredService<Workspace>(),
+                services.GetRequiredService<PermissionPolicyAcquirer>()),
+            includeBuiltInPlugins: true,
+            windowsPipeBootstrap: OperatingSystem.IsWindows()
+                ? services.GetRequiredService<IWindowsPipeBootstrap>()
+                : null));
         // The host manager is the kernel-facing REPL policy registrar (ADR 0020 decision 1): the
         // session factory pre-caches a REPL's policy through it before the host derives the REPL.
         builder.Services.AddSingleton<IReplPolicyRegistrar>(static services =>
             services.GetRequiredService<PluginHostManager>());
-        builder.Services.AddSingleton<ISystemPromptSource>(static services => new SystemPromptCatalog(
-            [],
-            services.GetRequiredService<PluginHostManager>()));
+        builder.Services.AddSingleton<ISystemPromptSource>(static services =>
+            services.GetRequiredService<PluginHostManager>());
+        builder.Services.AddSingleton(services => new InstructionSurfaceRegistry(
+            () => services.GetRequiredService<PluginHostManager>().GetInstructionSurfacePatterns()));
         builder.Services.AddHostedService(static services => services.GetRequiredService<PluginHostManager>());
         builder.Services.AddSingleton(services =>
         {
@@ -654,10 +664,6 @@ public static class MaieuticsHost
                 // the legacy containment-only posture.
                 acquirer: services.GetRequiredService<PermissionPolicyAcquirer>(),
                 imageStore: services.GetService<IAgentObjectStore>()));
-        builder.Services.AddSingleton(static services =>
-            new WorkspaceInstructions(
-                services.GetRequiredService<Workspace>(),
-                services.GetRequiredService<PermissionPolicyAcquirer>()));
         builder.Services.AddSingleton(static services => new MemoryStore(
             services.GetRequiredService<ApplicationPaths>().AgentMemoryPath,
             () => services.GetService<Workspace>()?.RootPath));
@@ -671,7 +677,8 @@ public static class MaieuticsHost
                 // writes to AGENTS.md/.agents would inherit the legacy containment-only posture.
                 acquirer: services.GetRequiredService<PermissionPolicyAcquirer>(),
                 bridge: services.GetRequiredService<IWorkspaceIoBridge>(),
-                checkpoints: services.GetRequiredService<WorkspaceCheckpointStore>()));
+                checkpoints: services.GetRequiredService<WorkspaceCheckpointStore>(),
+                instructionSurfaces: services.GetRequiredService<InstructionSurfaceRegistry>()));
         builder.Services.AddSingleton<SubagentEventBuffer>();
         builder.Services.AddSingleton<AgentRequestRegistry>();
         // The task-plane tools share the built-in task:// provider instance that the resource
@@ -679,6 +686,7 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<TaskResourceProvider>(static services =>
             (TaskResourceProvider)services.GetRequiredService<ResourceRegistry>()
                 .Providers.Single(provider => provider.Id == TaskResourceProvider.Scheme));
+        builder.Services.AddSingleton<PromptCompositionReportStore>();
         builder.Services.AddSingleton(static services =>
             new AgentSubagentFunctions(
                 services.GetRequiredService<TaskResourceProvider>(),
@@ -694,7 +702,6 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<IReadOnlyList<AIFunction>>(static services =>
         [
             .. services.GetRequiredService<WorkspaceFunctions>().Functions,
-            .. services.GetRequiredService<WorkspaceInstructions>().Functions,
             .. services.GetRequiredService<MemoryFunctions>().Functions,
             .. services.GetRequiredService<WorkspaceEditFunctions>().Functions,
             .. services.GetRequiredService<ResourceFunctions>().Functions,
@@ -742,7 +749,11 @@ public static class MaieuticsHost
                     .Features.Get<IServerAddressesFeature>();
                 var address = addresses?.Addresses.FirstOrDefault();
                 if (address is not null && Uri.TryCreate(address, UriKind.Absolute, out var uri))
-                    controlHost.SetControlAddress($"{uri.Host}:{uri.Port}");
+                {
+                    var boundAddress = $"{uri.Host}:{uri.Port}";
+                    controlHost.SetControlAddress(boundAddress);
+                    application.Services.GetRequiredService<IWindowsPipeBootstrap>().SetControlAddress(boundAddress);
+                }
             });
 
         application.Services.GetRequiredService<ReplEvalWebSocketHost>().MapEndpoint(application);
@@ -921,10 +932,11 @@ public static class MaieuticsHost
             services.GetService<Skills.SkillCatalog>(), titleMode,
             services.GetRequiredService<ISystemPromptSource>(), interactionTools,
             services.GetRequiredService<WorkspaceFunctions>().Functions.Single(static tool => tool.Name == "read_text"),
-            services.GetRequiredService<WorkspaceInstructions>(),
             services.GetRequiredService<MemoryStore>(),
             services.GetRequiredService<WorkspaceCheckpointStore>(),
-            plans: services.GetService<AgentPlanStore>());
+            plans: services.GetService<AgentPlanStore>(),
+            workspaceRootAccessor: () => services.GetService<Workspace>()?.RootPath,
+            promptReports: services.GetService<PromptCompositionReportStore>());
     }
 
     /// <summary>Reads the composition-root subagent configuration (ADR 0030). Enabled by

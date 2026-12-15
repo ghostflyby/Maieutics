@@ -16,6 +16,7 @@ user decisions.
 | Goal | Commands |
 | --- | --- |
 | Inspect the current environment | `%status` |
+| Inspect prompt contributors and the latest composition | `%prompts` |
 | Inspect models | `%model current`, `%model list`, `%model available` |
 | Select a session model or return to the default | `%model use`, `%model reset` |
 | Review declarations and change plugin approval | `%plugin list`, `%plugin approve`, `%plugin revoke` |

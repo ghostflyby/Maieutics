@@ -148,7 +148,8 @@ internal static class WorkspacePermissionSurface
         PermissionPolicyAcquirer? acquirer,
         Workspace workspace,
         string relativePath,
-        AgentSessionId? sessionId)
+        AgentSessionId? sessionId,
+        InstructionSurfaceRegistry? surfaces = null)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         if (acquirer is null) return;
@@ -156,7 +157,7 @@ internal static class WorkspacePermissionSurface
         // decoded physical address, so the instruction gate decodes before classifying and
         // physicalizing — an allow written with the real path must match a URI that encoded it.
         var decoded = Uri.UnescapeDataString(relativePath);
-        if (InstructionSurface.IsInstructionSurface(decoded) is false) return;
+        if ((surfaces ?? InstructionSurfaceRegistry.Core).IsInstructionSurface(decoded) is false) return;
         if (sessionId is null)
             throw InstructionForbidden(decoded);
 

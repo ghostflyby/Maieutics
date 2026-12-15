@@ -1,0 +1,13 @@
+{
+  "entrypoints": {
+    "worker": {
+      "main": ["./mod.ts"]
+    }
+  },
+  "capabilities": ["workspace.read"],
+  "extensions": {
+    "SystemPrompt": [{ "provider": "main", "phase": "workspace" }],
+    "Tool": [{ "provider": "main" }],
+    "InstructionSurface": [{ "pattern": "**/AGENTS.md" }]
+  }
+}

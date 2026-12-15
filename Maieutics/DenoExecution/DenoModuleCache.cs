@@ -23,7 +23,8 @@ internal sealed class DenoModuleCache(ApplicationPaths paths)
             if (!name.StartsWith("Deno/", StringComparison.Ordinal)) continue;
             var path = name["Deno/".Length..];
             if (path.Split('/')[0] is not ("maieutics-deno-repl" or "maieutics-plugin-host" or
-                "maieutics-plugin-sdk" or "maieutics-runtime" or "shared" or "maieutics-repl-client")) continue;
+                "maieutics-plugin-sdk" or "maieutics-runtime" or "shared" or "maieutics-repl-client" or
+                "maieutics-builtin-plugins")) continue;
             using var source = assembly.GetManifestResourceStream(name)
                 ?? throw new InvalidOperationException($"Missing resource '{name}'.");
             using var buffer = new MemoryStream();

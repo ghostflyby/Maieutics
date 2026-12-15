@@ -46,8 +46,7 @@ internal static class BuiltInToolClassifications
             ["edit_text"] = Mutating,
             ["apply_patch"] = Mutating,
 
-            // Workspace instruction reads and durable memory notes.
-            ["read_instructions"] = ReadOnly,
+            // Durable memory notes.
             ["memory_list"] = ReadOnly,
             ["memory_write"] = Mutating,
             ["memory_delete"] = Destructive,

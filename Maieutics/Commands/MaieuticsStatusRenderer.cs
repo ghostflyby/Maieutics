@@ -1,6 +1,7 @@
 using System.Text;
 using Maieutics.Agent;
 using Maieutics.Configuration;
+using Maieutics.Prompts;
 
 namespace Maieutics.Commands;
 
@@ -122,6 +123,36 @@ internal static class MaieuticsStatusRenderer
                 .Append(", ")
                 .Append(MarkdownText.CodeSpan("%plugin approve <id>"))
                 .AppendLine(")");
+        }
+
+        if (snapshot.Prompts is { } prompts)
+        {
+            output.Append("- Prompts: ")
+                .Append(MarkdownText.CodeSpan(prompts.EnabledContributors.ToString()))
+                .Append('/')
+                .Append(MarkdownText.CodeSpan(prompts.TotalContributors.ToString()))
+                .Append(" contributor(s) enabled (")
+                .Append(MarkdownText.CodeSpan("%prompts"))
+                .AppendLine(")");
+            if (prompts.LatestReport is { } report)
+            {
+                var included = report.Entries.Count(static entry =>
+                    entry.Status == PromptEntryStatus.Included);
+                var skipped = report.Entries.Count(static entry =>
+                    entry.Status != PromptEntryStatus.Included);
+                var truncated = report.Entries.Count(static entry => entry.Truncated);
+                output.Append("  - latest run: ")
+                    .Append(MarkdownText.CodeSpan(report.TotalCharacters.ToString()))
+                    .Append('/')
+                    .Append(MarkdownText.CodeSpan(report.MaxInstructionCharacters.ToString()))
+                    .Append(" chars, ")
+                    .Append(MarkdownText.CodeSpan(included.ToString()))
+                    .Append(" included, ")
+                    .Append(MarkdownText.CodeSpan(skipped.ToString()))
+                    .Append(" skipped, ")
+                    .Append(MarkdownText.CodeSpan(truncated.ToString()))
+                    .AppendLine(" truncated");
+            }
         }
 
         if (snapshot.McpServers.Count == 0)

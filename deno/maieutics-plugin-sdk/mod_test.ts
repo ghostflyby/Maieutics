@@ -48,6 +48,15 @@ Deno.test("defineExtensionPoint accepts a callable function", () => {
 });
 
 Deno.test("SystemPrompt supports typed callable and object hooks with the shared marker", async () => {
+  const context = {
+    workspaceRoot: "/workspace",
+    runKind: "root" as const,
+    outputTarget: null,
+    tools: [],
+    mcpServers: [],
+    capabilities: ["functionCalling"],
+    options: {},
+  };
   const fn = defineExtensionPoint("SystemPrompt", ({ workspaceRoot }) => [
     { name: "project", content: `Workspace: ${workspaceRoot}` },
   ]);
@@ -62,10 +71,10 @@ Deno.test("SystemPrompt supports typed callable and object hooks with the shared
   assertEquals((object as Record<symbol, unknown>)[ExtensionPoint.SystemPrompt], true);
   assert(typeof fn === "function");
   assert(typeof object !== "function");
-  assertEquals(await fn({ workspaceRoot: "/workspace" }), [
+  assertEquals(await fn(context), [
     { name: "project", content: "Workspace: /workspace" },
   ]);
-  assertEquals(await object.handler({ workspaceRoot: null }), [
+  assertEquals(await object.handler({ ...context, workspaceRoot: null }), [
     { name: "style", content: "Use concise prose." },
   ]);
 });

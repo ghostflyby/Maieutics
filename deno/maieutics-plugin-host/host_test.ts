@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
-import { type PluginConfig, PluginHost } from "./host.ts";
+import { dirnameOf, filePathOf, type PluginConfig, PluginHost } from "./host.ts";
 import {
   isValidReplPid,
   type ReplDeriveRequest,
@@ -1576,4 +1576,23 @@ Deno.test("plugin dependency Actors carry shared Vue refs without manually regis
     Deno.removeSync(providerDir, { recursive: true });
     Deno.removeSync(consumerDir, { recursive: true });
   }
+});
+
+Deno.test("filePathOf and dirnameOf handle POSIX, Windows drive, and UNC file URLs", () => {
+  assertEquals(
+    dirnameOf(filePathOf("file:///Users/dev/maieutics-plugin-sdk/mod.ts")),
+    "/Users/dev/maieutics-plugin-sdk",
+  );
+  assertEquals(
+    dirnameOf(filePathOf("file:///C:/Users/runner%20admin/maieutics-plugin-sdk/mod.ts")),
+    "C:\\Users\\runner admin\\maieutics-plugin-sdk",
+  );
+  assertEquals(
+    dirnameOf(filePathOf("file:///C:/mod.ts")),
+    "C:\\",
+  );
+  assertEquals(
+    dirnameOf(filePathOf("file://fileserver/share/maieutics-plugin-sdk/mod.ts")),
+    "\\\\fileserver\\share\\maieutics-plugin-sdk",
+  );
 });

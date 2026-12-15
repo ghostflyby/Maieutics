@@ -1322,6 +1322,27 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task ManagementExposesThePromptOrchestrationReport()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var harness = await StartHostAsync(token);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var runId = await harness.SubmitTurnAsync(sessionId, "hello", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        var management = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"/v1/agent/sessions/{sessionId}/management", token);
+
+        var prompts = management.GetProperty("prompts");
+        Assert.True(prompts.GetProperty("contributors").GetArrayLength() > 0);
+        var latest = prompts.GetProperty("latestReport");
+        Assert.Equal("root", latest.GetProperty("runKind").GetString());
+        Assert.True(latest.GetProperty("totalCharacters").GetInt32() > 0);
+        Assert.Contains(latest.GetProperty("entries").EnumerateArray(),
+            static entry => entry.GetProperty("status").GetString() == "Included");
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task ManagementMountsAndUnmountsProjectsFromTheAddressedSession()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

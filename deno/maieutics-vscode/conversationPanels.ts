@@ -1,4 +1,4 @@
-import { pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
+import { pluginApprovalActive, pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
 import {
   exportHistory,
   HistoryExportCapacityError,
@@ -558,7 +558,7 @@ export class ConversationPanel {
       if (request.method === "pluginPage") {
         const selected = (await client.plugins(signal)).plugins.find((item) => item.id === id);
         const path = pluginPagePath(selected?.pageUrl, id);
-        if (!path || selected?.approvalState !== "Approved") {
+        if (!path || !pluginApprovalActive(selected?.approvalState)) {
           throw new Error("unavailable_plugin_page");
         }
         signal.throwIfAborted();

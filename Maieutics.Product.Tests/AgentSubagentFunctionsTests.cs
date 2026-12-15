@@ -310,11 +310,13 @@ public sealed class AgentSubagentFunctionsTests
         using var client = new RequestToolRecorder(new ScriptedChatClient((_, _) => StreamAsync("done"), (_, _) => StreamAsync("done")));
         var profile = new AgentRunProfile(client, new AgentSessionOptions
         {
-            ComposeInstructions = async (_, token, _, _) =>
+            ComposeInstructions = async (request, token) =>
             {
                 composing.TrySetResult();
                 await release.Task.WaitAsync(token);
-                return ImmutableArray<string>.Empty;
+                return request.OutputTarget is { } target
+                    ? ImmutableArray.Create(target.Instructions)
+                    : ImmutableArray<string>.Empty;
             }
         });
         await using var manager = new MaieuticsAgentSessionManager(new FixedProfileProvider(profile), null, null,

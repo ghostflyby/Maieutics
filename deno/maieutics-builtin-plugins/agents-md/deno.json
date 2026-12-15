@@ -1,0 +1,10 @@
+{
+  "name": "@maieutics/builtin-agents-md",
+  "version": "0.1.0",
+  "exports": {
+    ".": "./mod.ts"
+  },
+  "permissions": {
+    "default": {}
+  }
+}

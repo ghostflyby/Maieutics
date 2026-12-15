@@ -158,8 +158,8 @@ Declare static entries or explicitly select a worker provider in `maieutics.json
 ```ts
 import { defineExtensionPoint } from "@maieutics/plugin-sdk";
 
-export const instructions = defineExtensionPoint("SystemPrompt", ({ workspaceRoot }) => [
-  { name: "workspace", content: `Workspace: ${workspaceRoot ?? "unset"}.` },
+export const instructions = defineExtensionPoint("SystemPrompt", ({ workspaceRoot, runKind }) => [
+  { name: "workspace", content: `Workspace: ${workspaceRoot ?? "unset"} (${runKind}).` },
 ]);
 ```
 
@@ -172,12 +172,19 @@ The configured base prompt stays first. Each contribution is sent as its own nat
 (or Anthropic `system` text block), with source/name attribution. Bodies are never joined together
 by Markdown/XML delimiters. This preserves API framing rather than promising semantic isolation
 between instructions. Built-ins precede plugins; plugins and their providers sort ordinally, with
-static entries in declaration order before worker results. The hook sees only `workspaceRoot`, never
-the base prompt, transcript or secrets. It runs once per acquisition, under one five-second
-collection wait budget. Errors and invalid results are logged and omitted without stale cached
-instructions. Revocation/removal affects subsequent acquisitions; an active run keeps its captured
-instructions. Metadata-only title requests and child-agent task prompts keep their existing
-behavior.
+static entries in declaration order before worker results. The hook receives the workspace root, run
+kind, output-target media capabilities, admitted tool names, MCP server ids, model capability names,
+and the contributor's `options` object. It never receives the base prompt, transcript, or secrets.
+It runs once per acquisition, under one five-second collection wait budget. Errors and invalid
+results are logged and omitted without stale cached instructions. Revocation/removal affects
+subsequent acquisitions; an active run keeps its captured instructions. Metadata-only title requests
+and child-agent task prompts keep their existing behavior.
+
+Entries may carry an optional `phase` (`capabilities`, `catalog`, `workspace`, `memory`, `session`,
+or `task`), an integer `priority` from -1000 through 1000, and `appliesTo` filters for `tools`,
+`mcp`, `extensions`, `runKinds`, `outputTargets`, and `capabilities`. Every declared category must
+match and at least one listed value in each category must match. Static entries default to the
+`capabilities` phase; worker entries default to `session`.
 
 Return at most 32 unique `{name, content}` entries per plugin, totalling at most 32,768 UTF-16
 units. Names are 1–64 ASCII letters/digits/`-_.`; content is nonblank and at most 16,384 units per
@@ -187,6 +194,30 @@ Unlike skills, these instructions need no body read; unlike MCP prompts, they re
 selection.
 
 See [ADR 0049](../../docs/architecture/decisions/0049-system-prompt-extensions.md) for the contract.
+
+## Declarative instruction surfaces
+
+`InstructionSurface` marks additional workspace files as instruction surfaces. Writes from the
+model's edit tools, the script bridge, and the session permission gate then require an explicit
+`instructions` allow in the calling session's policy, exactly like `AGENTS.md` and `.agents/`.
+
+```json
+{
+  "extensions": {
+    "InstructionSurface": [
+      { "pattern": "**/TASKS.md" },
+      { "pattern": "docs/agent-rules/**" }
+    ]
+  }
+}
+```
+
+Patterns are workspace-relative normalized globs (forward slashes, no `..`, no absolute paths). Up
+to 16 patterns are accepted per plugin. Catch-all patterns without a specific file or directory
+segment (`*`, `**`, `**/*`, `*.md`) are rejected. The kernel's `AGENTS.md` and `.agents/` protection
+is always active and cannot be removed by a plugin; declared patterns only add surfaces. Disabling
+or revoking the plugin withdraws its patterns immediately, and the declaration participates in the
+approval fingerprint.
 
 ## Model-callable tools
 
@@ -285,6 +316,27 @@ handler replacements; they are not limited to structured-clone values.
 Declare `ide.query` in the plugin manifest's `capabilities` list. An approved plugin worker can call
 `capabilities.ide.query("ide_diagnostics")` from `@maieutics/plugin-sdk` to receive a tool result
 envelope. Pass the tool's argument object as the second parameter when the query requires it.
+
+## Read-only workspace discovery
+
+Declare `workspace.read` in the plugin manifest's `capabilities` list. The kernel resolves every
+path through the live workspace snapshot; the plugin needs no Deno `--allow-read` grant.
+
+```ts
+const roots = await capabilities.workspace.getRoots();
+const agents = await capabilities.workspace.readText("workspace://local/AGENTS.md");
+const listing = await capabilities.workspace.listEntries("workspace://local", { maxDepth: 2 });
+const stat = await capabilities.workspace.stat("workspace://local/.agents");
+```
+
+`getRoots` exposes the workspace root and every healthy mounted project. `stat` reports existence,
+kind, and file size. `listEntries` is bounded to depth 4 and 512 entries. `readText` defaults to 64
+KiB and rejects files over 256 KiB, non-UTF-8 content, missing paths, and paths outside the
+workspace. Reads are bounded by the kernel's global workspace policy (containment, mounted-link
+health, and app/workspace permission layers). Capability calls carry no authoritative invocation
+identity, so session-scoped read overrides are not consulted and a plugin cannot supply its own
+session id. Third-party plugins declaring `workspace.read` require the same persisted approval as
+any other manifest declaration.
 
 ## Deno permissions
 

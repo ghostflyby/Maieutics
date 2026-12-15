@@ -306,11 +306,28 @@ public sealed class AgentSession : IAgentSession
             }
             if (options.ComposeInstructions is { } compose)
             {
-                var sections = await compose(tools.Values.ToArray(), cancellationToken, profile.Capabilities, options.OutputTarget?.Kind).ConfigureAwait(false);
+                // The host orchestrator owns every segmented section, including the task
+                // instructions and the output-target capabilities; duplicating them here
+                // would send each one twice.
+                var request = new AgentPromptComposeRequest(
+                    Id,
+                    ParentRun is not null ? AgentRunKind.Child : IsDetachedChild ? AgentRunKind.Detached : AgentRunKind.Root,
+                    tools.Values.ToArray(),
+                    profile.Capabilities,
+                    options.OutputTarget,
+                    options.TaskInstructions);
+                var sections = await compose(request, cancellationToken).ConfigureAwait(false);
                 options = options with { SystemInstructions = options.SystemInstructions.AddRange(sections) };
             }
-            if (options.OutputTarget is { } outputTarget)
-                options = options with { SystemInstructions = options.SystemInstructions.Add(outputTarget.Instructions) };
+            else
+            {
+                // Standalone Agent hosts keep the historical composition: the child task
+                // instruction first, then the output-target capabilities.
+                if (!string.IsNullOrWhiteSpace(options.TaskInstructions))
+                    options = options with { SystemInstructions = options.SystemInstructions.Add(options.TaskInstructions) };
+                if (options.OutputTarget is { } outputTarget)
+                    options = options with { SystemInstructions = options.SystemInstructions.Add(outputTarget.Instructions) };
+            }
             cancellationToken.ThrowIfCancellationRequested();
             if ((options.SystemPrompt?.Length ?? 0L) +
                 options.SystemInstructions.Sum(static section => (long)section.Length) > options.MaxInstructionCharacters)

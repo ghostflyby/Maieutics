@@ -9,6 +9,9 @@ internal sealed record PluginViewResult(string ViewId, string State, JsonElement
 
 internal sealed partial class PluginHostManager
 {
+    private static bool IsApprovedState(PluginApprovalState state) =>
+        state is PluginApprovalState.Approved or PluginApprovalState.BuiltIn;
+
     private sealed class PluginView(string plugin, string owner, string fingerprint, long stamp)
     {
         internal string Plugin { get; } = plugin;
@@ -27,7 +30,7 @@ internal sealed partial class PluginHostManager
     {
         foreach (var (id, view) in _pluginViews.ToArray())
         {
-            if (_approvalStates.GetValueOrDefault(view.Plugin) == PluginApprovalState.Approved &&
+            if (IsApprovedState(_approvalStates.GetValueOrDefault(view.Plugin)) &&
                 _declarationFingerprints.GetValueOrDefault(view.Plugin) == view.Fingerprint) continue;
             _pluginViews.Remove(id);
             view.Closed.TrySetResult();
@@ -45,7 +48,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             if (!_contributionsEnabled || _lifetime.IsCancellationRequested ||
-                _approvalStates.GetValueOrDefault(plugin) != PluginApprovalState.Approved ||
+                !IsApprovedState(_approvalStates.GetValueOrDefault(plugin)) ||
                 _descriptors.FirstOrDefault(item => item.Id == plugin)?.UiForm is not { Error: null } form ||
                 !_declarationFingerprints.TryGetValue(plugin, out var fingerprint))
                 throw new PluginViewException("The approved form is unavailable.");

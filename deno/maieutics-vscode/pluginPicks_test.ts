@@ -54,6 +54,13 @@ Deno.test("approved plugins expose their actions", () => {
   assertEquals(pick.pageUrl, `/plugin-ui/acme-tools/123-${"a".repeat(64)}/`);
 });
 
+Deno.test("built-in plugins are approved and labeled as built-in", () => {
+  const picks = pluginPicks([plugin({ approvalState: "BuiltIn" })]);
+  const pick = picks[0] as PluginPick;
+  assertEquals(pick.description.includes("built-in"), true);
+  assertEquals(pick.pageUrl, undefined);
+});
+
 Deno.test("unknown approval states read as pending", () => {
   const picks = pluginPicks([plugin({ approvalState: "SomethingNew" })]);
   assertEquals((picks[0] as PluginPick).description.includes("pending approval"), true);

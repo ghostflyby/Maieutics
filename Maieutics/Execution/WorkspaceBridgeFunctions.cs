@@ -36,17 +36,20 @@ internal sealed class WorkspaceBridgeFunctions
     private readonly IWorkspaceIoBridge? _bridge;
     private readonly PermissionPolicyAcquirer? _acquirer;
     private readonly Func<string, EffectivePolicy?>? _replPolicyLookup;
+    private readonly InstructionSurfaceRegistry _instructionSurfaces;
 
     internal WorkspaceBridgeFunctions(
         Workspace workspace,
         IWorkspaceIoBridge? bridge,
         PermissionPolicyAcquirer? acquirer = null,
-        Func<string, EffectivePolicy?>? replPolicyLookup = null)
+        Func<string, EffectivePolicy?>? replPolicyLookup = null,
+        InstructionSurfaceRegistry? instructionSurfaces = null)
     {
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _bridge = bridge;
         _acquirer = acquirer;
         _replPolicyLookup = replPolicyLookup;
+        _instructionSurfaces = instructionSurfaces ?? InstructionSurfaceRegistry.Core;
 
         Functions =
         [
@@ -198,7 +201,7 @@ internal sealed class WorkspaceBridgeFunctions
         var sessionId = TryParseSession(arguments);
         if (sessionId is null)
         {
-            if (kind == PermissionKind.Write && InstructionSurface.IsInstructionSurface(logical.DisplayPath))
+            if (kind == PermissionKind.Write && _instructionSurfaces.IsInstructionSurface(logical.DisplayPath))
                 throw new AgentToolException(
                     "instructions_write_forbidden",
                     $"'{logical.DisplayPath}' is an instruction surface: writes require a session-bound " +
@@ -224,10 +227,11 @@ internal sealed class WorkspaceBridgeFunctions
     /// like every other gate; the write baseline never loosens it.</summary>
     private void GateInstructionSurface(string relativePath, AIFunctionArguments arguments)
     {
-        if (!InstructionSurface.IsInstructionSurface(relativePath)) return;
+        if (!_instructionSurfaces.IsInstructionSurface(relativePath)) return;
 
         var sessionId = TryParseSession(arguments);
-        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, relativePath, sessionId);
+        WorkspacePermissionSurface.EnforceInstructions(_acquirer, _workspace, relativePath, sessionId,
+            _instructionSurfaces);
     }
 
     private static AgentSessionId? TryParseSession(AIFunctionArguments arguments)

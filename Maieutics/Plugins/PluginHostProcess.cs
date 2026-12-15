@@ -14,7 +14,8 @@ internal sealed record PluginHostProcessOptions(
     string SdkUrl,
     string WorkerEntryUrl,
     string HostConfigFile,
-    DenoPermissionBroker? Broker = null);
+    DenoPermissionBroker? Broker = null,
+    string? PipeName = null);
 
 /// <summary>Thin adapter over <see cref="DenoRunProcess"/> for the out-of-process plugin host:
 /// launches the host <c>deno run</c> process with the control channel address and the

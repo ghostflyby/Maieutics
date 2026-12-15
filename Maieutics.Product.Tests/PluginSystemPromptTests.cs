@@ -1,7 +1,9 @@
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
+using Maieutics.Prompts;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Maieutics.Product.Tests;
@@ -38,6 +40,21 @@ public sealed class PluginSystemPromptTests
         var reapplied = Assert.Single(await host.GetSystemPromptsAsync(budget.Token));
         Assert.Equal("first", reapplied.Content);
         Assert.Equal(["read_text"], reapplied.AppliesTo?.Tools);
+
+        reloaded = host.ReloadApplied;
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "maieutics.json"),
+            """{"extensions":{"SystemPrompt":[{"name":"style","content":"first","phase":"workspace","priority":5}]}}""",
+            budget.Token);
+        host.OnPluginFileChanged(host, new FileSystemEventArgs(WatcherChangeTypes.Changed, root.Path, "maieutics.json"));
+        await PluginWatcherTestWaits.AwaitReloadAppliedByAdvancingAsync(host, clock, reloaded, budget.Token);
+        Assert.Empty(await host.GetSystemPromptsAsync(budget.Token));
+        Assert.Equal(PluginApprovalState.PendingApproval,
+            Assert.Single(host.ListPluginApprovals(), plugin => plugin.PluginId == id).State);
+        await host.ApproveAsync(id, budget.Token);
+        var placed = Assert.Single(await host.GetSystemPromptsAsync(budget.Token));
+        Assert.Equal(PromptPhase.Workspace, placed.Phase);
+        Assert.Equal(5, placed.Priority);
+
         await host.RevokeAsync(id, budget.Token);
         Assert.Empty(await host.GetSystemPromptsAsync(budget.Token));
         await host.StopAsync(budget.Token);
@@ -57,7 +74,7 @@ public sealed class PluginSystemPromptTests
             Path.Combine(approvals.Path, "approvals.json"), new FakeTimeProvider());
         var id = Path.GetFileName(root.Path);
         await harness.Manager.ApproveAsync(id, budget.Token);
-        var catalog = new SystemPromptCatalog([], harness.Manager);
+        var catalog = harness.Manager;
         Assert.Equal("first", Assert.Single(await catalog.GetSystemPromptsAsync(budget.Token)).Content);
 
         harness.Manager.SetContributionsEnabled(false);
@@ -91,7 +108,10 @@ public sealed class PluginSystemPromptTests
         }
         var invoke = await ReadInvokeAsync(harness, budget.Token);
         var request = invoke.Payload?.GetProperty("request") ?? throw new InvalidOperationException("Missing hook context.");
-        Assert.Equal("workspaceRoot", Assert.Single(request.EnumerateObject()).Name);
+        Assert.True(request.TryGetProperty("workspaceRoot", out _));
+        Assert.Equal("root", request.GetProperty("runKind").GetString());
+        Assert.Equal(JsonValueKind.Object, request.GetProperty("options").ValueKind);
+        Assert.Empty(request.GetProperty("tools").EnumerateArray());
         Reply(harness.Manager, invoke, """{"value":[{"name":"style","content":"generated"}]}""");
         var captured = await acquiring.WaitAsync(budget.Token);
         Assert.Equal("generated", Assert.Single(captured).Content);
@@ -101,6 +121,55 @@ public sealed class PluginSystemPromptTests
         Reply(harness.Manager, invoke, """{"code":"expected_failure","message":"failed"}""", error: true);
         Assert.Empty(await next.WaitAsync(budget.Token));
         Assert.Equal("generated", Assert.Single(captured).Content);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task WorkerHooksReceiveTheStructuredRunContext()
+    {
+        RequireSimulatedHost();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        await using var root = TempArea.Create("system-prompt-context");
+        await using var approvals = TempArea.Create("system-prompt-approvals");
+        await WritePluginAsync(root.Path,
+            """{"entrypoints":{"worker":{"main":["./mod.ts"]}},"extensions":{"SystemPrompt":[{"provider":"main","phase":"workspace","priority":3,"appliesTo":{"runKinds":["root"]}}]}}""",
+            budget.Token);
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(root.Path, budget.Token,
+            SeedApprovals(root.Path, approvals.Path));
+        var id = Path.GetFileName(root.Path);
+        Register(harness.Manager, id);
+        var readText = Microsoft.Extensions.AI.AIFunctionFactory.Create(
+            (string uri) => uri, new Microsoft.Extensions.AI.AIFunctionFactoryOptions { Name = "read_text" });
+        var context = PromptComposeContext.Create(
+            new AgentPromptComposeRequest(
+                AgentSessionId.Create(),
+                AgentRunKind.Root,
+                [readText],
+                AgentModelCapabilities.StreamingText | AgentModelCapabilities.FunctionCalling,
+                AgentOutputTarget.Human(images: true),
+                null),
+            "/workspace",
+            new HashSet<string>(["Tool"], StringComparer.Ordinal));
+        var acquiring = harness.Manager.GetSystemPromptsAsync(
+            context,
+            JsonSerializer.SerializeToElement(new { marker = "value" }),
+            budget.Token);
+        var invoke = await ReadInvokeAsync(harness, budget.Token);
+        var request = invoke.Payload?.GetProperty("request") ?? throw new InvalidOperationException("Missing hook context.");
+        Assert.Equal("/workspace", request.GetProperty("workspaceRoot").GetString());
+        Assert.Equal("root", request.GetProperty("runKind").GetString());
+        Assert.Equal("human", request.GetProperty("outputTarget").GetProperty("kind").GetString());
+        Assert.True(request.GetProperty("outputTarget").GetProperty("media").GetProperty("image").GetBoolean());
+        Assert.Contains("read_text", request.GetProperty("tools").EnumerateArray().Select(static item => item.GetString()));
+        Assert.Contains("functionCalling",
+            request.GetProperty("capabilities").EnumerateArray().Select(static item => item.GetString()));
+        Assert.Equal("value", request.GetProperty("options").GetProperty("marker").GetString());
+        Reply(harness.Manager, invoke, """{"value":[{"name":"style","content":"generated"}]}""");
+        var captured = await acquiring.WaitAsync(budget.Token);
+        var capturedEntry = Assert.Single(captured);
+        Assert.Equal("generated", capturedEntry.Content);
+        Assert.Equal(PromptPhase.Workspace, capturedEntry.Phase);
+        Assert.Equal(3, capturedEntry.Priority);
+        Assert.Equal([AgentRunKind.Root], capturedEntry.AppliesTo?.RunKinds);
     }
 
     [Theory(Timeout = 60_000)]
@@ -212,17 +281,20 @@ public sealed class PluginSystemPromptTests
     public void MalformedApplicabilityRejectsTheWholeStaticSet(string fields)
     {
         using var document = JsonDocument.Parse("[{\"name\":\"style\",\"content\":\"text\"," + fields[1..^1] + "}]");
-        Assert.False(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _, allowApplicability: true));
+        Assert.False(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _,
+            PromptPhase.Capabilities));
         Assert.Empty(entries);
     }
 
     [Fact]
-    public void StaticApplicabilityIsNotAcceptedInWorkerResults()
+    public void StaticAndWorkerApplicabilityBothParse()
     {
         using var document = JsonDocument.Parse("""[{"name":"style","content":"text","appliesTo":{"tools":["read_text"]}}]""");
-        Assert.True(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _, allowApplicability: true));
+        Assert.True(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _,
+            PromptPhase.Capabilities));
         Assert.Equal(["read_text"], Assert.Single(entries).AppliesTo?.Tools);
-        Assert.False(SystemPromptContributionKind.TryRead(document.RootElement, "p", out _, out _));
+        Assert.True(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var workerEntries, out _));
+        Assert.Equal(["read_text"], Assert.Single(workerEntries).AppliesTo?.Tools);
     }
 
     [Fact]

@@ -6,12 +6,13 @@ using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Permissions;
 using Maieutics.Plugins;
+using Maieutics.Prompts;
 
 namespace Maieutics.Commands;
 
 /// <summary>
 ///     Executes Maieutics command cells (<c>%model</c>, <c>%mcp</c>, <c>%permissions</c>,
-///     <c>%plugin</c>, <c>%session</c>, <c>%status</c>, <c>%workspace</c>, legacy <c>%maieutics</c>) and renders
+///     <c>%plugin</c>, <c>%prompts</c>, <c>%session</c>, <c>%status</c>, <c>%workspace</c>, legacy <c>%maieutics</c>) and renders
 ///     their markdown answer. This is the shared control surface every frontend adapter
 ///     delegates to, so command semantics cannot drift between frontends.
 ///     Unavailable subsystems and expected failures surface as
@@ -94,6 +95,9 @@ internal sealed class MaieuticsCommandExecutor(
                 var markdown = await ExecutePluginCommandAsync(arguments, cancellationToken).ConfigureAwait(false);
                 return new MaieuticsCommandAnswer(markdown, MovedForeground: false);
             }
+
+            if (string.Equals(arguments[1], MaieuticsCommandLanguage.Prompts, StringComparison.OrdinalIgnoreCase))
+                return new MaieuticsCommandAnswer(ExecutePromptsCommand(arguments, session), MovedForeground: false);
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Status, StringComparison.OrdinalIgnoreCase))
                 return new MaieuticsCommandAnswer(ExecuteStatusCommand(arguments), MovedForeground: false);
@@ -277,7 +281,7 @@ internal sealed class MaieuticsCommandExecutor(
             if (plugin is { State: PluginApprovalState.Approved, RequestedFingerprint.Length: >= 8 })
                 output.Append(", fingerprint ")
                     .Append(MarkdownText.CodeSpan(plugin.RequestedFingerprint[..8]));
-            else if (plugin.RequestedFingerprint.Length >= 8)
+            else if (plugin.State != PluginApprovalState.BuiltIn && plugin.RequestedFingerprint.Length >= 8)
                 output.Append(", requested ")
                     .Append(MarkdownText.CodeSpan(plugin.RequestedFingerprint[..8]));
 
@@ -307,12 +311,29 @@ internal sealed class MaieuticsCommandExecutor(
         return output.ToString();
     }
 
+    private string ExecutePromptsCommand(string[] arguments, AgentSessionId? session)
+    {
+        if (arguments.Length != 2)
+            throw new MaieuticsCommandException(
+                MaieuticsCommandException.CommandError, "The prompts command does not accept arguments.");
+        if (sessionManager is null)
+            throw new MaieuticsCommandException(
+                MaieuticsCommandException.Unavailable, "Prompt orchestration is not available in this host.");
+
+        var sessionId = session ?? sessionManager.Id;
+        return PromptOrchestrationRenderer.Render(
+            sessionManager.PromptOrchestrator.DescribeContributors(),
+            sessionManager.PromptReports.Get(sessionId),
+            sessionId);
+    }
+
     private static string StateName(PluginApprovalState state)
     {
         return state switch
         {
             PluginApprovalState.Exempt => "exempt",
             PluginApprovalState.Approved => "approved",
+            PluginApprovalState.BuiltIn => "built-in",
             PluginApprovalState.PendingApproval => "pending approval",
             PluginApprovalState.BlockedByDependency => "blocked by dependency",
             _ => throw new ArgumentOutOfRangeException(nameof(state), state, "Unknown plugin approval state.")

@@ -7,6 +7,7 @@ using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Permissions;
 using Maieutics.Processes;
+using Maieutics.Prompts;
 
 namespace Maieutics.Frontend;
 
@@ -21,7 +22,8 @@ internal sealed class FrontendManagement(
     IProcessSandboxPolicy sandboxPolicy,
     AgentToolApprovalMemory approvalMemory,
     Workspace workspaceState,
-    IMaieuticsMcpController mcp)
+    IMaieuticsMcpController mcp,
+    MaieuticsAgentSessionManager? sessionManager = null)
 {
     internal FrontendManagementSnapshot Capture(string sessionId)
     {
@@ -47,7 +49,46 @@ internal sealed class FrontendManagement(
                 pair.Value.Allow.Count, pair.Value.Deny.Count)).ToArray(),
             snapshot.Plugins.State.ToString(),
             plugins.GetStatus(),
-            ToSandbox(sandboxPolicy.GetStatus()));
+            ToSandbox(sandboxPolicy.GetStatus()),
+            sessionManager is null ? null : ToPromptOrchestration(sessionManager, id));
+    }
+
+    private static FrontendPromptOrchestration ToPromptOrchestration(
+        MaieuticsAgentSessionManager manager,
+        AgentSessionId sessionId)
+    {
+        var contributors = manager.PromptOrchestrator.DescribeContributors()
+            .Select(static contributor => new FrontendPromptContributor(
+                contributor.Id,
+                contributor.Source,
+                contributor.SourceKind.ToString(),
+                PromptPhases.ToWireName(contributor.Phase),
+                contributor.Priority,
+                contributor.Enabled,
+                contributor.MaxCharacters))
+            .ToArray();
+        var report = manager.PromptReports.Get(sessionId);
+        return new FrontendPromptOrchestration(
+            contributors,
+            report is null
+                ? null
+                : new FrontendPromptReport(
+                    report.ComposedAt,
+                    report.RunKind,
+                    report.BaseCharacters,
+                    report.TotalCharacters,
+                    report.MaxInstructionCharacters,
+                    [.. report.Entries.Select(static entry => new FrontendPromptEntryReport(
+                        entry.Id,
+                        entry.Source,
+                        entry.Name,
+                        entry.SourceKind.ToString(),
+                        PromptPhases.ToWireName(entry.Phase),
+                        entry.EffectivePriority,
+                        entry.Status.ToString(),
+                        entry.Reason,
+                        entry.Characters,
+                        entry.Truncated))]));
     }
 
     /// <summary>Mounts one external directory as a managed project link and answers the

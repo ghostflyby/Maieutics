@@ -80,6 +80,8 @@ internal sealed record SubagentUsagePayload(int? Input, int? Output, int? Total)
 [JsonSerializable(typeof(HostReplPermissions))]
 [JsonSerializable(typeof(SkillsInvokePayload))]
 [JsonSerializable(typeof(SystemPromptInvokePayload))]
+[JsonSerializable(typeof(SystemPromptOutputTargetPayload))]
+[JsonSerializable(typeof(SystemPromptOutputMediaPayload))]
 internal sealed partial class ReplControlJsonContext : JsonSerializerContext;
 
 /// <summary>The request the kernel sends a worker's <c>Skills</c> generator export
@@ -87,7 +89,26 @@ internal sealed partial class ReplControlJsonContext : JsonSerializerContext;
 internal sealed record SkillsInvokePayload(string? WorkspaceRoot);
 
 /// <summary>Bounded per-run system-instruction context; no transcript, credentials or base prompt.</summary>
-internal sealed record SystemPromptInvokePayload(string? WorkspaceRoot);
+internal sealed record SystemPromptInvokePayload(
+    string? WorkspaceRoot,
+    string? RunKind = null,
+    SystemPromptOutputTargetPayload? OutputTarget = null,
+    string[]? Tools = null,
+    string[]? McpServers = null,
+    string[]? Capabilities = null,
+    JsonElement? Options = null);
+
+/// <summary>The output consumer exposed to a system-prompt hook.</summary>
+internal sealed record SystemPromptOutputTargetPayload(
+    string Kind,
+    SystemPromptOutputMediaPayload Media);
+
+/// <summary>Media the run's output consumer can read.</summary>
+internal sealed record SystemPromptOutputMediaPayload(
+    bool Text,
+    bool Structured,
+    bool Image,
+    bool Document);
 
 internal static class ReplControlJson
 {
@@ -187,12 +208,20 @@ internal static class ReplCapabilityName
     /// whitelist is enforced kernel-side; write tools are unreachable through this
     /// capability.</summary>
     public const string IdeQuery = "ide.query";
+
+    /// <summary>Read-only workspace discovery and bounded text reads (roots, stat,
+    /// listing, and UTF-8 text). The kernel resolves every path through the live
+    /// workspace snapshot; no Deno filesystem grant is involved.</summary>
+    public const string WorkspaceRead = "workspace.read";
 }
 
 internal static class PluginCapabilityCatalog
 {
     public static readonly IReadOnlyList<string> All =
-        [ReplCapabilityName.ToolsInvoke, ReplCapabilityName.UiModels, ReplCapabilityName.SkillsPublish, ReplCapabilityName.IdeQuery];
+    [
+        ReplCapabilityName.ToolsInvoke, ReplCapabilityName.UiModels, ReplCapabilityName.SkillsPublish,
+        ReplCapabilityName.IdeQuery, ReplCapabilityName.WorkspaceRead
+    ];
 
     public static bool Contains(string capability)
     {

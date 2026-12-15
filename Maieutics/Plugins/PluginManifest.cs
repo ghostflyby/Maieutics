@@ -1,8 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
-using Maieutics.Control;
-using Maieutics.Mcp;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Maieutics.Control;
+using Maieutics.Mcp;
 
 namespace Maieutics.Plugins;
 
@@ -26,6 +26,15 @@ internal sealed record PluginDescriptor(
     PluginUiFormDefinition? UiForm = null)
 {
     internal IReadOnlyList<AgentHookGrant> AgentHooks { get; init; } = [];
+
+    /// <summary>The normalized workspace-relative globs the plugin claims as instruction
+    /// surfaces. These are additive to the kernel's built-in AGENTS.md and <c>.agents/</c>
+    /// protection.</summary>
+    internal IReadOnlyList<string> InstructionSurfacePatterns { get; init; } = [];
+
+    /// <summary>Whether the kernel materialized this descriptor from its embedded
+    /// built-in plugin set. Only kernel discovery sets it; manifests cannot.</summary>
+    internal bool IsBuiltIn { get; init; }
 }
 
 internal sealed record AgentHookGrant(string ExportName, string Point);
@@ -274,6 +283,25 @@ internal static class PluginManifest
         return TryLoad(directory, out descriptor, out error, null);
     }
 
+    public static bool TryLoadBuiltIn(string directory, [NotNullWhen(true)] out PluginDescriptor? descriptor,
+        out string error)
+    {
+        if (!TryLoad(directory, out descriptor, out error)) return false;
+        var id = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            error = $"Built-in plugin directory '{directory}' has no name.";
+            descriptor = null;
+            return false;
+        }
+
+        descriptor = descriptor with { Id = "builtin:" + id, IsBuiltIn = true };
+        return true;
+    }
+
+    internal static bool IsReservedPluginId(string? id) =>
+        id is not null && id.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase);
+
     private static bool TryLoad(
         string directory,
         [NotNullWhen(true)] out PluginDescriptor? descriptor,
@@ -306,6 +334,12 @@ internal static class PluginManifest
         }
 
         var id = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+        if (IsReservedPluginId(id))
+        {
+            error = $"Plugin directory '{directory}' uses the reserved builtin:* plugin id namespace.";
+            return false;
+        }
+
         var name = ReadPackageName(directory, id);
         IReadOnlyList<PluginWorkerDescriptor> workers;
         IReadOnlyList<PluginDataEntry> dataEntries;
@@ -448,7 +482,11 @@ internal static class PluginManifest
             contentReadAll,
             mcpServersError,
             uiForm)
-        { AgentHooks = agentHooks.ToArray() };
+        {
+            AgentHooks = agentHooks.ToArray(),
+            InstructionSurfacePatterns =
+                Contributions.InstructionSurfaceContributionKind.ReadPatterns(extensions)
+        };
         error = string.Empty;
         return true;
     }
@@ -674,6 +712,15 @@ internal static class PluginManifest
                     if (entries.Count(item => item.Kind == extensionContract.KindName) >= 16)
                         throw new JsonException("A plugin can declare up to 16 sandbox profiles.");
                     _ = Contributions.SandboxProfileContributionKind.Parse(entry);
+                }
+
+                if (extensionContract is Contributions.InstructionSurfaceContributionKind)
+                {
+                    if (entries.Count(item => item.Kind == extensionContract.KindName) >=
+                        Contributions.InstructionSurfaceContributionKind.MaximumPatterns)
+                        throw new JsonException(
+                            $"A plugin can declare up to {Contributions.InstructionSurfaceContributionKind.MaximumPatterns} instruction-surface patterns.");
+                    _ = Contributions.InstructionSurfaceContributionKind.ParsePattern(entry);
                 }
                 entries.Add(new PluginExtensionEntry(extensionContract.KindName, entry.Clone()));
             }

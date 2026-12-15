@@ -41,7 +41,7 @@ internal sealed partial class PluginHostManager
                     {
                         lock (_gate)
                             return _contributionsEnabled && !_lifetime.IsCancellationRequested &&
-                                !IsApprovalBlockedLock(id) && _contributions.IsCurrent(hook);
+                                IsPluginActiveLock(id) && _contributions.IsCurrent(hook);
                     }
 
                     if (!Current()) continue;

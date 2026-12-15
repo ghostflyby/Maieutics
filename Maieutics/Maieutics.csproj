@@ -76,6 +76,13 @@
     <EmbeddedResource Include="..\deno\maieutics-plugin-sdk\actor-runtime\NOTICE" LogicalName="Deno/maieutics-plugin-sdk/actor-runtime/NOTICE"/>
   </ItemGroup>
 
+  <ItemGroup>
+    <BuiltinPluginFile Include="..\deno\maieutics-builtin-plugins\**\*.ts;..\deno\maieutics-builtin-plugins\**\deno.json;..\deno\maieutics-builtin-plugins\**\maieutics.json"
+                       Exclude="..\deno\maieutics-builtin-plugins\**\*_test.ts;..\deno\maieutics-builtin-plugins\**\node_modules\**"/>
+    <EmbeddedResource Include="@(BuiltinPluginFile)"
+                      LogicalName="$([System.String]::Copy('Deno/maieutics-builtin-plugins/%(RecursiveDir)%(Filename)%(Extension)').Replace('\', '/'))"/>
+  </ItemGroup>
+
   <UsingTask TaskName="CompileSkillGuides" TaskFactory="RoslynCodeTaskFactory"
              AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
     <Task>

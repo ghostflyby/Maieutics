@@ -979,7 +979,11 @@ internal sealed class AgentSubagentHost(
                 var profile = lease.Profile;
                 var options = profile.Options with
                 {
-                    SystemInstructions = string.IsNullOrWhiteSpace(spec.Instructions) ? [] : [spec.Instructions],
+                    // The parent's host-provided instruction messages describe the parent's
+                    // own run; the child's task directive arrives through TaskInstructions
+                    // and the host prompt orchestrator's task phase.
+                    SystemInstructions = [],
+                    TaskInstructions = string.IsNullOrWhiteSpace(spec.Instructions) ? null : spec.Instructions,
                     SessionTitleTool = null,
                     MaxTurnDuration = spec.MaxTurnDuration ?? subagents.MaxChildTurnDuration,
                     Subagents = subagents with { MaxDepth = Math.Max(0, subagents.MaxDepth - 1) }

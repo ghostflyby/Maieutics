@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { pluginPagePath } from "../../maieutics-frontend/pluginPage.ts";
+import { pluginApprovalActive, pluginPagePath } from "../../maieutics-frontend/pluginPage.ts";
 import { onScopeDispose, ref, shallowRef, watch } from "vue";
 import { UiIcon } from "../../maieutics-ui/mod.ts";
 import {
@@ -62,7 +62,7 @@ const loadPages = async () => {
   const links = new Map<string, string>();
   for (const item of result.plugins ?? []) {
     const path = pluginPagePath(item.pageUrl, item.id);
-    if (item.approvalState === "Approved" && path) links.set(item.id, path);
+    if (pluginApprovalActive(item.approvalState) && path) links.set(item.id, path);
   }
   pages.value = links;
 };

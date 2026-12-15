@@ -5,6 +5,7 @@ import type {
   PluginSlot,
   PluginViews,
 } from "../../maieutics-frontend/frontendProtocol.ts";
+import { pluginApprovalActive } from "../../maieutics-frontend/pluginPage.ts";
 import type { ConversationLocalizer } from "../localization.ts";
 import messages from "../locales/en.json" with { type: "json" };
 
@@ -56,7 +57,7 @@ async function load() {
     const response = await props.host.list(lifetime);
     if (!lifetime.aborted) {
       catalog.value = (response.plugins ?? []).filter((item) =>
-        item.approvalState === "Approved" &&
+        pluginApprovalActive(item.approvalState) &&
         !item.formError && (item.form?.fields?.length || item.hasSubmitTool || item.pageUrl)
       );
     }

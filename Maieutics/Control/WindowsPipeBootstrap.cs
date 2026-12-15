@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Control;
@@ -15,6 +16,8 @@ namespace Maieutics.Control;
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsPipeBootstrap : IWindowsPipeBootstrap, IAsyncDisposable
 {
+    private readonly TaskCompletionSource<string> _controlAddress =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ReplControlCredentialRegistry _credentialRegistry;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly ILogger<WindowsPipeBootstrap> _logger;
@@ -48,6 +51,12 @@ internal sealed class WindowsPipeBootstrap : IWindowsPipeBootstrap, IAsyncDispos
     }
 
     public string PipeName { get; }
+
+    public void SetControlAddress(string address)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(address);
+        _controlAddress.TrySetResult(address);
+    }
 
     private async Task RunAsync()
     {
@@ -89,19 +98,86 @@ internal sealed class WindowsPipeBootstrap : IWindowsPipeBootstrap, IAsyncDispos
     private async Task ServeConnectionAsync(NamedPipeServerStream pipe)
     {
         var processId = GetClientProcessId(pipe);
-        if (processId <= 0 || !_sessionRegistry.TryGetSession(processId, out var sessionId))
+        if (processId <= 0 || !TryResolveIdentity(processId, out var identity, out var isPluginHost))
         {
-            _logger.LogWarning(
-                "Rejected named-pipe bootstrap from an unexpected process (pid {ProcessId}).",
-                processId);
-            return;
+            if (processId > 0)
+            {
+                using var registrationWait = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+                registrationWait.CancelAfter(TimeSpan.FromSeconds(2));
+                try
+                {
+                    await _sessionRegistry.WaitForIdentityAsync(processId, registrationWait.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!_lifetime.IsCancellationRequested)
+                {
+                    // Falls through to rejection below.
+                }
+            }
+
+            if (processId <= 0 || !TryResolveIdentity(processId, out identity, out isPluginHost))
+            {
+                _logger.LogWarning(
+                    "Rejected named-pipe bootstrap from an unexpected process (pid {ProcessId}).",
+                    processId);
+                return;
+            }
         }
 
-        var credential = _credentialRegistry.Issue(sessionId, processId);
-        var payload = Encoding.UTF8.GetBytes($"{{\"sessionId\":\"{sessionId}\",\"credential\":\"{credential}\"}}");
+        string? controlAddress = null;
+        if (_controlAddress.Task.IsCompletedSuccessfully)
+        {
+            controlAddress = _controlAddress.Task.Result;
+        }
+        else if (isPluginHost)
+        {
+            // Plugin hosts launch during hosted-service startup before Kestrel binds its
+            // loopback port; wait for the bound address so the host receives a reachable endpoint.
+            using var addressWait = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            addressWait.CancelAfter(TimeSpan.FromSeconds(10));
+            try
+            {
+                controlAddress = await _controlAddress.Task.WaitAsync(addressWait.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!_lifetime.IsCancellationRequested)
+            {
+                _logger.LogWarning(
+                    "Timed out waiting for the loopback control address while bootstrapping plugin host {HostId}.",
+                    LogText.Escape(identity));
+                return;
+            }
+        }
+
+        var credential = _credentialRegistry.Issue(identity, processId);
+        var encodedIdentity = JsonEncodedText.Encode(identity);
+        var encodedCredential = JsonEncodedText.Encode(credential);
+        var json = controlAddress is { Length: > 0 }
+            ? $"{{\"sessionId\":\"{encodedIdentity}\",\"credential\":\"{encodedCredential}\",\"controlAddress\":\"{JsonEncodedText.Encode(controlAddress)}\"}}"
+            : $"{{\"sessionId\":\"{encodedIdentity}\",\"credential\":\"{encodedCredential}\"}}";
+        var payload = Encoding.UTF8.GetBytes(json);
         await pipe.WriteAsync(payload, _lifetime.Token).ConfigureAwait(false);
         await pipe.FlushAsync(_lifetime.Token).ConfigureAwait(false);
-        _logger.LogInformation("Issued a control credential to session {SessionId}.", LogText.Escape(sessionId));
+        _logger.LogInformation("Issued a control credential to {Kind} {Identity}.",
+            isPluginHost ? "plugin host" : "session", LogText.Escape(identity));
+    }
+
+    private bool TryResolveIdentity(int processId, out string identity, out bool isPluginHost)
+    {
+        if (_sessionRegistry.TryGetSession(processId, out identity))
+        {
+            isPluginHost = false;
+            return true;
+        }
+
+        if (_sessionRegistry.TryGetPluginHost(processId, out identity))
+        {
+            isPluginHost = true;
+            return true;
+        }
+
+        identity = string.Empty;
+        isPluginHost = false;
+        return false;
     }
 
     private static int GetClientProcessId(NamedPipeServerStream pipe)

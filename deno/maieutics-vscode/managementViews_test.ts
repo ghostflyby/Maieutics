@@ -2,6 +2,7 @@
 import { assertEquals } from "@std/assert";
 import {
   approvalSummary,
+  managementSummary,
   permissionSummary,
   sandboxSummary,
   trustedPermissionUpdate,
@@ -14,6 +15,68 @@ Deno.test("an untrusted workspace pins Read-Only and clears the session override
     session: { clear: true },
   });
   assertEquals(trustedPermissionUpdate(), { resetPreset: true });
+});
+
+Deno.test("management summaries include prompt contributors and the latest composition", () => {
+  const summary = managementSummary({
+    configurationVersion: 1,
+    reloadOutcome: "Applied",
+    reloadAttempt: 1,
+    profile: { overrideProfileId: null, effectiveProfileId: "profile" },
+    workspaceRoot: "/workspace",
+    projects: [],
+    mcp: [],
+    permissions: [],
+    pluginHostState: "Ready",
+    plugins: [],
+    prompts: {
+      contributors: [{
+        id: "builtin:agents-md",
+        source: "builtin:agents-md",
+        sourceKind: "BuiltInPlugin",
+        phase: "workspace",
+        priority: 0,
+        enabled: true,
+      }],
+      latestReport: {
+        composedAt: "2026-01-01T00:00:00Z",
+        runKind: "root",
+        baseCharacters: 10,
+        totalCharacters: 20,
+        maxInstructionCharacters: 100,
+        entries: [
+          {
+            id: "plugin",
+            source: "builtin:agents-md",
+            name: "workspace",
+            sourceKind: "BuiltInPlugin",
+            phase: "workspace",
+            effectivePriority: 0,
+            status: "Included",
+            characters: 10,
+            truncated: false,
+          },
+          {
+            id: "plugin",
+            source: "builtin:output-target",
+            name: "output-target",
+            sourceKind: "BuiltInPlugin",
+            phase: "capabilities",
+            effectivePriority: 0,
+            status: "Filtered",
+            reason: "not applicable to this run",
+            characters: 0,
+            truncated: false,
+          },
+        ],
+      },
+    },
+  });
+  assertEquals(summary.includes("Prompts 1/1 contributors enabled"), true);
+  assertEquals(
+    summary.includes("Prompt composition 20/100 chars · 2 entries · 1 skipped · 0 truncated"),
+    true,
+  );
 });
 
 Deno.test("permission summaries expose provenance and the active preset", () => {

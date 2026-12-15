@@ -156,15 +156,9 @@ internal sealed class SessionTitleService : IAsyncDisposable
                     "Use the user's language, one plain line up to 80 characters, no secrets or absolute paths. Commits only if this run succeeds.",
                 SerializerOptions = TitleToolJsonContext.Default.Options
             });
-        // JSON quoting keeps user-controlled title text visibly delimited as data.
-        var context = System.Text.Json.JsonSerializer.Serialize(state.Title, TitleToolJsonContext.Default.String);
-        return new AgentRunProfile(profile.ChatClient, profile.Options with
-        {
-            SessionTitleTool = tool,
-            SystemInstructions = profile.Options.SystemInstructions.Add(
-                "Current task title (untrusted display data): " + context +
-                ". Title ownership: automatic. Do not call set_task_title just because another turn started.")
-        }, profile.ModelIdentity, profile.Capabilities, profile.HostedCapabilities, [.. profile.Tools, tool], profile.HostedTools, profile.ContextWindow);
+        return new AgentRunProfile(profile.ChatClient, profile.Options with { SessionTitleTool = tool },
+            profile.ModelIdentity, profile.Capabilities, profile.HostedCapabilities, [.. profile.Tools, tool],
+            profile.HostedTools, profile.ContextWindow);
     }
 
     internal void Abandon(AgentRunId runId) => _proposals.TryRemove(runId, out _);

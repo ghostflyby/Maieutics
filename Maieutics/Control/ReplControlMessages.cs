@@ -208,12 +208,20 @@ internal static class ReplCapabilityName
     /// whitelist is enforced kernel-side; write tools are unreachable through this
     /// capability.</summary>
     public const string IdeQuery = "ide.query";
+
+    /// <summary>Read-only workspace discovery and bounded text reads (roots, stat,
+    /// listing, and UTF-8 text). The kernel resolves every path through the live
+    /// workspace snapshot; no Deno filesystem grant is involved.</summary>
+    public const string WorkspaceRead = "workspace.read";
 }
 
 internal static class PluginCapabilityCatalog
 {
     public static readonly IReadOnlyList<string> All =
-        [ReplCapabilityName.ToolsInvoke, ReplCapabilityName.UiModels, ReplCapabilityName.SkillsPublish, ReplCapabilityName.IdeQuery];
+    [
+        ReplCapabilityName.ToolsInvoke, ReplCapabilityName.UiModels, ReplCapabilityName.SkillsPublish,
+        ReplCapabilityName.IdeQuery, ReplCapabilityName.WorkspaceRead
+    ];
 
     public static bool Contains(string capability)
     {

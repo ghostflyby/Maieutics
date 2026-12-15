@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using Maieutics.Control;
 using Maieutics.DenoRepl;
+using Maieutics.Execution;
 using Maieutics.Plugins;
 using Microsoft.Extensions.Logging.Abstractions;
 using FakeHostWebSocket = Maieutics.Testing.TestWebSocket;
@@ -443,18 +444,20 @@ public sealed class PluginHostInvokeTests
     /// the simulated host answers by driving <see cref="PluginHostManager.HandleHostMessage"/>
     /// directly. A fake deno executable keeps the manager's real host process from racing the
     /// simulated socket.</summary>
-    internal static Task<HostHarness> CreateHarnessAsync(CancellationToken cancellationToken)
+    internal static Task<HostHarness> CreateHarnessAsync(CancellationToken cancellationToken,
+        PluginWorkspaceCapabilities? workspaceCapabilities = null)
     {
         return CreateHarnessAsync(
             Path.Combine(Path.GetTempPath(), $"mc-host-invoke-{Guid.NewGuid():N}"),
-            cancellationToken);
+            cancellationToken, workspaceCapabilities: workspaceCapabilities);
     }
 
     /// <summary>Same harness over a caller-supplied plugins root, so lifecycle tests can seed
     /// or mutate the watched plugin set (the restart seam) before and after the manager starts
     /// watching it.</summary>
     internal static async Task<HostHarness> CreateHarnessAsync(string pluginsRoot, CancellationToken cancellationToken,
-        string? approvalsPath = null, TimeProvider? timeProvider = null)
+        string? approvalsPath = null, TimeProvider? timeProvider = null,
+        PluginWorkspaceCapabilities? workspaceCapabilities = null)
     {
         var manager = new PluginHostManager(
             pluginsRoot,
@@ -466,7 +469,8 @@ public sealed class PluginHostInvokeTests
             NullLogger<PluginHostManager>.Instance,
             NullLoggerFactory.Instance,
             timeProvider ?? TimeProvider.System,
-            pluginApprovalsPath: approvalsPath);
+            pluginApprovalsPath: approvalsPath,
+            workspaceCapabilities: workspaceCapabilities);
         await manager.StartAsync(cancellationToken);
 
         var fakeSocket = new FakeHostWebSocket();
@@ -566,6 +570,47 @@ public sealed class PluginHostInvokeTests
             ReplControlJsonContext.Default.BusErrorPayload)!;
         Assert.Equal("invalid_capability_invoke", payload.Code);
         Assert.False(executorRan, "write tools are unreachable through ide.query");
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task WorkspaceReadCapabilityRequiresTheGrantAndServesKernelResolvedPaths()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(Deadline);
+        using var workspace = TemporaryWorkspace.Create();
+        await File.WriteAllTextAsync(Path.Combine(workspace.Path, "AGENTS.md"), "rules\n", deadline.Token);
+        var capability = new PluginWorkspaceCapabilities(Workspace.Create(workspace.Path, workspace.Path));
+        await using var harness = await CreateHarnessAsync(deadline.Token, workspaceCapabilities: capability);
+        harness.Manager.SetCapabilityGrants("plugin-1", [ReplCapabilityName.WorkspaceRead]);
+
+        harness.Manager.HandleHostMessage(
+            "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"workspace-1\"," +
+            "\"payload\":{\"pluginId\":\"plugin-1\",\"capability\":\"workspace.read\"," +
+            "\"payload\":{\"method\":\"stat\",\"uri\":\"workspace://local/AGENTS.md\"}}}");
+
+        var sent = await harness.Host.ReadSentAsync(deadline.Token);
+        var envelope = JsonSerializer.Deserialize(sent, ReplControlJsonContext.Default.ReplEnvelope)!;
+        Assert.Equal("capability.result", envelope.Type);
+        var result = JsonSerializer.Deserialize(
+            envelope.Payload!.Value.GetRawText(),
+            ReplControlJsonContext.Default.CapabilityResultPayload)!;
+        Assert.True(result.Result.GetProperty("exists").GetBoolean());
+        Assert.Equal("file", result.Result.GetProperty("kind").GetString());
+
+        harness.Manager.SetCapabilityGrants("plugin-1", []);
+        harness.Manager.HandleHostMessage(
+            "{\"version\":1,\"type\":\"capability.invoke\",\"correlationId\":\"workspace-2\"," +
+            "\"payload\":{\"pluginId\":\"plugin-1\",\"capability\":\"workspace.read\"," +
+            "\"payload\":{\"method\":\"getRoots\"}}}");
+        var denied = JsonSerializer.Deserialize(
+            await harness.Host.ReadSentAsync(deadline.Token), ReplControlJsonContext.Default.ReplEnvelope)!;
+        Assert.Equal("capability.error", denied.Type);
+        var error = JsonSerializer.Deserialize(
+            denied.Payload!.Value.GetRawText(), ReplControlJsonContext.Default.BusErrorPayload)!;
+        Assert.Equal("capability_denied", error.Code);
     }
 }
 

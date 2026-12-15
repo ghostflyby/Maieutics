@@ -52,6 +52,22 @@ internal sealed partial class PluginHostManager
                 .Select(static registration => registration.ExtensionPoint).Distinct(StringComparer.Ordinal).ToArray();
     }
 
+    /// <summary>The instruction-surface patterns of every active, approved plugin.
+    /// Revocation, disablement, and reload withdraw their patterns immediately because
+    /// the snapshot is read per classification.</summary>
+    internal IReadOnlyList<string> GetInstructionSurfacePatterns()
+    {
+        if (!_contributionsEnabled) return [];
+        lock (_gate)
+        {
+            return _descriptors
+                .Where(descriptor => !IsApprovalBlockedLock(descriptor.Id))
+                .SelectMany(static descriptor => descriptor.InstructionSurfacePatterns)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+    }
+
     private async Task<IReadOnlyList<SystemPromptContribution>> CollectSystemPromptsAsync(
         PromptComposeContext? context,
         JsonElement? options,

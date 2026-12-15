@@ -148,7 +148,8 @@ internal sealed partial class PluginHostManager(
     string? pluginApprovalsPath = null,
     SkillCatalog? skillCatalog = null,
     VariableTable? manifestVariables = null,
-    Func<string?>? workspaceRootAccessor = null)
+    Func<string?>? workspaceRootAccessor = null,
+    PluginWorkspaceCapabilities? workspaceCapabilities = null)
     : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource
 {
     /// <summary>The read-only IDE tools `ide.query` may invoke (ADR 0042 decision 8's
@@ -230,6 +231,7 @@ internal sealed partial class PluginHostManager(
     private static readonly TimeSpan ReplDeriveTimeout = TimeSpan.FromSeconds(15);
 
     private readonly DenoReplOptions _denoOptions = denoOptions ?? throw new ArgumentNullException(nameof(denoOptions));
+    private readonly PluginWorkspaceCapabilities? _workspaceCapabilities = workspaceCapabilities;
     private readonly List<PluginDescriptor> _descriptors = [];
     private PluginHttpGatewayPayload? _httpGateway;
     private readonly Lock _gate = new();
@@ -3634,6 +3636,47 @@ internal sealed partial class PluginHostManager(
                     "invalid_capability_invoke",
                     "The capability.invoke payload requires a capability payload object.",
                     budget.Token).ConfigureAwait(false);
+                return;
+            }
+
+            if (request.Capability == ReplCapabilityName.WorkspaceRead)
+            {
+                if (_workspaceCapabilities is not { } workspaceCapabilities)
+                {
+                    await PushCapabilityErrorAsync(
+                        socket,
+                        envelope.CorrelationId,
+                        "capability_unavailable",
+                        "The kernel workspace capability is not available.",
+                        budget.Token).ConfigureAwait(false);
+                    return;
+                }
+
+                try
+                {
+                    var workspaceResult = await workspaceCapabilities
+                        .ExecuteAsync(request.PluginId, payload, budget.Token).ConfigureAwait(false);
+                    await PushCapabilityReplyAsync(
+                        socket,
+                        new ReplEnvelope(
+                            envelope.Version,
+                            ReplMessageType.CapabilityResult,
+                            envelope.CorrelationId,
+                            JsonSerializer.SerializeToElement(
+                                new CapabilityResultPayload(workspaceResult),
+                                ReplControlJsonContext.Default.CapabilityResultPayload)),
+                        budget.Token).ConfigureAwait(false);
+                }
+                catch (PluginCapabilityException exception)
+                {
+                    await PushCapabilityErrorAsync(
+                        socket,
+                        envelope.CorrelationId,
+                        exception.Code,
+                        exception.Message,
+                        budget.Token).ConfigureAwait(false);
+                }
+
                 return;
             }
 

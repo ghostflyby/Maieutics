@@ -703,7 +703,8 @@ public sealed class PluginManifestTests
         Assert.Contains("FutureKind", diagnostic);
         Assert.Contains(
             $"known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
-            $"SystemPrompt, {ModelProviderContributionKind.Instance.KindName}, Command, ContextProvider, ResourceProvider, SandboxProfile",
+            $"SystemPrompt, {InstructionSurfaceContributionKind.ExtensionKind}, " +
+            $"{ModelProviderContributionKind.Instance.KindName}, Command, ContextProvider, ResourceProvider, SandboxProfile",
             diagnostic);
         Assert.DoesNotContain("recommended", diagnostic);
 
@@ -713,7 +714,8 @@ public sealed class PluginManifestTests
         // name — with or without a compute form.
         Assert.EndsWith(
             $"(known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
-            $"SystemPrompt, {ModelProviderContributionKind.Instance.KindName}, Command, ContextProvider, ResourceProvider, SandboxProfile).",
+            $"SystemPrompt, {InstructionSurfaceContributionKind.ExtensionKind}, " +
+            $"{ModelProviderContributionKind.Instance.KindName}, Command, ContextProvider, ResourceProvider, SandboxProfile).",
             diagnostic);
     }
 

@@ -165,8 +165,42 @@ export interface SkillsContext {
 /** Per-conversation-run instruction hook; no base prompt, transcript or secrets are provided.
  * The approved manifest must select its export with `extensions.SystemPrompt: [{provider: "main"}]`.
  */
+export type PromptPhaseName =
+  | "base"
+  | "capabilities"
+  | "catalog"
+  | "workspace"
+  | "memory"
+  | "session"
+  | "task";
+
+export interface SystemPromptOutputTarget {
+  readonly kind: "human" | "parentAgent" | "unattended";
+  readonly media: {
+    readonly text: boolean;
+    readonly structured: boolean;
+    readonly image: boolean;
+    readonly document: boolean;
+  };
+}
+
+export interface SystemPromptApplicability {
+  readonly tools?: readonly string[];
+  readonly mcp?: readonly string[];
+  readonly extensions?: readonly string[];
+  readonly runKinds?: readonly ("root" | "child" | "detached")[];
+  readonly outputTargets?: readonly ("human" | "parentAgent" | "unattended")[];
+  readonly capabilities?: readonly string[];
+}
+
 export interface SystemPromptContext {
   readonly workspaceRoot: string | null;
+  readonly runKind: "root" | "child" | "detached";
+  readonly outputTarget: SystemPromptOutputTarget | null;
+  readonly tools: readonly string[];
+  readonly mcpServers: readonly string[];
+  readonly capabilities: readonly string[];
+  readonly options: Readonly<Record<string, unknown>>;
 }
 
 /** A system-level instruction, active only while the declaring plugin remains approved.
@@ -175,6 +209,10 @@ export interface SystemPromptContext {
 export interface SystemPromptEntry {
   readonly name: string;
   readonly content: string;
+  readonly phase?: PromptPhaseName;
+  readonly priority?: number;
+  readonly appliesTo?: SystemPromptApplicability;
+  readonly truncated?: boolean;
 }
 
 export interface SystemPromptObjectInput {
@@ -880,6 +918,50 @@ export type IdeQueryToolName =
   | "ide_workspace_symbols"
   | "ide_request";
 
+/** One workspace root exposed to a plugin through `workspace.read`. */
+export interface WorkspaceRoot {
+  readonly uri: string;
+  readonly kind: "workspace" | "project";
+  readonly name: string;
+}
+
+export interface WorkspaceRoots {
+  readonly roots: readonly WorkspaceRoot[];
+}
+
+/** The bounded result of `stat`. */
+export interface WorkspaceStat {
+  readonly exists: boolean;
+  readonly uri?: string;
+  readonly kind?: "file" | "directory" | "other";
+  readonly bytes?: number;
+}
+
+export interface WorkspaceListEntry {
+  readonly uri: string;
+  readonly name: string;
+  readonly kind: "file" | "directory";
+}
+
+export interface WorkspaceListing {
+  readonly uri: string;
+  readonly entries: readonly WorkspaceListEntry[];
+  readonly truncated: boolean;
+}
+
+export interface WorkspaceText {
+  readonly uri: string;
+  readonly text: string;
+  readonly bytes: number;
+}
+
+/** Per-call options for workspace discovery. `sessionId` scopes reads to the calling
+ * Agent session's read policy; omit it during prompt collection. */
+export interface WorkspaceCallOptions {
+  readonly timeoutMs?: number;
+  readonly sessionId?: string;
+}
+
 /**
  * The kernel capability surface available to plugin workers. Every entry maps
  * to one catalogued capability; the kernel remains the sole grant authority.
@@ -903,6 +985,24 @@ export const capabilities: {
       entries: SkillGeneration[],
       options?: { timeoutMs?: number },
     ): Promise<void>;
+  };
+  workspace: {
+    /** Lists the workspace root and every healthy mounted project root. Requires the
+     * `workspace.read` manifest capability. */
+    getRoots(options?: WorkspaceCallOptions): Promise<WorkspaceRoots>;
+    /** Describes one workspace URI; a missing path reports `{ exists: false }`. */
+    stat(uri: string, options?: WorkspaceCallOptions): Promise<WorkspaceStat>;
+    /** Lists a bounded directory subtree. Depth defaults to 1 and is capped at 4;
+     * entries default to 128 and are capped at 512. */
+    listEntries(
+      uri: string,
+      options?: WorkspaceCallOptions & { readonly maxDepth?: number; readonly maxEntries?: number },
+    ): Promise<WorkspaceListing>;
+    /** Reads bounded UTF-8 text. The kernel defaults to 64 KiB and caps reads at 256 KiB. */
+    readText(
+      uri: string,
+      options?: WorkspaceCallOptions & { readonly maxBytes?: number },
+    ): Promise<WorkspaceText>;
   };
 } = {
   /** Invokes one script-callable kernel tool (the same registry REPL scripts
@@ -936,6 +1036,48 @@ export const capabilities: {
       options?: { timeoutMs?: number },
     ): Promise<void> {
       return callCapability<void>("skills.publish", entries, options);
+    },
+  },
+
+  workspace: {
+    getRoots(options?: WorkspaceCallOptions): Promise<WorkspaceRoots> {
+      return callCapability<WorkspaceRoots>("workspace.read", {
+        method: "getRoots",
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+      }, options);
+    },
+
+    stat(uri: string, options?: WorkspaceCallOptions): Promise<WorkspaceStat> {
+      return callCapability<WorkspaceStat>("workspace.read", {
+        method: "stat",
+        uri,
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+      }, options);
+    },
+
+    listEntries(
+      uri: string,
+      options?: WorkspaceCallOptions & { readonly maxDepth?: number; readonly maxEntries?: number },
+    ): Promise<WorkspaceListing> {
+      return callCapability<WorkspaceListing>("workspace.read", {
+        method: "listEntries",
+        uri,
+        ...(options?.maxDepth === undefined ? {} : { maxDepth: options.maxDepth }),
+        ...(options?.maxEntries === undefined ? {} : { maxEntries: options.maxEntries }),
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+      }, options);
+    },
+
+    readText(
+      uri: string,
+      options?: WorkspaceCallOptions & { readonly maxBytes?: number },
+    ): Promise<WorkspaceText> {
+      return callCapability<WorkspaceText>("workspace.read", {
+        method: "readText",
+        uri,
+        ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+      }, options);
     },
   },
 };

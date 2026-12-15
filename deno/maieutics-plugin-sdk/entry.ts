@@ -157,6 +157,7 @@ export type {
   PluginEventInput,
   PluginEventObject,
   PluginEventObjectInput,
+  PromptPhaseName,
   ResourceProviderRequest,
   ResourceProviderResult,
   SessionLifecycleContext,
@@ -169,6 +170,7 @@ export type {
   SkillsObject,
   SkillsObjectInput,
   SystemPrompt,
+  SystemPromptApplicability,
   SystemPromptContext,
   SystemPromptEntry,
   SystemPromptFunction,
@@ -176,6 +178,7 @@ export type {
   SystemPromptInput,
   SystemPromptObject,
   SystemPromptObjectInput,
+  SystemPromptOutputTarget,
   ToolHookDecision,
   ToolInvokeContext,
   ToolPostInvoke,
@@ -191,6 +194,13 @@ export type {
   ToolPreInvokeInput,
   ToolPreInvokeObject,
   ToolPreInvokeObjectInput,
+  WorkspaceCallOptions,
+  WorkspaceListEntry,
+  WorkspaceListing,
+  WorkspaceRoot,
+  WorkspaceRoots,
+  WorkspaceStat,
+  WorkspaceText,
 } from "./mod.ts";
 
 export type { InferShape, Tool, ToolCallContext, ToolOptions, ToolSchema } from "./tools.ts";

@@ -22,6 +22,7 @@ internal static class ContributionKindCatalog
         SkillsContributionKind.Instance,
         SystemPromptContributionKind.Instance,
         UiContributionKind.Instance,
+        InstructionSurfaceContributionKind.Instance,
         ModelProviderContributionKind.Instance,
         new WorkerProviderKind(Control.ReplExtensionPointName.Command),
         new WorkerProviderKind(Control.ReplExtensionPointName.ContextProvider),

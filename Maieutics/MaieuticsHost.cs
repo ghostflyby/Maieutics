@@ -463,7 +463,8 @@ public static class MaieuticsHost
                 services.GetRequiredService<PermissionPolicyAcquirer>(),
                 // Broker parity for the script surface: judge against the session's cached
                 // REPL policy when one exists (the same snapshot its child resolves through).
-                services.GetRequiredService<ReplOwnerPolicyCache>().TryGet));
+                services.GetRequiredService<ReplOwnerPolicyCache>().TryGet,
+                services.GetRequiredService<InstructionSurfaceRegistry>()));
         // Deferred: resolving the real presenter here would close a construction cycle
         // back into MaieuticsRuntimeConfiguration (it consumes IMcpElicitationPresenter).
         builder.Services.AddSingleton<IMcpElicitationPresenter>(static services =>
@@ -523,13 +524,18 @@ public static class MaieuticsHost
             pluginApprovalsPath,
             services.GetService<Skills.SkillCatalog>(),
             BuildPluginManifestVariables(services, pluginsRoot),
-            () => services.GetRequiredService<Workspace>().RootPath));
+            () => services.GetRequiredService<Workspace>().RootPath,
+            new PluginWorkspaceCapabilities(
+                services.GetRequiredService<Workspace>(),
+                services.GetRequiredService<PermissionPolicyAcquirer>())));
         // The host manager is the kernel-facing REPL policy registrar (ADR 0020 decision 1): the
         // session factory pre-caches a REPL's policy through it before the host derives the REPL.
         builder.Services.AddSingleton<IReplPolicyRegistrar>(static services =>
             services.GetRequiredService<PluginHostManager>());
         builder.Services.AddSingleton<ISystemPromptSource>(static services =>
             services.GetRequiredService<PluginHostManager>());
+        builder.Services.AddSingleton(services => new InstructionSurfaceRegistry(
+            () => services.GetRequiredService<PluginHostManager>().GetInstructionSurfacePatterns()));
         builder.Services.AddHostedService(static services => services.GetRequiredService<PluginHostManager>());
         builder.Services.AddSingleton(services =>
         {
@@ -671,7 +677,8 @@ public static class MaieuticsHost
                 // writes to AGENTS.md/.agents would inherit the legacy containment-only posture.
                 acquirer: services.GetRequiredService<PermissionPolicyAcquirer>(),
                 bridge: services.GetRequiredService<IWorkspaceIoBridge>(),
-                checkpoints: services.GetRequiredService<WorkspaceCheckpointStore>()));
+                checkpoints: services.GetRequiredService<WorkspaceCheckpointStore>(),
+                instructionSurfaces: services.GetRequiredService<InstructionSurfaceRegistry>()));
         builder.Services.AddSingleton<SubagentEventBuffer>();
         builder.Services.AddSingleton<AgentRequestRegistry>();
         // The task-plane tools share the built-in task:// provider instance that the resource

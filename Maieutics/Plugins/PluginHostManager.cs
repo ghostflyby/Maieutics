@@ -40,6 +40,7 @@ internal enum PluginApprovalState
 {
     Exempt,
     Approved,
+    BuiltIn,
     PendingApproval,
     BlockedByDependency
 }
@@ -50,14 +51,15 @@ internal enum PluginApprovalState
 /// carried for that renderer even though the current list view renders only the state.</summary>
 // ReSharper disable NotAccessedPositionalProperty.Global
 internal sealed record PluginApprovalInfo(
-    string PluginId,
-    string Name,
-    PluginApprovalState State,
-    string RequestedFingerprint,
-    string? ApprovedFingerprint,
+string PluginId,
+string Name,
+PluginApprovalState State,
+string RequestedFingerprint,
+string? ApprovedFingerprint,
     PluginPermissionGrants RequestedGrants,
     PluginPermissionGrants? ApprovedGrants,
-    int WorkerCount);
+    int WorkerCount,
+    bool IsBuiltIn = false);
 internal sealed record PluginDeclarationReview(
     string Id, string Name, PluginApprovalState State, string Fingerprint, string? ApprovedFingerprint,
     PluginDeclarationReviewItem[] Proposed, PluginDeclarationReviewItem[]? Approved);
@@ -149,7 +151,8 @@ internal sealed partial class PluginHostManager(
     SkillCatalog? skillCatalog = null,
     VariableTable? manifestVariables = null,
     Func<string?>? workspaceRootAccessor = null,
-    PluginWorkspaceCapabilities? workspaceCapabilities = null)
+    PluginWorkspaceCapabilities? workspaceCapabilities = null,
+    bool includeBuiltInPlugins = false)
     : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource
 {
     /// <summary>The read-only IDE tools `ide.query` may invoke (ADR 0042 decision 8's
@@ -232,6 +235,7 @@ internal sealed partial class PluginHostManager(
 
     private readonly DenoReplOptions _denoOptions = denoOptions ?? throw new ArgumentNullException(nameof(denoOptions));
     private readonly PluginWorkspaceCapabilities? _workspaceCapabilities = workspaceCapabilities;
+    private readonly bool _includeBuiltInPlugins = includeBuiltInPlugins;
     private readonly List<PluginDescriptor> _descriptors = [];
     private PluginHttpGatewayPayload? _httpGateway;
     private readonly Lock _gate = new();
@@ -287,7 +291,7 @@ internal sealed partial class PluginHostManager(
         {
             return _descriptors.Any(descriptor =>
                 descriptor.Id == pluginId && descriptor.InspectionsContentReadAll &&
-                !IsApprovalBlockedLock(descriptor.Id));
+                IsPluginActiveLock(descriptor.Id));
         }
     }
 
@@ -358,6 +362,7 @@ internal sealed partial class PluginHostManager(
     private PluginApprovalStore _approvalStore = PluginApprovalStore.Empty();
     private volatile bool _approvalStoreLoaded;
     private volatile bool _contributionsEnabled = true;
+    private Func<string, bool>? _pluginEnabledResolver;
 
     /// <summary>Single-flight for approval reconciles (approve, revoke, and the approval
     /// branch of watcher reloads): each pass spans state mutation, frame construction,
@@ -719,7 +724,7 @@ internal sealed partial class PluginHostManager(
             var state = surfaceStates[index];
             var mount = gateway?.Mounts.FirstOrDefault(candidate => candidate.PluginId == descriptor.Id && candidate.Live);
             string? pageUrl = null;
-            if (state == PluginApprovalState.Approved &&
+            if (state is PluginApprovalState.Approved or PluginApprovalState.BuiltIn &&
                 gateway is not null && mount?.AccessToken is { Length: > 0 } accessToken &&
                 descriptor.UiForm?.Error is null)
             {
@@ -955,7 +960,8 @@ internal sealed partial class PluginHostManager(
         lock (_gate)
         {
             return _registrations
-                .Where(registration => registration.ExtensionPoint == extensionPoint)
+                .Where(registration => registration.ExtensionPoint == extensionPoint &&
+                                       IsPluginActiveLock(registration.PluginId))
                 .ToArray();
         }
     }
@@ -972,7 +978,7 @@ internal sealed partial class PluginHostManager(
         {
             var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
             return descriptor is not null &&
-                   !IsApprovalBlockedLock(pluginId) &&
+                   IsPluginActiveLock(pluginId) &&
                    (descriptor.Permissions.Net.AllowAll || descriptor.Permissions.Net.Values.Count > 0);
         }
     }
@@ -1008,7 +1014,9 @@ internal sealed partial class PluginHostManager(
     {
         EnsurePluginsRoot();
         var localRoots = ScanLocalPluginRoots(out var localWorkers, out var localProcessIsolatedRoots);
-        var scanned = await ScanPluginsAsync(cancellationToken).ConfigureAwait(false);
+        var builtIn = ScanBuiltInPlugins();
+        var scanned = new List<PluginDescriptor>(builtIn);
+        scanned.AddRange(await ScanPluginsAsync(cancellationToken).ConfigureAwait(false));
         var graph = PluginDependencyGraph.Validate(scanned);
         foreach (var exclusion in graph.Exclusions)
         {
@@ -1141,7 +1149,7 @@ internal sealed partial class PluginHostManager(
         {
             initialSnapshot = _registrations.ToArray();
             seedPlugins = _descriptors
-                .Where(descriptor => !IsApprovalBlockedLock(descriptor.Id) &&
+                .Where(descriptor => IsPluginActiveLock(descriptor.Id) &&
                                      descriptor.Extensions.Any(static entry => SkillsContributionKind.Instance.OwnsExtensionKind(entry.Kind)))
                 .Select(static descriptor => descriptor.Id)
                 .ToArray();
@@ -2047,6 +2055,10 @@ internal sealed partial class PluginHostManager(
             return ExtensionCallOutcome.Error(
                 "plugin_pending_approval",
                 $"Plugin '{pluginId}' declarations are not approved ({extensionPoint}).");
+        if (IsPluginDisabled(pluginId))
+            return ExtensionCallOutcome.Error(
+                "plugin_disabled",
+                $"Plugin '{pluginId}' is disabled ({extensionPoint}).");
 
         var correlationId = Guid.NewGuid().ToString("N");
         var tcs = new TaskCompletionSource<ExtensionCallOutcome>(
@@ -2146,7 +2158,14 @@ internal sealed partial class PluginHostManager(
     /// frame may describe replacements for the next run.</summary>
     public IReadOnlyList<AIFunction> SnapshotPluginTools()
     {
-        return _contributionsEnabled ? _toolCoordinator?.SnapshotTools() ?? [] : [];
+        if (!_contributionsEnabled) return [];
+        var tools = _toolCoordinator?.SnapshotTools() ?? [];
+        return
+        [
+            .. tools.Where(tool =>
+                !tool.AdditionalProperties.TryGetValue("pluginId", out var pluginId) ||
+                pluginId is not string id || !IsPluginDisabled(id))
+        ];
     }
 
     /// <summary>Whether plugin contributions reach Agent turns. A frontend may disable them
@@ -2160,7 +2179,7 @@ internal sealed partial class PluginHostManager(
         lock (_gate)
         {
             if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
-            return _descriptors.Where(item => !IsApprovalBlockedLock(item.Id))
+            return _descriptors.Where(item => IsPluginActiveLock(item.Id))
                 .SelectMany(item => item.Extensions)
                 .Where(item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
                 .Select(item => SandboxProfileContributionKind.Parse(item.Data)).ToArray();
@@ -2182,6 +2201,30 @@ internal sealed partial class PluginHostManager(
         _logger.LogInformation(
             "Plugin contributions are {State}.", enabled ? "enabled" : "disabled");
     }
+
+    /// <summary>Supplies the live per-plugin enablement check for built-in plugins. The
+    /// resolver is consulted per snapshot, so a configuration reload deactivates a disabled
+    /// built-in plugin on the next run without restarting the host.</summary>
+    internal void SetPluginEnabledResolver(Func<string, bool>? resolver)
+    {
+        Volatile.Write(ref _pluginEnabledResolver, resolver);
+    }
+
+    private bool IsPluginDisabledLock(string pluginId)
+    {
+        if (Volatile.Read(ref _pluginEnabledResolver) is not { } resolver) return false;
+        if (_descriptors.FirstOrDefault(descriptor => descriptor.Id == pluginId) is not { IsBuiltIn: true })
+            return false;
+        return !resolver(pluginId);
+    }
+
+    private bool IsPluginDisabled(string pluginId)
+    {
+        lock (_gate) return IsPluginDisabledLock(pluginId);
+    }
+
+    private bool IsPluginActiveLock(string pluginId) =>
+        !IsApprovalBlockedLock(pluginId) && !IsPluginDisabledLock(pluginId);
 
     /// <summary>Completes when no plugin tool describe pass is running or queued. Internal
     /// test observability: a registry frame's reconciliation is observable deterministically
@@ -2715,6 +2758,39 @@ internal sealed partial class PluginHostManager(
         return result;
     }
 
+    /// <summary>Discovers the embedded built-in plugin packages materialized by
+    /// <see cref="PluginHostModule" />. They join discovery before user plugins under the
+    /// reserved <c>builtin:</c> id namespace; manifests cannot opt into that identity.</summary>
+    private List<PluginDescriptor> ScanBuiltInPlugins()
+    {
+        var result = new List<PluginDescriptor>();
+        if (!_includeBuiltInPlugins) return result;
+        var directory = _modules.BuiltinPluginsDirectory;
+        if (!Directory.Exists(directory)) return result;
+
+        foreach (var pluginDirectory in Directory.EnumerateDirectories(directory)
+                     .OrderBy(static path => Path.GetFileName(path), StringComparer.Ordinal))
+        {
+            if (!File.Exists(Path.Combine(pluginDirectory, "maieutics.json"))) continue;
+            if (!PluginManifest.TryLoadBuiltIn(pluginDirectory, out var descriptor, out var error))
+            {
+                _logger.LogWarning(
+                    "Built-in plugin directory '{Directory}' failed to load and is skipped ({Failure}).",
+                    pluginDirectory,
+                    error);
+                continue;
+            }
+
+            result.Add(descriptor);
+            _logger.LogInformation(
+                "Discovered built-in Maieutics plugin '{PluginId}' with {WorkerCount} worker entrypoint(s).",
+                descriptor.Id,
+                descriptor.Workers.Count);
+        }
+
+        return result;
+    }
+
     /// <summary>Scans one plugin project directory: itself, plus its imports-declared local plugins.</summary>
     private List<PluginDescriptor> ScanProject(string projectDirectory)
     {
@@ -2848,7 +2924,7 @@ internal sealed partial class PluginHostManager(
     private void PublishContributionsLock(IReadOnlyDictionary<string, int>? epochs = null)
     {
         _contributions?.PublishExports(_hostRegistrations,
-            _descriptors.Where(item => !IsApprovalBlockedLock(item.Id)), epochs);
+            _descriptors.Where(item => IsPluginActiveLock(item.Id)), epochs);
     }
 
     /// <summary>Creates the contribution engine and its deliveries (once per
@@ -2929,7 +3005,9 @@ internal sealed partial class PluginHostManager(
         {
             var fingerprint = PluginDeclarationFingerprint.Compute(descriptor);
             _declarationFingerprints[descriptor.Id] = fingerprint;
-            if (PluginDeclarationFingerprint.IsApprovalExempt(descriptor))
+            if (descriptor.IsBuiltIn)
+                _approvalStates[descriptor.Id] = PluginApprovalState.BuiltIn;
+            else if (PluginDeclarationFingerprint.IsApprovalExempt(descriptor))
                 _approvalStates[descriptor.Id] = PluginApprovalState.Exempt;
             else if (_approvalStore.TryGet(descriptor.Id, out var record) && record is { } approved &&
                      string.Equals(approved.Fingerprint, fingerprint, StringComparison.Ordinal))
@@ -2944,7 +3022,8 @@ internal sealed partial class PluginHostManager(
             grew = false;
             foreach (var descriptor in current)
             {
-                if (_approvalStates.GetValueOrDefault(descriptor.Id) != PluginApprovalState.Approved) continue;
+                if (_approvalStates.GetValueOrDefault(descriptor.Id) is not
+                    (PluginApprovalState.Approved or PluginApprovalState.BuiltIn)) continue;
                 if (descriptor.Dependencies.Any(dependency =>
                         _approvalStates.GetValueOrDefault(dependency) is
                             PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency))
@@ -3128,6 +3207,8 @@ internal sealed partial class PluginHostManager(
             {
                 descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)
                              ?? throw new InvalidOperationException($"No discovered plugin matches '{pluginId}'.");
+                if (descriptor.IsBuiltIn)
+                    return $"Plugin '{descriptor.Name}' is built in and always active.";
                 if (reviewedFingerprint is not null && !string.Equals(
                         _declarationFingerprints.GetValueOrDefault(pluginId), reviewedFingerprint, StringComparison.Ordinal))
                     throw new PluginDeclarationChangedException();
@@ -3195,6 +3276,8 @@ internal sealed partial class PluginHostManager(
         {
             descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)
                          ?? throw new InvalidOperationException($"No discovered plugin matches '{pluginId}'.");
+            if (descriptor.IsBuiltIn)
+                return $"Plugin '{descriptor.Name}' is built in; disable it through configuration instead.";
             if (!_approvalStore.TryGet(pluginId, out _))
             {
                 return IsApprovalBlockedLock(pluginId)
@@ -3251,7 +3334,8 @@ internal sealed partial class PluginHostManager(
                     record?.Fingerprint,
                     PluginDeclarationFingerprint.RedactAddressGrants(descriptor.Permissions),
                     record?.Grants,
-                    descriptor.Workers.Count));
+                    descriptor.Workers.Count,
+                    descriptor.IsBuiltIn));
             }
 
             return result;
@@ -3959,7 +4043,7 @@ internal sealed partial class PluginHostManager(
     {
         lock (_gate)
         {
-            return !IsApprovalBlockedLock(pluginId) &&
+            return IsPluginActiveLock(pluginId) &&
                    _capabilityGrants.TryGetValue(pluginId, out var grants) &&
                    grants.Contains(capability);
         }

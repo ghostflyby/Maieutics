@@ -1,6 +1,6 @@
-using Maieutics.DenoExecution;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Maieutics.DenoExecution;
 
 namespace Maieutics.Plugins;
 
@@ -65,6 +65,9 @@ internal sealed class PluginHostModule(DenoModuleCache? cache = null)
     public string HostUrl => new Uri(Path.Combine(ModuleDirectory, "maieutics-plugin-host/mod.ts")).AbsoluteUri;
     public string WorkerEntryUrl => new Uri(Path.Combine(ModuleDirectory, "maieutics-plugin-host/worker_entry.ts")).AbsoluteUri;
     public string ModuleDirectory => _cache.Root;
+    /// <summary>Materialized embedded built-in plugin packages; each child directory carries
+    /// its own maieutics.json and is registered under the reserved <c>builtin:</c> id namespace.</summary>
+    public string BuiltinPluginsDirectory => Path.Combine(ModuleDirectory, "maieutics-builtin-plugins");
     public string ConfigFile => _configFile ?? throw new InvalidOperationException("Plugin imports have not been resolved.");
     private string? _configFile;
     private string SdkDirectory => new Uri(Path.Combine(ModuleDirectory, "maieutics-plugin-sdk")).AbsoluteUri;

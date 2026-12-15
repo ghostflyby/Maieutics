@@ -23,6 +23,7 @@ public sealed partial class DenoEmbeddedModulesTests
         "maieutics-plugin-host",
         "maieutics-runtime",
         "shared",
+        "maieutics-builtin-plugins",
     ];
 
     [Fact]
@@ -42,6 +43,9 @@ public sealed partial class DenoEmbeddedModulesTests
         Assert.Contains("Deno/maieutics-deno-repl/deno.json", names);
         Assert.Contains("Deno/maieutics-deno-repl/deno.lock", names);
         Assert.Contains("Deno/maieutics-plugin-sdk/deno.json", names);
+        Assert.Contains("Deno/maieutics-builtin-plugins/agents-md/deno.json", names);
+        Assert.Contains("Deno/maieutics-builtin-plugins/agents-md/maieutics.json", names);
+        Assert.Contains("Deno/maieutics-builtin-plugins/agents-md/mod.ts", names);
         foreach (var module in new[] { "mod.ts", "codec.ts", "codecs.ts", "browser.ts", "core/transport.ts", "core/transport_v8.ts", "core/connection.ts", "core/binary_graph.ts", "LICENSE", "NOTICE" })
         {
             Assert.Contains($"Deno/maieutics-plugin-sdk/actor-runtime/{module}", names);

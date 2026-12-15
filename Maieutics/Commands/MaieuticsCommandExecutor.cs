@@ -277,7 +277,7 @@ internal sealed class MaieuticsCommandExecutor(
             if (plugin is { State: PluginApprovalState.Approved, RequestedFingerprint.Length: >= 8 })
                 output.Append(", fingerprint ")
                     .Append(MarkdownText.CodeSpan(plugin.RequestedFingerprint[..8]));
-            else if (plugin.RequestedFingerprint.Length >= 8)
+            else if (plugin.State != PluginApprovalState.BuiltIn && plugin.RequestedFingerprint.Length >= 8)
                 output.Append(", requested ")
                     .Append(MarkdownText.CodeSpan(plugin.RequestedFingerprint[..8]));
 
@@ -313,6 +313,7 @@ internal sealed class MaieuticsCommandExecutor(
         {
             PluginApprovalState.Exempt => "exempt",
             PluginApprovalState.Approved => "approved",
+            PluginApprovalState.BuiltIn => "built-in",
             PluginApprovalState.PendingApproval => "pending approval",
             PluginApprovalState.BlockedByDependency => "blocked by dependency",
             _ => throw new ArgumentOutOfRangeException(nameof(state), state, "Unknown plugin approval state.")

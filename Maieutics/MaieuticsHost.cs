@@ -527,7 +527,8 @@ public static class MaieuticsHost
             () => services.GetRequiredService<Workspace>().RootPath,
             new PluginWorkspaceCapabilities(
                 services.GetRequiredService<Workspace>(),
-                services.GetRequiredService<PermissionPolicyAcquirer>())));
+                services.GetRequiredService<PermissionPolicyAcquirer>()),
+            includeBuiltInPlugins: true));
         // The host manager is the kernel-facing REPL policy registrar (ADR 0020 decision 1): the
         // session factory pre-caches a REPL's policy through it before the host derives the REPL.
         builder.Services.AddSingleton<IReplPolicyRegistrar>(static services =>

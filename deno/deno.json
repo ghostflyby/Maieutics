@@ -9,7 +9,8 @@
     "./maieutics-ui",
     "./maieutics-web",
     "./maieutics-vscode",
-    "./maieutics-frontend"
+    "./maieutics-frontend",
+    "./maieutics-builtin-plugins/agents-md"
   ],
   "unstable": [
     "fmt-component"

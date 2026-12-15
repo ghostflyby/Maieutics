@@ -79,6 +79,11 @@ internal static class PluginRegistryDiscovery
             }
 
             var name = packageManifest.Name ?? packageName;
+            if (PluginManifest.IsReservedPluginId(name))
+            {
+                diagnostics.Add($"Registry discovery: '{value}' uses the reserved builtin:* plugin id namespace.");
+                return null;
+            }
             var permissions = PluginManifest.ReadPermissions(
                 FilterRelativeGrants(packageManifest.Permissions?.Default, name, diagnostics.Add));
             var workers = new List<PluginWorkerDescriptor>();
@@ -182,6 +187,11 @@ internal static class PluginRegistryDiscovery
             var name = packageManifest?.Name
                        ?? ReadPackageJsonName(packageDir)
                        ?? key;
+            if (PluginManifest.IsReservedPluginId(name))
+            {
+                diagnostics.Add($"Registry discovery: '{value}' uses the reserved builtin:* plugin id namespace.");
+                return null;
+            }
             var permissions = PluginManifest.ReadPermissions(packageManifest?.Permissions?.Default);
             var workers = new List<PluginWorkerDescriptor>();
             foreach (var (entrypoint, entryScript) in EnumerateRegistryEntrypoints(pluginManifest.Entrypoints))

@@ -31,6 +31,10 @@ internal sealed record PluginDescriptor(
     /// surfaces. These are additive to the kernel's built-in AGENTS.md and <c>.agents/</c>
     /// protection.</summary>
     internal IReadOnlyList<string> InstructionSurfacePatterns { get; init; } = [];
+
+    /// <summary>Whether the kernel materialized this descriptor from its embedded
+    /// built-in plugin set. Only kernel discovery sets it; manifests cannot.</summary>
+    internal bool IsBuiltIn { get; init; }
 }
 
 internal sealed record AgentHookGrant(string ExportName, string Point);
@@ -279,6 +283,25 @@ internal static class PluginManifest
         return TryLoad(directory, out descriptor, out error, null);
     }
 
+    public static bool TryLoadBuiltIn(string directory, [NotNullWhen(true)] out PluginDescriptor? descriptor,
+        out string error)
+    {
+        if (!TryLoad(directory, out descriptor, out error)) return false;
+        var id = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            error = $"Built-in plugin directory '{directory}' has no name.";
+            descriptor = null;
+            return false;
+        }
+
+        descriptor = descriptor with { Id = "builtin:" + id, IsBuiltIn = true };
+        return true;
+    }
+
+    internal static bool IsReservedPluginId(string? id) =>
+        id is not null && id.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase);
+
     private static bool TryLoad(
         string directory,
         [NotNullWhen(true)] out PluginDescriptor? descriptor,
@@ -311,6 +334,12 @@ internal static class PluginManifest
         }
 
         var id = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+        if (IsReservedPluginId(id))
+        {
+            error = $"Plugin directory '{directory}' uses the reserved builtin:* plugin id namespace.";
+            return false;
+        }
+
         var name = ReadPackageName(directory, id);
         IReadOnlyList<PluginWorkerDescriptor> workers;
         IReadOnlyList<PluginDataEntry> dataEntries;

@@ -48,7 +48,7 @@ internal sealed partial class PluginHostManager
     {
         if (!_contributionsEnabled) return [];
         lock (_gate)
-            return _registrations.Where(registration => !IsApprovalBlockedLock(registration.PluginId))
+            return _registrations.Where(registration => IsPluginActiveLock(registration.PluginId))
                 .Select(static registration => registration.ExtensionPoint).Distinct(StringComparer.Ordinal).ToArray();
     }
 
@@ -61,7 +61,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             return _descriptors
-                .Where(descriptor => !IsApprovalBlockedLock(descriptor.Id))
+                .Where(descriptor => IsPluginActiveLock(descriptor.Id))
                 .SelectMany(static descriptor => descriptor.InstructionSurfacePatterns)
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
@@ -83,7 +83,7 @@ internal sealed partial class PluginHostManager
         }
         lock (_gate)
         {
-            sources = (_contributions?.ActiveDescriptors ?? []).Where(descriptor => !IsApprovalBlockedLock(descriptor.Id))
+            sources = (_contributions?.ActiveDescriptors ?? []).Where(descriptor => IsPluginActiveLock(descriptor.Id))
                 .OrderBy(descriptor => descriptor.Id, StringComparer.Ordinal)
                 .Select(descriptor => (descriptor, descriptor.Extensions
                     .Where(static entry => entry.Kind == ReplExtensionPointName.SystemPrompt)
@@ -161,7 +161,7 @@ internal sealed partial class PluginHostManager
         {
             if (generation.IsCancellationRequested || _externallyStopped || _stopping is not null) return [];
             lock (_gate)
-                return result.Where(source => !IsApprovalBlockedLock(source.Descriptor.Id) &&
+                return result.Where(source => IsPluginActiveLock(source.Descriptor.Id) &&
                         _descriptors.Any(current => ReferenceEquals(current, source.Descriptor)))
                     .SelectMany(source => source.Entries).ToArray();
         }
@@ -243,7 +243,8 @@ internal sealed partial class PluginHostManager
             // because a cold worker has not published its registry frame yet.
             await connected.WaitAsync(budget).ConfigureAwait(false);
             lock (_gate)
-                if (IsApprovalBlockedLock(descriptor.Id) || !_descriptors.Any(current => ReferenceEquals(current, descriptor)))
+                if (!IsPluginActiveLock(descriptor.Id) ||
+                    !_descriptors.Any(current => ReferenceEquals(current, descriptor)))
                     return null;
             var outcome = await InvokeExtensionPointAsync(registration.PluginId, registration.ExportName,
                 ReplExtensionPointName.SystemPrompt, request, budget, SystemPromptContributionKind.CollectionWaitBudget).ConfigureAwait(false);

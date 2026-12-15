@@ -445,11 +445,12 @@ public sealed class PluginHostInvokeTests
     /// directly. A fake deno executable keeps the manager's real host process from racing the
     /// simulated socket.</summary>
     internal static Task<HostHarness> CreateHarnessAsync(CancellationToken cancellationToken,
-        PluginWorkspaceCapabilities? workspaceCapabilities = null)
+        PluginWorkspaceCapabilities? workspaceCapabilities = null, bool includeBuiltInPlugins = false)
     {
         return CreateHarnessAsync(
             Path.Combine(Path.GetTempPath(), $"mc-host-invoke-{Guid.NewGuid():N}"),
-            cancellationToken, workspaceCapabilities: workspaceCapabilities);
+            cancellationToken, workspaceCapabilities: workspaceCapabilities,
+            includeBuiltInPlugins: includeBuiltInPlugins);
     }
 
     /// <summary>Same harness over a caller-supplied plugins root, so lifecycle tests can seed
@@ -457,7 +458,7 @@ public sealed class PluginHostInvokeTests
     /// watching it.</summary>
     internal static async Task<HostHarness> CreateHarnessAsync(string pluginsRoot, CancellationToken cancellationToken,
         string? approvalsPath = null, TimeProvider? timeProvider = null,
-        PluginWorkspaceCapabilities? workspaceCapabilities = null)
+        PluginWorkspaceCapabilities? workspaceCapabilities = null, bool includeBuiltInPlugins = false)
     {
         var manager = new PluginHostManager(
             pluginsRoot,
@@ -470,7 +471,8 @@ public sealed class PluginHostInvokeTests
             NullLoggerFactory.Instance,
             timeProvider ?? TimeProvider.System,
             pluginApprovalsPath: approvalsPath,
-            workspaceCapabilities: workspaceCapabilities);
+            workspaceCapabilities: workspaceCapabilities,
+            includeBuiltInPlugins: includeBuiltInPlugins);
         await manager.StartAsync(cancellationToken);
 
         var fakeSocket = new FakeHostWebSocket();

@@ -36,7 +36,7 @@ internal sealed partial class PluginHostManager
             foreach (var owner in _contributions.ActiveExports)
             {
                 var registration = owner.Registration;
-                if (registration.ExtensionPoint != point || IsApprovalBlockedLock(registration.PluginId)) continue;
+                if (registration.ExtensionPoint != point || !IsPluginActiveLock(registration.PluginId)) continue;
                 foreach (var entry in owner.Descriptor.Extensions.Where(item => item.Kind == point).Take(32))
                 {
                     if (ProviderField(entry.Data, "provider", 256) != registration.ExportName ||

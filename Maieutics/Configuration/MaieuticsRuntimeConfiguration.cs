@@ -1040,6 +1040,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             if (_processSandbox is Processes.PolicyProcessSandboxPolicy sandbox)
                 sandbox.SetProfileSource(activePluginHosts.SnapshotSandboxProfiles);
             activePluginHosts.SetReservedToolNames(ReservedToolNames);
+            activePluginHosts.SetPluginEnabledResolver(id => ResolvePromptContributor(id)?.Enabled ?? true);
             activePluginHosts.ModelProvidersChanged = SignalReload;
             return _initialization ??= InitializeCoreAsync(cancellationToken);
         }

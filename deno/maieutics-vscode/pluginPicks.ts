@@ -8,7 +8,12 @@ import { pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
 import type { PluginInfo } from "./protocol.ts";
 
 /** Approval states the surface reports; unknown states read as pending. */
-export type PluginApproval = "Exempt" | "Approved" | "PendingApproval" | "BlockedByDependency";
+export type PluginApproval =
+  | "Exempt"
+  | "Approved"
+  | "BuiltIn"
+  | "PendingApproval"
+  | "BlockedByDependency";
 
 /** One QuickPick item on the plugins surface. */
 export interface PluginPick {
@@ -25,6 +30,7 @@ export interface PluginPick {
 const APPROVAL_BADGE: Record<string, string> = {
   Exempt: "$(shield) exempt",
   Approved: "$(check) approved",
+  BuiltIn: "$(verified) built-in",
   PendingApproval: "$(shield) pending approval",
   BlockedByDependency: "$(shield) blocked by dependency",
 };
@@ -41,7 +47,8 @@ export function pluginPicks(plugins: readonly PluginInfo[]): PluginPick[] {
     return rank(left) - rank(right) || left.id.localeCompare(right.id);
   });
   return ranked.map((plugin) => {
-    const approved = plugin.approvalState === "Approved" || plugin.approvalState === "Exempt";
+    const approved = plugin.approvalState === "Approved" ||
+      plugin.approvalState === "Exempt" || plugin.approvalState === "BuiltIn";
     const actionable = approved && (plugin.form !== null && plugin.form !== undefined ||
       (plugin.pageUrl !== null && plugin.pageUrl !== undefined && plugin.pageUrl.length > 0));
     return {

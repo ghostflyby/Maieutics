@@ -159,20 +159,47 @@ internal sealed class PluginPromptContributor(
         PromptContributorConfig? config,
         CancellationToken cancellationToken)
     {
-        var entries = await source.GetSystemPromptsAsync(context, config?.Options, cancellationToken)
+        var entries = await source.GetSystemPromptsAsync(
+                context,
+                pluginId => configuration?.Resolve(pluginId)?.Options ?? config?.Options,
+                cancellationToken)
             .ConfigureAwait(false);
         var candidates = new List<PromptSegmentCandidate>(entries.Count);
+        var pluginCharacters = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
+            var pluginConfig = configuration?.Resolve(entry.Source);
             var entryConfig = configuration?.Resolve($"{entry.Source}/{entry.Name}");
-            if (entryConfig is { Enabled: false }) continue;
+            if (pluginConfig is { Enabled: false } || entryConfig is { Enabled: false }) continue;
+            var content = entry.Content;
+            var truncated = entry.Truncated;
+            if (pluginConfig?.MaxCharacters is { } pluginLimit)
+            {
+                var used = pluginCharacters.GetValueOrDefault(entry.Source);
+                var remaining = pluginLimit - used;
+                if (remaining <= 0) continue;
+                if (content.Length > remaining)
+                {
+                    content = Truncate(content, remaining);
+                    truncated = true;
+                }
+
+                pluginCharacters[entry.Source] = used + content.Length;
+            }
+
+            if (entryConfig?.MaxCharacters is { } entryLimit && content.Length > entryLimit)
+            {
+                content = Truncate(content, entryLimit);
+                truncated = true;
+            }
+
             candidates.Add(new PromptSegmentCandidate(
                 entry.Name,
-                entry.Content,
-                entryConfig?.Phase ?? entry.Phase,
-                entryConfig?.Priority ?? entry.Priority,
+                content,
+                entryConfig?.Phase ?? pluginConfig?.Phase ?? entry.Phase,
+                entryConfig?.Priority ?? pluginConfig?.Priority ?? entry.Priority,
                 entry.AppliesTo,
-                entry.Truncated,
+                truncated,
                 entry.Source,
                 entry.Source.StartsWith("builtin:", StringComparison.Ordinal)
                     ? PromptSourceKind.BuiltInPlugin
@@ -180,6 +207,13 @@ internal sealed class PluginPromptContributor(
         }
 
         return candidates;
+    }
+
+    private static string Truncate(string content, int maximum)
+    {
+        return maximum > 1
+            ? string.Concat(content.AsSpan(0, maximum - 1), "…")
+            : content[..maximum];
     }
 }
 

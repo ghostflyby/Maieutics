@@ -21,18 +21,26 @@ internal sealed partial class PluginHostManager
         JsonElement? options,
         CancellationToken cancellationToken)
     {
-        return await CollectWithGuardsAsync(context, options, cancellationToken).ConfigureAwait(false);
+        return await CollectWithGuardsAsync(context, _ => options, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(
+        PromptComposeContext context,
+        Func<string, JsonElement?>? optionsAccessor,
+        CancellationToken cancellationToken)
+    {
+        return await CollectWithGuardsAsync(context, optionsAccessor, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<SystemPromptContribution>> CollectWithGuardsAsync(
         PromptComposeContext? context,
-        JsonElement? options,
+        Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken)
     {
         if (!_contributionsEnabled) return [];
         try
         {
-            return await CollectSystemPromptsAsync(context, options, cancellationToken).ConfigureAwait(false);
+            return await CollectSystemPromptsAsync(context, optionsAccessor, cancellationToken).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
@@ -83,7 +91,7 @@ internal sealed partial class PluginHostManager
 
     private async Task<IReadOnlyList<SystemPromptContribution>> CollectSystemPromptsAsync(
         PromptComposeContext? context,
-        JsonElement? options,
+        Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -109,8 +117,6 @@ internal sealed partial class PluginHostManager
         using var deadline = new CancellationTokenSource(SystemPromptContributionKind.CollectionWaitBudget, _timeProvider);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation, deadline.Token);
         var result = new List<(PluginDescriptor Descriptor, IReadOnlyList<SystemPromptContribution> Entries)>();
-        var request = JsonSerializer.SerializeToElement(
-            CreateSystemPromptPayload(context, options), ReplControlJsonContext.Default.SystemPromptInvokePayload);
         foreach (var (descriptor, providers) in sources)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -145,6 +151,9 @@ internal sealed partial class PluginHostManager
                 entries.AddRange(parsed);
             }
             if (!valid) continue;
+            var request = JsonSerializer.SerializeToElement(
+                CreateSystemPromptPayload(context, optionsAccessor?.Invoke(descriptor.Id)),
+                ReplControlJsonContext.Default.SystemPromptInvokePayload);
             foreach (var providerDeclaration in providers)
             {
                 if (budget.IsCancellationRequested) break;

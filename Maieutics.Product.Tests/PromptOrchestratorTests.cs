@@ -184,6 +184,36 @@ public sealed class PromptOrchestratorTests
             static section => section.Contains("Initial title", StringComparison.Ordinal));
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task PluginEntriesUsePerPluginConfigurationAndOptions()
+    {
+        var source = new ConfigurablePluginSource();
+        var configuration = new TestConfigurationSource
+        {
+            ["builtin:agents-md"] = new PromptContributorConfig
+            {
+                Phase = PromptPhase.Catalog,
+                Priority = 5,
+                MaxCharacters = 8,
+                Options = JsonSerializer.SerializeToElement(new { marker = "value" })
+            },
+            ["builtin:agents-md/style"] = new PromptContributorConfig { Priority = 2 }
+        };
+        var contributor = new PluginPromptContributor(source, configuration);
+
+        var candidates = await contributor.CollectAsync(Context(), null,
+            TestContext.Current.CancellationToken);
+
+        var candidate = Assert.Single(candidates);
+        Assert.Equal("0123456…", candidate.Content);
+        Assert.Equal(PromptPhase.Catalog, candidate.Phase);
+        Assert.Equal(2, candidate.Priority);
+        Assert.True(candidate.Truncated);
+        Assert.Equal(PromptSourceKind.BuiltInPlugin, candidate.SourceKind);
+        Assert.Equal("builtin:agents-md", candidate.Source);
+        Assert.Equal("value", source.Options?.GetProperty("marker").GetString());
+    }
+
     [Fact]
     public void PluginDeclarationsParsePhasePriorityAndExtendedApplicability()
     {
@@ -265,6 +295,25 @@ public sealed class PromptOrchestratorTests
 
         public PromptContributorConfig? Resolve(string contributorId) =>
             _configs.GetValueOrDefault(contributorId);
+    }
+
+    private sealed class ConfigurablePluginSource : ISystemPromptSource
+    {
+        internal JsonElement? Options { get; private set; }
+
+        public Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(
+            CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<SystemPromptContribution>>([]);
+
+        public Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(
+            PromptComposeContext context,
+            Func<string, JsonElement?>? optionsAccessor,
+            CancellationToken cancellationToken)
+        {
+            Options = optionsAccessor?.Invoke("builtin:agents-md");
+            return Task.FromResult<IReadOnlyList<SystemPromptContribution>>(
+                [new SystemPromptContribution("builtin:agents-md", "style", "0123456789")]);
+        }
     }
 
     private sealed class McpTool(AIFunction inner) : DelegatingAIFunction(inner), IMcpServerTool

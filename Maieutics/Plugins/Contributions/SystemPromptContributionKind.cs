@@ -22,7 +22,7 @@ internal interface ISystemPromptSource
 
     Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(
         PromptComposeContext context,
-        JsonElement? options,
+        Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken) => GetSystemPromptsAsync(cancellationToken);
 
     IReadOnlyCollection<string> ActiveExtensionPoints() => [];

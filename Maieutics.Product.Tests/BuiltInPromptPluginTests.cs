@@ -196,7 +196,7 @@ public sealed class BuiltInPromptPluginTests
             new AgentPromptComposeRequest(AgentSessionId.Create(), AgentRunKind.Root, [],
                 AgentModelCapabilities.StreamingText, null, null),
             workspaceRoot);
-        return await manager.GetSystemPromptsAsync(context, null, cancellationToken);
+        return await manager.GetSystemPromptsAsync(context, (JsonElement?)null, cancellationToken);
     }
 
     private static async Task<JsonElement> InvokeToolAsync(

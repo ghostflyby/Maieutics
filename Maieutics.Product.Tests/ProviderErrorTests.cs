@@ -253,7 +253,7 @@ public sealed class ProviderErrorTests
         {
             try
             {
-                while (true)
+                while (!token.IsCancellationRequested)
                 {
                     using var client = await _listener.AcceptTcpClientAsync(token);
                     await using var stream = client.GetStream();
@@ -276,8 +276,9 @@ public sealed class ProviderErrorTests
                     await stream.WriteAsync(body, token);
                 }
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-            catch (SocketException) when (token.IsCancellationRequested) { }
+            catch (Exception exception) when (token.IsCancellationRequested &&
+                                              exception is OperationCanceledException or SocketException or ObjectDisposedException or InvalidOperationException)
+            { }
         }
 
         public async ValueTask DisposeAsync()

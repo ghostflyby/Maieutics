@@ -8,11 +8,16 @@
 import { type PluginConfig, PluginHost, type PluginState } from "./host.ts";
 import { ReplManager } from "./repl_manager.ts";
 import { connectBus } from "../shared/bus.ts";
+import {
+  type BootstrapCredential,
+  bootstrapWindowsCredential,
+} from "../shared/windows_bootstrap.ts";
 import type { HttpGatewayDescriptor } from "./http.ts";
 import type { ReplEnvelope } from "../shared/protocol.ts";
 import type { HostReplReport } from "./host_repl_protocol.ts";
 
 const IPC_ENV = "MAIEUTICS_REPL_IPC";
+const PIPE_ENV = "MAIEUTICS_REPL_PIPE";
 const HOST_ID_ENV = "MAIEUTICS_PLUGIN_HOST_ID";
 const CONFIG_ENV = "MAIEUTICS_PLUGIN_CONFIG";
 const SDK_ENV = "MAIEUTICS_PLUGIN_SDK";
@@ -31,6 +36,7 @@ function requireEnv(name: string): string {
 
 async function main(): Promise<void> {
   const ipcAddress = requireEnv(IPC_ENV);
+  const pipeName = Deno.env.get(PIPE_ENV);
   const hostId = requireEnv(HOST_ID_ENV);
   const configPath = requireEnv(CONFIG_ENV);
   const sdkUrl = requireEnv(SDK_ENV);
@@ -129,7 +135,7 @@ async function main(): Promise<void> {
       payload: { hostId },
     },
     onMessage: handleMessage,
-  });
+  }, pipeName);
   busHolder.bus!.send({
     type: "extension.registry",
     payload: {
@@ -328,12 +334,21 @@ async function main(): Promise<void> {
  */
 async function connectBusWithRetry(
   options: Parameters<typeof connectBus>[0],
+  pipeName?: string,
 ): Promise<ReturnType<typeof connectBus>> {
   const deadline = Date.now() + 30_000;
   let lastError: unknown;
+  let bootstrap: BootstrapCredential | undefined;
   while (Date.now() < deadline) {
     try {
-      return await connectBus(options);
+      if (pipeName && bootstrap === undefined) {
+        bootstrap = bootstrapWindowsCredential(pipeName);
+      }
+      return await connectBus({
+        ...options,
+        address: bootstrap?.controlAddress ?? options.address,
+        ...(bootstrap === undefined ? {} : { credential: bootstrap.credential }),
+      });
     } catch (error) {
       lastError = error;
       await new Promise((resolve) => setTimeout(resolve, 250));

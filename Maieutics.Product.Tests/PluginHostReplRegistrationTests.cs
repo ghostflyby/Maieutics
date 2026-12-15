@@ -301,6 +301,26 @@ public sealed class PluginHostReplRegistrationTests
         var environment = ReplControlEnvironment.FromHostOptions(options);
 
         Assert.False(environment.ContainsKey(ReplControlEnvironment.BrokerAddress));
+        Assert.False(environment.ContainsKey(ReplControlEnvironment.PipeName));
+    }
+
+    [Fact]
+    public void WindowsPipeNameIsForwardedWhenConfigured()
+    {
+        var options = new PluginHostProcessOptions(
+            "deno",
+            "/host.ts",
+            "/control.sock",
+            "/plugins.json",
+            "host-1",
+            "/sdk.ts",
+            "/worker.ts",
+            "/deno.json",
+            PipeName: "maieutics-test-pipe");
+
+        var environment = ReplControlEnvironment.FromHostOptions(options);
+
+        Assert.Equal("maieutics-test-pipe", environment[ReplControlEnvironment.PipeName]);
     }
 
     private static PluginHostManager CreateManager(

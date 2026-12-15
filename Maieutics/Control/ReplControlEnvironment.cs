@@ -32,9 +32,10 @@ internal static class ReplControlEnvironment
     public static IReadOnlyDictionary<string, string?> FromHostOptions(Plugins.PluginHostProcessOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return options.Broker is { } broker
-            ? new Dictionary<string, string?> { [BrokerAddress] = broker.Address }
-            : new Dictionary<string, string?>();
+        var values = new Dictionary<string, string?>();
+        if (options.Broker is { } broker) values[BrokerAddress] = broker.Address;
+        if (!string.IsNullOrWhiteSpace(options.PipeName)) values[PipeName] = options.PipeName;
+        return values;
     }
 
     /// <summary>Named pipe name for the Windows credential bootstrap.</summary>

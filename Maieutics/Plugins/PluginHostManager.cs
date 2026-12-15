@@ -152,7 +152,8 @@ internal sealed partial class PluginHostManager(
     VariableTable? manifestVariables = null,
     Func<string?>? workspaceRootAccessor = null,
     PluginWorkspaceCapabilities? workspaceCapabilities = null,
-    bool includeBuiltInPlugins = false)
+    bool includeBuiltInPlugins = false,
+    IWindowsPipeBootstrap? windowsPipeBootstrap = null)
     : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource
 {
     /// <summary>The read-only IDE tools `ide.query` may invoke (ADR 0042 decision 8's
@@ -236,6 +237,7 @@ internal sealed partial class PluginHostManager(
     private readonly DenoReplOptions _denoOptions = denoOptions ?? throw new ArgumentNullException(nameof(denoOptions));
     private readonly PluginWorkspaceCapabilities? _workspaceCapabilities = workspaceCapabilities;
     private readonly bool _includeBuiltInPlugins = includeBuiltInPlugins;
+    private readonly string? _windowsPipeName = windowsPipeBootstrap?.PipeName;
     private readonly List<PluginDescriptor> _descriptors = [];
     private PluginHttpGatewayPayload? _httpGateway;
     private readonly Lock _gate = new();
@@ -1128,7 +1130,8 @@ internal sealed partial class PluginHostManager(
                     _modules.SdkUrl,
                     _modules.WorkerEntryUrl,
                     _modules.ConfigFile,
-                    _broker),
+                    _broker,
+                    _windowsPipeName),
                 _logger,
                 lease);
             _sessionRegistry.RegisterPluginHost(_process.ProcessId, HostId);

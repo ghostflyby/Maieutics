@@ -528,7 +528,10 @@ public static class MaieuticsHost
             new PluginWorkspaceCapabilities(
                 services.GetRequiredService<Workspace>(),
                 services.GetRequiredService<PermissionPolicyAcquirer>()),
-            includeBuiltInPlugins: true));
+            includeBuiltInPlugins: true,
+            windowsPipeBootstrap: OperatingSystem.IsWindows()
+                ? services.GetRequiredService<IWindowsPipeBootstrap>()
+                : null));
         // The host manager is the kernel-facing REPL policy registrar (ADR 0020 decision 1): the
         // session factory pre-caches a REPL's policy through it before the host derives the REPL.
         builder.Services.AddSingleton<IReplPolicyRegistrar>(static services =>
@@ -746,7 +749,11 @@ public static class MaieuticsHost
                     .Features.Get<IServerAddressesFeature>();
                 var address = addresses?.Addresses.FirstOrDefault();
                 if (address is not null && Uri.TryCreate(address, UriKind.Absolute, out var uri))
-                    controlHost.SetControlAddress($"{uri.Host}:{uri.Port}");
+                {
+                    var boundAddress = $"{uri.Host}:{uri.Port}";
+                    controlHost.SetControlAddress(boundAddress);
+                    application.Services.GetRequiredService<IWindowsPipeBootstrap>().SetControlAddress(boundAddress);
+                }
             });
 
         application.Services.GetRequiredService<ReplEvalWebSocketHost>().MapEndpoint(application);

@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import type { FrontendClient } from "../../client.ts";
 import type { ViewContent, ViewEntry, ViewFrame } from "../../conversationProtocol.ts";
 import { ConversationPanel } from "../../conversationPanels.ts";
+import { observedDraft } from "./actorWire.ts";
 
 /** Real production webview: the addressed SSR reply and an Actor action cross the host bridge. */
 export async function testConversationRenderingAsync(): Promise<void> {
@@ -43,7 +44,7 @@ export async function testConversationRenderingAsync(): Promise<void> {
   const themeReplies = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   const themeSettings = vscode.workspace.getConfiguration("workbench");
   const initialTheme = themeSettings.inspect<string>("colorTheme")?.globalValue;
-  const rendered = new Set<string>();
+  let ssrRendered = false;
   const formClosed = Promise.withResolvers<void>();
   const cleanup: Promise<void>[] = [];
   const pending: unknown[] = [];
@@ -89,6 +90,7 @@ export async function testConversationRenderingAsync(): Promise<void> {
       }),
     renderMarkdown(documentId: string, text: string) {
       if (text !== markdown) throw new Error("SSR received content from a different row");
+      ssrRendered = true;
       return Promise.resolve({
         version: 1,
         documentId,
@@ -157,23 +159,11 @@ export async function testConversationRenderingAsync(): Promise<void> {
     30_000,
   );
   const listener = panel.webview.onDidReceiveMessage((message) => {
-    if (message.method === "presentation" && message.params?.message?.type === "applied") {
-      rendered.add(message.params.message.engine);
-    }
-    if (
-      message.method === "draft" &&
-      (message.params?.snapshot?.text ?? message.params?.text) === "rich-rendering-passed"
-    ) {
-      done.resolve();
-    }
-    if (message.method === "draft") {
-      themeReplies.get(message.params?.snapshot?.text ?? message.params?.text)?.resolve();
-    }
-    if (
-      message.method === "draft" &&
-      String(message.params?.snapshot?.text ?? message.params?.text).startsWith("TEST_FAILED:")
-    ) {
-      const failure = String(message.params?.snapshot?.text ?? message.params?.text);
+    const draft = observedDraft(message);
+    if (draft === "rich-rendering-passed") done.resolve();
+    if (draft !== undefined) themeReplies.get(draft)?.resolve();
+    if (draft?.startsWith("TEST_FAILED:")) {
+      const failure = draft;
       done.reject(new Error(failure));
       for (const reply of themeReplies.values()) reply.reject(new Error(failure));
     }
@@ -266,7 +256,7 @@ export async function testConversationRenderingAsync(): Promise<void> {
         themeReplies.delete(`theme-checked:${className}`);
       }
     }
-    if (!rendered.has("ssr") || formActions !== 1) {
+    if (!ssrRendered || formActions !== 1) {
       throw new Error("Missing shared renderer acknowledgements or exact form action");
     }
   } finally {

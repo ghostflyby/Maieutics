@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+import type { RenderDiagnostic } from "./renderProtocol.ts";
 
 /** Selecting assistant/vue is an explicit host execution decision, never a persisted trust flag. */
 export interface Output {
@@ -53,6 +54,40 @@ export type OutputMessage =
       readonly tables: number;
       readonly error?: string;
     };
+  };
+
+/** Host answers to browser output messages; the renderer validates the bounded fields. */
+export type OutputResponse =
+  | {
+    readonly source: "maieutics-output";
+    readonly type: "rendered";
+    readonly documentId: string;
+    readonly requestId: string;
+    readonly html: string;
+    readonly css: string;
+    readonly diagnostics?: RenderDiagnostic[];
+    readonly streaming?: true;
+    readonly renderedSource?: string;
+    readonly vue?: {
+      readonly version: 1;
+      readonly code: string;
+      readonly scopeId: string;
+      readonly setupKey?: string;
+      readonly renderCode?: string;
+    };
+  }
+  | {
+    readonly source: "maieutics-output";
+    readonly type: "unavailable";
+    readonly documentId: string;
+    readonly requestId: string;
+    readonly diagnostics?: RenderDiagnostic[];
+  }
+  | {
+    readonly source: "maieutics-output";
+    readonly type: "copy-result";
+    readonly requestId: string;
+    readonly ok: boolean;
   };
 
 /** Host-owned translation and positional formatting of bundled English message sources. */

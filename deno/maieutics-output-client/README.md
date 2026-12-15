@@ -136,10 +136,11 @@ The extension build copies the original Actor runtime LICENSE/NOTICE into `dist/
 distribute them with bundled artifacts.
 
 The VS Code conversation webview and extension host share one trusted Actor connection over
-structured-clone `postMessage`. Form lifecycle calls use its `forms` surface and state returns
-through the webview's `view` surface. Frames travel in a private envelope so the versioned view
-protocol and Actor traffic share one channel without a loopback WebSocket or graph codec. Abort on
-panel reload, session switch or disposal cancels the connection and its calls; nothing replays.
+structured-clone `postMessage`. Typed session and management calls, form lifecycle calls, rendering
+messages, and host-to-Webview state callbacks all use that connection instead of a hand-rolled
+request/event layer. Frames travel in a generation-tagged envelope without a loopback WebSocket or
+graph codec. Abort on panel reload, session switch or disposal cancels the connection and its calls;
+nothing replays.
 
 Attachment bytes use a separate one-use loopback HTTP streaming endpoint owned by the extension. The
 host resolves it through `asExternalUri` for remote forwarding and must allow that origin in CSP.

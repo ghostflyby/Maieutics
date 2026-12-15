@@ -4,9 +4,9 @@
  * The connection rides VS Code's structured-clone `postMessage` channel:
  * frames are enveloped by {@link actorEnvelope}, so view protocol messages and
  * Actor traffic share one channel without a loopback socket or binary graph
- * codec. The connection and its handshake budget begin at {@link open} (the
- * Webview's `ready` request), so a background or not-yet-loaded document cannot
- * time out; early frames wait in a bounded inbox.
+ * codec. The connection and its handshake budget begin with the first frame of
+ * the current generation (the Webview has loaded), so panel creation or a
+ * background tab cannot time it out.
  */
 import {
   type ActorConnection,
@@ -20,25 +20,20 @@ import {
   ACTOR_ENVELOPE,
   actorEnvelope,
   type ConversationActors,
-  type FormSurfaceUpdates,
   readActorEnvelope,
+  type ViewSurface,
 } from "./actorProtocol.ts";
-import { FORM_RENDERER_SOURCE } from "../maieutics-output-client/formBridge.ts";
 
-const MAX_QUEUED_FRAMES = 256;
 const MAX_PENDING_CALLS = 128;
 const MAX_INBOUND_BYTES = 4 * 1024 * 1024;
-const MAX_IDENTITY = 1024;
-const MAX_ATTACHMENTS = 128;
 
-export interface WebviewActorServerOptions<Owner> {
+export interface WebviewActorServerOptions {
   /** Panel document generation; frames from any other generation are dropped. */
   readonly generation: string;
   /** Handshake budget starts when the Webview is ready, not when the panel is created. */
   readonly handshakeTimeoutMs?: number;
-  readonly owner: Owner;
-  /** Session-bound form bridge owned by this editor generation. */
-  handleFormMessage(owner: Owner, message: unknown): Promise<void>;
+  /** Host-owned surfaces served to the Webview. */
+  readonly actors: Omit<ConversationActors, "view">;
   /** Raw Webview delivery; the envelope is added by this endpoint. */
   post(message: unknown): void | PromiseLike<unknown>;
   readonly signal: AbortSignal;
@@ -46,87 +41,52 @@ export interface WebviewActorServerOptions<Owner> {
 }
 
 /** One connection generation: owned by the panel view, never replayed. */
-export class WebviewActorServer<Owner> {
-  readonly #inbox: unknown[] = [];
-  readonly #pendingPosts: unknown[] = [];
+export class WebviewActorServer {
   readonly #failures: unknown[] = [];
-  readonly #attachments = new Map<string, string>();
+  readonly #retired = new Set<Promise<void>>();
   #transport: MessageTransport | undefined;
   #connection: ActorConnection<ConversationActors> | undefined;
-  #view: Remote<FormSurfaceUpdates> | undefined;
+  #view: Remote<ViewSurface> | undefined;
   #opened = false;
   #closed = false;
   #closing: Promise<void> | undefined;
 
-  constructor(private readonly options: WebviewActorServerOptions<Owner>) {}
+  constructor(private readonly options: WebviewActorServerOptions) {}
 
   /** The handshake timer starts only once the Webview document is ready. */
   #start(): void {
     const transport = messageTransport({
-      maxChannels: 8,
+      maxChannels: 256,
       maxPendingMessages: MAX_PENDING_CALLS * 2,
       maxPendingBytes: MAX_INBOUND_BYTES,
-      send: (frame) => this.#send(frame),
-    });
-    const connection = createActorConnection<ConversationActors>(transport, {
-      actors: {
-        forms: {
-          mount: async (modelId, viewId) => {
-            attachment(modelId, viewId);
-            const previous = this.#attachments.get(viewId);
-            if (previous === undefined && this.#attachments.size >= MAX_ATTACHMENTS) {
-              throw new ActorTransportError("capacity", "Form attachment budget exceeded");
-            }
-            this.#attachments.set(viewId, modelId);
-            try {
-              await this.options.handleFormMessage(this.options.owner, {
-                source: FORM_RENDERER_SOURCE,
-                type: "mount",
-                modelId,
-                viewId,
-              });
-            } catch (error) {
-              if (previous === undefined) this.#attachments.delete(viewId);
-              else this.#attachments.set(viewId, previous);
-              throw error;
-            }
-          },
-          unmount: async (modelId, viewId) => {
-            attachment(modelId, viewId);
-            if (this.#attachments.get(viewId) !== modelId) return;
-            this.#attachments.delete(viewId);
-            await this.options.handleFormMessage(this.options.owner, {
-              source: FORM_RENDERER_SOURCE,
-              type: "unmount",
-              modelId,
-              viewId,
-            });
-          },
-          event: async (modelId, viewId, name, payload) => {
-            attachment(modelId, viewId);
-            if (this.#attachments.get(viewId) !== modelId) {
-              throw new ActorTransportError("protocol", "Form action has no mounted attachment");
-            }
-            if (name !== "submit" && name !== "cancel") {
-              throw new ActorTransportError("protocol", "Invalid form event");
-            }
-            await this.options.handleFormMessage(this.options.owner, {
-              source: FORM_RENDERER_SOURCE,
-              type: "event",
-              modelId,
-              viewId,
-              name,
-              ...(payload === undefined ? {} : { payload }),
-            });
-          },
-        },
+      send: (frame) => {
+        if (this.#transport !== transport) return;
+        this.#send(frame);
       },
-      signal: this.options.signal,
-      handshakeTimeoutMs: this.options.handshakeTimeoutMs,
-      maxPendingCalls: MAX_PENDING_CALLS,
     });
     this.#transport = transport;
+    let connection: ActorConnection<ConversationActors>;
+    try {
+      connection = createActorConnection<ConversationActors>(transport, {
+        actors: this.options.actors,
+        signal: this.options.signal,
+        handshakeTimeoutMs: this.options.handshakeTimeoutMs,
+        maxPendingCalls: MAX_PENDING_CALLS,
+      });
+    } catch (error) {
+      if (this.#transport === transport) this.#transport = undefined;
+      throw error;
+    }
     this.#connection = connection;
+    // A Webview that reloads in place (for example moved between editor groups) disposes its
+    // connection with the same generation; the next hello starts a fresh handshake.
+    void connection.closed.then(() => {
+      if (this.#connection !== connection) return;
+      this.#connection = undefined;
+      this.#transport = undefined;
+      this.#view = undefined;
+      this.#opened = false;
+    });
     if (this.#closed) connection.close();
   }
 
@@ -135,10 +95,10 @@ export class WebviewActorServer<Owner> {
     const envelope = readActorEnvelope(value);
     if (envelope === undefined) return false;
     if (this.#closed || envelope.generation !== this.options.generation) return true;
-    if (!this.#opened) {
-      this.#enqueue(this.#inbox, envelope[ACTOR_ENVELOPE], "Webview Actor inbound queue exceeded.");
-      return true;
-    }
+    // A Webview that reloaded without disposing its previous connection starts a new handshake.
+    if (this.#connection && isHello(envelope[ACTOR_ENVELOPE])) this.#retireConnection();
+    if (!this.#opened) this.open();
+    if (!this.#opened) return true;
     this.#deliver(envelope[ACTOR_ENVELOPE]);
     return true;
   }
@@ -153,18 +113,33 @@ export class WebviewActorServer<Owner> {
       this.#fail(error, "Webview Actor startup failed.");
       return;
     }
-    for (const frame of this.#inbox.splice(0)) this.#deliver(frame);
-    for (const message of this.#pendingPosts.splice(0)) this.#deliverToView(message);
   }
 
-  /** Delivers a form state/closure message through the Webview's view actor. */
-  post(message: unknown): void {
-    if (this.#closed) return;
-    if (!this.#opened) {
-      this.#enqueue(this.#pendingPosts, message, "Webview Actor outbound queue exceeded.");
-      return;
-    }
-    this.#deliverToView(message);
+  /** Calls one typed Webview event; joins the delivery so owners can observe it. */
+  postView<K extends keyof ViewSurface>(
+    method: K,
+    ...args: Parameters<ViewSurface[K]>
+  ): Promise<void> {
+    const connection = this.#connection;
+    if (!connection || this.#closed) return Promise.resolve();
+    return connection.ready.then(async () => {
+      if (this.#closed || this.#connection !== connection) return;
+      this.#view ??= connection.actor("view");
+      const call = this.#view[method] as (...values: unknown[]) => Promise<void>;
+      await call(...args);
+    });
+  }
+
+  /** Fire-and-forget View delivery with the endpoint's own failure logging. */
+  notifyView<K extends keyof ViewSurface>(
+    method: K,
+    ...args: Parameters<ViewSurface[K]>
+  ): void {
+    void this.postView(method, ...args).catch((error) => {
+      if (!this.#closed && !this.options.signal.aborted) {
+        this.options.log(`Webview Actor delivery failed: ${error}`);
+      }
+    });
   }
 
   dispose(): Promise<void> {
@@ -179,9 +154,6 @@ export class WebviewActorServer<Owner> {
         }
       }
       this.#closed = true;
-      this.#inbox.length = 0;
-      this.#pendingPosts.length = 0;
-      this.#attachments.clear();
       if (connection) {
         try {
           await connection.completion;
@@ -189,25 +161,12 @@ export class WebviewActorServer<Owner> {
           this.#failures.push(error);
         }
       }
+      if (this.#retired.size) await Promise.all([...this.#retired]);
       if (this.#failures.length) {
         throw new AggregateError(this.#failures, "Webview Actor cleanup failed");
       }
     })();
     return this.#closing;
-  }
-
-  #deliverToView(message: unknown): void {
-    const connection = this.#connection;
-    if (!connection) return;
-    void connection.ready.then(async () => {
-      if (this.#closed) return;
-      this.#view ??= connection.actor("view");
-      await this.#view.receive(message);
-    }).catch((error) => {
-      if (!this.#closed && !this.options.signal.aborted) {
-        this.options.log(`Webview Actor delivery failed: ${error}`);
-      }
-    });
   }
 
   #deliver(frame: unknown): void {
@@ -218,6 +177,23 @@ export class WebviewActorServer<Owner> {
     } catch (error) {
       this.#fail(error, "Webview Actor frame delivery failed.");
     }
+  }
+
+  #retireConnection(): void {
+    const connection = this.#connection;
+    if (!connection) return;
+    this.#connection = undefined;
+    this.#transport = undefined;
+    this.#view = undefined;
+    this.#opened = false;
+    const completion = connection.completion.catch((error) => {
+      this.#failures.push(error);
+    });
+    this.#retired.add(completion);
+    void completion.finally(() => this.#retired.delete(completion));
+    try {
+      connection.close(new ActorTransportError("closed", "Webview document replaced"));
+    } catch { /* The previous document is already gone. */ }
   }
 
   #send(frame: unknown): void {
@@ -245,21 +221,10 @@ export class WebviewActorServer<Owner> {
     }
   }
 
-  #enqueue(queue: unknown[], value: unknown, message: string): void {
-    if (queue.length >= MAX_QUEUED_FRAMES) {
-      this.#fail(new ActorTransportError("capacity", message), message);
-      return;
-    }
-    queue.push(value);
-  }
-
   #fail(error: unknown, message: string): void {
     if (this.#closed || this.options.signal.aborted) return;
     this.options.log(message);
     this.#closed = true;
-    this.#inbox.length = 0;
-    this.#pendingPosts.length = 0;
-    this.#attachments.clear();
     try {
       this.#connection?.close(error);
     } catch (cause) {
@@ -268,12 +233,7 @@ export class WebviewActorServer<Owner> {
   }
 }
 
-function identity(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= MAX_IDENTITY;
-}
-
-function attachment(modelId: unknown, viewId: unknown): asserts modelId is string {
-  if (!identity(modelId) || !identity(viewId)) {
-    throw new ActorTransportError("protocol", "Invalid form attachment identity");
-  }
+function isHello(value: unknown): boolean {
+  return typeof value === "object" && value !== null &&
+    (value as { type?: unknown }).type === "actor:hello";
 }

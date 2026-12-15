@@ -183,3 +183,43 @@ export function waitForQuickPick(
     (value): value is true => value === true,
   );
 }
+
+/** Snapshot of a loaded conversation Webview for failure diagnostics. */
+export async function inspectConversationWebview(signal: AbortSignal): Promise<string> {
+  const probe = await openWorkbenchProbe(signal);
+  try {
+    return await probe.inspect(
+      `location.protocol === "vscode-webview:" ? JSON.stringify({
+        title: document.title,
+        status: document.getElementById("status")?.textContent,
+        notice: document.getElementById("notice")?.textContent,
+        configuration: document.getElementById("configuration")?.textContent?.slice(0, 160),
+        cancel: (() => {
+          const button = document.getElementById("cancel");
+          return button && { hidden: button.hidden, disabled: button.disabled };
+        })(),
+        textarea: (() => {
+          const editor = document.querySelector("textarea");
+          return editor && { disabled: editor.disabled, value: editor.value.slice(0, 80) };
+        })(),
+        entries: [...document.querySelectorAll("[data-entry-id]")]
+          .slice(0, 8).map(node => node.getAttribute("data-entry-id")),
+        texts: [...document.querySelectorAll(".mui-text")].slice(0, 4)
+          .map(node => node.textContent?.slice(0, 60)),
+        errors: [...document.querySelectorAll(".mui-error")].map(node => node.textContent),
+        viewport: (() => {
+          const viewport = document.querySelector(".mui-viewport");
+          return viewport && {
+            scrollTop: viewport.scrollTop,
+            scrollHeight: viewport.scrollHeight,
+            clientHeight: viewport.clientHeight,
+          };
+        })(),
+      }) : null`,
+      (value): value is string =>
+        typeof value === "string" && value.startsWith('{"title"') && value.length > 2,
+    );
+  } finally {
+    probe.dispose();
+  }
+}

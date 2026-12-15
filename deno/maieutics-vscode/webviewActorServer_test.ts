@@ -10,8 +10,13 @@ import {
   ACTOR_ENVELOPE,
   actorEnvelope,
   type ConversationActors,
+  type FormSurfaceActions,
+  type ManagementSurface,
   readActorEnvelope,
+  type SessionSurface,
+  type ViewSurface,
 } from "./actorProtocol.ts";
+import { createFormSurface } from "./conversationFormsSurface.ts";
 import { WebviewActorServer } from "./webviewActorServer.ts";
 
 async function budget<T>(task: Promise<T>): Promise<T> {
@@ -44,6 +49,22 @@ function inbox<T>() {
   };
 }
 
+function viewSurface(onForm: (message: unknown) => Promise<void>): ViewSurface {
+  const noop = () => Promise.resolve();
+  return {
+    frame: noop,
+    draft: noop,
+    failure: noop,
+    profile: noop,
+    context: noop,
+    usage: noop,
+    plan: noop,
+    plugin: noop,
+    presentation: noop,
+    form: onForm,
+  };
+}
+
 function fixture(
   options: {
     generation?: string;
@@ -63,10 +84,14 @@ function fixture(
   const server = new WebviewActorServer({
     generation,
     handshakeTimeoutMs: options.handshakeTimeoutMs,
-    owner: {},
-    handleFormMessage: (_owner, message) => {
-      forms.push(message as Record<string, unknown>);
-      return Promise.resolve();
+    actors: {
+      session: {} as SessionSurface,
+      management: {} as ManagementSurface,
+      forms: createFormSurface((message) => {
+        forms.push(message as Record<string, unknown>);
+        return Promise.resolve();
+      }) as FormSurfaceActions,
+      rendering: { deliver: () => Promise.resolve() },
     },
     post: (envelope) => {
       const frame = readActorEnvelope(envelope);
@@ -83,12 +108,10 @@ function fixture(
   const connectClient = () =>
     client ??= createActorConnection<ConversationActors>(clientTransport, {
       actors: {
-        view: {
-          receive: (message) => {
-            views.push(message);
-            return Promise.resolve();
-          },
-        },
+        view: viewSurface((message) => {
+          views.push(message);
+          return Promise.resolve();
+        }),
       },
       signal: lifetime.signal,
     });
@@ -120,11 +143,11 @@ function fixture(
   };
 }
 
-Deno.test("Webview Actor handshake stays queued until the document is ready", async () => {
-  const f = fixture();
+Deno.test("Webview Actor handshake starts only after the first loaded frame", async () => {
+  const f = fixture({ deferClient: true });
   try {
     assertEquals(f.posted, [], "No frame may reach a Webview that has not loaded");
-    f.server.open();
+    f.connectClient();
     assert(f.posted.length > 0);
     await budget(f.client.ready);
     assertEquals(f.logs, []);
@@ -136,7 +159,6 @@ Deno.test("Webview Actor handshake stays queued until the document is ready", as
 Deno.test("Webview form lifecycle calls reach the host form bridge", async () => {
   const f = fixture();
   try {
-    f.server.open();
     await budget(f.client.ready);
     const forms = f.client.actor("forms");
     await budget(forms.mount("model-1", "view-1"));
@@ -159,10 +181,14 @@ Deno.test("Webview form lifecycle calls reach the host form bridge", async () =>
 Deno.test("Host form state travels through the Webview view actor", async () => {
   const f = fixture();
   try {
-    f.server.open();
     await budget(f.client.ready);
     const state = { title: "form", fields: [] };
-    f.server.post({ source: "maieutics-form", type: "state", modelId: "model-1", state });
+    await budget(f.server.postView("form", {
+      source: "maieutics-form",
+      type: "state",
+      modelId: "model-1",
+      state,
+    }));
     assertEquals(await budget(f.views.next()), {
       source: "maieutics-form",
       type: "state",
@@ -177,7 +203,6 @@ Deno.test("Host form state travels through the Webview view actor", async () => 
 Deno.test("Webview form calls enforce attachment identity and budget", async () => {
   const f = fixture();
   try {
-    f.server.open();
     await budget(f.client.ready);
     const forms = f.client.actor("forms");
     await assertRejects(
@@ -200,7 +225,6 @@ Deno.test("Webview form calls enforce attachment identity and budget", async () 
 
 Deno.test("Disposing the host endpoint terminates the Webview connection", async () => {
   const f = fixture();
-  f.server.open();
   await budget(f.client.ready);
   await f.server.dispose();
   const reason = await budget(f.client.closed);
@@ -212,7 +236,6 @@ Deno.test("Actor frames from another panel generation are ignored", async () => 
   const f = fixture();
   try {
     assert(f.server.receive(actorEnvelope({ type: "actor:hello" }, "old-generation")));
-    f.server.open();
     await budget(f.client.ready);
     assert(f.server.receive(actorEnvelope({ type: "dispose" }, "old-generation")));
     await budget(f.client.actor("forms").mount("model", "view"));
@@ -228,12 +251,61 @@ Deno.test("Actor handshake budget starts only when the Webview is ready", async 
     assertEquals(f.posted, []);
     await new Promise((resolve) => setTimeout(resolve, 80));
     f.connectClient();
-    f.server.open();
     await budget(f.client.ready);
     await budget(f.client.actor("forms").mount("model", "view"));
     assertEquals((await budget(f.forms.next())).type, "mount");
     assertEquals(f.logs, []);
   } finally {
     await f.dispose();
+  }
+});
+
+Deno.test("A same-generation document reload keeps the new connection alive", async () => {
+  const generation = "reload-generation";
+  const lifetime = new AbortController();
+  const forms = inbox<Record<string, unknown>>();
+  const active: { transport?: MessageTransport } = {};
+  const server = new WebviewActorServer({
+    generation,
+    signal: lifetime.signal,
+    actors: {
+      session: {} as SessionSurface,
+      management: {} as ManagementSurface,
+      forms: createFormSurface((message) => {
+        forms.push(message as Record<string, unknown>);
+        return Promise.resolve();
+      }),
+      rendering: { deliver: () => Promise.resolve() },
+    },
+    post: (envelope) => {
+      const frame = readActorEnvelope(envelope);
+      assert(frame !== undefined);
+      active.transport?.deliver(frame[ACTOR_ENVELOPE]);
+      return Promise.resolve(true);
+    },
+    log: () => {},
+  });
+  const connect = () => {
+    const transport = messageTransport({
+      send: (frame) => server.receive(actorEnvelope(frame, generation)),
+    });
+    active.transport = transport;
+    return createActorConnection<ConversationActors>(transport, {
+      actors: { view: viewSurface(() => Promise.resolve()) },
+      signal: lifetime.signal,
+    });
+  };
+  const first = connect();
+  await budget(first.ready);
+  const second = connect();
+  try {
+    await budget(second.ready);
+    await budget(second.actor("forms").mount("model", "view"));
+    assertEquals((await budget(forms.next())).type, "mount");
+  } finally {
+    await server.dispose();
+    first.close();
+    second.close();
+    lifetime.abort();
   }
 });

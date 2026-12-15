@@ -167,8 +167,9 @@ The tests use a loopback mock server, temporary bundles, and discovery files. Th
 connects to the executable over HTTP and WebSocket, and starts it via Node's child process API.
 
 Conversation assets are packaged locally. Kernel-authenticated HTTP/WebSocket activity remains in
-the extension host. For live forms, the webview and extension host share a generation-bound Actor
-connection over `postMessage`; form lifecycle calls and state use it instead of a loopback socket.
+the extension host. Each live conversation page shares a generation-bound Actor connection with the
+extension host over `postMessage`; typed session, management, rendering and form calls plus
+frames/draft/state callbacks use it instead of a loopback socket or a hand-rolled request table.
 Attachment uploads use a separate extension-owned HTTP streaming gateway, and the webview CSP admits
 only its resolved origin; each upload URL is one-use and generation-bound instead of carrying kernel
 credentials. Copy uses the host clipboard only after the user's copy action. Vite uses build-tool

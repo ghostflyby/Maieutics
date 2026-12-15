@@ -4,6 +4,8 @@ import type { FrontendClient } from "../../client.ts";
 import type { ViewEntry, ViewFrame } from "../../conversationProtocol.ts";
 import hostEnglish from "../../locales/en.json" with { type: "json" };
 import uiEnglish from "../../../maieutics-ui/locales/en.json" with { type: "json" };
+import { actorRequest, observedDraft } from "./actorWire.ts";
+import { inspectConversationWebview } from "./workbenchProbe.ts";
 
 async function expectedLocale(extension: vscode.Extension<unknown>) {
   const locale = vscode.workspace.getConfiguration("maieutics").get<string>("testLocale");
@@ -59,6 +61,7 @@ export async function testConversationPanelAsync(): Promise<void> {
   let wake: (() => void) | undefined;
   const fake = {
     capabilities: () => Promise.resolve({ conversationView: { version: 1 } }),
+    plugins: () => Promise.resolve({ plugins: [] }),
     sessionInfo: () =>
       Promise.resolve({ id: sessionId, title: "Conversation bridge conformance", turns: 5000 }),
     async *conversationEvents(_id: string, signal: AbortSignal) {
@@ -157,16 +160,27 @@ export async function testConversationPanelAsync(): Promise<void> {
   try {
     const verdict = new Promise<void>((resolve, reject) => {
       verdictResolve = resolve;
-      timer = setTimeout(
-        () => reject(new Error(`Conversation browser conformance exceeded its budget: ${stage}`)),
-        30_000,
-      );
+      timer = setTimeout(() => {
+        void inspectConversationWebview(AbortSignal.timeout(10_000)).then(
+          (state) =>
+            reject(
+              new Error(
+                `Conversation browser conformance exceeded its budget: ${stage} (pages ${pages}) ${state}`,
+              ),
+            ),
+          (error) =>
+            reject(
+              new Error(
+                `Conversation browser conformance exceeded its budget: ${stage} (pages ${pages}) probe: ${error}`,
+              ),
+            ),
+        );
+      }, 30_000);
       listener = panel.webview.onDidReceiveMessage((message) => {
-        stage = message.method ?? stage;
-        if (
-          message.method === "draft" &&
-          (message.params?.snapshot?.text ?? message.params?.text) === "后续草稿"
-        ) {
+        const request = actorRequest(message);
+        if (request) stage = request.method;
+        const draft = observedDraft(message);
+        if (draft === "后续草稿") {
           if (submitted !== "提交这条消息") {
             reject(new Error("Submission did not reach the addressed host"));
             return;
@@ -187,10 +201,7 @@ export async function testConversationPanelAsync(): Promise<void> {
             },
           });
           wake?.();
-        } else if (
-          message.method === "draft" &&
-          String(message.params?.snapshot?.text ?? message.params?.text).startsWith("TEST_FAILED:")
-        ) reject(new Error(message.params?.snapshot?.text ?? message.params?.text));
+        } else if (draft?.startsWith("TEST_FAILED:")) reject(new Error(draft));
       });
     });
     const decorate = (html: string) => {
@@ -239,11 +250,13 @@ export async function testConversationPanelAsync(): Promise<void> {
           );
           const editor = document.querySelector('textarea'); editor.value = '提交这条消息'; editor.dispatchEvent(new Event('input', {bubbles:true}));
           const submitted = message(value => value.testSignal === 'submission-pending');
-          const acknowledged = message(value => value.result?.kind === 'queue');
           document.querySelector('form').requestSubmit();
           await submitted;
           editor.value = '后续草稿'; editor.dispatchEvent(new Event('input', {bubbles:true}));
-          await acknowledged;
+          await wait(() => {
+            const submit = document.querySelector('.mui-submit');
+            return submit && !submit.disabled;
+          }, 'submission acknowledgement did not settle');
           await wait(() => document.querySelector('[data-entry-id="entry-0"]')?.textContent.includes('已更新的历史'), 'projection change did not apply');
           assert(editor.value === '后续草稿', 'submission acknowledgement erased a newer draft');
           document.getElementById('cancel').click();

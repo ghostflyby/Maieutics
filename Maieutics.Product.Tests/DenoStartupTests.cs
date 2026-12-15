@@ -136,6 +136,8 @@ public sealed class DenoStartupTests
         var token = TestContext.Current.CancellationToken;
         await File.WriteAllTextAsync(path, "{}", token);
         using var provider = MaieuticsConfigurationFileProvider.Create(path, polling);
+        if (!polling && provider.Provider is Microsoft.Extensions.FileProviders.PhysicalFileProvider physical)
+            Assert.False(physical.UsePollingFileWatcher);
         var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var registration = provider.Provider.Watch(provider.RelativePath)
             .RegisterChangeCallback(_ => changed.TrySetResult(), null);

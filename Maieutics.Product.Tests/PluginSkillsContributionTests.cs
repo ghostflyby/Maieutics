@@ -923,11 +923,14 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
                 """, TestContext.Current.CancellationToken);
             await PluginWatcherTestWaits.AwaitReloadAppliedByAdvancingAsync(
                 manager, clock, applied, TestContext.Current.CancellationToken);
+            Task? unexpectedRestart = null;
             if (removeWorkers)
             {
                 await restarted.WaitAsync(TestContext.Current.CancellationToken);
                 await attach.WaitAsync(TestContext.Current.CancellationToken);
                 await manager.WaitUntilReadyAsync(TestContext.Current.CancellationToken);
+                _ = manager.RegistryChangesReplaced;
+                unexpectedRestart = manager.RegistryChangesReplaced;
                 Assert.False(manager.GetStatus().HostProcessRequired);
                 Assert.False(manager.GetStatus().ControlConnected);
                 Assert.Empty(manager.ListPluginApprovals());
@@ -948,10 +951,38 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
             await manager.ContributionsIdle.WaitAsync(TestContext.Current.CancellationToken);
             Assert.Equal(1, fakeSocket.TotalSkillInvokes);
             Assert.DoesNotContain(catalog.Current.Skills, skill => skill.Name == "gen-skill");
+            if (unexpectedRestart is not null) Assert.False(unexpectedRestart.IsCompleted);
         }
         finally
         {
             fakeSocket.Dispose();
+            await manager.DisposeAsync();
+            if (Directory.Exists(root)) await TempArea.DeleteAsync(root, CancellationToken.None);
+        }
+    }
+
+    [Fact(Timeout = Deadline)]
+    public async Task StoppingTheHostDetachesTheDynamicMcpCoordinatorBeforeDisposal()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The simulated host attaches over a Unix-socket harness.");
+
+        var root = CreateGeneratorPluginsRoot();
+        var approvals = PluginApprovalSeeds.SeedLocalPlugins(root);
+        var pluginId = Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
+        var clock = new FakeTimeProvider();
+        await using var catalog = CreateCatalog(_workspaceRoot);
+        var manager = CreateManager(root, clock, catalog, CreateVariables([]), approvals);
+        try
+        {
+            await manager.StartAsync(TestContext.Current.CancellationToken);
+            await manager.StopAsync(TestContext.Current.CancellationToken);
+
+            manager.HandleHostMessage(SkillsRegistryFrame((pluginId, "./mod.ts")));
+            await manager.ContributionsIdle.WaitAsync(TestContext.Current.CancellationToken);
+        }
+        finally
+        {
             await manager.DisposeAsync();
             if (Directory.Exists(root)) await TempArea.DeleteAsync(root, CancellationToken.None);
         }

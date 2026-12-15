@@ -703,8 +703,10 @@ public sealed class PluginManifestTests
         Assert.Contains("FutureKind", diagnostic);
         Assert.Contains(
             $"known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
-            $"SystemPrompt, {InstructionSurfaceContributionKind.ExtensionKind}, " +
-            $"{ModelProviderContributionKind.Instance.KindName}, Command, Tool, ContextProvider, ResourceProvider, SandboxProfile",
+            $"SystemPrompt, {CompactionPromptContributionKind.ExtensionKind}, " +
+            $"{SessionTitleContributionKind.ExtensionKind}, {InstructionSurfaceContributionKind.ExtensionKind}, " +
+            $"{ModelProviderContributionKind.Instance.KindName}, {SubagentProfileContributionKind.ExtensionKind}, " +
+            "Command, Tool, ContextProvider, ResourceProvider, SandboxProfile",
             diagnostic);
         Assert.DoesNotContain("recommended", diagnostic);
 
@@ -714,8 +716,10 @@ public sealed class PluginManifestTests
         // name — with or without a compute form.
         Assert.EndsWith(
             $"(known kinds: {McpDiscoverContributionKind.ExtensionKind}, {SkillsContributionKind.ExtensionKind}, " +
-            $"SystemPrompt, {InstructionSurfaceContributionKind.ExtensionKind}, " +
-            $"{ModelProviderContributionKind.Instance.KindName}, Command, Tool, ContextProvider, ResourceProvider, SandboxProfile).",
+            $"SystemPrompt, {CompactionPromptContributionKind.ExtensionKind}, " +
+            $"{SessionTitleContributionKind.ExtensionKind}, {InstructionSurfaceContributionKind.ExtensionKind}, " +
+            $"{ModelProviderContributionKind.Instance.KindName}, {SubagentProfileContributionKind.ExtensionKind}, " +
+            "Command, Tool, ContextProvider, ResourceProvider, SandboxProfile).",
             diagnostic);
     }
 

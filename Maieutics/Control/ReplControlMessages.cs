@@ -11,7 +11,8 @@ internal sealed record SubagentSpawnRequest(
     string Input,
     string? Instructions = null,
     string[]? Tools = null,
-    string? SessionId = null);
+    string? SessionId = null,
+    string? Profile = null);
 
 /// <summary>The handle of one spawned subagent child run.</summary>
 internal sealed record SubagentSpawnedPayload(
@@ -213,6 +214,18 @@ internal static class ReplCapabilityName
     /// listing, and UTF-8 text). The kernel resolves every path through the live
     /// workspace snapshot; no Deno filesystem grant is involved.</summary>
     public const string WorkspaceRead = "workspace.read";
+
+    /// <summary>Bounded, tool-free auxiliary model completion.</summary>
+    public const string ModelComplete = "model.complete";
+
+    /// <summary>Bounded read-only session metadata and recent turn excerpts.</summary>
+    public const string SessionRead = "session.read";
+
+    /// <summary>Scoped persistent memory reads.</summary>
+    public const string MemoryRead = "memory.read";
+
+    /// <summary>Scoped persistent memory writes and deletes.</summary>
+    public const string MemoryWrite = "memory.write";
 }
 
 internal static class PluginCapabilityCatalog
@@ -220,7 +233,8 @@ internal static class PluginCapabilityCatalog
     public static readonly IReadOnlyList<string> All =
     [
         ReplCapabilityName.ToolsInvoke, ReplCapabilityName.UiModels, ReplCapabilityName.SkillsPublish,
-        ReplCapabilityName.IdeQuery, ReplCapabilityName.WorkspaceRead
+        ReplCapabilityName.IdeQuery, ReplCapabilityName.WorkspaceRead, ReplCapabilityName.ModelComplete,
+        ReplCapabilityName.SessionRead, ReplCapabilityName.MemoryRead, ReplCapabilityName.MemoryWrite
     ];
 
     public static bool Contains(string capability)
@@ -233,6 +247,8 @@ internal static class ReplExtensionPointName
 {
     /// <summary>Collects approved plugin system instructions when a conversation run acquires its profile.</summary>
     public const string SystemPrompt = "SystemPrompt";
+    public const string CompactionPrompt = "CompactionPrompt";
+    public const string SessionTitle = "SessionTitle";
     public const string McpDiscover = "McpDiscover";
     public const string McpAdjust = "McpAdjust";
     public const string AgentToolPreInvoke = "AgentToolPreInvoke";
@@ -279,7 +295,7 @@ internal static class ReplExtensionPointName
     public static string? Canonicalize(string name)
     {
         foreach (var candidate in (string[])[McpDiscover, McpAdjust, ToolPreInvoke, ToolPostInvoke, Tool, UiEvent,
-                     Skills, SystemPrompt, ModelProviderAuth, ChatProvider, AgentToolPreInvoke, AgentToolPostInvoke, SessionLifecycle,
+                     Skills, SystemPrompt, CompactionPrompt, SessionTitle, ModelProviderAuth, ChatProvider, AgentToolPreInvoke, AgentToolPostInvoke, SessionLifecycle,
                      Command, ContextProvider, ResourceProvider])
             if (name.Equals(candidate, StringComparison.OrdinalIgnoreCase))
                 return candidate;

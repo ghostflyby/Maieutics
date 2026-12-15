@@ -71,10 +71,20 @@ Deno.test("management summaries include prompt contributors and the latest compo
         ],
       },
     },
+    subagentProfiles: [{
+      name: "researcher",
+      source: "builtin:subagent-profiles",
+      isBuiltIn: true,
+      enabled: true,
+    }],
   });
   assertEquals(summary.includes("Prompts 1/1 contributors enabled"), true);
   assertEquals(
     summary.includes("Prompt composition 20/100 chars · 2 entries · 1 skipped · 0 truncated"),
+    true,
+  );
+  assertEquals(
+    summary.includes("Subagent profiles researcher (builtin:subagent-profiles)"),
     true,
   );
 });

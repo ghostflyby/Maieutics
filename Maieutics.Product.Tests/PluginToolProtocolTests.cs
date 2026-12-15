@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.Plugins;
 
@@ -87,6 +88,56 @@ public sealed class PluginToolProtocolTests
 
         Assert.True(valid);
         Assert.Equal(PluginToolDefinition.DefaultTimeout, definition!.Timeout);
+    }
+
+    [Theory]
+    [InlineData("""{"keys":[]}""")]
+    [InlineData("""{"keys":["a","a"]}""")]
+    [InlineData("""{"keys":["a","b","c","d","e","f","g","h","i"]}""")]
+    [InlineData("""{"keys":[""]}""")]
+    [InlineData("""{"keys":["é"]}""")]
+    [InlineData("""{"keys":[1]}""")]
+    [InlineData("""{"keys":["a"],"extra":true}""")]
+    [InlineData("""{"keys":"a"}""")]
+    public void InvalidApprovalScopeIsRejected(string approvalScope)
+    {
+        using var document = JsonDocument.Parse(
+            $$"""{"name":"scoped","description":"d","inputSchema":{"type":"object"},"approvalScope":{{approvalScope}}}""");
+
+        var valid = PluginToolProtocol.TryReadDefinition(
+            "plugin-1", "./main", document.RootElement, out var definition, out var error);
+
+        Assert.False(valid);
+        Assert.Null(definition);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void ApprovalScopeKeysResolveDistinctMissingAndNullTargets()
+    {
+        using var declaration = JsonDocument.Parse(
+            """
+            {"name":"scoped","description":"d","inputSchema":{"type":"object"},
+             "approvalScope":{"keys":["path","mode"]}}
+            """);
+        Assert.True(PluginToolProtocol.TryReadDefinition(
+            "plugin-1", "./main", declaration.RootElement, out var definition, out _));
+        var function = new PluginToolAIFunction(
+            definition,
+            (_, _, _, _, _, _, _) => Task.FromResult(ExtensionCallOutcome.Result(null)));
+        using var missing = JsonDocument.Parse("""{"path":"README.md"}""");
+        using var nullMode = JsonDocument.Parse("""{"path":"README.md","mode":null}""");
+        using var reordered = JsonDocument.Parse("""{"mode":null,"path":"README.md"}""");
+
+        var missingScope = AgentToolApprovalScope.Resolve(function, missing.RootElement);
+        var nullScope = AgentToolApprovalScope.Resolve(function, nullMode.RootElement);
+        var reorderedScope = AgentToolApprovalScope.Resolve(function, reordered.RootElement);
+
+        Assert.NotNull(missingScope);
+        Assert.NotNull(nullScope);
+        Assert.Equal("plugin:plugin-1:scoped", missingScope.Kind);
+        Assert.NotEqual(missingScope.Value, nullScope.Value);
+        Assert.Equal(nullScope, reorderedScope);
     }
 
     [Theory]

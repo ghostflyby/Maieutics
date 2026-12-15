@@ -1,7 +1,10 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Threading.Channels;
 using Maieutics.Agent;
+using Maieutics.Configuration;
 using Maieutics.Persistence;
+using Maieutics.Plugins.Contributions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 
@@ -12,6 +15,8 @@ internal sealed class SessionTitleService : IAsyncDisposable
 {
     private readonly MaieuticsAgentSessionManager _sessions;
     private readonly ILogger _logger;
+    private readonly ISessionTitleSource? _titleSource;
+    private readonly IMaieuticsRuntimeConfiguration? _runtime;
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Channel<Job> _queue = Channel.CreateBounded<Job>(64);
@@ -25,9 +30,16 @@ internal sealed class SessionTitleService : IAsyncDisposable
     private TaskCompletionSource _changed = Signal();
     private Task? _dispose;
 
-    internal SessionTitleService(MaieuticsAgentSessionManager sessions, string defaultMode, ILogger logger)
+    internal SessionTitleService(
+        MaieuticsAgentSessionManager sessions,
+        string defaultMode,
+        ILogger logger,
+        ISessionTitleSource? titleSource = null,
+        IMaieuticsRuntimeConfiguration? runtime = null)
     {
         _sessions = sessions;
+        _titleSource = titleSource;
+        _runtime = runtime;
         DefaultMode = ValidateMode(defaultMode);
         _logger = logger;
     }
@@ -272,8 +284,7 @@ internal sealed class SessionTitleService : IAsyncDisposable
         try
         {
             job.Token.ThrowIfCancellationRequested();
-            var title = await SessionTitleGenerator.GenerateAsync(job.Lease.Profile.ChatClient, job.Request, job.Answer, job.Token)
-                .ConfigureAwait(false);
+            var title = await GenerateTitleAsync(job).ConfigureAwait(false);
             if (!job.Token.IsCancellationRequested) Settle(job.Id, job.State, title);
         }
         catch (OperationCanceledException) when (job.Token.IsCancellationRequested) { }
@@ -295,6 +306,36 @@ internal sealed class SessionTitleService : IAsyncDisposable
                 if (--_outstanding == 0) _idle.TrySetResult();
             }
         }
+    }
+
+    private async Task<string?> GenerateTitleAsync(Job job)
+    {
+        if (_titleSource is not null)
+        {
+            var provider = _runtime?.GetSessionTitleProviderId() ?? "builtin:session-title";
+            var started = Stopwatch.GetTimestamp();
+            var result = await _titleSource.GetSessionTitleAsync(
+                new SessionTitleContext(job.Request, job.Answer, job.State.Title),
+                provider,
+                null,
+                job.Token).ConfigureAwait(false);
+            if (result.Executed)
+            {
+                _logger.LogDebug(
+                    "Session title provider '{Provider}' {Status} in {DurationMs} ms ({Characters} chars).",
+                    provider,
+                    result.Title is null ? "declined" : "returned a candidate",
+                    (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    result.Title?.Length ?? 0);
+                return result.Title is null ? null : SessionTitleGenerator.Normalize(result.Title);
+            }
+
+            _logger.LogDebug(
+                "Session title provider '{Provider}' was unavailable; using the C# generator.", provider);
+        }
+
+        return await SessionTitleGenerator.GenerateAsync(
+            job.Lease.Profile.ChatClient, job.Request, job.Answer, job.Token).ConfigureAwait(false);
     }
 
     public ValueTask DisposeAsync()

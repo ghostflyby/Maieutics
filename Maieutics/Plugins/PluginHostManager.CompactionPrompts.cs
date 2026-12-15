@@ -1,0 +1,197 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Maieutics.Control;
+using Maieutics.Plugins.Contributions;
+using Maieutics.Prompts;
+using Microsoft.Extensions.Logging;
+
+namespace Maieutics.Plugins;
+
+internal sealed partial class PluginHostManager
+{
+    public async Task<IReadOnlyList<CompactionPromptContribution>> GetCompactionPromptsAsync(
+        CompactionPromptContext context,
+        Func<string, JsonElement?>? optionsAccessor,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_contributionsEnabled) return [];
+        PluginDescriptor[] descriptors;
+        CancellationToken generation;
+        lock (_lifecycleGate)
+        {
+            if (_externallyStopped || _stopping is not null) return [];
+            generation = _lifetime.Token;
+        }
+        lock (_gate)
+        {
+            descriptors = (_contributions?.ActiveDescriptors ?? [])
+                .Where(descriptor => IsPluginActiveLock(descriptor.Id))
+                .OrderBy(static descriptor => descriptor.Id, StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        using var deadline = new CancellationTokenSource(
+            CompactionPromptContributionKind.CollectionWaitBudget, _timeProvider);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken, generation, deadline.Token);
+        var results = new List<(PluginDescriptor Descriptor, IReadOnlyList<CompactionPromptContribution> Entries)>();
+        foreach (var descriptor in descriptors)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (generation.IsCancellationRequested) break;
+            var declarations = descriptor.Extensions
+                .Where(static entry => entry.Kind == ReplExtensionPointName.CompactionPrompt)
+                .ToArray();
+            if (declarations.Length > CompactionPromptContributionKind.MaximumEntries) continue;
+            var entries = new List<CompactionPromptContribution>();
+            var valid = true;
+            var providers = new List<CompactionPromptProviderDeclaration>();
+            foreach (var declaration in declarations)
+            {
+                if (declaration.Data.TryGetProperty("provider", out _))
+                {
+                    if (CompactionPromptContributionKind.ParseProvider(declaration.Data) is { } provider &&
+                        descriptor.Workers.Any(worker => worker.ExportName == provider.Export))
+                    {
+                        providers.Add(provider);
+                        continue;
+                    }
+
+                    valid = false;
+                    break;
+                }
+
+                try
+                {
+                    entries.Add(CompactionPromptContributionKind.ParseStatic(
+                        declaration.Data, descriptor.Id));
+                }
+                catch (JsonException)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if (!valid) continue;
+            var request = JsonSerializer.SerializeToElement(
+                new CompactionPromptInvokePayload(
+                    context.WorkspaceRoot,
+                    context.Trigger,
+                    context.TurnCount,
+                    context.CutoffTurns,
+                    context.RetainedTurns,
+                    context.MaxSummaryCharacters,
+                    optionsAccessor?.Invoke(descriptor.Id) ?? EmptyOptions),
+                CompactionPromptJsonContext.Default.CompactionPromptInvokePayload);
+            foreach (var provider in providers.DistinctBy(static declaration => declaration.Export))
+            {
+                if (budget.IsCancellationRequested) break;
+                var outcome = await InvokeCompactionPromptAsync(
+                    descriptor,
+                    new PluginRegistration(descriptor.Id, provider.Export, ReplExtensionPointName.CompactionPrompt),
+                    request, budget.Token, cancellationToken).ConfigureAwait(false);
+                if (outcome?.Value is not { } value) continue;
+                if (CompactionPromptContributionKind.TryRead(value, descriptor.Id, provider.Priority,
+                        out var parsed, out var error))
+                {
+                    entries.AddRange(parsed);
+                    _logger.LogDebug(
+                        "CompactionPrompt plugin '{PluginId}' returned {Count} directive(s) ({Characters} chars).",
+                        descriptor.Id, parsed.Count, parsed.Sum(static entry => entry.Content.Length));
+                }
+                else
+                    _logger.LogWarning(
+                        "Plugin '{PluginId}' CompactionPrompt hook rejected: {Reason}",
+                        descriptor.Id, error);
+            }
+
+            if (entries.Count > CompactionPromptContributionKind.MaximumEntries ||
+                entries.Sum(entry => (long)entry.Content.Length) >
+                CompactionPromptContributionKind.MaximumSourceCharacters ||
+                entries.Select(entry => entry.Name).Distinct(StringComparer.Ordinal).Count() != entries.Count)
+                continue;
+            results.Add((descriptor, entries.ToArray()));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_lifecycleGate)
+        {
+            if (generation.IsCancellationRequested || _externallyStopped || _stopping is not null) return [];
+            lock (_gate)
+                return results.Where(source =>
+                        IsPluginActiveLock(source.Descriptor.Id) &&
+                        _descriptors.Any(current => ReferenceEquals(current, source.Descriptor)))
+                    .SelectMany(source => source.Entries).ToArray();
+        }
+    }
+
+    private async Task<ExtensionCallOutcome?> InvokeCompactionPromptAsync(
+        PluginDescriptor descriptor,
+        PluginRegistration registration,
+        JsonElement request,
+        CancellationToken budget,
+        CancellationToken caller)
+    {
+        try
+        {
+            Task connected;
+            lock (_gate)
+                connected = Socket is { State: System.Net.WebSockets.WebSocketState.Open }
+                    ? Task.CompletedTask : _hostConnectionAttached.Task;
+            await connected.WaitAsync(budget).ConfigureAwait(false);
+            lock (_gate)
+                if (!IsPluginActiveLock(descriptor.Id) ||
+                    !_descriptors.Any(current => ReferenceEquals(current, descriptor)))
+                    return null;
+            var outcome = await InvokeExtensionPointAsync(
+                registration.PluginId,
+                registration.ExportName,
+                ReplExtensionPointName.CompactionPrompt,
+                request,
+                budget,
+                CompactionPromptContributionKind.CollectionWaitBudget).ConfigureAwait(false);
+            if (!outcome.IsError && outcome.Value is not null) return outcome;
+            if (!outcome.IsError)
+            {
+                _logger.LogWarning(
+                    "Plugin '{PluginId}' CompactionPrompt hook returned no instruction array.",
+                    registration.PluginId);
+                return null;
+            }
+
+            _logger.LogWarning(
+                "Plugin '{PluginId}' CompactionPrompt hook unavailable ({Code}).",
+                registration.PluginId, outcome.Code);
+        }
+        catch (OperationCanceledException) when (!caller.IsCancellationRequested)
+        {
+            _logger.LogWarning(
+                "Plugin '{PluginId}' CompactionPrompt collection stopped or exceeded its total budget.",
+                registration.PluginId);
+        }
+        catch (InvalidOperationException)
+        {
+            _logger.LogWarning(
+                "Plugin '{PluginId}' CompactionPrompt hook has no connected host.",
+                registration.PluginId);
+        }
+
+        return null;
+    }
+}
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(CompactionPromptInvokePayload))]
+internal sealed partial class CompactionPromptJsonContext : JsonSerializerContext;
+
+internal sealed record CompactionPromptInvokePayload(
+    string? WorkspaceRoot,
+    string Trigger,
+    int TurnCount,
+    int CutoffTurns,
+    int RetainedTurns,
+    int MaxSummaryCharacters,
+    JsonElement Options);

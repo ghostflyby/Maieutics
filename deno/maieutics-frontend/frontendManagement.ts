@@ -25,6 +25,12 @@ export interface ManagementSnapshot {
   plugins: { id: string; name: string; state: string; workers: number }[];
   sandbox?: SandboxStatus;
   prompts?: PromptOrchestration;
+  subagentProfiles?: {
+    name: string;
+    source: string;
+    isBuiltIn: boolean;
+    enabled: boolean;
+  }[];
 }
 
 export interface PromptOrchestration {

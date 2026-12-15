@@ -53,6 +53,93 @@ public sealed class AgentToolApprovalTests
         Assert.Equal(expected, events.Select(item => item.Event));
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task PreInvokeDenyPreventsApprovalAndExecution()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var invoked = false;
+        var gate = new RecordingGate(_ => throw new InvalidOperationException("The gate must not run."));
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "guarded")),
+            (_, _) => StreamAsync("Done."));
+        var session = CreateSession(
+            client,
+            gate,
+            RequireAll("guarded"),
+            CreateTool("guarded", () => invoked = true),
+            preInvoke: (_, _) => Task.FromResult(
+                AgentToolPreInvokeDecision.Deny("Blocked by tool policy.")));
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run it."), token);
+        var events = await ReadEventsAsync(run, token);
+        await run.Completion.WaitAsync(token);
+
+        Assert.False(invoked);
+        Assert.Empty(gate.Requests);
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("tool_denied", finished.Result.GetProperty("code").GetString());
+        Assert.Contains("Blocked by tool policy.", finished.Result.GetProperty("message").GetString());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RequireApprovalEscalatesPastRememberedScopedAllowance()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var gate = new RecordingGate(_ => new AgentToolApprovalDecision(true, "Approved", true));
+        var memory = new AgentToolApprovalMemory();
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "guarded")),
+            (_, _) => StreamAsync("Done."),
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call-2", "guarded")),
+            (_, _) => StreamAsync("Again."));
+        var tool = new ClassifiedTool(
+            CreateTool("guarded"),
+            classification: null,
+            scope: _ => AgentToolApprovalScope.CommandPrefix("same"));
+        var session = CreateSession(
+            client,
+            gate,
+            new AgentToolApprovalPolicy(),
+            tool,
+            memory,
+            preInvoke: (_, _) => Task.FromResult(
+                AgentToolPreInvokeDecision.RequireApproval("Policy escalation.")));
+
+        foreach (var input in new[] { "First.", "Second." })
+        {
+            await using var run = await session.StartTurnAsync(AgentTurn.FromText(input), token);
+            await ReadEventsAsync(run, token);
+            await run.Completion.WaitAsync(token);
+        }
+
+        Assert.Equal(2, gate.Requests.Count);
+        Assert.All(gate.Requests, static request => Assert.True(request.Escalated));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AllowDoesNotBypassKernelRequiredApproval()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var invoked = false;
+        var gate = new RecordingGate(_ => new AgentToolApprovalDecision(false, "Needs approval.", false));
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "guarded")),
+            (_, _) => StreamAsync("Done."));
+        var session = CreateSession(
+            client,
+            gate,
+            RequireAll("guarded"),
+            CreateTool("guarded", () => invoked = true),
+            preInvoke: (_, _) => Task.FromResult(AgentToolPreInvokeDecision.Allow));
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run it."), token);
+        await ReadEventsAsync(run, token);
+        await run.Completion.WaitAsync(token);
+
+        Assert.Single(gate.Requests);
+        Assert.False(invoked);
+    }
+
     [Theory(Timeout = 30_000)]
     [InlineData(false)]
     [InlineData(true)]
@@ -660,13 +747,15 @@ public sealed class AgentToolApprovalTests
         IAgentToolApprovalGate gate,
         AgentToolApprovalPolicy policy,
         AIFunction? tool = null,
-        AgentToolApprovalMemory? memory = null, AgentLifecycleHook? hook = null)
+        AgentToolApprovalMemory? memory = null, AgentLifecycleHook? hook = null,
+        AgentToolPreInvokeHook? preInvoke = null)
     {
         return new AgentSession(
             client,
             new AgentSessionOptions
             {
                 Lifecycle = hook,
+                ToolPreInvoke = preInvoke,
                 ToolApproval = new AgentToolApprovalOptions
                 {
                     Gate = gate,

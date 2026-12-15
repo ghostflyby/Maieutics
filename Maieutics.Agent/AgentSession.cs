@@ -40,6 +40,47 @@ public sealed class AgentSession : IAgentSession
         }
     }
 
+    private const int MaximumPolicyReasonCharacters = 256;
+
+    private static async Task<AgentToolPreInvokeDecision> EvaluateToolPreInvokeAsync(
+        AgentToolPreInvokeHook? hook,
+        AgentLifecycleEvent notification,
+        CancellationToken cancellationToken)
+    {
+        if (hook is null) return AgentToolPreInvokeDecision.Allow;
+        try
+        {
+            var decision = await hook(notification, cancellationToken).ConfigureAwait(false);
+            return decision.Action switch
+            {
+                AgentToolPreInvokeAction.Allow => AgentToolPreInvokeDecision.Allow,
+                AgentToolPreInvokeAction.Deny => AgentToolPreInvokeDecision.Deny(
+                    BoundPolicyReason(decision.Reason, "The tool call was denied by a policy hook.")),
+                AgentToolPreInvokeAction.RequireApproval => AgentToolPreInvokeDecision.RequireApproval(
+                    BoundPolicyReason(decision.Reason, "A tool policy hook requires approval.")),
+                _ => AgentToolPreInvokeDecision.Deny("The tool policy hook returned an unknown decision.")
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return AgentToolPreInvokeDecision.Deny("The tool policy hook failed.");
+        }
+    }
+
+    private static string BoundPolicyReason(string? reason, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(reason)) return fallback;
+        var trimmed = reason.Trim();
+        if (trimmed.Length <= MaximumPolicyReasonCharacters) return trimmed;
+        var length = MaximumPolicyReasonCharacters - 1;
+        if (char.IsHighSurrogate(trimmed[length - 1])) length--;
+        return trimmed[..length] + "…";
+    }
+
     private readonly Queue<(AgentRunId? Parent, AgentChildRunReport Report)> _childReports = new();
     private int _runInProgress;
     private AgentRun? _activeRun;
@@ -493,6 +534,8 @@ public sealed class AgentSession : IAgentSession
         "problems; and the immediate next steps. Do not invent facts, do not add commentary, and " +
         "output only the summary.";
 
+    private const int MaximumCompactionInstructionsCharacters = 16_384;
+
     /// <summary>Compacts history before the first model request of a run once the estimated
     /// usage reaches the configured fraction of the profile's context window. A failed summary
     /// is not a turn failure: the retained history is still bounded by the byte limits, and the
@@ -557,9 +600,38 @@ public sealed class AgentSession : IAgentSession
         var input = RenderSummaryInput(snapshot.Turns, cutoff, options.CompactionInputCharacters);
         if (input.Length == 0) return new AgentCompactionResult(0, snapshot.Turns.Length, 0);
 
+        var instructions = CompactionInstructions;
+        if (options.ComposeCompactionInstructions is { } compose)
+        {
+            try
+            {
+                var composed = await compose(
+                    new AgentCompactionComposeRequest(
+                        Id,
+                        trigger,
+                        snapshot.Turns.Length,
+                        cutoff,
+                        options.CompactionRetainTurns,
+                        options.CompactionMaxSummaryCharacters,
+                        options.CompactionInputCharacters),
+                    cancellationToken).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(composed) &&
+                    composed.Length <= MaximumCompactionInstructionsCharacters)
+                    instructions = composed;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // A missing or failing host composer degrades to the standalone default.
+            }
+        }
+
         var response = await profile.ChatClient.GetResponseAsync(
             [new ChatMessage(ChatRole.User, "Conversation turns to summarize:\n\n" + input)],
-            new ChatOptions { Instructions = CompactionInstructions },
+            new ChatOptions { Instructions = instructions },
             cancellationToken).ConfigureAwait(false);
         var summary = string.Concat(response.Messages
                 .SelectMany(static message => message.Contents)
@@ -1283,21 +1355,40 @@ public sealed class AgentSession : IAgentSession
                 return await PublishResultAsync(record, deferred, cancellationToken).ConfigureAwait(false);
             }
 
+            AgentLifecycleEvent ToolEvent(string name, string? status = null, JsonElement? result = null) =>
+                new(name, owner.Id.Value, run.Id.Value, status, record.CallId.Value, function.Name, record.Arguments, result);
+
+            var policyDecision = options.ToolPreInvoke is { } preInvoke
+                ? await EvaluateToolPreInvokeAsync(preInvoke, ToolEvent("tool.before"), cancellationToken)
+                    .ConfigureAwait(false)
+                : AgentToolPreInvokeDecision.Allow;
+            if (policyDecision.Action == AgentToolPreInvokeAction.Deny)
+                return await FinishDeniedAsync(
+                    record, policyDecision.Reason ?? "The tool call was denied by a policy hook.", cancellationToken)
+                    .ConfigureAwait(false);
+            var escalationReason = policyDecision.Action == AgentToolPreInvokeAction.RequireApproval
+                ? policyDecision.Reason ?? "A tool policy hook requires approval."
+                : null;
+
             // Approval gate (IAgentToolApprovalGate): the model has asked for the tool and
             // nothing has happened yet, so this is the only safe suspension point. A denial is
             // a recoverable tool failure — the model sees tool_denied and the turn continues.
             // The gate runs outside any lock and owns its own bounded wait.
             if (options.ToolApproval is { } approval)
             {
-                var decision = await ApproveAsync(approval, function, record, cancellationToken)
+                var decision = await ApproveAsync(approval, function, record, escalationReason, cancellationToken)
                     .ConfigureAwait(false);
                 if (!decision.Approved)
                     return await FinishDeniedAsync(record, decision.Reason, cancellationToken)
                         .ConfigureAwait(false);
             }
-
-            AgentLifecycleEvent ToolEvent(string name, string? status = null, JsonElement? result = null) =>
-                new(name, owner.Id.Value, run.Id.Value, status, record.CallId.Value, function.Name, record.Arguments, result);
+            else if (escalationReason is not null)
+            {
+                return await FinishDeniedAsync(
+                    record,
+                    "A tool policy hook requires approval, but no approval gate is available.",
+                    cancellationToken).ConfigureAwait(false);
+            }
 
             if (options.Lifecycle is { } before &&
                 !await NotifyAsync(before, ToolEvent("tool.before"), cancellationToken).ConfigureAwait(false))
@@ -1447,6 +1538,7 @@ public sealed class AgentSession : IAgentSession
             AgentToolApprovalOptions approval,
             AIFunction function,
             ToolInvocationRecord record,
+            string? escalationReason,
             CancellationToken cancellationToken)
         {
             var classification = AgentToolClassification.Resolve(function, record.Arguments);
@@ -1455,12 +1547,15 @@ public sealed class AgentSession : IAgentSession
                 classification,
                 out var requiredReason);
 
-            if (!requiresApproval)
+            if (!requiresApproval && escalationReason is null)
                 return AgentToolApprovalDecision.Allow("The policy does not require approval.");
 
             var scope = approval.Memory is null ? null : AgentToolApprovalScope.Resolve(function, record.Arguments);
-            if (scope is not null && approval.Memory?.IsAllowed(owner.Id, function.Name, classification, scope) == true)
+            if (escalationReason is null && scope is not null &&
+                approval.Memory?.IsAllowed(owner.Id, function.Name, classification, scope) == true)
                 return AgentToolApprovalDecision.Allow("The session already approved this target.");
+
+            var approvalReason = escalationReason ?? requiredReason;
 
             await run.WriteEventAsync(
                 sequence => new AgentToolApprovalRequested(
@@ -1468,7 +1563,7 @@ public sealed class AgentSession : IAgentSession
                     sequence,
                     record.CallId,
                     function.Name,
-                    requiredReason,
+                    approvalReason,
                     record.Arguments),
                 cancellationToken).ConfigureAwait(false);
 
@@ -1485,8 +1580,12 @@ public sealed class AgentSession : IAgentSession
                             function.Name,
                             record.Arguments.Clone(),
                             classification,
-                            requiredReason)
-                        { HumanApprovalAllowed = run.HumanApprovalAllowed, Scope = scope },
+                            approvalReason)
+                        {
+                            HumanApprovalAllowed = run.HumanApprovalAllowed,
+                            Scope = scope,
+                            Escalated = escalationReason is not null
+                        },
                         cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

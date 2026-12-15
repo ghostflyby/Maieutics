@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Persistence;
+using Maieutics.Plugins.Contributions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -211,6 +212,30 @@ public sealed class SessionTitleGeneratorTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task SessionTitleProviderReceivesSanitizedContextAndSuppliesTheTitle()
+    {
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        await using var area = TempArea.Create("title-provider");
+        using var client = new ScriptedChatClient((_, _) => Text("answer"),
+            (_, _) => Text("C# fallback"));
+        var source = new TitleSource("Plugin title");
+        await using var manager = new MaieuticsAgentSessionManager(
+            new FixedProfileProvider(client), null, null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance,
+            titleMode: "auto", systemPrompts: source);
+
+        await CommitAsync(manager.Resolve(manager.Id), "original request", budget.Token);
+        await manager.Titles.WaitForIdleAsync(budget.Token);
+
+        Assert.Equal("Plugin title", manager.GetTitleState(manager.Id).Title);
+        Assert.Equal("initial", manager.GetTitleState(manager.Id).Source);
+        Assert.Equal("builtin:session-title", source.ProviderId);
+        Assert.Equal("original request", source.Context?.InitialRequest);
+        Assert.Equal("answer", source.Context?.LatestAnswer);
+        Assert.Single(client.Requests);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task ShutdownJoinsActiveNamingAndReleasesQueuedProfileLeasesAndPins()
     {
         using var budget = Budget(TestContext.Current.CancellationToken);
@@ -255,6 +280,31 @@ public sealed class SessionTitleGeneratorTests
                 if (Interlocked.Exchange(ref _disposed, 1) == 0) Interlocked.Decrement(ref owner._active);
                 return ValueTask.CompletedTask;
             }
+        }
+    }
+
+    private sealed class TitleSource(string? result) : ISystemPromptSource, ISessionTitleSource
+    {
+        internal string? ProviderId { get; private set; }
+        internal SessionTitleContext? Context { get; private set; }
+
+        public Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<IReadOnlyList<SystemPromptContribution>>([]);
+        }
+
+        public Task<SessionTitleCallResult> GetSessionTitleAsync(
+            SessionTitleContext context,
+            string providerId,
+            Func<string, System.Text.Json.JsonElement?>? optionsAccessor,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Context = context;
+            ProviderId = providerId;
+            return Task.FromResult(new SessionTitleCallResult(true, result));
         }
     }
 

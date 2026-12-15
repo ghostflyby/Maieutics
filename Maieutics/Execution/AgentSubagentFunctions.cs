@@ -22,6 +22,7 @@ internal sealed class AgentSubagentFunctions
     private readonly TaskResourceProvider _taskResources;
     private readonly PermissionOverrideRegistry? _permissionOverrides;
     private readonly AgentTaskWaitCoordinator _waitCoordinator;
+    private readonly SubagentProfileRegistry? _profiles;
 
     /// <summary>The approval gate's parent link, resolved lazily. The registry is the frontend
     /// presenter, which depends (through the session service) on the run-profile provider that
@@ -33,20 +34,23 @@ internal sealed class AgentSubagentFunctions
         TaskResourceProvider taskResources,
         PermissionOverrideRegistry? permissionOverrides = null,
         Func<IAgentChildScopeRegistry?>? childScopes = null,
-        AgentRequestRegistry? requests = null)
+        AgentRequestRegistry? requests = null,
+        SubagentProfileRegistry? profiles = null)
     {
         _taskResources = taskResources ?? throw new ArgumentNullException(nameof(taskResources));
         _permissionOverrides = permissionOverrides;
         _childScopes = childScopes;
+        _profiles = profiles;
         _waitCoordinator = new AgentTaskWaitCoordinator(requests ?? new AgentRequestRegistry());
         Functions =
         [
             CreateFunction(
-                (Func<string, AIFunctionArguments, string?, string[]?, bool?, int?, CancellationToken, ValueTask<JsonElement>>)SpawnAsync,
+                (Func<string, AIFunctionArguments, string?, string[]?, string?, bool?, int?, CancellationToken, ValueTask<JsonElement>>)SpawnAsync,
                 "agent_spawn",
                 "Spawns a subagent: a separate Agent run with its own context window that works on one " +
                 "composed task and returns one report. The child inherits this session's model and may use " +
-                "only the parent-registered tools named in 'tools' (omit for all parent tools). By default " +
+                "only the parent-registered tools named in 'tools' (omit for all parent tools). Optionally " +
+                "select a declared 'profile' to apply its role instructions and narrower tool/budget rules. By default " +
                 "the call waits for a report or a pending request. When requestsPending is true, call list_requests and answer_request. " +
                 "Pass its continuation to task_wait. Set wait=false to return only the task handle."),
             CreateFunction(
@@ -74,6 +78,8 @@ internal sealed class AgentSubagentFunctions
         string? instructions = null,
         [Description("Parent-registered tool names the subagent may use. Omit to allow all parent tools; an empty list means no tools.")]
         string[]? tools = null,
+        [Description("Optional declared subagent profile name selecting role instructions and narrower limits.")]
+        string? profile = null,
         [Description("Wait for the subagent to finish and return its report (default true). With false, return the task:// handle immediately.")]
         bool? wait = null,
         int? timeoutMs = null,
@@ -81,6 +87,7 @@ internal sealed class AgentSubagentFunctions
     {
         var context = AgentToolContext.GetRequired(arguments);
         var spawner = AgentSubagentContext.GetRequired(arguments);
+        var resolvedProfile = ResolveProfile(profile);
         var deadline = _waitCoordinator.Deadline(context, "", timeoutMs, null);
         IAgentSubagentHandle handle;
         try
@@ -88,9 +95,13 @@ internal sealed class AgentSubagentFunctions
             handle = await spawner.StartChildAsync(
                     new AgentSubagentSpec
                     {
-                        Instructions = instructions,
+                        Instructions = CombineInstructions(resolvedProfile?.Instructions, instructions),
                         Input = input,
-                        Tools = tools
+                        Tools = tools,
+                        AllowedTools = resolvedProfile?.Tools,
+                        ExcludeTools = resolvedProfile?.ExcludeTools,
+                        MaxTurnDuration = resolvedProfile?.MaxTurnDuration,
+                        MaxDepth = resolvedProfile?.MaxDepth
                     },
                     cancellationToken,
                     onChildSessionCreated: childSessionId =>
@@ -126,6 +137,26 @@ internal sealed class AgentSubagentFunctions
             cancellationToken).ConfigureAwait(false);
         AttachImages(context, waited.Terminal);
         return Serialize(waited);
+    }
+
+    private SubagentProfileDefinition? ResolveProfile(string? profile)
+    {
+        if (profile is null) return null;
+        var name = profile.Trim();
+        if (name.Length == 0)
+            throw new AgentToolException(
+                "agent_spawn_invalid_arguments", "A subagent profile name must not be blank.");
+        return _profiles?.Resolve(name) ??
+               throw new AgentToolException(
+                   "agent_spawn_invalid_arguments",
+                   $"No enabled subagent profile named '{name}' is available.");
+    }
+
+    private static string? CombineInstructions(string? profileInstructions, string? callerInstructions)
+    {
+        if (string.IsNullOrWhiteSpace(profileInstructions)) return callerInstructions;
+        if (string.IsNullOrWhiteSpace(callerInstructions)) return profileInstructions;
+        return profileInstructions.TrimEnd() + "\n\n" + callerInstructions.TrimStart();
     }
 
     [Description("Waits for a terminal task status or a pending schema request.")]

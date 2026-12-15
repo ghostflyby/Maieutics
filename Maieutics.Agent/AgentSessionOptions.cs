@@ -18,6 +18,8 @@ public sealed record AgentSessionOptions
 
     internal Func<AgentPromptComposeRequest, CancellationToken, Task<ImmutableArray<string>>>? ComposeInstructions { get; init; }
     internal AgentLifecycleHook? Lifecycle { get; init; }
+    internal AgentToolPreInvokeHook? ToolPreInvoke { get; init; }
+    internal Func<AgentCompactionComposeRequest, CancellationToken, Task<string>>? ComposeCompactionInstructions { get; init; }
     internal AIFunction? SessionTitleTool { get; init; }
 
     /// <summary>The task instructions of a child or detached run, composed into the run's

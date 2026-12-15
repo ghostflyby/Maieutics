@@ -1,0 +1,33 @@
+{
+  "extensions": {
+    "SubagentProfile": [
+      {
+        "name": "researcher",
+        "description": "Read-only codebase exploration and evidence gathering.",
+        "instructions": "Explore the codebase using read-only tools and return concise file-and-line citations. Do not modify files.",
+        "tools": ["read_text", "list_directory", "search_text", "read_instructions"],
+        "excludeTools": ["agent_spawn"],
+        "maxTurnDurationSeconds": 180,
+        "maxDepth": 0
+      },
+      {
+        "name": "reviewer",
+        "description": "Reviews a change or design for correctness, risks, and missing coverage.",
+        "instructions": "Review the requested change or design. Report concrete defects, risks, and missing tests with file-and-line references. Do not modify files.",
+        "tools": ["read_text", "list_directory", "search_text", "read_instructions"],
+        "excludeTools": ["agent_spawn"],
+        "maxTurnDurationSeconds": 180,
+        "maxDepth": 0
+      },
+      {
+        "name": "planner",
+        "description": "Turns a goal into an ordered, evidence-based implementation plan.",
+        "instructions": "Inspect the codebase with read-only tools and produce a concrete ordered implementation plan with the relevant files and verification steps. Do not modify files.",
+        "tools": ["read_text", "list_directory", "search_text", "read_instructions"],
+        "excludeTools": ["agent_spawn"],
+        "maxTurnDurationSeconds": 180,
+        "maxDepth": 0
+      }
+    ]
+  }
+}

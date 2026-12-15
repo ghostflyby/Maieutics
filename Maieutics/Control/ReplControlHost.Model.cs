@@ -22,7 +22,8 @@ internal sealed record ModelOrchestrationSurface(
     Func<string, AgentSessionId?> ResolveOwnerSession,
     Func<AgentSessionOptions?> BaseSessionOptions,
     Func<IReadOnlyList<AIFunction>> Tools,
-    Func<PermissionOverrideRegistry?> Permissions)
+    Func<PermissionOverrideRegistry?> Permissions,
+    Func<SubagentProfileRegistry?>? Profiles = null)
 {
     /// <summary>The task plane this surface waits on and cancels through: one provider
     /// composes every authority, so the generic /v1/tasks endpoints address all task kinds
@@ -85,11 +86,35 @@ internal sealed partial class ReplControlHost
             return;
         }
 
+        SubagentProfileDefinition? profile = null;
+        if (request.Profile is { } requestedProfile)
+        {
+            var profileName = requestedProfile.Trim();
+            profile = profileName.Length == 0
+                ? null
+                : _orchestration.Profiles?.Invoke()?.Resolve(profileName);
+            if (profileName.Length == 0 || profile is null)
+            {
+                await WriteSubagentErrorAsync(
+                        context,
+                        StatusCodes.Status400BadRequest,
+                        "agent_spawn_invalid_arguments",
+                        $"No enabled subagent profile named '{requestedProfile}' is available.",
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+        }
+
         var spec = new AgentSubagentSpec
         {
-            Instructions = request.Instructions,
+            Instructions = CombineProfileInstructions(profile?.Instructions, request.Instructions),
             Input = request.Input,
-            Tools = request.Tools
+            Tools = request.Tools,
+            AllowedTools = profile?.Tools,
+            ExcludeTools = profile?.ExcludeTools,
+            MaxTurnDuration = profile?.MaxTurnDuration,
+            MaxDepth = profile?.MaxDepth
         };
         IAgentSubagentHandle handle;
         try
@@ -141,6 +166,13 @@ internal sealed partial class ReplControlHost
             handle.RunId.Value.ToString("N"),
             AgentTaskResourceSource.ComposeUri(ownerSessionId.Value, handle.RunId),
             "working"), cancellationToken).ConfigureAwait(false);
+    }
+
+    private static string? CombineProfileInstructions(string? profileInstructions, string? callerInstructions)
+    {
+        if (string.IsNullOrWhiteSpace(profileInstructions)) return callerInstructions;
+        if (string.IsNullOrWhiteSpace(callerInstructions)) return profileInstructions;
+        return profileInstructions.TrimEnd() + "\n\n" + callerInstructions.TrimStart();
     }
 
     private async Task HandleSubagentWaitAsync(HttpContext context)

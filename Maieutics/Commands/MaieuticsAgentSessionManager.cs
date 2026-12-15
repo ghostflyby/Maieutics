@@ -1,5 +1,6 @@
 using Maieutics.Agent;
 using Maieutics.Configuration;
+using Maieutics.Execution;
 using Maieutics.Persistence;
 using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
@@ -28,6 +29,14 @@ internal enum SessionDeleteOutcome
     /// <summary>The session is running; deleting it would strand the active run.</summary>
     Busy
 }
+
+/// <summary>One read-only projection of a session's title, descriptor, transcript and profile.</summary>
+internal sealed record SessionReadSnapshot(
+    AgentSessionId SessionId,
+    AgentTranscript? Transcript,
+    AgentSessionDescriptor? Descriptor,
+    SessionTitleState Title,
+    string? ProfileOverride);
 
 /// <summary>
 ///     Owns the executable's live sessions: a bounded registry of <see cref="AgentSession" />
@@ -68,7 +77,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly AgentSubagentOptions? _subagents;
     private readonly AgentInteractionTools? _interactionTools;
     private readonly PromptOrchestrator _promptOrchestrator;
+    private readonly CompactionPromptOrchestrator _compactionPromptOrchestrator;
     private readonly ISystemPromptSource? _systemPrompts;
+    private readonly SubagentProfileRegistry? _subagentProfiles;
     private readonly Func<string?>? _workspaceRootAccessor;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
@@ -104,7 +115,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         Execution.WorkspaceCheckpointStore? checkpoints = null,
         Execution.AgentPlanStore? plans = null,
         Func<string?>? workspaceRootAccessor = null,
-        PromptCompositionReportStore? promptReports = null)
+        PromptCompositionReportStore? promptReports = null,
+        SubagentProfileRegistry? subagentProfiles = null)
     {
         _profileProvider = profileProvider ?? throw new ArgumentNullException(nameof(profileProvider));
         _runtimeConfiguration = runtimeConfiguration;
@@ -119,9 +131,13 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _subagents = subagents;
         _interactionTools = interactionTools;
-        Titles = new SessionTitleService(this, titleMode, logger);
         _systemPrompts = systemPrompts;
+        Titles = new SessionTitleService(
+            this, titleMode, logger, systemPrompts as ISessionTitleSource, runtimeConfiguration);
+        _subagentProfiles = subagentProfiles;
         _workspaceRootAccessor = workspaceRootAccessor;
+        _compactionPromptOrchestrator = new CompactionPromptOrchestrator(
+            systemPrompts as ICompactionPromptSource, runtimeConfiguration);
         PromptReports = promptReports ?? new PromptCompositionReportStore();
         var contributors = new List<IPromptContributor>
         {
@@ -133,6 +149,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         if (memory is not null) contributors.Add(new MemoryPromptContributor(memory));
         if (systemPrompts is not null)
             contributors.Add(new PluginPromptContributor(systemPrompts, runtimeConfiguration));
+        if (_subagentProfiles is not null)
+            contributors.Add(new SubagentProfilesPromptContributor(_subagentProfiles));
         _promptOrchestrator = new PromptOrchestrator(contributors, runtimeConfiguration, PromptReports);
         _foreground = CreateLive(AgentSessionId.Create());
     }
@@ -523,6 +541,38 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             return family is { } id ? RequiredStore(id).GetTitleState(sessionId) : new SessionTitleState(null, false, 0);
         }
         lock (_gate) return _volatileTitles.GetValueOrDefault(sessionId) ?? new SessionTitleState(null, false, 0);
+    }
+
+    /// <summary>Reads a committed session projection without changing the foreground or
+    /// resuming a stored session. Returns null when neither live nor stored state exists.</summary>
+    internal SessionReadSnapshot? ReadSessionSnapshot(AgentSessionId sessionId)
+    {
+        IAgentSession? live = null;
+        string? profileOverride = null;
+        lock (_gate)
+        {
+            if (_live.TryGetValue(sessionId.Value.ToString("N"), out var entry))
+            {
+                live = entry.Session;
+                profileOverride = entry.Profile?.Override;
+            }
+        }
+
+        if (live is not null)
+        {
+            return new SessionReadSnapshot(
+                sessionId,
+                live.GetTranscriptSnapshot(),
+                FindDescriptor(sessionId),
+                GetTitleState(sessionId),
+                profileOverride);
+        }
+
+        var descriptor = FindDescriptor(sessionId);
+        var transcript = LoadStoredTranscript(sessionId);
+        if (descriptor is null && transcript is null) return null;
+        return new SessionReadSnapshot(
+            sessionId, transcript, descriptor, GetTitleState(sessionId), profileOverride);
     }
 
     /// <summary>Atomically applies metadata without changing transcript state.</summary>
@@ -932,7 +982,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     {
         var inner = wrapper ?? _profileProvider;
         var composed = new InteractionProfileProvider(inner, _subagents, _interactionTools, _promptOrchestrator,
-            _systemPrompts, _workspaceRootAccessor, () => InteractionFor(sessionId),
+            _compactionPromptOrchestrator, _systemPrompts, _workspaceRootAccessor, () => InteractionFor(sessionId),
             _objectStore is not null, BuildPromptHostState);
         return new TitleProfileProvider(composed, Titles, sessionId);
     }
@@ -954,6 +1004,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AgentSubagentOptions? subagents,
         AgentInteractionTools? interactionTools,
         PromptOrchestrator promptOrchestrator,
+        CompactionPromptOrchestrator compactionPromptOrchestrator,
         ISystemPromptSource? systemPrompts,
         Func<string?>? workspaceRootAccessor,
         Func<(bool HumanRequests, bool ImageOutput)> interaction,
@@ -976,6 +1027,19 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                     Subagents = subagents ?? profile.Options.Subagents,
                     InteractionTools = availableInteractionTools ?? profile.Options.InteractionTools,
                     OutputTarget = AgentOutputTarget.Human(settings.ImageOutput, documents),
+                    ComposeCompactionInstructions = innerOptions.ComposeCompactionInstructions ??
+                        (async (request, cancellationToken) =>
+                        {
+                            var context = new CompactionPromptContext(
+                                workspaceRootAccessor?.Invoke(),
+                                request.Trigger,
+                                request.TurnCount,
+                                request.CutoffTurns,
+                                request.RetainedTurns,
+                                request.MaxSummaryCharacters);
+                            return await compactionPromptOrchestrator.ComposeAsync(context, null, cancellationToken)
+                                .ConfigureAwait(false);
+                        }),
                     ComposeInstructions = innerOptions.ComposeInstructions ?? (async (request, cancellationToken) =>
                     {
                         var context = PromptComposeContext.Create(

@@ -1,0 +1,11 @@
+{
+  "entrypoints": {
+    "worker": {
+      "main": ["./mod.ts"]
+    }
+  },
+  "capabilities": ["model.complete"],
+  "extensions": {
+    "SessionTitle": [{ "provider": "main" }]
+  }
+}

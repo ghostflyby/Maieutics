@@ -1,0 +1,204 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+using Maieutics.Memory;
+
+namespace Maieutics.Plugins;
+
+/// <summary>Scoped persistent memory access for approved plugins, split into read and write capabilities.</summary>
+internal sealed class PluginMemoryCapabilities(MemoryStore? store)
+{
+    internal JsonElement Execute(string pluginId, bool write, JsonElement payload)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
+        PluginMemoryRequest? request;
+        try
+        {
+            request = payload.Deserialize(
+                PluginMemoryCapabilityJsonContext.Default.PluginMemoryRequest);
+        }
+        catch (JsonException)
+        {
+            throw new PluginCapabilityException(
+                "memory_invalid_arguments", "The memory capability payload is not a valid request.");
+        }
+
+        if (request is null)
+            throw new PluginCapabilityException(
+                "memory_invalid_arguments", "The memory capability payload must be an object.");
+        var scope = ParseScope(request.Scope);
+        if (write)
+        {
+            return request.Method switch
+            {
+                "write" => Write(scope, request),
+                "delete" => Delete(scope, request),
+                _ => throw new PluginCapabilityException(
+                    "memory_invalid_arguments",
+                    "The memory.write method must be write or delete.")
+            };
+        }
+
+        return request.Method switch
+        {
+            "list" => List(scope),
+            "find" => Find(scope, request),
+            _ => throw new PluginCapabilityException(
+                "memory_invalid_arguments",
+                "The memory.read method must be list or find.")
+        };
+    }
+
+    private MemoryStore RequireStore() =>
+        store ?? throw new PluginCapabilityException(
+            "memory_unavailable", "The kernel memory store is not available.");
+
+    private static MemoryScope ParseScope(string? scope)
+    {
+        return MemoryStore.ParseScope(scope) ??
+               throw new PluginCapabilityException(
+                   "memory_invalid_arguments", "The memory scope must be user or project.");
+    }
+
+    private JsonElement List(MemoryScope scope)
+    {
+        try
+        {
+            var notes = RequireStore().List(scope)
+                .Select(note => MemoryFunctions.ToView(scope, note))
+                .ToArray();
+            return Serialize(new PluginMemoryList(notes, false),
+                PluginMemoryCapabilityJsonContext.Default.PluginMemoryList);
+        }
+        catch (PluginCapabilityException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            throw new PluginCapabilityException("memory_unavailable", "The memory store could not be read.");
+        }
+    }
+
+    private JsonElement Find(MemoryScope scope, PluginMemoryRequest request)
+    {
+        var id = RequireId(request);
+        try
+        {
+            var note = RequireStore().Find(scope, id) ??
+                       throw new PluginCapabilityException(
+                           "memory_not_found", $"No {MemoryStore.ScopeName(scope)} memory note matches '{id}'.");
+            return Serialize(MemoryFunctions.ToView(scope, note),
+                PluginMemoryCapabilityJsonContext.Default.MemoryNoteView);
+        }
+        catch (PluginCapabilityException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            throw new PluginCapabilityException("memory_unavailable", "The memory store could not be read.");
+        }
+    }
+
+    private JsonElement Write(MemoryScope scope, PluginMemoryRequest request)
+    {
+        var text = request.Input?.Text ?? request.Text;
+        if (string.IsNullOrWhiteSpace(text))
+            throw new PluginCapabilityException(
+                "memory_invalid_arguments", "The memory note text must not be blank.");
+        var id = request.Input?.Id ?? request.Id;
+        if (id is not null && string.IsNullOrWhiteSpace(id))
+            throw new PluginCapabilityException(
+                "memory_invalid_arguments", "A supplied memory note id must not be blank.");
+        var memory = RequireStore();
+        if (id is not null)
+        {
+            if (memory.Find(scope, id) is null)
+                throw new PluginCapabilityException(
+                    "memory_not_found", $"No {MemoryStore.ScopeName(scope)} memory note matches '{id}'.");
+        }
+        else if (memory.List(scope).Count >= MemoryStore.MaximumNotesPerScope)
+        {
+            throw new PluginCapabilityException(
+                "memory_limit_reached",
+                $"The {MemoryStore.ScopeName(scope)} memory already holds {MemoryStore.MaximumNotesPerScope} notes.");
+        }
+
+        try
+        {
+            var note = memory.Write(scope, id, text);
+            return Serialize(MemoryFunctions.ToView(scope, note),
+                PluginMemoryCapabilityJsonContext.Default.MemoryNoteView);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new PluginCapabilityException("memory_invalid_arguments", exception.Message);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new PluginCapabilityException("memory_unavailable", exception.Message);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PluginCapabilityException("memory_unavailable", "The memory store could not be persisted.");
+        }
+    }
+
+    private JsonElement Delete(MemoryScope scope, PluginMemoryRequest request)
+    {
+        var id = RequireId(request);
+        try
+        {
+            var deleted = RequireStore().Delete(scope, id);
+            if (!deleted)
+                throw new PluginCapabilityException(
+                    "memory_not_found", $"No {MemoryStore.ScopeName(scope)} memory note matches '{id}'.");
+            return Serialize(new PluginMemoryDeleteResult(true, id),
+                PluginMemoryCapabilityJsonContext.Default.PluginMemoryDeleteResult);
+        }
+        catch (PluginCapabilityException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            throw new PluginCapabilityException("memory_unavailable", "The memory store could not be persisted.");
+        }
+    }
+
+    private static string RequireId(PluginMemoryRequest request)
+    {
+        var id = request.Input?.Id ?? request.Id;
+        if (string.IsNullOrWhiteSpace(id))
+            throw new PluginCapabilityException(
+                "memory_invalid_arguments", "A memory note id is required.");
+        return id;
+    }
+
+    private static JsonElement Serialize<T>(T value, JsonTypeInfo<T> typeInfo) =>
+        JsonSerializer.SerializeToElement(value, typeInfo);
+}
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    MaxDepth = Control.ReplControlLimits.MaximumJsonDepth)]
+[JsonSerializable(typeof(PluginMemoryRequest))]
+[JsonSerializable(typeof(PluginMemoryList))]
+[JsonSerializable(typeof(PluginMemoryDeleteResult))]
+[JsonSerializable(typeof(MemoryNoteView))]
+internal sealed partial class PluginMemoryCapabilityJsonContext : JsonSerializerContext;
+
+internal sealed record PluginMemoryRequest(
+    string? Method = null,
+    string? Scope = null,
+    string? Id = null,
+    string? Text = null,
+    PluginMemoryWriteInput? Input = null);
+
+internal sealed record PluginMemoryWriteInput(string? Id = null, string? Text = null);
+
+internal sealed record PluginMemoryList(MemoryNoteView[] Notes, bool Truncated);
+
+internal sealed record PluginMemoryDeleteResult(bool Deleted, string Id);

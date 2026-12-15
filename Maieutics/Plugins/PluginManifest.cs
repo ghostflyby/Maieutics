@@ -702,6 +702,8 @@ internal static class PluginManifest
                 continue;
             }
 
+            var subagentProfileNames = new HashSet<string>(StringComparer.Ordinal);
+            var compactionPromptNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var entry in kind.Value.EnumerateArray())
             {
                 if (entry.ValueKind != JsonValueKind.Object)
@@ -721,6 +723,43 @@ internal static class PluginManifest
                         throw new JsonException(
                             $"A plugin can declare up to {Contributions.InstructionSurfaceContributionKind.MaximumPatterns} instruction-surface patterns.");
                     _ = Contributions.InstructionSurfaceContributionKind.ParsePattern(entry);
+                }
+
+                if (extensionContract is Contributions.SubagentProfileContributionKind)
+                {
+                    if (entries.Count(item => item.Kind == extensionContract.KindName) >=
+                        Contributions.SubagentProfileContributionKind.MaximumProfiles)
+                        throw new JsonException(
+                            $"A plugin can declare up to {Contributions.SubagentProfileContributionKind.MaximumProfiles} subagent profiles.");
+                    var profile = Contributions.SubagentProfileContributionKind.Parse(entry);
+                    if (!subagentProfileNames.Add(profile.Name))
+                        throw new JsonException(
+                            $"The 'extensions.{kind.Name}' section contains duplicate profile name '{profile.Name}'.");
+                }
+
+                if (extensionContract is Contributions.CompactionPromptContributionKind)
+                {
+                    if (entries.Count(item => item.Kind == extensionContract.KindName) >=
+                        Contributions.CompactionPromptContributionKind.MaximumEntries)
+                        throw new JsonException(
+                            $"A plugin can declare up to {Contributions.CompactionPromptContributionKind.MaximumEntries} compaction prompts.");
+                    if (entry.TryGetProperty("provider", out _))
+                        _ = Contributions.CompactionPromptContributionKind.ParseProvider(entry);
+                    else
+                    {
+                        var prompt = Contributions.CompactionPromptContributionKind.ParseStatic(entry, "manifest");
+                        if (!compactionPromptNames.Add(prompt.Name))
+                            throw new JsonException(
+                                $"The 'extensions.{kind.Name}' section contains duplicate directive name '{prompt.Name}'.");
+                    }
+                }
+
+                if (extensionContract is Contributions.SessionTitleContributionKind)
+                {
+                    if (entries.Count(item => item.Kind == extensionContract.KindName) >=
+                        Contributions.SessionTitleContributionKind.MaximumProviders)
+                        throw new JsonException("A plugin can declare at most 4 session-title providers.");
+                    _ = Contributions.SessionTitleContributionKind.ParseProvider(entry);
                 }
                 entries.Add(new PluginExtensionEntry(extensionContract.KindName, entry.Clone()));
             }

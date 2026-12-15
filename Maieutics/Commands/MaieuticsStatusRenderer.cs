@@ -155,6 +155,14 @@ internal static class MaieuticsStatusRenderer
             }
         }
 
+        if (snapshot.SubagentProfiles is { Length: > 0 } profiles)
+        {
+            output.Append("- Subagent profiles: ")
+                .AppendLine(string.Join(", ", profiles.Select(static profile =>
+                    $"{MarkdownText.CodeSpan(profile.Name)} ({MarkdownText.CodeSpan(profile.Source)}" +
+                    (profile.Enabled ? "" : ", disabled") + ")")));
+        }
+
         if (snapshot.McpServers.Count == 0)
         {
             output.AppendLine("- MCP: no servers enabled");

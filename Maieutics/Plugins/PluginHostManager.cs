@@ -153,8 +153,11 @@ internal sealed partial class PluginHostManager(
     Func<string?>? workspaceRootAccessor = null,
     PluginWorkspaceCapabilities? workspaceCapabilities = null,
     bool includeBuiltInPlugins = false,
-    IWindowsPipeBootstrap? windowsPipeBootstrap = null)
-    : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource
+    IWindowsPipeBootstrap? windowsPipeBootstrap = null,
+    PluginModelCapabilities? modelCapabilities = null,
+    PluginSessionCapabilities? sessionCapabilities = null,
+    PluginMemoryCapabilities? memoryCapabilities = null)
+    : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource, ICompactionPromptSource, ISessionTitleSource
 {
     /// <summary>The read-only IDE tools `ide.query` may invoke (ADR 0042 decision 8's
     /// read group, as tool names): hover, navigation, symbols, the aggregate and
@@ -236,6 +239,9 @@ internal sealed partial class PluginHostManager(
 
     private readonly DenoReplOptions _denoOptions = denoOptions ?? throw new ArgumentNullException(nameof(denoOptions));
     private readonly PluginWorkspaceCapabilities? _workspaceCapabilities = workspaceCapabilities;
+    private readonly PluginModelCapabilities? _modelCapabilities = modelCapabilities;
+    private readonly PluginSessionCapabilities? _sessionCapabilities = sessionCapabilities;
+    private readonly PluginMemoryCapabilities? _memoryCapabilities = memoryCapabilities;
     private readonly bool _includeBuiltInPlugins = includeBuiltInPlugins;
     private readonly string? _windowsPipeName = windowsPipeBootstrap?.PipeName;
     private readonly List<PluginDescriptor> _descriptors = [];
@@ -3789,6 +3795,47 @@ internal sealed partial class PluginHostManager(
                         exception.Code,
                         exception.Message,
                         budget.Token).ConfigureAwait(false);
+                }
+
+                return;
+            }
+
+            if (request.Capability is ReplCapabilityName.ModelComplete
+                or ReplCapabilityName.SessionRead
+                or ReplCapabilityName.MemoryRead
+                or ReplCapabilityName.MemoryWrite)
+            {
+                try
+                {
+                    var capabilityResult = request.Capability switch
+                    {
+                        ReplCapabilityName.ModelComplete when _modelCapabilities is { } model =>
+                            await model.ExecuteAsync(request.PluginId, payload, budget.Token).ConfigureAwait(false),
+                        ReplCapabilityName.SessionRead when _sessionCapabilities is { } session =>
+                            session.Execute(request.PluginId, payload),
+                        ReplCapabilityName.MemoryRead when _memoryCapabilities is { } memory =>
+                            memory.Execute(request.PluginId, write: false, payload),
+                        ReplCapabilityName.MemoryWrite when _memoryCapabilities is { } memory =>
+                            memory.Execute(request.PluginId, write: true, payload),
+                        _ => throw new PluginCapabilityException(
+                            "capability_unavailable", "The kernel companion capability is not available.")
+                    };
+                    await PushCapabilityReplyAsync(
+                        socket,
+                        new ReplEnvelope(
+                            envelope.Version,
+                            ReplMessageType.CapabilityResult,
+                            envelope.CorrelationId,
+                            JsonSerializer.SerializeToElement(
+                                new CapabilityResultPayload(capabilityResult),
+                                ReplControlJsonContext.Default.CapabilityResultPayload)),
+                        budget.Token).ConfigureAwait(false);
+                }
+                catch (PluginCapabilityException exception)
+                {
+                    await PushCapabilityErrorAsync(
+                        socket, envelope.CorrelationId, exception.Code, exception.Message, budget.Token)
+                        .ConfigureAwait(false);
                 }
 
                 return;

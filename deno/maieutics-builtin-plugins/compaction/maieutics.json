@@ -1,0 +1,11 @@
+{
+  "extensions": {
+    "CompactionPrompt": [
+      {
+        "name": "default",
+        "priority": 0,
+        "content": "You compress an ongoing coding-assistant conversation so it can continue with less context. Write a factual summary of the turns below. Preserve the user's goals, constraints, and decisions; file paths and identifiers that matter; completed tool outcomes; unresolved problems; and the immediate next steps. Do not invent facts, do not add commentary, and output only the summary."
+      }
+    ]
+  }
+}

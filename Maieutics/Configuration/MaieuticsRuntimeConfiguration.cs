@@ -375,6 +375,63 @@ internal sealed class MaieuticsRuntimeConfiguration :
         }
     }
 
+    public IReadOnlyList<SubagentProfileOverride> SnapshotSubagentProfileOverrides()
+    {
+        lock (_gate)
+        {
+            if (_current is not { } snapshot) return [];
+            return
+            [
+                .. snapshot.Options.Subagents.Profiles
+                    .OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+                    .Select(static pair => new SubagentProfileOverride(
+                        pair.Key,
+                        pair.Value.Enabled,
+                        pair.Value.Description,
+                        pair.Value.Instructions,
+                        pair.Value.Tools,
+                        pair.Value.ExcludeTools,
+                        pair.Value.MaxTurnDurationSeconds,
+                        pair.Value.MaxDepth))
+            ];
+        }
+    }
+
+    public PluginModelCompleteSettings GetPluginModelCompleteSettings()
+    {
+        lock (_gate)
+        {
+            if (_current is not { } snapshot)
+                return new PluginModelCompleteSettings(2, 2_048, TimeSpan.FromSeconds(15));
+            var options = snapshot.Options.Plugins.ModelComplete;
+            return new PluginModelCompleteSettings(
+                options.MaxConcurrentPerPlugin,
+                options.MaxOutputTokens,
+                TimeSpan.FromSeconds(options.TimeoutSeconds));
+        }
+    }
+
+    public bool IsCompactionContributorEnabled(string contributorId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contributorId);
+        lock (_gate)
+        {
+            if (_current is not { } snapshot) return true;
+            foreach (var (id, options) in snapshot.Options.Compaction.Contributors)
+                if (string.Equals(id, contributorId, StringComparison.OrdinalIgnoreCase))
+                    return options.Enabled ?? true;
+            return true;
+        }
+    }
+
+    public string GetSessionTitleProviderId()
+    {
+        lock (_gate)
+        {
+            return _current?.Options.SessionTitle.Provider ?? "builtin:session-title";
+        }
+    }
+
     public PromptContributorConfig? Resolve(string contributorId) => ResolvePromptContributor(contributorId);
 
     private static MaieuticsCapabilityInfo CreateCapabilityInfo(
@@ -1591,6 +1648,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         var options = new MaieuticsOptions();
         root.Bind(options);
         BindPromptContributorOptions(root.GetSection("Prompts:Contributors"), options.Prompts.Contributors);
+        BindCompactionContributorOptions(
+            root.GetSection("Compaction:Contributors"), options.Compaction.Contributors);
         // The two configuration-owned layers of the overlay (AGENTS.md invariant 20): the
         // app-wide defaults bound from Maieutics:Permissions and the workspace permissions.json
         // profile beside the active maieutics.json. Both are read here so the candidate carries
@@ -1864,7 +1923,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
             ComputeToolApprovalFingerprint(),
             string.Join('\0', new[] { options.ProcessSandbox.Mode.ToString(), options.ProcessSandbox.ReadMode.ToString(),
                 options.ProcessSandbox.BubblewrapPath ?? "" }.Concat(options.ProcessSandbox.BuildCachePaths)),
-            ComputePromptsFingerprint(options.Prompts));
+            ComputePromptsFingerprint(options.Prompts),
+            ComputeCompanionFingerprint(options));
         return new Candidate(
             options,
             defaultProfileId,
@@ -1923,6 +1983,32 @@ internal sealed class MaieuticsRuntimeConfiguration :
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
     }
 
+    private static string ComputeCompanionFingerprint(MaieuticsOptions options)
+    {
+        var builder = new StringBuilder();
+        builder.Append(options.SessionTitle.Provider).Append('\0');
+        builder.Append(options.Plugins.ModelComplete.MaxConcurrentPerPlugin).Append('\0')
+            .Append(options.Plugins.ModelComplete.MaxOutputTokens).Append('\0')
+            .Append(options.Plugins.ModelComplete.TimeoutSeconds).Append('\0');
+        foreach (var (name, profile) in options.Subagents.Profiles.OrderBy(
+                     static pair => pair.Key, StringComparer.Ordinal))
+        {
+            builder.Append(name).Append('\0')
+                .Append(profile.Enabled).Append('\0')
+                .Append(profile.Description).Append('\0')
+                .Append(profile.Instructions).Append('\0')
+                .Append(profile.Tools is null ? "null" : string.Join(',', profile.Tools)).Append('\0')
+                .Append(profile.ExcludeTools is null ? "null" : string.Join(',', profile.ExcludeTools)).Append('\0')
+                .Append(profile.MaxTurnDurationSeconds).Append('\0')
+                .Append(profile.MaxDepth).Append('\n');
+        }
+
+        foreach (var (id, contributor) in options.Compaction.Contributors.OrderBy(
+                     static pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+            builder.Append(id).Append('\0').Append(contributor.Enabled).Append('\n');
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
+    }
+
     private static void BindPromptContributorOptions(
         IConfigurationSection section,
         Dictionary<string, MaieuticsPromptContributorOptions> contributors)
@@ -1934,6 +2020,59 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     private static readonly HashSet<string> PromptContributorFieldNames =
         new(StringComparer.OrdinalIgnoreCase) { "Enabled", "Phase", "Priority", "MaxCharacters", "Options" };
+
+    private static readonly HashSet<string> CompactionContributorFieldNames =
+        new(StringComparer.OrdinalIgnoreCase) { "Enabled" };
+
+    private static void BindCompactionContributorOptions(
+        IConfigurationSection section,
+        Dictionary<string, MaieuticsCompactionContributorOptions> contributors)
+    {
+        contributors.Clear();
+        foreach (var child in section.GetChildren())
+            BindCompactionContributorOptions("", child, contributors);
+    }
+
+    private static void BindCompactionContributorOptions(
+        string prefix,
+        IConfigurationSection section,
+        Dictionary<string, MaieuticsCompactionContributorOptions> contributors)
+    {
+        var id = prefix.Length == 0 ? section.Key : $"{prefix}:{section.Key}";
+        var children = section.GetChildren().ToArray();
+        if (children.Length == 0)
+        {
+            if (section.Value is null) return;
+            throw new InvalidOperationException(
+                $"Compaction contributor '{id}' must be configured as an object, not a scalar value.");
+        }
+
+        if (!children.Any(child => CompactionContributorFieldNames.Contains(child.Key)))
+        {
+            foreach (var child in children)
+                BindCompactionContributorOptions(id, child, contributors);
+            return;
+        }
+
+        var options = new MaieuticsCompactionContributorOptions();
+        foreach (var child in children)
+        {
+            if (child.Key.Equals("Enabled", StringComparison.OrdinalIgnoreCase))
+            {
+                if (child.Value is null || !bool.TryParse(child.Value, out var enabled))
+                    throw new InvalidOperationException(
+                        $"Compaction contributor '{id}' has an invalid Enabled value; use true or false.");
+                options.Enabled = enabled;
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"Compaction contributor '{id}' has an unknown option '{child.Key}'.");
+            }
+        }
+
+        contributors[id] = options;
+    }
 
     private static void BindPromptContributorOptions(
         string prefix,
@@ -2398,6 +2537,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         return new AgentSessionOptions
         {
             Lifecycle = Volatile.Read(ref _pluginHosts)?.CaptureAgentHooks(),
+            ToolPreInvoke = Volatile.Read(ref _pluginHosts)?.CaptureToolPreInvokeHook(),
             SystemPrompt = options.SystemPrompt,
             MaxRetainedTurns = options.Agent.MaxRetainedTurns,
             MaxHistoryBytes = options.Agent.MaxHistoryBytes,
@@ -2660,7 +2800,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         PermissionPreset Preset,
         string ToolApprovalFingerprint,
         string SandboxFingerprint,
-        string PromptsFingerprint);
+        string PromptsFingerprint,
+        string CompanionFingerprint);
 
     private sealed record RuntimeSnapshot(
         long Version,

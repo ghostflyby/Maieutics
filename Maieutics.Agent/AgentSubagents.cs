@@ -145,6 +145,16 @@ public sealed record AgentSubagentSpec
     /// the session default; leaving it unset inherits the session option.</summary>
     // ReSharper disable once UnusedAutoPropertyAccessor.Global
     public TimeSpan? MaxTurnDuration { get; init; }
+
+    /// <summary>Gets optional profile tool names intersected with the parent and caller
+    /// allowances. Unknown names are ignored rather than treated as errors.</summary>
+    public IReadOnlyList<string>? AllowedTools { get; init; }
+
+    /// <summary>Gets optional profile tool names removed after the other allowances.</summary>
+    public IReadOnlyList<string>? ExcludeTools { get; init; }
+
+    /// <summary>Gets an optional profile depth ceiling, further narrowed by the parent depth.</summary>
+    public int? MaxDepth { get; init; }
 }
 
 /// <summary>Starts child runs owned by one parent run. Attached to Agent tool arguments next to
@@ -384,6 +394,9 @@ internal sealed class AgentSubagentHost(
         if (spec.MaxTurnDuration is { } duration && duration < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(
                 nameof(spec), duration, "The subagent turn duration cannot be negative.");
+        if (spec.MaxDepth is < 0 or > 8)
+            throw new ArgumentOutOfRangeException(
+                nameof(spec), spec.MaxDepth, "The subagent depth ceiling must be between 0 and 8.");
 
         var subagents = baseOptions.Subagents ??
                         throw new InvalidOperationException("Subagents are not configured for this session's runs.");
@@ -409,7 +422,8 @@ internal sealed class AgentSubagentHost(
         {
             childSession = new AgentSession(
                 new ChildProfileProvider(
-                    _profileProvider.AcquireAsync, subagents, spec, ResolveTools(spec.Tools, availableTools)),
+                    _profileProvider.AcquireAsync, subagents, spec,
+                    ApplyToolFilters(ResolveTools(spec.Tools, availableTools), spec)),
                 objectStore: _objectStore)
             {
                 IsDetachedChild = true,
@@ -545,6 +559,26 @@ internal sealed class AgentSubagentHost(
         }
 
         return resolved;
+    }
+
+    private static IReadOnlyList<AIFunction> ApplyToolFilters(
+        IReadOnlyList<AIFunction> tools,
+        AgentSubagentSpec spec)
+    {
+        IReadOnlyList<AIFunction> result = tools;
+        if (spec.AllowedTools is { } allowed)
+        {
+            var names = allowed.ToHashSet(StringComparer.Ordinal);
+            result = [.. result.Where(tool => names.Contains(tool.Name))];
+        }
+
+        if (spec.ExcludeTools is { } excluded)
+        {
+            var names = excluded.ToHashSet(StringComparer.Ordinal);
+            result = [.. result.Where(tool => !names.Contains(tool.Name))];
+        }
+
+        return result;
     }
 
     /// <summary>Creates the per-run spawn context attached to the run's tool calls. The root
@@ -705,6 +739,9 @@ internal sealed class AgentSubagentHost(
             if (spec.MaxTurnDuration is { } duration && duration < TimeSpan.Zero)
                 throw new ArgumentOutOfRangeException(
                     nameof(spec), duration, "The subagent turn duration cannot be negative.");
+            if (spec.MaxDepth is < 0 or > 8)
+                throw new ArgumentOutOfRangeException(
+                    nameof(spec), spec.MaxDepth, "The subagent depth ceiling must be between 0 and 8.");
 
             var subagents = parentOptions.Subagents ??
                             throw new InvalidOperationException(
@@ -712,7 +749,7 @@ internal sealed class AgentSubagentHost(
 
             var eventSink = subagents.EventSink ?? throw new InvalidOperationException(
                 "Subagents with a positive depth require an event sink.");
-            var tools = ResolveTools(spec.Tools);
+            var tools = ApplyToolFilters(ResolveTools(spec.Tools), spec);
             var startup = new ChildStartup();
             List<ChildRecord> children;
             HashSet<ChildStartup> starting;
@@ -985,8 +1022,14 @@ internal sealed class AgentSubagentHost(
                     SystemInstructions = [],
                     TaskInstructions = string.IsNullOrWhiteSpace(spec.Instructions) ? null : spec.Instructions,
                     SessionTitleTool = null,
-                    MaxTurnDuration = spec.MaxTurnDuration ?? subagents.MaxChildTurnDuration,
-                    Subagents = subagents with { MaxDepth = Math.Max(0, subagents.MaxDepth - 1) }
+                    MaxTurnDuration = MinimumPositiveDuration(
+                        subagents.MaxChildTurnDuration, spec.MaxTurnDuration),
+                    Subagents = subagents with
+                    {
+                        MaxDepth = spec.MaxDepth is { } profileDepth
+                            ? Math.Min(Math.Max(0, subagents.MaxDepth - 1), profileDepth)
+                            : Math.Max(0, subagents.MaxDepth - 1)
+                    }
                 };
                 var adjusted = new AgentRunProfile(profile.ChatClient, options, profile.ModelIdentity,
                     profile.Capabilities, profile.HostedCapabilities, tools, profile.HostedTools,
@@ -1005,6 +1048,16 @@ internal sealed class AgentSubagentHost(
             public AgentRunProfile Profile => profile;
 
             public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+
+        private static TimeSpan MinimumPositiveDuration(TimeSpan? first, TimeSpan? second)
+        {
+            TimeSpan? minimum = null;
+            if (first is { } left && left > TimeSpan.Zero) minimum = left;
+            if (second is { } right && right > TimeSpan.Zero &&
+                (minimum is null || right < minimum))
+                minimum = right;
+            return minimum ?? TimeSpan.Zero;
         }
     }
 }

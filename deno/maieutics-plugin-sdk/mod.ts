@@ -162,9 +162,7 @@ export interface SkillsContext {
   readonly workspaceRoot: string | null;
 }
 
-/** Per-conversation-run instruction hook; no base prompt, transcript or secrets are provided.
- * The approved manifest must select its export with `extensions.SystemPrompt: [{provider: "main"}]`.
- */
+/** Canonical prompt orchestration phases ordered from prefix-stable to per-run. */
 export type PromptPhaseName =
   | "base"
   | "capabilities"
@@ -174,32 +172,56 @@ export type PromptPhaseName =
   | "session"
   | "task";
 
+/** Output consumer kind and supported media reported to `SystemPrompt` hooks. */
 export interface SystemPromptOutputTarget {
+  /** Output consumer kind for the active run. */
   readonly kind: "human" | "parentAgent" | "unattended";
+  /** Media modalities the output target can render or inspect. */
   readonly media: {
+    /** Whether the target accepts text output. */
     readonly text: boolean;
+    /** Whether the target accepts structured output. */
     readonly structured: boolean;
+    /** Whether the target accepts image artifacts. */
     readonly image: boolean;
+    /** Whether the target accepts document artifacts. */
     readonly document: boolean;
   };
 }
 
+/** Declarative applicability predicates evaluated against a run's active surface. */
 export interface SystemPromptApplicability {
+  /** Exact admitted tool names; matches when at least one is present. */
   readonly tools?: readonly string[];
+  /** Exact MCP server IDs backing admitted tools; matches when at least one is present. */
   readonly mcp?: readonly string[];
+  /** Active extension-point catalog names; matches when at least one is active. */
   readonly extensions?: readonly string[];
+  /** Run roles (`root`, `child`, `detached`) that admit this entry. */
   readonly runKinds?: readonly ("root" | "child" | "detached")[];
+  /** Output target kinds that admit this entry. */
   readonly outputTargets?: readonly ("human" | "parentAgent" | "unattended")[];
+  /** Model capability names that admit this entry. */
   readonly capabilities?: readonly string[];
 }
 
+/** Per-conversation-run instruction hook context; no base prompt, transcript or secrets are provided.
+ * The approved manifest must select its export with `extensions.SystemPrompt: [{provider: "main"}]`.
+ */
 export interface SystemPromptContext {
+  /** Active workspace root path, or `null` when no workspace is bound. */
   readonly workspaceRoot: string | null;
+  /** Role of the active run in the conversation tree. */
   readonly runKind: "root" | "child" | "detached";
+  /** Output consumer capabilities for this run, or `null` when unspecified. */
   readonly outputTarget: SystemPromptOutputTarget | null;
+  /** Sorted names of tools admitted to this run. */
   readonly tools: readonly string[];
+  /** Sorted IDs of MCP servers backing admitted tools. */
   readonly mcpServers: readonly string[];
+  /** Sorted model capability names reported for this run. */
   readonly capabilities: readonly string[];
+  /** Read-only per-contributor options from `Prompts.Contributors` configuration. */
   readonly options: Readonly<Record<string, unknown>>;
 }
 
@@ -207,11 +229,17 @@ export interface SystemPromptContext {
  * Names are unique ASCII letters/digits/`-_.` (1–64 characters); content is 1–16,384 characters.
  */
 export interface SystemPromptEntry {
+  /** Unique entry name within the contributing plugin. */
   readonly name: string;
+  /** Literal system instruction text. */
   readonly content: string;
+  /** Target orchestration phase (`base` is reserved for the host). */
   readonly phase?: Exclude<PromptPhaseName, "base">;
+  /** Intra-phase ordering priority (`-1000`..`1000`, ascending). */
   readonly priority?: number;
+  /** Additional applicability filter intersected with any manifest selector filter. */
   readonly appliesTo?: SystemPromptApplicability;
+  /** Whether the producer already truncated the content to stay within its budget. */
   readonly truncated?: boolean;
 }
 
@@ -920,38 +948,59 @@ export type IdeQueryToolName =
 
 /** One workspace root exposed to a plugin through `workspace.read`. */
 export interface WorkspaceRoot {
+  /** Workspace URI of the root (`workspace://local` or `workspace://local/projects/<name>`). */
   readonly uri: string;
+  /** Whether this root is the primary workspace or a healthy mounted project. */
   readonly kind: "workspace" | "project";
+  /** Display name of the workspace or mounted project. */
   readonly name: string;
 }
 
+/** Result of `capabilities.workspace.getRoots()`. */
 export interface WorkspaceRoots {
+  /** Workspace root followed by every healthy mounted project root. */
   readonly roots: readonly WorkspaceRoot[];
 }
 
 /** The bounded result of `stat`. */
 export interface WorkspaceStat {
+  /** Whether the resolved workspace URI currently exists. */
   readonly exists: boolean;
+  /** Canonical workspace URI when the target exists. */
   readonly uri?: string;
+  /** Entry kind when the target exists. */
   readonly kind?: "file" | "directory" | "other";
+  /** File length in bytes when `kind` is `"file"`. */
   readonly bytes?: number;
 }
 
+/** One entry returned by `capabilities.workspace.listEntries()`. */
 export interface WorkspaceListEntry {
+  /** Canonical workspace URI of the entry. */
   readonly uri: string;
+  /** Basename of the entry. */
   readonly name: string;
+  /** Whether the entry is a regular file or directory. */
   readonly kind: "file" | "directory";
 }
 
+/** Bounded directory listing returned by `capabilities.workspace.listEntries()`. */
 export interface WorkspaceListing {
+  /** Canonical workspace URI of the listed directory. */
   readonly uri: string;
+  /** Discovered entries in breadth-first ordinal order. */
   readonly entries: readonly WorkspaceListEntry[];
+  /** Whether traversal stopped early because `maxEntries` was reached. */
   readonly truncated: boolean;
 }
 
+/** Bounded UTF-8 text result returned by `capabilities.workspace.readText()`. */
 export interface WorkspaceText {
+  /** Canonical workspace URI of the file read. */
   readonly uri: string;
+  /** Decoded UTF-8 text content. */
   readonly text: string;
+  /** UTF-8 byte length of the file read. */
   readonly bytes: number;
 }
 
@@ -960,6 +1009,7 @@ export interface WorkspaceText {
  * layers); session-scoped overrides are not consulted because capability calls carry
  * no authoritative invocation identity. */
 export interface WorkspaceCallOptions {
+  /** Optional per-call timeout budget in milliseconds. */
   readonly timeoutMs?: number;
 }
 

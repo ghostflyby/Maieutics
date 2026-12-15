@@ -138,13 +138,27 @@ const DEFAULT_MAX_RESTARTS = 3;
 const DEFAULT_STOP_GRACE_MS = 5_000;
 const DEFAULT_IDLE_GRACE_MS = 30_000;
 
-function filePathOf(url: string): string {
-  return decodeURIComponent(new URL(url).pathname);
+/** Converts a `file:` URL into a host filesystem path for Deno permission grants. */
+export function filePathOf(url: string): string {
+  const parsed = new URL(url);
+  const pathname = decodeURIComponent(parsed.pathname);
+  if (parsed.hostname.length > 0 && parsed.hostname.toLowerCase() !== "localhost") {
+    return `\\\\${parsed.hostname}${pathname.replaceAll("/", "\\")}`;
+  }
+  if (/^\/[A-Za-z]:\//.test(pathname)) {
+    return pathname.slice(1).replaceAll("/", "\\");
+  }
+  return pathname;
 }
 
-function dirnameOf(path: string): string {
-  const index = path.lastIndexOf("/");
-  return index > 0 ? path.slice(0, index) : "/";
+/** Returns the parent directory of a POSIX or Windows filesystem path. */
+export function dirnameOf(path: string): string {
+  const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (index === 2 && /^[A-Za-z]:$/.test(path.slice(0, 2))) {
+    return path.slice(0, 3);
+  }
+  if (index > 0) return path.slice(0, index);
+  return path.startsWith("/") ? "/" : path;
 }
 
 function normalize(grant: PermissionGrant | undefined): boolean | string[] {

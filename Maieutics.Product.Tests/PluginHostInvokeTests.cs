@@ -594,11 +594,14 @@ public sealed class PluginHostInvokeTests
             "\"payload\":{\"method\":\"stat\",\"uri\":\"workspace://local/AGENTS.md\"}}}");
 
         var sent = await harness.Host.ReadSentAsync(deadline.Token);
-        var envelope = JsonSerializer.Deserialize(sent, ReplControlJsonContext.Default.ReplEnvelope)!;
+        var envelope = JsonSerializer.Deserialize(sent, ReplControlJsonContext.Default.ReplEnvelope) ??
+                       throw new InvalidOperationException("Missing capability result.");
         Assert.Equal("capability.result", envelope.Type);
+        var envelopePayload = envelope.Payload ?? throw new InvalidOperationException("Missing capability payload.");
         var result = JsonSerializer.Deserialize(
-            envelope.Payload!.Value.GetRawText(),
-            ReplControlJsonContext.Default.CapabilityResultPayload)!;
+            envelopePayload.GetRawText(),
+            ReplControlJsonContext.Default.CapabilityResultPayload) ??
+            throw new InvalidOperationException("Missing capability result payload.");
         Assert.True(result.Result.GetProperty("exists").GetBoolean());
         Assert.Equal("file", result.Result.GetProperty("kind").GetString());
 
@@ -608,10 +611,13 @@ public sealed class PluginHostInvokeTests
             "\"payload\":{\"pluginId\":\"plugin-1\",\"capability\":\"workspace.read\"," +
             "\"payload\":{\"method\":\"getRoots\"}}}");
         var denied = JsonSerializer.Deserialize(
-            await harness.Host.ReadSentAsync(deadline.Token), ReplControlJsonContext.Default.ReplEnvelope)!;
+            await harness.Host.ReadSentAsync(deadline.Token), ReplControlJsonContext.Default.ReplEnvelope) ??
+            throw new InvalidOperationException("Missing capability error.");
         Assert.Equal("capability.error", denied.Type);
+        var deniedPayload = denied.Payload ?? throw new InvalidOperationException("Missing capability error payload.");
         var error = JsonSerializer.Deserialize(
-            denied.Payload!.Value.GetRawText(), ReplControlJsonContext.Default.BusErrorPayload)!;
+            deniedPayload.GetRawText(), ReplControlJsonContext.Default.BusErrorPayload) ??
+            throw new InvalidOperationException("Missing capability error body.");
         Assert.Equal("capability_denied", error.Code);
     }
 }

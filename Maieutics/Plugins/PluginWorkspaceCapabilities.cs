@@ -11,7 +11,9 @@ namespace Maieutics.Plugins;
 
 /// <summary>Kernel-side implementation of the read-only <c>workspace.read</c> capability.
 /// Every call resolves through a live workspace snapshot, so containment, mounted-link
-/// health, and the calling session's read policy apply without any Deno filesystem grant.</summary>
+/// health, and the global workspace read policy apply without any Deno filesystem grant.
+/// Capability calls carry no authoritative invocation identity, so session-scoped
+/// permission overrides are not consulted here; plugins cannot supply their own session.</summary>
 internal sealed class PluginWorkspaceCapabilities(
     Workspace workspace,
     PermissionPolicyAcquirer? acquirer = null)
@@ -35,14 +37,12 @@ internal sealed class PluginWorkspaceCapabilities(
                       ?? throw new PluginCapabilityException(
                           "invalid_capability_invoke",
                           "The workspace.read payload must be an object.");
-        var sessionId = ParseSession(request.SessionId);
         return request.Method switch
         {
             "getRoots" => GetRoots(),
-            "stat" => Stat(request.Uri, sessionId),
-            "listEntries" => ListEntries(request.Uri, request.MaxDepth, request.MaxEntries, sessionId,
-                cancellationToken),
-            "readText" => await ReadTextAsync(request.Uri, request.MaxBytes, sessionId, cancellationToken)
+            "stat" => Stat(request.Uri),
+            "listEntries" => ListEntries(request.Uri, request.MaxDepth, request.MaxEntries, cancellationToken),
+            "readText" => await ReadTextAsync(request.Uri, request.MaxBytes, cancellationToken)
                 .ConfigureAwait(false),
             _ => throw new PluginCapabilityException(
                 "invalid_capability_invoke",
@@ -65,7 +65,7 @@ internal sealed class PluginWorkspaceCapabilities(
             PluginWorkspaceJsonContext.Default.PluginWorkspaceRoots);
     }
 
-    private JsonElement Stat(string? uri, AgentSessionId? sessionId)
+    private JsonElement Stat(string? uri)
     {
         if (string.IsNullOrWhiteSpace(uri))
             throw new PluginCapabilityException("workspace_invalid_arguments", "stat requires a uri.");
@@ -85,7 +85,7 @@ internal sealed class PluginWorkspaceCapabilities(
             throw new PluginCapabilityException(exception.Code, exception.Message);
         }
 
-        EnforceRead(path, sessionId);
+        EnforceRead(path);
         var kind = path.IsDirectory ? "directory" : path.IsRegularFile ? "file" : "other";
         long? bytes = null;
         if (kind == "file")
@@ -109,7 +109,6 @@ internal sealed class PluginWorkspaceCapabilities(
         string? uri,
         int? requestedDepth,
         int? requestedEntries,
-        AgentSessionId? sessionId,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(uri))
@@ -139,7 +138,7 @@ internal sealed class PluginWorkspaceCapabilities(
         if (!directory.IsDirectory)
             throw new PluginCapabilityException("workspace_not_directory",
                 "The workspace URI does not identify a directory.");
-        EnforceRead(directory, sessionId);
+        EnforceRead(directory);
 
         var entries = ImmutableArray.CreateBuilder<PluginWorkspaceListEntry>();
         var pending = new Queue<(WorkspacePath Path, int Depth)>();
@@ -186,7 +185,7 @@ internal sealed class PluginWorkspaceCapabilities(
                 if (!resolved.IsDirectory && !resolved.IsRegularFile) continue;
                 try
                 {
-                    EnforceRead(resolved, sessionId);
+                    EnforceRead(resolved);
                 }
                 catch (PluginCapabilityException exception) when (exception.Code == "workspace_read_forbidden")
                 {
@@ -209,7 +208,6 @@ internal sealed class PluginWorkspaceCapabilities(
     private async Task<JsonElement> ReadTextAsync(
         string? uri,
         int? requestedBytes,
-        AgentSessionId? sessionId,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(uri))
@@ -237,7 +235,7 @@ internal sealed class PluginWorkspaceCapabilities(
         if (!path.IsRegularFile)
             throw new PluginCapabilityException("workspace_not_regular_file",
                 "workspace.read can read only regular files.");
-        EnforceRead(path, sessionId);
+        EnforceRead(path);
 
         BoundedFileContent content;
         try
@@ -271,7 +269,7 @@ internal sealed class PluginWorkspaceCapabilities(
         }
     }
 
-    private void EnforceRead(WorkspacePath path, AgentSessionId? sessionId)
+    private void EnforceRead(WorkspacePath path)
     {
         try
         {
@@ -281,21 +279,12 @@ internal sealed class PluginWorkspaceCapabilities(
                 PermissionKind.Read,
                 path.FullPath,
                 WorkspaceSnapshot.ToDisplayPath(path.Segments),
-                sessionId);
+                sessionId: null);
         }
         catch (AgentToolException exception)
         {
             throw new PluginCapabilityException(exception.Code, exception.Message);
         }
-    }
-
-    private static AgentSessionId? ParseSession(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return null;
-        return AgentSessionId.TryParse(value, out var parsed)
-            ? parsed
-            : throw new PluginCapabilityException("workspace_invalid_session",
-                "The sessionId is not a valid Agent session identifier.");
     }
 
     private static JsonElement Serialize<T>(T value, JsonTypeInfo<T> typeInfo)
@@ -314,8 +303,7 @@ internal sealed record PluginWorkspaceRequest(
     string? Uri = null,
     int? MaxDepth = null,
     int? MaxEntries = null,
-    int? MaxBytes = null,
-    string? SessionId = null);
+    int? MaxBytes = null);
 
 internal sealed record PluginWorkspaceRoots(ImmutableArray<PluginWorkspaceRoot> Roots);
 

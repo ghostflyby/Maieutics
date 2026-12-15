@@ -214,6 +214,86 @@ public sealed class PromptOrchestratorTests
         Assert.Equal("value", source.Options?.GetProperty("marker").GetString());
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task PluginEntryStatusesAndCatalogUsePerPluginIdentity()
+    {
+        var source = new ConfigurablePluginSource
+        {
+            Entries =
+            [
+                new SystemPromptContribution("builtin:agents-md", "style", "ignored"),
+                new SystemPromptContribution("builtin:agents-md", "other", "abcdefg"),
+                new SystemPromptContribution("builtin:agents-md", "third", "zz")
+            ],
+            Providers = [new SystemPromptProviderDescriptor("builtin:agents-md", PromptPhase.Workspace, 0, true)]
+        };
+        var configuration = new TestConfigurationSource
+        {
+            ["builtin:agents-md"] = new PromptContributorConfig
+            {
+                Phase = PromptPhase.Catalog,
+                Priority = 5,
+                MaxCharacters = 5
+            },
+            ["builtin:agents-md/style"] = new PromptContributorConfig { Enabled = false }
+        };
+        var contributor = new PluginPromptContributor(source, configuration);
+        var orchestrator = new PromptOrchestrator([contributor]);
+
+        var result = await orchestrator.ComposeAsync(Context(), null, 10_000,
+            TestContext.Current.CancellationToken);
+
+        var disabled = Assert.Single(result.Report.Entries,
+            static entry => entry.Status == PromptEntryStatus.Disabled);
+        Assert.Equal("builtin:agents-md/style", disabled.Id);
+        Assert.Equal("disabled by configuration", disabled.Reason);
+        var budget = Assert.Single(result.Report.Entries,
+            static entry => entry.Status == PromptEntryStatus.BudgetExceeded);
+        Assert.Equal("builtin:agents-md/third", budget.Id);
+        var included = Assert.Single(result.Report.Entries,
+            static entry => entry.Status == PromptEntryStatus.Included);
+        Assert.Equal("builtin:agents-md/other", included.Id);
+        Assert.True(included.Truncated);
+
+        var catalog = Assert.Single(orchestrator.DescribeContributors());
+        Assert.Equal("builtin:agents-md", catalog.Id);
+        Assert.Equal(PromptSourceKind.BuiltInPlugin, catalog.SourceKind);
+        Assert.Equal(PromptPhase.Catalog, catalog.Phase);
+        Assert.Equal(5, catalog.Priority);
+        Assert.True(catalog.Enabled);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task FallbackContributorGateAvoidsAnEmptyReportEntry()
+    {
+        var orchestrator = new PromptOrchestrator(
+            [new OutputTargetFallbackPromptContributor(static () => false)]);
+
+        var result = await orchestrator.ComposeAsync(Context(), null, 10_000,
+            TestContext.Current.CancellationToken);
+
+        Assert.Empty(result.Sections);
+        Assert.Empty(result.Report.Entries);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ChildCompositionsDoNotWriteTheLiveSessionReportStore()
+    {
+        var reports = new PromptCompositionReportStore();
+        var orchestrator = new PromptOrchestrator([], reports: reports);
+        var sessionId = AgentSessionId.Create();
+        var context = PromptComposeContext.Create(
+            new AgentPromptComposeRequest(
+                sessionId, AgentRunKind.Child, [], AgentModelCapabilities.StreamingText, null, "task"),
+            "/workspace");
+
+        var result = await orchestrator.ComposeAsync(context, null, 10_000,
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.Report.TotalCharacters >= 0);
+        Assert.Null(reports.Get(sessionId));
+    }
+
     [Fact]
     public void PluginDeclarationsParsePhasePriorityAndExtendedApplicability()
     {
@@ -301,6 +381,11 @@ public sealed class PromptOrchestratorTests
     {
         internal JsonElement? Options { get; private set; }
 
+        internal IReadOnlyList<SystemPromptContribution> Entries { get; init; } =
+            [new SystemPromptContribution("builtin:agents-md", "style", "0123456789")];
+
+        internal IReadOnlyList<SystemPromptProviderDescriptor> Providers { get; init; } = [];
+
         public Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(
             CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<SystemPromptContribution>>([]);
@@ -311,9 +396,10 @@ public sealed class PromptOrchestratorTests
             CancellationToken cancellationToken)
         {
             Options = optionsAccessor?.Invoke("builtin:agents-md");
-            return Task.FromResult<IReadOnlyList<SystemPromptContribution>>(
-                [new SystemPromptContribution("builtin:agents-md", "style", "0123456789")]);
+            return Task.FromResult(Entries);
         }
+
+        public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders() => Providers;
     }
 
     private sealed class McpTool(AIFunction inner) : DelegatingAIFunction(inner), IMcpServerTool

@@ -246,6 +246,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
             _current = null;
             _sessionOverride = null;
+            Volatile.Read(ref _pluginHosts)?.SetPluginEnabledResolver(null);
             retired = _retiredGenerations.ToArray();
         }
 
@@ -351,7 +352,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         ArgumentException.ThrowIfNullOrWhiteSpace(contributorId);
         lock (_gate)
         {
-            var contributors = GetCurrent().Options.Prompts.Contributors;
+            if (_current is not { } snapshot) return null;
+            var contributors = snapshot.Options.Prompts.Contributors;
             if (!contributors.TryGetValue(contributorId, out var configured))
             {
                 var key = contributors.Keys.FirstOrDefault(candidate =>
@@ -1200,6 +1202,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 snapshot = null;
             }
 
+            Volatile.Read(ref _pluginHosts)?.RefreshPluginEnablement();
             StartReloadLoop();
         }
         finally
@@ -1414,6 +1417,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             CancellationToken.None).ConfigureAwait(false);
         string? removedOverride = null;
         var committed = false;
+        var promptsChanged = false;
         try
         {
             lock (_gate)
@@ -1427,6 +1431,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                 previous = GetCurrent();
                 _current = replacement;
+                promptsChanged = !string.Equals(
+                    previous.Key.PromptsFingerprint,
+                    replacement.Key.PromptsFingerprint,
+                    StringComparison.Ordinal);
                 if (sandbox is not null && launchSettings is not null) sandbox.Publish(launchSettings);
                 committed = true;
                 Volatile.Write(ref _toolApproval, CreateApprovalOptions());
@@ -1481,6 +1489,9 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
             throw;
         }
+
+        if (committed && promptsChanged)
+            Volatile.Read(ref _pluginHosts)?.RefreshPluginEnablement();
 
         if (removedOverride is not null)
             _logger.LogWarning(
@@ -1933,31 +1944,79 @@ internal sealed class MaieuticsRuntimeConfiguration :
         var children = section.GetChildren().ToArray();
         if (children.Length == 0)
         {
-            contributors[id] = new MaieuticsPromptContributorOptions
-            {
-                Phase = section.Value
-            };
-            return;
+            if (section.Value is null) return;
+            throw new InvalidOperationException(
+                $"Prompt contributor '{id}' must be configured as an object, not a scalar value.");
         }
 
-        if (children.Any(child => PromptContributorFieldNames.Contains(child.Key)))
+        if (!children.Any(child => PromptContributorFieldNames.Contains(child.Key)))
         {
-            var options = new MaieuticsPromptContributorOptions();
-            if (bool.TryParse(section.GetSection("Enabled").Value, out var enabled)) options.Enabled = enabled;
-            options.Phase = section.GetSection("Phase").Value;
-            if (int.TryParse(section.GetSection("Priority").Value, NumberStyles.Integer,
-                    CultureInfo.InvariantCulture, out var priority)) options.Priority = priority;
-            if (int.TryParse(section.GetSection("MaxCharacters").Value, NumberStyles.Integer,
-                    CultureInfo.InvariantCulture, out var maxCharacters)) options.MaxCharacters = maxCharacters;
-            var optionsSection = section.GetSection("Options");
-            if (optionsSection.GetChildren().Any() || optionsSection.Value is not null)
-                options.RawOptions = SerializeSection(optionsSection);
-            contributors[id] = options;
+            foreach (var child in children)
+                BindPromptContributorOptions(id, child, contributors);
             return;
         }
 
+        var options = new MaieuticsPromptContributorOptions();
         foreach (var child in children)
-            BindPromptContributorOptions(id, child, contributors);
+        {
+            if (child.Key.Equals("Enabled", StringComparison.OrdinalIgnoreCase))
+            {
+                if (child.Value is null || !bool.TryParse(child.Value, out var enabled))
+                    throw new InvalidOperationException(
+                        $"Prompt contributor '{id}' has an invalid Enabled value; use true or false.");
+                options.Enabled = enabled;
+            }
+            else if (child.Key.Equals("Phase", StringComparison.OrdinalIgnoreCase))
+            {
+                if (child.GetChildren().Any())
+                    throw new InvalidOperationException(
+                        $"Prompt contributor '{id}' has an invalid Phase value; use a phase name string.");
+                options.Phase = child.Value;
+            }
+            else if (child.Key.Equals("Priority", StringComparison.OrdinalIgnoreCase))
+            {
+                if (child.GetChildren().Any() ||
+                    child.Value is not null &&
+                    (!int.TryParse(child.Value, NumberStyles.Integer, CultureInfo.InvariantCulture,
+                        out var priority) || priority is < -1_000 or > 1_000))
+                    throw new InvalidOperationException(
+                        $"Prompt contributor '{id}' has an invalid Priority value; use an integer between -1000 and 1000.");
+                options.Priority = child.Value is null ? null : int.Parse(child.Value,
+                    NumberStyles.Integer, CultureInfo.InvariantCulture);
+            }
+            else if (child.Key.Equals("MaxCharacters", StringComparison.OrdinalIgnoreCase))
+            {
+                if (child.GetChildren().Any() ||
+                    child.Value is not null &&
+                    (!int.TryParse(child.Value, NumberStyles.Integer, CultureInfo.InvariantCulture,
+                        out var maxCharacters) || maxCharacters < 1))
+                    throw new InvalidOperationException(
+                        $"Prompt contributor '{id}' has an invalid MaxCharacters value; use a positive integer.");
+                options.MaxCharacters = child.Value is null ? null : int.Parse(child.Value,
+                    NumberStyles.Integer, CultureInfo.InvariantCulture);
+            }
+            else if (child.Key.Equals("Options", StringComparison.OrdinalIgnoreCase))
+            {
+                if (child.Value is not null)
+                    throw new InvalidOperationException(
+                        $"Prompt contributor '{id}' Options must be a JSON object.");
+                if (child.GetChildren().Any())
+                {
+                    var parsed = SerializeSection(child);
+                    if (parsed.ValueKind != JsonValueKind.Object)
+                        throw new InvalidOperationException(
+                            $"Prompt contributor '{id}' Options must be a JSON object.");
+                    options.RawOptions = parsed;
+                }
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"Prompt contributor '{id}' has an unknown option '{child.Key}'.");
+            }
+        }
+
+        contributors[id] = options;
     }
 
     private static JsonElement SerializeSection(IConfigurationSection section)
@@ -1969,12 +2028,13 @@ internal sealed class MaieuticsRuntimeConfiguration :
         return document.RootElement.Clone();
     }
 
-    private static void WriteSection(Utf8JsonWriter writer, IConfigurationSection section)
+    private static void WriteSection(Utf8JsonWriter writer, IConfigurationSection section,
+        bool stringifyScalar = false)
     {
         var children = section.GetChildren().ToArray();
         if (children.Length == 0)
         {
-            WriteScalar(writer, section.Value);
+            WriteScalar(writer, section.Value, stringifyScalar);
             return;
         }
 
@@ -1982,7 +2042,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         {
             writer.WriteStartArray();
             foreach (var child in children.OrderBy(static child => int.Parse(child.Key)))
-                WriteSection(writer, child);
+                WriteSection(writer, child, stringifyScalar: true);
             writer.WriteEndArray();
             return;
         }
@@ -1991,17 +2051,23 @@ internal sealed class MaieuticsRuntimeConfiguration :
         foreach (var child in children)
         {
             writer.WritePropertyName(child.Key);
-            WriteSection(writer, child);
+            WriteSection(writer, child, stringifyScalar: false);
         }
 
         writer.WriteEndObject();
     }
 
-    private static void WriteScalar(Utf8JsonWriter writer, string? value)
+    private static void WriteScalar(Utf8JsonWriter writer, string? value, bool stringify = false)
     {
         if (value is null)
         {
             writer.WriteNullValue();
+            return;
+        }
+
+        if (stringify)
+        {
+            writer.WriteStringValue(value);
             return;
         }
 
@@ -2011,19 +2077,70 @@ internal sealed class MaieuticsRuntimeConfiguration :
             return;
         }
 
+        if (!IsCanonicalNumber(value))
+        {
+            writer.WriteStringValue(value);
+            return;
+        }
+
         if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer))
         {
             writer.WriteNumberValue(integer);
             return;
         }
 
-        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) &&
+            double.IsFinite(number))
         {
             writer.WriteNumberValue(number);
             return;
         }
 
         writer.WriteStringValue(value);
+    }
+
+    private static bool IsCanonicalNumber(string value)
+    {
+        if (value.Length == 0) return false;
+        var index = 0;
+        if (value[0] == '-')
+        {
+            index = 1;
+            if (index == value.Length) return false;
+        }
+
+        if (value[index] == '0')
+        {
+            index++;
+            if (index < value.Length && char.IsAsciiDigit(value[index])) return false;
+        }
+        else if (value[index] is >= '1' and <= '9')
+        {
+            while (index < value.Length && char.IsAsciiDigit(value[index])) index++;
+        }
+        else
+        {
+            return false;
+        }
+
+        if (index < value.Length && value[index] == '.')
+        {
+            index++;
+            var start = index;
+            while (index < value.Length && char.IsAsciiDigit(value[index])) index++;
+            if (index == start) return false;
+        }
+
+        if (index < value.Length && value[index] is 'e' or 'E')
+        {
+            index++;
+            if (index < value.Length && value[index] is '+' or '-') index++;
+            var start = index;
+            while (index < value.Length && char.IsAsciiDigit(value[index])) index++;
+            if (index == start) return false;
+        }
+
+        return index == value.Length;
     }
 
     private static bool HasSameConfiguration(RuntimeSnapshot snapshot, Candidate candidate)

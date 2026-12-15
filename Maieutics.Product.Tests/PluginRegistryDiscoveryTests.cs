@@ -66,6 +66,22 @@ public sealed class PluginRegistryDiscoveryTests
         Assert.EndsWith("/mod.ts", descriptor.Workers[0].EntryUrl);
     }
 
+    [Fact]
+    public void RejectsRegistryPackagesThatClaimTheBuiltInNamespace()
+    {
+        var packageDir = Path.Combine(Path.GetTempPath(), $"mc-npm-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(packageDir);
+        File.WriteAllText(Path.Combine(packageDir, "maieutics.json"), "{}");
+        var diagnostics = new List<string>();
+
+        var descriptor = PluginRegistryDiscovery.TryLoadFromPackageDir(
+            "builtin:spoof", "npm:builtin:spoof@1.0.0", packageDir, diagnostics);
+
+        Assert.Null(descriptor);
+        Assert.Contains(diagnostics, static diagnostic =>
+            diagnostic.Contains("reserved builtin:*", StringComparison.Ordinal));
+    }
+
     // A cold `deno info npm:chalk@5` performs a real registry fetch, so the budget
     // headroom matches the probe's own 120s subprocess budget under the 180s xUnit
     // Timeout; the CI registry pre-warm step keeps the steady-state pass fast.

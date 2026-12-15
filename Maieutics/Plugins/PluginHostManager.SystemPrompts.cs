@@ -9,6 +9,8 @@ namespace Maieutics.Plugins;
 
 internal sealed partial class PluginHostManager
 {
+    private static readonly JsonElement EmptyOptions = JsonDocument.Parse("{}").RootElement.Clone();
+
     /// <summary>Collects approved declarations and live hooks once for a run. No cached last-good
     /// prompt survives revocation, removal or hook failure; running profiles retain their own text.</summary>
     public async Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(CancellationToken cancellationToken)
@@ -60,6 +62,46 @@ internal sealed partial class PluginHostManager
                 .Select(static registration => registration.ExtensionPoint).Distinct(StringComparer.Ordinal).ToArray();
     }
 
+    public IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders()
+    {
+        if (!_contributionsEnabled) return [];
+        lock (_gate)
+        {
+            var result = new List<SystemPromptProviderDescriptor>();
+            foreach (var descriptor in _descriptors
+                         .Where(descriptor => !IsApprovalBlockedLock(descriptor.Id))
+                         .OrderBy(descriptor => descriptor.Id, StringComparer.Ordinal))
+            {
+                var declarations = descriptor.Extensions
+                    .Where(static entry => entry.Kind == ReplExtensionPointName.SystemPrompt)
+                    .ToArray();
+                if (declarations.Length == 0) continue;
+                var provider = declarations
+                    .Select(TryReadProviderDeclaration)
+                    .OfType<SystemPromptProviderDeclaration>()
+                    .FirstOrDefault();
+                var (phase, priority) = provider is null
+                    ? DescribeSystemPromptDefault(declarations[0])
+                    : (provider.Phase, provider.Priority);
+                result.Add(new SystemPromptProviderDescriptor(
+                    descriptor.Id, phase, priority, descriptor.IsBuiltIn));
+            }
+
+            return result;
+        }
+    }
+
+    private static (PromptPhase Phase, int Priority) DescribeSystemPromptDefault(PluginExtensionEntry declaration)
+    {
+        if (TryReadProviderDeclaration(declaration) is { } provider) return (provider.Phase, provider.Priority);
+        using var document = JsonDocument.Parse($"[{declaration.Data.GetRawText()}]");
+        if (SystemPromptContributionKind.TryRead(document.RootElement, "catalog", out var parsed, out _,
+                PromptPhase.Capabilities) && parsed.Count > 0)
+            return (parsed[0].Phase ?? PromptPhase.Capabilities, parsed[0].Priority ?? 0);
+
+        return (PromptPhase.Capabilities, 0);
+    }
+
     /// <summary>The instruction-surface patterns of every active, approved plugin.
     /// Revocation, disablement, and reload withdraw their patterns immediately because
     /// the snapshot is read per classification.</summary>
@@ -76,17 +118,28 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    /// <summary>Whether the named embedded built-in plugin is present and its contributions
-    /// are currently enabled. Used by the host fallback for semantics that survive a
-    /// missing or disabled plugin host (for example the output-target instruction).</summary>
+    /// <summary>Whether the named embedded built-in plugin is present, not approval-blocked,
+    /// and its host is ready (or starting) with contributions enabled. Used by the host
+    /// fallback for semantics that survive a missing or failed plugin host (for example the
+    /// output-target instruction).</summary>
     internal bool IsBuiltInPluginAvailable(string pluginId)
     {
+        bool present;
         lock (_gate)
         {
-            if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return false;
-            return _descriptors.Any(descriptor =>
-                descriptor.Id == pluginId && descriptor.IsBuiltIn);
+            if (!_contributionsEnabled) return false;
+            present = _descriptors.Any(descriptor =>
+                descriptor.Id == pluginId && descriptor.IsBuiltIn && !IsApprovalBlockedLock(descriptor.Id));
         }
+
+        if (!present) return false;
+        var status = GetStatus();
+        return status.State switch
+        {
+            PluginHostState.Ready => status.ControlConnected,
+            PluginHostState.Starting => true,
+            _ => false
+        };
     }
 
     private async Task<IReadOnlyList<SystemPromptContribution>> CollectSystemPromptsAsync(
@@ -110,6 +163,7 @@ internal sealed partial class PluginHostManager
                     .Where(static entry => entry.Kind == ReplExtensionPointName.SystemPrompt)
                     .Select(TryReadProviderDeclaration)
                     .OfType<SystemPromptProviderDeclaration>()
+                    .DistinctBy(static declaration => declaration.Export)
                     .OrderBy(static declaration => declaration.Export, StringComparer.Ordinal)
                     .ToArray()))
                 .ToArray();
@@ -192,7 +246,14 @@ internal sealed partial class PluginHostManager
     private SystemPromptInvokePayload CreateSystemPromptPayload(PromptComposeContext? context, JsonElement? options)
     {
         if (context is null)
-            return new SystemPromptInvokePayload(workspaceRootAccessor?.Invoke());
+            return new SystemPromptInvokePayload(
+                workspaceRootAccessor?.Invoke(),
+                "root",
+                null,
+                [],
+                [],
+                [],
+                options ?? EmptyOptions);
         return new SystemPromptInvokePayload(
             context.WorkspaceRoot,
             PromptRunKindNames.ToWireName(context.RunKind),
@@ -208,7 +269,7 @@ internal sealed partial class PluginHostManager
             [.. context.ToolNames.Order(StringComparer.Ordinal)],
             [.. context.McpServers.Order(StringComparer.Ordinal)],
             [.. context.CapabilityNames.Order(StringComparer.Ordinal)],
-            options);
+            options ?? EmptyOptions);
     }
 
     private static bool HasMedia(AgentOutputTarget target, AgentOutputMedia media) =>

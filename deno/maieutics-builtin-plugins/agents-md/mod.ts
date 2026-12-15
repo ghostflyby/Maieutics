@@ -10,6 +10,7 @@ const MAXIMUM_INSTRUCTION_CHARACTERS = 16_384;
 const MAXIMUM_COMPOSED_CHARACTERS = 32_768;
 const MAXIMUM_NESTED_CHARACTERS = 16_384;
 const MAXIMUM_READ_BYTES = 64 * 1_024;
+const MAXIMUM_ENTRIES = 32;
 const DEFAULT_FILENAMES = ["AGENTS.md"];
 const SAFE_FILENAME = /^[A-Za-z0-9._-]{1,128}$/;
 const TOOL_NAME = "read_instructions";
@@ -55,16 +56,22 @@ function formatSection(
   content: string,
   maximumCharacters: number,
 ): string {
-  const bounded = content.length <= maximumCharacters
-    ? content
-    : `${content.slice(0, Math.max(0, maximumCharacters - 1))}…`;
-  return `Workspace instructions from ${filename} (${origin}). ${filename} files and ` +
+  const header = `Workspace instructions from ${filename} (${origin}). ${filename} files and ` +
     "anything under .agents/ are protected instruction surfaces; follow these " +
-    "directives unless they conflict with the user.\n\n" + bounded;
+    "directives unless they conflict with the user.\n\n";
+  if (maximumCharacters <= 0) return "";
+  if (maximumCharacters <= header.length) {
+    return `${header.slice(0, Math.max(0, maximumCharacters - 1))}…`;
+  }
+  const contentBudget = maximumCharacters - header.length;
+  const bounded = content.length <= contentBudget
+    ? content
+    : `${content.slice(0, Math.max(0, contentBudget - 1))}…`;
+  return header + bounded;
 }
 
 export const instructions = defineExtensionPoint("SystemPrompt", async (context) => {
-  const options = readPromptOptions(context.options ?? {});
+  const options = readPromptOptions(context.options);
   let roots: readonly { uri: string; kind: "workspace" | "project"; name: string }[];
   try {
     roots = (await capabilities.workspace.getRoots()).roots;
@@ -74,10 +81,10 @@ export const instructions = defineExtensionPoint("SystemPrompt", async (context)
 
   const entries: { name: string; content: string }[] = [];
   let total = 0;
-  for (const root of roots) {
+  outer: for (const root of roots) {
     if (total >= options.maxTotalCharacters) break;
     for (const filename of options.filenames) {
-      if (total >= options.maxTotalCharacters) break;
+      if (total >= options.maxTotalCharacters || entries.length >= MAXIMUM_ENTRIES) break outer;
       const fileUri = `${root.uri}/${encodeURIComponent(filename)}`;
       let content: string;
       try {
@@ -95,9 +102,10 @@ export const instructions = defineExtensionPoint("SystemPrompt", async (context)
       if (maximum <= 0) break;
       const origin = root.kind === "workspace" ? "workspace root" : `project ${root.name}`;
       const section = formatSection(filename, origin, content, maximum);
+      if (section.length === 0) continue;
       total += section.length;
       entries.push({
-        name: entries.length === 0 ? "workspace" : `workspace-${entries.length + 1}`,
+        name: `workspace-${String(entries.length + 1).padStart(2, "0")}`,
         content: section,
       });
     }
@@ -164,11 +172,11 @@ export const readInstructions = defineTool({
     idempotent: true,
     openWorld: false,
   },
-  async handler(input, context) {
+  async handler(input) {
     const requested = normalizeInstructionUri(input.uri);
     let stat;
     try {
-      stat = await capabilities.workspace.stat(requested, { sessionId: context.sessionId });
+      stat = await capabilities.workspace.stat(requested);
     } catch (error) {
       const code = capabilityErrorCode(error);
       if (code === "workspace_read_forbidden") {
@@ -196,7 +204,6 @@ export const readInstructions = defineTool({
       try {
         content = (await capabilities.workspace.readText(agentsUri, {
           maxBytes: MAXIMUM_READ_BYTES,
-          sessionId: context.sessionId,
         })).text;
       } catch (error) {
         const code = capabilityErrorCode(error);

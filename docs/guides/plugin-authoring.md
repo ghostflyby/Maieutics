@@ -41,8 +41,9 @@ declaration before approval. Use `%plugin revoke` to withdraw access.
 
 Declare `workspace.read` to inspect prompt files, `.agents/` trees, or mounted
 projects without a Deno filesystem grant. The kernel resolves each path against
-the live workspace snapshot and enforces the calling session's read policy when
-the request carries its session id.
+the live workspace snapshot and applies the global workspace read policy;
+session-scoped read overrides are not consulted because capability calls carry
+no authoritative invocation identity.
 
 ```json
 { "capabilities": ["workspace.read"] }

@@ -332,9 +332,11 @@ const stat = await capabilities.workspace.stat("workspace://local/.agents");
 `getRoots` exposes the workspace root and every healthy mounted project. `stat` reports existence,
 kind, and file size. `listEntries` is bounded to depth 4 and 512 entries. `readText` defaults to 64
 KiB and rejects files over 256 KiB, non-UTF-8 content, missing paths, and paths outside the
-workspace. Pass `{ sessionId }` from a tool handler to apply the calling session's read policy; omit
-it during prompt collection. Third-party plugins declaring `workspace.read` require the same
-persisted approval as any other manifest declaration.
+workspace. Reads are bounded by the kernel's global workspace policy (containment, mounted-link
+health, and app/workspace permission layers). Capability calls carry no authoritative invocation
+identity, so session-scoped read overrides are not consulted and a plugin cannot supply its own
+session id. Third-party plugins declaring `workspace.read` require the same persisted approval as
+any other manifest declaration.
 
 ## Deno permissions
 

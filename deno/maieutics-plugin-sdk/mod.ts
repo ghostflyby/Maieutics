@@ -209,7 +209,7 @@ export interface SystemPromptContext {
 export interface SystemPromptEntry {
   readonly name: string;
   readonly content: string;
-  readonly phase?: PromptPhaseName;
+  readonly phase?: Exclude<PromptPhaseName, "base">;
   readonly priority?: number;
   readonly appliesTo?: SystemPromptApplicability;
   readonly truncated?: boolean;
@@ -955,11 +955,12 @@ export interface WorkspaceText {
   readonly bytes: number;
 }
 
-/** Per-call options for workspace discovery. `sessionId` scopes reads to the calling
- * Agent session's read policy; omit it during prompt collection. */
+/** Per-call options for workspace discovery. Reads are bounded by the kernel's global
+ * workspace policy (containment, mounted-link health, and app/workspace permission
+ * layers); session-scoped overrides are not consulted because capability calls carry
+ * no authoritative invocation identity. */
 export interface WorkspaceCallOptions {
   readonly timeoutMs?: number;
-  readonly sessionId?: string;
 }
 
 /**
@@ -1043,7 +1044,6 @@ export const capabilities: {
     getRoots(options?: WorkspaceCallOptions): Promise<WorkspaceRoots> {
       return callCapability<WorkspaceRoots>("workspace.read", {
         method: "getRoots",
-        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
       }, options);
     },
 
@@ -1051,7 +1051,6 @@ export const capabilities: {
       return callCapability<WorkspaceStat>("workspace.read", {
         method: "stat",
         uri,
-        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
       }, options);
     },
 
@@ -1064,7 +1063,6 @@ export const capabilities: {
         uri,
         ...(options?.maxDepth === undefined ? {} : { maxDepth: options.maxDepth }),
         ...(options?.maxEntries === undefined ? {} : { maxEntries: options.maxEntries }),
-        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
       }, options);
     },
 
@@ -1076,7 +1074,6 @@ export const capabilities: {
         method: "readText",
         uri,
         ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
-        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
       }, options);
     },
   },

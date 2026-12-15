@@ -87,35 +87,30 @@ public sealed class PluginWorkspaceCapabilityTests : IDisposable
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task AScopedSessionReadDenialWinsOverTheWorkspaceBaseline()
+    public async Task CapabilityUsesGlobalWorkspaceReadPolicy()
     {
         var root = _workspace.Path;
         var secret = Path.Combine(root, "secret.txt");
         await File.WriteAllTextAsync(secret, "classified\n", TestContext.Current.CancellationToken);
-        var session = AgentSessionId.Create();
-        var registry = new PermissionOverrideRegistry();
-        registry.Set(session, new PermissionLayer
-        {
-            Kinds = new Dictionary<PermissionKind, PermissionKindRules>
-            {
-                [PermissionKind.Read] = new() { Deny = [secret] }
-            }
-        });
         var acquirer = new PermissionPolicyAcquirer(
-            () => new RegistryLayerSource(registry),
+            () => new FixedLayerSource(new PermissionLayer
+            {
+                Kinds = new Dictionary<PermissionKind, PermissionKindRules>
+                {
+                    [PermissionKind.Read] = new() { Deny = [secret] }
+                }
+            }),
             new NullVariableSource());
         var capabilities = new PluginWorkspaceCapabilities(CreateWorkspace(), acquirer);
 
+        // A plugin-provided session id cannot relax the global workspace policy.
         var denied = await Assert.ThrowsAnyAsync<PluginCapabilityException>(() =>
             ExecuteAsync(capabilities, new
             {
-                method = "readText", uri = "workspace://local/secret.txt", sessionId = session.ToString()
+                method = "readText", uri = "workspace://local/secret.txt",
+                sessionId = AgentSessionId.Create().ToString()
             }));
         Assert.Equal("workspace_read_forbidden", denied.Code);
-
-        var unscoped = await ExecuteAsync(capabilities,
-            new { method = "readText", uri = "workspace://local/secret.txt" });
-        Assert.Equal("classified\n", unscoped.GetProperty("text").GetString());
     }
 
     [Fact(Timeout = 30_000)]
@@ -154,13 +149,13 @@ public sealed class PluginWorkspaceCapabilityTests : IDisposable
             TestContext.Current.CancellationToken);
     }
 
-    private sealed class RegistryLayerSource(PermissionOverrideRegistry registry) : IPermissionLayerSource
+    private sealed class FixedLayerSource(PermissionLayer appDefaults) : IPermissionLayerSource
     {
-        public PermissionLayer? AppDefaults => null;
+        public PermissionLayer? AppDefaults => appDefaults;
 
         public PermissionLayer? WorkspaceProfile => null;
 
-        public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => registry.TryGet(sessionId);
+        public PermissionLayer? GetSessionOverride(AgentSessionId sessionId) => null;
     }
 
     private sealed class NullVariableSource : IPermissionVariableSource

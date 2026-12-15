@@ -2210,6 +2210,33 @@ internal sealed partial class PluginHostManager(
         Volatile.Write(ref _pluginEnabledResolver, resolver);
     }
 
+    /// <summary>Republishes the active contribution set after a live configuration
+    /// change toggled the per-plugin enablement resolver. Re-enabled plugins rejoin the
+    /// active descriptors and their tool exports are forced through a describe pass.</summary>
+    internal void RefreshPluginEnablement()
+    {
+        if (!_contributionsEnabled) return;
+        ContributionFrameInput? frame = null;
+        lock (_gate)
+        {
+            if (_contributions is not { } engine) return;
+            var before = engine.ActiveDescriptors.Select(static descriptor => descriptor.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            PublishContributionsLock();
+            var after = engine.ActiveDescriptors.Select(static descriptor => descriptor.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            var changed = before.Except(after).Concat(after.Except(before))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            if (changed.Length == 0) return;
+            frame = new ContributionFrameInput(
+                _registrations.ToArray(),
+                changed.Where(after.Contains).ToHashSet(StringComparer.Ordinal),
+                changed);
+        }
+
+        if (frame is not null) _contributions?.OnRegistryFrame(frame);
+    }
+
     private bool IsPluginDisabledLock(string pluginId)
     {
         if (Volatile.Read(ref _pluginEnabledResolver) is not { } resolver) return false;

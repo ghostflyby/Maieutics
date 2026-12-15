@@ -142,7 +142,7 @@ Add `"workspace.read"` to `PluginCapabilityCatalog` and expose a typed `maieutic
 **Security invariants**:
 
 - Plugins using `workspace.read` require **no Deno `--allow-read` permission**.
-- Every call runs against a live `WorkspaceSnapshot` in the kernel and respects the active session's read policy when invoked from a tool context (such as `read_instructions`), and workspace containment + mounted-link health when invoked during prompt collection.
+- Every call runs against a live `WorkspaceSnapshot` in the kernel and is bounded by workspace containment, mounted-link health, and the global workspace read policy (app/workspace layers). Capability invocations carry no authoritative session identity, so session-scoped read overrides are not consulted; a plugin cannot supply a session id to relax the kernel policy.
 - Third-party plugins declaring `"capabilities": ["workspace.read"]` automatically enter `PluginDeclarationFingerprint` (`capability:workspace.read`) and require persisted user approval through the existing approval workflow.
 
 ### 4.2 Expanded `SystemPrompt` Extension Point
@@ -210,15 +210,15 @@ Extend the existing `SystemPrompt` contribution kind (`SystemPromptContributionK
 
 ### 4.3 Declarative Instruction-Surface Write Protection (`InstructionSurface`)
 
-Currently `Maieutics/Execution/InstructionSurface.cs` hardcodes `AGENTS.md` and `.agents/` checks. To let built-in and approved external prompt plugins declare their own protected instruction surfaces:
+The kernel keeps `AGENTS.md` and `.agents/` as core protected instruction surfaces. To let built-in and approved external prompt plugins declare additional protected instruction surfaces:
 
-- **Core invariant**: `.agents/` (at any depth, including mounted project spellings under `projects/<name>/`) remains protected by core policy and cannot be removed by plugins.
+- **Core invariant**: `AGENTS.md` (at any depth) and `.agents/` (at any depth, including mounted project spellings under `projects/<name>/`) remain protected by core policy and cannot be removed by plugins.
 - **New declarative contribution kind `InstructionSurface`** (data-only, no worker required):
   ```json
   {
     "extensions": {
       "InstructionSurface": [
-        { "pattern": "**/AGENTS.md" }
+        { "pattern": "**/TASKS.md" }
       ]
     }
   }
@@ -228,7 +228,7 @@ Currently `Maieutics/Execution/InstructionSurface.cs` hardcodes `AGENTS.md` and 
   - Overly broad catch-all patterns that would lock down arbitrary workspace files (such as `*`, `**`, `**/*`, or single-extension wildcards without a specific instruction filename/directory segment) are rejected at validation time.
   - Declarations enter `PluginDeclarationFingerprint` and require approval for third-party plugins.
 - **Runtime resolution**:
-  - Replace the static `InstructionSurface.IsInstructionSurface(relativePath)` helper with an injectable/thread-safe `InstructionSurfaceRegistry` (backed by core `.agents/` rules plus active approved/built-in plugin `InstructionSurface` declarations).
+  - Replace the static `InstructionSurface.IsInstructionSurface(relativePath)` helper with an injectable/thread-safe `InstructionSurfaceRegistry` (backed by core `AGENTS.md`/`.agents/` rules plus active approved/built-in plugin `InstructionSurface` declarations).
   - `WorkspaceEditFunctions`, `WorkspaceBridgeFunctions`, and `WorkspacePermissionSurface` consult the registry. Disabling or revoking a plugin immediately withdraws its custom patterns.
 
 ---
@@ -270,7 +270,7 @@ Replaces `Maieutics/Execution/WorkspaceInstructions.cs`:
   - Missing, unreadable, or non-UTF-8 files are treated as absent (best-effort; never fails a turn).
 - **Companion tool `read_instructions`**:
   - Preserves the existing tool name, schema (`{ uri?: string }`), ancestor-walk semantics, 16,384-char nested budget, and structured result (`{ uri, files: [{ uri, text }], truncated }`), implemented using `maieutics.workspace.stat` and `maieutics.workspace.readText`.
-  - Runs with the calling session's read permission enforcement through the kernel capability bridge.
+  - Runs under the kernel capability bridge with the global workspace read policy (containment, mounted-link health, and app/workspace permission layers). Capability calls carry no authoritative invocation identity, so session-scoped read overrides are not applied.
 - **Retirement**: Once parity is verified against existing `WorkspaceInstructions` and `InstructionSurface` tests, remove `Maieutics/Execution/WorkspaceInstructions.cs` and its direct wiring in `MaieuticsHost.cs` and `MaieuticsAgentSessionManager.cs`.
 
 #### `builtin:output-target`
@@ -373,7 +373,7 @@ Each phase is independently testable and shippable without breaking existing ses
 2. **Workspace Discovery Capability & Expanded Plugin Contracts**
    - Implement `workspace.read` capability (`getRoots`, `stat`, `listEntries`, `readText`) in `PluginHostManager` / `PluginCapabilityCatalog` and typed `maieutics.workspace` helpers in `@maieutics/plugin-sdk`.
    - Extend `SystemPromptContributionKind`, `PluginHostManager.SystemPrompts`, and `@maieutics/plugin-sdk` with `phase`, `priority`, expanded `appliesTo`, and rich `SystemPromptContext`.
-   - Implement `InstructionSurface` declarative contribution kind and `InstructionSurfaceRegistry`, keeping core `.agents/` protection non-removable.
+   - Implement `InstructionSurface` declarative contribution kind and `InstructionSurfaceRegistry`, keeping core `AGENTS.md`/`.agents/` protection non-removable.
 3. **Built-in Deno Plugin Infrastructure**
    - Add `deno/maieutics-builtin-plugins/` embedding in `Maieutics.csproj` and materialization in `PluginHostModule`.
    - Add `IsBuiltIn` / reserved `builtin:*` discovery and `PluginApprovalState.BuiltIn` handling in `PluginHostManager`, ensuring disk plugins cannot spoof built-in identity and built-in plugins can be disabled cleanly.
@@ -396,6 +396,6 @@ Implementations should be verified against the following invariants:
   - `builtin:agents-md` runs with zero Deno `--allow-read` permissions and cannot read outside workspace containment or withheld/broken project links.
   - Disk-loaded plugins cannot claim `builtin:*` IDs or bypass approval.
   - Third-party plugins declaring `workspace.read`, `InstructionSurface`, or changing `SystemPrompt` `phase`/`priority`/`appliesTo` produce distinct `PluginDeclarationFingerprint` values and transition to `PendingApproval`.
-  - Overly broad `InstructionSurface` globs are rejected; core `.agents/` write protection stays active even when `builtin:agents-md` is disabled.
+  - Overly broad `InstructionSurface` globs are rejected; core `AGENTS.md`/`.agents/` write protection stays active even when `builtin:agents-md` is disabled.
 - **Budget & Lifecycle Safety**: Aggregate overflow past `MaxInstructionCharacters` fails run admission and disposes the profile lease without silent truncation. Slow or unavailable Deno plugin host respects `CollectionWaitBudget`, propagates caller cancellation, holds no locks across awaits, and degrades cleanly when disabled.
 - **End-to-End Integration**: Real kernel + Deno plugin-host tests verify cold-start collection of `builtin:agents-md` and `builtin:output-target`, `read_instructions` ancestor resolution, live `maieutics.json` reload of `Prompts.Contributors`, and `PromptCompositionReport` accuracy.

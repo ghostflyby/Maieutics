@@ -121,13 +121,22 @@ internal sealed class SubagentTaskPromptContributor : IPromptContributor
 /// <summary>Fallback for the output-target capabilities when the built-in Deno plugin is
 /// unavailable, such as in a minimal host without a plugin host or with plugin
 /// contributions disabled.</summary>
-internal sealed class OutputTargetFallbackPromptContributor(Func<bool> shouldEmit) : IPromptContributor
+internal sealed class OutputTargetFallbackPromptContributor(Func<bool> shouldEmit)
+    : IPromptContributor, IPromptContributorGate, IPromptContributorCatalog
 {
     public string Id => "builtin:output-target";
     public string Source => "builtin:output-target";
     public PromptSourceKind SourceKind => PromptSourceKind.BuiltInCSharp;
     public PromptPhase Phase => PromptPhase.Capabilities;
     public int Priority => 0;
+
+    public bool IsActive(PromptComposeContext context, PromptContributorConfig? config) =>
+        context.OutputTarget is not null && shouldEmit();
+
+    public IReadOnlyList<PromptContributorDescriptor> DescribeContributors() =>
+        shouldEmit()
+            ? [new PromptContributorDescriptor(Id, Source, SourceKind, Phase, Priority, true, null)]
+            : [];
 
     public Task<IReadOnlyList<PromptSegmentCandidate>> CollectAsync(
         PromptComposeContext context,
@@ -146,7 +155,7 @@ internal sealed class OutputTargetFallbackPromptContributor(Func<bool> shouldEmi
 /// <summary>Bridges approved plugin declarations and worker hooks into the orchestrator.</summary>
 internal sealed class PluginPromptContributor(
     ISystemPromptSource source,
-    IPromptConfigurationSource? configuration = null) : IPromptContributor
+    IPromptConfigurationSource? configuration = null) : IPromptContributor, IPromptContributorCatalog
 {
     public string Id => "plugin";
     public string Source => "plugin";
@@ -170,14 +179,33 @@ internal sealed class PluginPromptContributor(
         {
             var pluginConfig = configuration?.Resolve(entry.Source);
             var entryConfig = configuration?.Resolve($"{entry.Source}/{entry.Name}");
-            if (pluginConfig is { Enabled: false } || entryConfig is { Enabled: false }) continue;
+            var phase = entryConfig?.Phase ?? pluginConfig?.Phase ?? entry.Phase;
+            var priority = entryConfig?.Priority ?? pluginConfig?.Priority ?? entry.Priority;
+            var sourceKind = entry.Source.StartsWith("builtin:", StringComparison.Ordinal)
+                ? PromptSourceKind.BuiltInPlugin
+                : PromptSourceKind.Plugin;
+            if (pluginConfig is { Enabled: false } || entryConfig is { Enabled: false })
+            {
+                candidates.Add(new PromptSegmentCandidate(
+                    entry.Name, string.Empty, phase, priority, entry.AppliesTo, false, entry.Source, sourceKind,
+                    PromptEntryStatus.Disabled, "disabled by configuration"));
+                continue;
+            }
+
             var content = entry.Content;
             var truncated = entry.Truncated;
             if (pluginConfig?.MaxCharacters is { } pluginLimit)
             {
                 var used = pluginCharacters.GetValueOrDefault(entry.Source);
                 var remaining = pluginLimit - used;
-                if (remaining <= 0) continue;
+                if (remaining <= 0)
+                {
+                    candidates.Add(new PromptSegmentCandidate(
+                        entry.Name, string.Empty, phase, priority, entry.AppliesTo, false, entry.Source,
+                        sourceKind, PromptEntryStatus.BudgetExceeded, "plugin character budget exhausted"));
+                    continue;
+                }
+
                 if (content.Length > remaining)
                 {
                     content = Truncate(content, remaining);
@@ -196,17 +224,34 @@ internal sealed class PluginPromptContributor(
             candidates.Add(new PromptSegmentCandidate(
                 entry.Name,
                 content,
-                entryConfig?.Phase ?? pluginConfig?.Phase ?? entry.Phase,
-                entryConfig?.Priority ?? pluginConfig?.Priority ?? entry.Priority,
+                phase,
+                priority,
                 entry.AppliesTo,
                 truncated,
                 entry.Source,
-                entry.Source.StartsWith("builtin:", StringComparison.Ordinal)
-                    ? PromptSourceKind.BuiltInPlugin
-                    : PromptSourceKind.Plugin));
+                sourceKind));
         }
 
         return candidates;
+    }
+
+    public IReadOnlyList<PromptContributorDescriptor> DescribeContributors()
+    {
+        return
+        [
+            .. source.DescribeProviders().Select(provider =>
+            {
+                var config = configuration?.Resolve(provider.Source);
+                return new PromptContributorDescriptor(
+                    provider.Source,
+                    provider.Source,
+                    provider.IsBuiltIn ? PromptSourceKind.BuiltInPlugin : PromptSourceKind.Plugin,
+                    config?.Phase ?? provider.Phase,
+                    config?.Priority ?? provider.Priority,
+                    config?.Enabled ?? true,
+                    config?.MaxCharacters);
+            })
+        ];
     }
 
     private static string Truncate(string content, int maximum)

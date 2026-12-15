@@ -50,7 +50,6 @@ Deno.test("the workspace helpers invoke workspace.read with typed payloads", asy
       await capabilities.workspace.listEntries("workspace://local", {
         maxDepth: 2,
         maxEntries: 16,
-        sessionId: "session-1",
       }),
       listAnswer,
     );
@@ -71,7 +70,6 @@ Deno.test("the workspace helpers invoke workspace.read with typed payloads", asy
           uri: "workspace://local",
           maxDepth: 2,
           maxEntries: 16,
-          sessionId: "session-1",
         },
       },
       {

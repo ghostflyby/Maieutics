@@ -40,6 +40,21 @@ public sealed class PluginSystemPromptTests
         var reapplied = Assert.Single(await host.GetSystemPromptsAsync(budget.Token));
         Assert.Equal("first", reapplied.Content);
         Assert.Equal(["read_text"], reapplied.AppliesTo?.Tools);
+
+        reloaded = host.ReloadApplied;
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "maieutics.json"),
+            """{"extensions":{"SystemPrompt":[{"name":"style","content":"first","phase":"workspace","priority":5}]}}""",
+            budget.Token);
+        host.OnPluginFileChanged(host, new FileSystemEventArgs(WatcherChangeTypes.Changed, root.Path, "maieutics.json"));
+        await PluginWatcherTestWaits.AwaitReloadAppliedByAdvancingAsync(host, clock, reloaded, budget.Token);
+        Assert.Empty(await host.GetSystemPromptsAsync(budget.Token));
+        Assert.Equal(PluginApprovalState.PendingApproval,
+            Assert.Single(host.ListPluginApprovals(), plugin => plugin.PluginId == id).State);
+        await host.ApproveAsync(id, budget.Token);
+        var placed = Assert.Single(await host.GetSystemPromptsAsync(budget.Token));
+        Assert.Equal(PromptPhase.Workspace, placed.Phase);
+        Assert.Equal(5, placed.Priority);
+
         await host.RevokeAsync(id, budget.Token);
         Assert.Empty(await host.GetSystemPromptsAsync(budget.Token));
         await host.StopAsync(budget.Token);
@@ -94,6 +109,9 @@ public sealed class PluginSystemPromptTests
         var invoke = await ReadInvokeAsync(harness, budget.Token);
         var request = invoke.Payload?.GetProperty("request") ?? throw new InvalidOperationException("Missing hook context.");
         Assert.True(request.TryGetProperty("workspaceRoot", out _));
+        Assert.Equal("root", request.GetProperty("runKind").GetString());
+        Assert.Equal(JsonValueKind.Object, request.GetProperty("options").ValueKind);
+        Assert.Empty(request.GetProperty("tools").EnumerateArray());
         Reply(harness.Manager, invoke, """{"value":[{"name":"style","content":"generated"}]}""");
         var captured = await acquiring.WaitAsync(budget.Token);
         Assert.Equal("generated", Assert.Single(captured).Content);
@@ -269,7 +287,7 @@ public sealed class PluginSystemPromptTests
     }
 
     [Fact]
-    public void StaticApplicabilityIsNotAcceptedInWorkerResults()
+    public void StaticAndWorkerApplicabilityBothParse()
     {
         using var document = JsonDocument.Parse("""[{"name":"style","content":"text","appliesTo":{"tools":["read_text"]}}]""");
         Assert.True(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _,

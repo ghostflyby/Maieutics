@@ -11,7 +11,9 @@ internal sealed record PromptSegmentCandidate(
     PromptApplicability? AppliesTo = null,
     bool Truncated = false,
     string? Source = null,
-    PromptSourceKind? SourceKind = null);
+    PromptSourceKind? SourceKind = null,
+    PromptEntryStatus? Status = null,
+    string? Reason = null);
 
 /// <summary>Resolved per-contributor configuration from the active configuration snapshot.</summary>
 internal sealed record PromptContributorConfig
@@ -49,4 +51,18 @@ internal interface IPromptContributor
         PromptComposeContext context,
         PromptContributorConfig? config,
         CancellationToken cancellationToken);
+}
+
+/// <summary>Exactly one contributor can represent a dynamically present source set; its
+/// detailed descriptors replace the aggregate bridge entry in the catalog.</summary>
+internal interface IPromptContributorCatalog
+{
+    IReadOnlyList<PromptContributorDescriptor> DescribeContributors();
+}
+
+/// <summary>A contributor that should be omitted without a report entry when its condition
+/// does not apply (for example a fallback whose primary provider is available).</summary>
+internal interface IPromptContributorGate
+{
+    bool IsActive(PromptComposeContext context, PromptContributorConfig? config);
 }

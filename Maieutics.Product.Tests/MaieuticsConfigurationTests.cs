@@ -1468,6 +1468,39 @@ public sealed class MaieuticsConfigurationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task PromptContributorResolutionIsSafeBeforeInitializationAndAfterDisposal()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        using var environment = new EnvironmentVariableScope(ClearedProviderEnvironment());
+        var root = Path.Combine(Path.GetTempPath(), $"maieutics-prompts-lifecycle-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var configurationFile = Path.Combine(root, "maieutics.json");
+        await File.WriteAllTextAsync(
+            configurationFile,
+            CreateConfiguration("Fake", "test-model"),
+            deadline.Token);
+        var factory = new TrackingChatClientFactory();
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+        builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory>(factory);
+        var host = builder.Build();
+        try
+        {
+            var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+            Assert.Null(runtime.ResolvePromptContributor("builtin:skills"));
+            await InitializeRuntimeAsync(host.Services, deadline.Token);
+            await runtime.DisposeAsync();
+            Assert.Null(runtime.ResolvePromptContributor("builtin:skills"));
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            await DeleteDirectoryWithRetryAsync(root, TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task PromptContributorOverridesReloadAndInvalidPhasesKeepLastKnownGood()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -1547,6 +1580,76 @@ public sealed class MaieuticsConfigurationTests
                 runtime.ResolvePromptContributor("builtin:skills"));
             Assert.Equal(PromptPhase.Catalog, preserved.Phase);
             Assert.Equal(7, preserved.Priority);
+
+            var invalidVersion = runtime.Version;
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                WithPromptContributor(CreateConfiguration("Fake", "test-model"), new JsonObject
+                {
+                    ["Enabled"] = "nope"
+                }),
+                deadline.Token);
+            Assert.Equal(invalidVersion, runtime.Version);
+            Assert.Equal(MaieuticsConfigurationReloadOutcome.Rejected, runtime.GetStatus().LastReload.Outcome);
+
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                WithPromptContributor(CreateConfiguration("Fake", "test-model"), new JsonObject
+                {
+                    ["Enabled"] = true,
+                    ["Priority"] = "not-a-number"
+                }),
+                deadline.Token);
+            Assert.Equal(invalidVersion, runtime.Version);
+            Assert.Equal(MaieuticsConfigurationReloadOutcome.Rejected, runtime.GetStatus().LastReload.Outcome);
+
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                WithPromptContributor(CreateConfiguration("Fake", "test-model"), new JsonObject
+                {
+                    ["Enabled"] = true,
+                    ["Options"] = "not-an-object"
+                }),
+                deadline.Token);
+            Assert.Equal(invalidVersion, runtime.Version);
+            Assert.Equal(MaieuticsConfigurationReloadOutcome.Rejected, runtime.GetStatus().LastReload.Outcome);
+
+            await WriteAndWaitForReloadAsync(
+                configuration,
+                runtime,
+                configurationFile,
+                WithPromptContributor(CreateConfiguration("Fake", "test-model"), new JsonObject
+                {
+                    ["Enabled"] = true,
+                    ["Options"] = new JsonObject
+                    {
+                        ["filenames"] = new JsonArray("001", "true"),
+                        ["number"] = "001",
+                        ["nan"] = "NaN",
+                        ["infinity"] = "Infinity",
+                        ["boolean"] = "true",
+                        ["decimal"] = "1.5"
+                    }
+                }),
+                deadline.Token);
+            Assert.Equal(MaieuticsConfigurationReloadOutcome.Applied, runtime.GetStatus().LastReload.Outcome);
+            var normalized = Assert.IsType<PromptContributorConfig>(
+                runtime.ResolvePromptContributor("builtin:skills"));
+            var normalizedOptions = normalized.Options ??
+                                    throw new InvalidOperationException("missing normalized options");
+            Assert.Equal("001", normalizedOptions.GetProperty("filenames")[0].GetString());
+            Assert.Equal("true", normalizedOptions.GetProperty("filenames")[1].GetString());
+            Assert.Equal("001", normalizedOptions.GetProperty("number").GetString());
+            Assert.Equal("NaN", normalizedOptions.GetProperty("nan").GetString());
+            Assert.Equal("Infinity", normalizedOptions.GetProperty("infinity").GetString());
+            Assert.True(normalizedOptions.GetProperty("boolean").GetBoolean());
+            Assert.Equal(1.5, normalizedOptions.GetProperty("decimal").GetDouble());
         }
         finally
         {

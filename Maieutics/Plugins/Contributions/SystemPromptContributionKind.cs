@@ -26,7 +26,16 @@ internal interface ISystemPromptSource
         CancellationToken cancellationToken) => GetSystemPromptsAsync(cancellationToken);
 
     IReadOnlyCollection<string> ActiveExtensionPoints() => [];
+
+    IReadOnlyList<SystemPromptProviderDescriptor> DescribeProviders() => [];
 }
+
+/// <summary>One plugin that can contribute system instructions, for the contributor catalog.</summary>
+internal sealed record SystemPromptProviderDescriptor(
+    string Source,
+    PromptPhase Phase,
+    int Priority,
+    bool IsBuiltIn);
 
 /// <summary>Static manifest entries and per-run worker hooks share one bounded payload grammar.</summary>
 internal sealed class SystemPromptContributionKind : ContributionKindContract

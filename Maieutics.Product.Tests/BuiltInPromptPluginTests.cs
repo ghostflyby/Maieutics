@@ -41,6 +41,9 @@ public sealed class BuiltInPromptPluginTests
             section.Contains("root rules", StringComparison.Ordinal) &&
             section.Contains("workspace root", StringComparison.Ordinal));
         Assert.Contains(AgentOutputTarget.Human(true).Instructions, result.Sections);
+        Assert.Equal(
+            [PromptPhase.Capabilities, PromptPhase.Workspace],
+            result.Report.Entries.Select(static entry => entry.Phase));
         Assert.DoesNotContain(result.Sections,
             static section => section.StartsWith("SystemPrompt", StringComparison.Ordinal));
         Assert.All(result.Report.Entries,
@@ -48,6 +51,26 @@ public sealed class BuiltInPromptPluginTests
         var toolRegistrations = await WaitForRegistrationsAsync(
             host.Manager, "builtin:agents-md", ReplExtensionPointName.Tool, deadline.Token);
         Assert.Single(toolRegistrations);
+
+        var parentCapabilities = AgentModelCapabilities.StreamingText |
+                                 AgentModelCapabilities.FunctionCalling |
+                                 AgentModelCapabilities.ImageInput;
+        var child = PromptComposeContext.Create(
+            new AgentPromptComposeRequest(
+                AgentSessionId.Create(), AgentRunKind.Child, [], AgentModelCapabilities.StreamingText,
+                AgentOutputTarget.ParentModel(parentCapabilities), "child task"),
+            temp.Path);
+        var childResult = await orchestrator.ComposeAsync(child, null, 65_536, deadline.Token);
+        Assert.Contains(AgentOutputTarget.ParentModel(parentCapabilities).Instructions,
+            childResult.Sections);
+
+        var detached = PromptComposeContext.Create(
+            new AgentPromptComposeRequest(
+                AgentSessionId.Create(), AgentRunKind.Detached, [], AgentModelCapabilities.StreamingText,
+                AgentOutputTarget.Unattended, "detached task"),
+            temp.Path);
+        var detachedResult = await orchestrator.ComposeAsync(detached, null, 65_536, deadline.Token);
+        Assert.Contains(AgentOutputTarget.Unattended.Instructions, detachedResult.Sections);
     }
 
     [Fact(Timeout = 120_000)]
@@ -59,7 +82,7 @@ public sealed class BuiltInPromptPluginTests
         deadline.CancelAfter(TimeSpan.FromSeconds(100));
         using var temp = TemporaryWorkspace.Create();
         await File.WriteAllTextAsync(Path.Combine(temp.Path, "AGENTS.md"), "ignored\n", deadline.Token);
-        await File.WriteAllTextAsync(Path.Combine(temp.Path, "TASKS.md"), "abcdefghij", deadline.Token);
+        await File.WriteAllTextAsync(Path.Combine(temp.Path, "TASKS.md"), new string('x', 100), deadline.Token);
         var workspace = Workspace.Create(temp.Path, temp.Path);
         await using var host = await BuiltInHost.StartAsync(workspace, deadline.Token);
         var context = PromptComposeContext.Create(
@@ -72,16 +95,67 @@ public sealed class BuiltInPromptPluginTests
             JsonSerializer.SerializeToElement(new
             {
                 filenames = new[] { "TASKS.md" },
-                maxFileCharacters = 5,
-                maxTotalCharacters = 8
+                maxFileCharacters = 200,
+                maxTotalCharacters = 200
             }),
             deadline.Token);
 
         var agentsMd = Assert.Single(entries,
             static entry => entry.Source == "builtin:agents-md" && entry.Phase == PromptPhase.Workspace);
         Assert.Contains("Workspace instructions from TASKS.md (workspace root)", agentsMd.Content);
-        Assert.Contains("\n\nabcd…", agentsMd.Content);
+        Assert.Equal(200, agentsMd.Content.Length);
+        Assert.EndsWith("…", agentsMd.Content, StringComparison.Ordinal);
         Assert.DoesNotContain("ignored", agentsMd.Content);
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task AgentsMdSectionsRespectTheKernelCeilingInsteadOfBeingRejected()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(100));
+        using var temp = TemporaryWorkspace.Create();
+        await File.WriteAllTextAsync(Path.Combine(temp.Path, "AGENTS.md"), new string('a', 20_000),
+            deadline.Token);
+        var workspace = Workspace.Create(temp.Path, temp.Path);
+        await using var host = await BuiltInHost.StartAsync(workspace, deadline.Token);
+
+        var entries = await PromptEntriesAsync(host.Manager, temp.Path, deadline.Token);
+
+        var agentsMd = Assert.Single(entries, static entry => entry.Source == "builtin:agents-md");
+        Assert.Equal(16_384, agentsMd.Content.Length);
+        Assert.EndsWith("…", agentsMd.Content, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task ReenablingABuiltInPluginRestoresItsPromptProvider()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(100));
+        using var temp = TemporaryWorkspace.Create();
+        await File.WriteAllTextAsync(Path.Combine(temp.Path, "AGENTS.md"), "root rules\n", deadline.Token);
+        var workspace = Workspace.Create(temp.Path, temp.Path);
+        await using var host = await BuiltInHost.StartAsync(workspace, deadline.Token);
+        var context = PromptComposeContext.Create(
+            new AgentPromptComposeRequest(AgentSessionId.Create(), AgentRunKind.Root, [],
+                AgentModelCapabilities.StreamingText, null, null),
+            temp.Path);
+
+        var initial = await host.Manager.GetSystemPromptsAsync(context, (JsonElement?)null, deadline.Token);
+        Assert.Contains(initial, static entry => entry.Source == "builtin:agents-md");
+
+        host.Manager.SetPluginEnabledResolver(id => id != "builtin:agents-md");
+        host.Manager.RefreshPluginEnablement();
+        var disabled = await host.Manager.GetSystemPromptsAsync(context, (JsonElement?)null, deadline.Token);
+        Assert.DoesNotContain(disabled, static entry => entry.Source == "builtin:agents-md");
+
+        host.Manager.SetPluginEnabledResolver(_ => true);
+        host.Manager.RefreshPluginEnablement();
+        var reenabled = await host.Manager.GetSystemPromptsAsync(context, (JsonElement?)null, deadline.Token);
+        Assert.Contains(reenabled, static entry => entry.Source == "builtin:agents-md");
     }
 
     [Fact(Timeout = 120_000)]
@@ -152,10 +226,52 @@ public sealed class BuiltInPromptPluginTests
         await File.WriteAllTextAsync(Path.Combine(replacement, "AGENTS.md"), "foreign rules\n", deadline.Token);
         await TempArea.DeleteAsync(project, deadline.Token);
         Directory.Move(replacement, project);
-        await using var withheld = await BuiltInHost.StartAsync(
-            Workspace.Create(WorkspaceHome.Ensure(temp.Path, temp.Path)), deadline.Token);
-        var withheldEntries = await PromptEntriesAsync(withheld.Manager, temp.Path, deadline.Token);
-        Assert.DoesNotContain(withheldEntries, static entry =>
+        var remounted = WorkspaceHome.Ensure(temp.Path, temp.Path);
+        var withheldWorkspace = Workspace.Create(remounted);
+        var withheldLinks = withheldWorkspace.Capture().Links ??
+                            throw new InvalidOperationException("missing links");
+        Assert.Equal(WorkspaceLinkState.IdentityChanged, withheldLinks.HealthByName["linked"].State);
+        var linkPath = Path.Combine(remounted.ProjectsRoot, "linked");
+        ManagedWorkspaceLink.Delete(linkPath);
+        ManagedWorkspaceLink.Create(linkPath, project);
+        await using (var withheld = await BuiltInHost.StartAsync(withheldWorkspace, deadline.Token))
+        {
+            var withheldEntries = await PromptEntriesAsync(withheld.Manager, temp.Path, deadline.Token);
+            Assert.DoesNotContain(withheldEntries, static entry =>
+                entry.Content.Contains("foreign rules", StringComparison.Ordinal) ||
+                entry.Content.Contains("linked rules", StringComparison.Ordinal));
+        }
+
+        await TempArea.DeleteAsync(project, deadline.Token);
+        var missingWorkspace = Workspace.Create(WorkspaceHome.Ensure(temp.Path, temp.Path));
+        var missingLinks = missingWorkspace.Capture().Links ??
+                           throw new InvalidOperationException("missing links");
+        Assert.Equal(WorkspaceLinkState.TargetMissing, missingLinks.HealthByName["linked"].State);
+        await using var missing = await BuiltInHost.StartAsync(missingWorkspace, deadline.Token);
+        Assert.Empty(await PromptEntriesAsync(missing.Manager, temp.Path, deadline.Token));
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task AgentsMdFailsClosedWhenAProjectIdentityChangesAfterTheSnapshot()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(100));
+        using var temp = TemporaryWorkspace.Create();
+        var project = Directory.CreateDirectory(Path.Combine(temp.ParentPath, "project")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(project, "AGENTS.md"), "linked rules\n", deadline.Token);
+        var workspace = Workspace.Create(WorkspaceHome.Ensure(temp.Path, temp.Path));
+        _ = workspace.OpenLink(project, "linked");
+
+        var replacement = Directory.CreateDirectory(Path.Combine(temp.ParentPath, "replacement")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(replacement, "AGENTS.md"), "foreign rules\n", deadline.Token);
+        await TempArea.DeleteAsync(project, deadline.Token);
+        Directory.Move(replacement, project);
+
+        await using var host = await BuiltInHost.StartAsync(workspace, deadline.Token);
+        var entries = await PromptEntriesAsync(host.Manager, temp.Path, deadline.Token);
+        Assert.DoesNotContain(entries, static entry =>
             entry.Content.Contains("foreign rules", StringComparison.Ordinal) ||
             entry.Content.Contains("linked rules", StringComparison.Ordinal));
     }

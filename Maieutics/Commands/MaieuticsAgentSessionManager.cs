@@ -932,7 +932,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     {
         var inner = wrapper ?? _profileProvider;
         var composed = new InteractionProfileProvider(inner, _subagents, _interactionTools, _promptOrchestrator,
-            _systemPrompts, _workspaceRootAccessor, sessionId, () => InteractionFor(sessionId),
+            _systemPrompts, _workspaceRootAccessor, () => InteractionFor(sessionId),
             _objectStore is not null, BuildPromptHostState);
         return new TitleProfileProvider(composed, Titles, sessionId);
     }
@@ -956,7 +956,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         PromptOrchestrator promptOrchestrator,
         ISystemPromptSource? systemPrompts,
         Func<string?>? workspaceRootAccessor,
-        AgentSessionId sessionId,
         Func<(bool HumanRequests, bool ImageOutput)> interaction,
         bool documents,
         Func<AgentSessionId, IReadOnlyDictionary<string, object?>> hostStateAccessor) : IAgentRunProfileProvider
@@ -983,7 +982,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                             request,
                             workspaceRootAccessor?.Invoke(),
                             systemPrompts?.ActiveExtensionPoints().ToHashSet(StringComparer.Ordinal),
-                            hostStateAccessor(sessionId));
+                            hostStateAccessor(request.SessionId));
                         var result = await promptOrchestrator.ComposeAsync(
                             context,
                             innerOptions.SystemPrompt,

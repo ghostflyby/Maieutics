@@ -10,6 +10,7 @@ namespace Maieutics.Execution;
 internal sealed class InstructionSurfaceRegistry(Func<IReadOnlyList<string>>? declaredPatterns = null)
 {
     private readonly ConcurrentDictionary<string, Regex> _matchers = new(StringComparer.Ordinal);
+    private const int MaximumCachedMatchers = 256;
 
     internal static InstructionSurfaceRegistry Core { get; } = new();
 
@@ -22,6 +23,7 @@ internal sealed class InstructionSurfaceRegistry(Func<IReadOnlyList<string>>? de
         foreach (var pattern in declaredPatterns())
         {
             if (pattern.Length == 0) continue;
+            if (_matchers.Count >= MaximumCachedMatchers) _matchers.Clear();
             if (_matchers.GetOrAdd(pattern, Compile).IsMatch(normalized)) return true;
         }
 
@@ -77,6 +79,9 @@ internal sealed class InstructionSurfaceRegistry(Func<IReadOnlyList<string>>? de
         }
 
         builder.Append('$');
-        return new Regex(builder.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return new Regex(
+            builder.ToString(),
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking,
+            TimeSpan.FromMilliseconds(250));
     }
 }

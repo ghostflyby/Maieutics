@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Maieutics.Agent;
 
 namespace Maieutics.Prompts;
 
@@ -68,6 +69,8 @@ internal sealed class PromptOrchestrator
                     "disabled by configuration"));
                 continue;
             }
+            if (contributor is IPromptContributorGate gate && !gate.IsActive(context, config))
+                continue;
 
             IReadOnlyList<PromptSegmentCandidate> candidates;
             try
@@ -101,6 +104,14 @@ internal sealed class PromptOrchestrator
                     config?.Priority ?? candidate.Priority ?? contributor.Priority);
                 var candidateSource = candidate.Source ?? contributor.Source;
                 var candidateSourceKind = candidate.SourceKind ?? contributor.SourceKind;
+                if (candidate.Status is { } overridden && overridden != PromptEntryStatus.Included)
+                {
+                    composed.Add(new ComposedSegment(
+                        Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
+                            overridden, candidate.Reason, 0, false, candidateSource, candidateSourceKind),
+                        null));
+                    continue;
+                }
                 if (candidate.AppliesTo is { } applicability && !applicability.Matches(context))
                 {
                     composed.Add(new ComposedSegment(
@@ -152,7 +163,7 @@ internal sealed class PromptOrchestrator
                     Entry(contributor, candidate.Name, candidatePhase, candidatePriority,
                         PromptEntryStatus.Included,
                         truncated ? "truncated by the contributor character budget" : null,
-                        content.Length, truncated, candidateSource, candidateSourceKind),
+                        section.Length, truncated, candidateSource, candidateSourceKind),
                     section));
             }
         }
@@ -177,28 +188,37 @@ internal sealed class PromptOrchestrator
             total,
             maxInstructionCharacters,
             [.. ordered.Select(static segment => segment.Report)]);
-        if (_reports is not null && context.SessionId is { } sessionId)
+        if (_reports is not null && context.RunKind == AgentRunKind.Root &&
+            context.SessionId is { } sessionId)
             _reports.Set(sessionId, report);
         return new PromptCompositionResult(sections, report);
     }
 
     internal IReadOnlyList<PromptContributorDescriptor> DescribeContributors()
     {
+        var descriptors = new List<PromptContributorDescriptor>();
+        foreach (var contributor in _contributors)
+        {
+            if (contributor is IPromptContributorCatalog catalog)
+            {
+                descriptors.AddRange(catalog.DescribeContributors());
+                continue;
+            }
+
+            var config = Resolve(contributor.Id);
+            descriptors.Add(new PromptContributorDescriptor(
+                contributor.Id,
+                contributor.Source,
+                contributor.SourceKind,
+                config?.Phase ?? contributor.Phase,
+                ClampPriority(config?.Priority ?? contributor.Priority),
+                config?.Enabled ?? true,
+                config?.MaxCharacters));
+        }
+
         return
         [
-            .. _contributors
-                .Select(contributor =>
-                {
-                    var config = Resolve(contributor.Id);
-                    return new PromptContributorDescriptor(
-                        contributor.Id,
-                        contributor.Source,
-                        contributor.SourceKind,
-                        config?.Phase ?? contributor.Phase,
-                        ClampPriority(config?.Priority ?? contributor.Priority),
-                        config?.Enabled ?? true,
-                        config?.MaxCharacters);
-                })
+            .. descriptors
                 .OrderBy(static descriptor => (int)descriptor.Phase)
                 .ThenBy(static descriptor => descriptor.Priority)
                 .ThenBy(static descriptor => (int)descriptor.SourceKind)
@@ -248,9 +268,12 @@ internal sealed class PromptOrchestrator
         string? source = null,
         PromptSourceKind? sourceKind = null)
     {
+        var effectiveSource = source ?? contributor.Source;
         return new PromptCompositionEntryReport(
-            contributor.Id,
-            source ?? contributor.Source,
+            !string.Equals(effectiveSource, contributor.Source, StringComparison.Ordinal)
+                ? $"{effectiveSource}/{name}"
+                : contributor.Id,
+            effectiveSource,
             name,
             sourceKind ?? contributor.SourceKind,
             phase,

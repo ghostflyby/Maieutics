@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Maieutics.Permissions;
+using Maieutics.Prompts;
 
 namespace Maieutics;
 
@@ -28,11 +30,60 @@ public sealed class MaieuticsOptions
     /// their own executable policy and environment allowlist.</summary>
     public MaieuticsProcessSandboxOptions ProcessSandbox { get; set; } = new();
 
+    /// <summary>Per-contributor prompt orchestration overrides.</summary>
+    public MaieuticsPromptsOptions Prompts { get; set; } = new();
+
     internal void ValidateCommon()
     {
         Agent.Validate();
         Permissions.Validate();
         ProcessSandbox.Validate();
+        Prompts.Validate();
+    }
+}
+
+/// <summary>Prompt orchestration configuration (<c>Maieutics:Prompts</c>).</summary>
+public sealed class MaieuticsPromptsOptions
+{
+    /// <summary>Contributor or plugin identifiers mapped to their overrides. A key may also
+    /// address one plugin entry as <c>&lt;pluginId&gt;/&lt;entryName&gt;</c>.</summary>
+    public Dictionary<string, MaieuticsPromptContributorOptions> Contributors { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    internal void Validate()
+    {
+        foreach (var (id, options) in Contributors)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(id);
+            options.Validate(id);
+        }
+    }
+}
+
+/// <summary>One contributor's prompt orchestration overrides.</summary>
+public sealed class MaieuticsPromptContributorOptions
+{
+    public bool? Enabled { get; set; }
+
+    public string? Phase { get; set; }
+
+    public int? Priority { get; set; }
+
+    public int? MaxCharacters { get; set; }
+
+    /// <summary>The raw <c>Options</c> object forwarded to contributors and plugin hooks.</summary>
+    internal JsonElement? RawOptions { get; set; }
+
+    internal void Validate(string id)
+    {
+        if (Phase is { } phase &&
+            (!PromptPhases.TryParse(phase, out var parsed) || parsed == PromptPhase.Base))
+            throw new ArgumentException(
+                $"The prompt contributor '{id}' names the invalid phase '{phase}'; use capabilities, catalog, workspace, memory, session, or task.");
+        if (Priority is < -1_000 or > 1_000)
+            throw new ArgumentException($"The prompt contributor '{id}' priority must be between -1000 and 1000.");
+        if (MaxCharacters is < 1)
+            throw new ArgumentException($"The prompt contributor '{id}' character budget must be positive.");
     }
 }
 

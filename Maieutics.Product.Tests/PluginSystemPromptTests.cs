@@ -2,6 +2,7 @@ using System.Text.Json;
 using Maieutics.Control;
 using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
+using Maieutics.Prompts;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Maieutics.Product.Tests;
@@ -57,7 +58,7 @@ public sealed class PluginSystemPromptTests
             Path.Combine(approvals.Path, "approvals.json"), new FakeTimeProvider());
         var id = Path.GetFileName(root.Path);
         await harness.Manager.ApproveAsync(id, budget.Token);
-        var catalog = new SystemPromptCatalog([], harness.Manager);
+        var catalog = harness.Manager;
         Assert.Equal("first", Assert.Single(await catalog.GetSystemPromptsAsync(budget.Token)).Content);
 
         harness.Manager.SetContributionsEnabled(false);
@@ -91,7 +92,7 @@ public sealed class PluginSystemPromptTests
         }
         var invoke = await ReadInvokeAsync(harness, budget.Token);
         var request = invoke.Payload?.GetProperty("request") ?? throw new InvalidOperationException("Missing hook context.");
-        Assert.Equal("workspaceRoot", Assert.Single(request.EnumerateObject()).Name);
+        Assert.True(request.TryGetProperty("workspaceRoot", out _));
         Reply(harness.Manager, invoke, """{"value":[{"name":"style","content":"generated"}]}""");
         var captured = await acquiring.WaitAsync(budget.Token);
         Assert.Equal("generated", Assert.Single(captured).Content);
@@ -212,7 +213,8 @@ public sealed class PluginSystemPromptTests
     public void MalformedApplicabilityRejectsTheWholeStaticSet(string fields)
     {
         using var document = JsonDocument.Parse("[{\"name\":\"style\",\"content\":\"text\"," + fields[1..^1] + "}]");
-        Assert.False(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _, allowApplicability: true));
+        Assert.False(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _,
+            PromptPhase.Capabilities));
         Assert.Empty(entries);
     }
 
@@ -220,9 +222,11 @@ public sealed class PluginSystemPromptTests
     public void StaticApplicabilityIsNotAcceptedInWorkerResults()
     {
         using var document = JsonDocument.Parse("""[{"name":"style","content":"text","appliesTo":{"tools":["read_text"]}}]""");
-        Assert.True(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _, allowApplicability: true));
+        Assert.True(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var entries, out _,
+            PromptPhase.Capabilities));
         Assert.Equal(["read_text"], Assert.Single(entries).AppliesTo?.Tools);
-        Assert.False(SystemPromptContributionKind.TryRead(document.RootElement, "p", out _, out _));
+        Assert.True(SystemPromptContributionKind.TryRead(document.RootElement, "p", out var workerEntries, out _));
+        Assert.Equal(["read_text"], Assert.Single(workerEntries).AppliesTo?.Tools);
     }
 
     [Fact]

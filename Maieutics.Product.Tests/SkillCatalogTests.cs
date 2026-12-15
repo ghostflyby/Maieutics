@@ -1,5 +1,8 @@
+using System.Collections.Immutable;
+using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Execution;
+using Maieutics.Prompts;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -622,27 +625,38 @@ public sealed class SkillsProfileProviderTests : IAsyncDisposable
         await using var catalog = SkillCatalog.Create(
             [(SkillSource.Workspace, _root)], clock, NullLogger<SkillCatalog>.Instance);
         var readText = CreateReader();
-        var composer = new SystemPromptComposer(null, catalog, readText);
+        var composer = new PromptOrchestrator([new SkillsPromptContributor(catalog, readText)]);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
-        Assert.Empty(await composer.ComposeAsync([readText], deadline.Token));
+        Assert.Empty(await ComposeAsync(composer, [readText], deadline.Token));
 
         Directory.CreateDirectory(Path.Combine(_root, "alpha"));
         await File.WriteAllTextAsync(Path.Combine(_root, "alpha", "SKILL.md"),
             "---\nname: alpha\ndescription: arrived later\n---\nBody.\n", deadline.Token);
         await SkillCatalogTestWaits.AwaitAsync(catalog, clock, snapshot => !snapshot.Skills.IsEmpty, deadline.Token);
 
-        var composed = Assert.Single(await composer.ComposeAsync([readText], deadline.Token));
+        var composed = Assert.Single(await ComposeAsync(composer, [readText], deadline.Token));
         Assert.Contains("## Skills", composed);
         Assert.Contains("skill://alpha", composed);
-        Assert.Empty(await composer.ComposeAsync([], deadline.Token));
-        Assert.Empty(await composer.ComposeAsync([CreateReader()], deadline.Token));
+        Assert.Empty(await ComposeAsync(composer, [], deadline.Token));
+        Assert.Empty(await ComposeAsync(composer, [CreateReader()], deadline.Token));
 
         static AIFunction CreateReader() => AIFunctionFactory.Create(
             (string uri) => uri, new AIFunctionFactoryOptions { Name = "read_text" });
     }
 
-
+    private static async Task<ImmutableArray<string>> ComposeAsync(
+        PromptOrchestrator orchestrator,
+        IReadOnlyList<AIFunction> tools,
+        CancellationToken cancellationToken)
+    {
+        var request = new AgentPromptComposeRequest(
+            AgentSessionId.Create(), AgentRunKind.Root, tools, AgentModelCapabilities.None, null, null);
+        var result = await orchestrator.ComposeAsync(
+            PromptComposeContext.Create(request, null), basePrompt: null,
+            maxInstructionCharacters: 65_536, cancellationToken);
+        return result.Sections;
+    }
 }
 
 public sealed class SkillsOptionsTests

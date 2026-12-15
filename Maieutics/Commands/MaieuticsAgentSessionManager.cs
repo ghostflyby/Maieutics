@@ -2,6 +2,7 @@ using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.Persistence;
 using Maieutics.Plugins.Contributions;
+using Maieutics.Prompts;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -65,7 +66,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly ILogger<MaieuticsAgentSessionManager> _logger;
     private readonly AgentSubagentOptions? _subagents;
     private readonly AgentInteractionTools? _interactionTools;
-    private readonly SystemPromptComposer? _promptComposer;
+    private readonly PromptOrchestrator _promptOrchestrator;
+    private readonly ISystemPromptSource? _systemPrompts;
+    private readonly Func<string?>? _workspaceRootAccessor;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
     internal const int FamilyConnectionCapacity = 8;
@@ -99,7 +102,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         Execution.WorkspaceInstructions? instructions = null,
         Memory.MemoryStore? memory = null,
         Execution.WorkspaceCheckpointStore? checkpoints = null,
-        Execution.AgentPlanStore? plans = null)
+        Execution.AgentPlanStore? plans = null,
+        Func<string?>? workspaceRootAccessor = null,
+        PromptCompositionReportStore? promptReports = null)
     {
         _profileProvider = profileProvider ?? throw new ArgumentNullException(nameof(profileProvider));
         _runtimeConfiguration = runtimeConfiguration;
@@ -114,13 +119,28 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _subagents = subagents;
         _interactionTools = interactionTools;
-        _promptComposer = skillCatalog is null && systemPrompts is null && instructions is null && memory is null
-            ? null : new SystemPromptComposer(systemPrompts, skillCatalog, readTextTool, instructions, memory);
         Titles = new SessionTitleService(this, titleMode, logger);
+        _systemPrompts = systemPrompts;
+        _workspaceRootAccessor = workspaceRootAccessor;
+        PromptReports = promptReports ?? new PromptCompositionReportStore();
+        var contributors = new List<IPromptContributor>
+        {
+            new SessionTitlePromptContributor(),
+            new SubagentTaskPromptContributor(),
+            new OutputTargetPromptContributor()
+        };
+        if (skillCatalog is not null) contributors.Add(new SkillsPromptContributor(skillCatalog, readTextTool));
+        if (memory is not null) contributors.Add(new MemoryPromptContributor(memory));
+        if (instructions is not null) contributors.Add(new WorkspaceInstructionsPromptContributor(instructions));
+        if (systemPrompts is not null)
+            contributors.Add(new PluginPromptContributor(systemPrompts, runtimeConfiguration));
+        _promptOrchestrator = new PromptOrchestrator(contributors, runtimeConfiguration, PromptReports);
         _foreground = CreateLive(AgentSessionId.Create());
     }
 
     internal SessionTitleService Titles { get; }
+
+    internal PromptCompositionReportStore PromptReports { get; }
 
     public bool PersistenceEnabled => _storeFactory is not null;
 
@@ -903,11 +923,20 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private IAgentRunProfileProvider ProviderFor(MaieuticsSessionProfileProvider? wrapper, AgentSessionId sessionId)
     {
         var inner = wrapper ?? _profileProvider;
-        var composed = _subagents is null && _interactionTools is null && _promptComposer is null
-            ? inner
-            : new InteractionProfileProvider(inner, _subagents, _interactionTools, _promptComposer,
-                () => InteractionFor(sessionId), _objectStore is not null);
+        var composed = new InteractionProfileProvider(inner, _subagents, _interactionTools, _promptOrchestrator,
+            _systemPrompts, _workspaceRootAccessor, sessionId, () => InteractionFor(sessionId),
+            _objectStore is not null, BuildPromptHostState);
         return new TitleProfileProvider(composed, Titles, sessionId);
+    }
+
+    private IReadOnlyDictionary<string, object?> BuildPromptHostState(AgentSessionId sessionId)
+    {
+        var state = GetTitleState(sessionId);
+        return new Dictionary<string, object?>
+        {
+            [PromptHostStateKeys.SessionTitle] = new PromptSessionTitleState(state.Title, state.Manual,
+                Titles.Mode(state))
+        };
     }
 
     /// <summary>Captures the product's subagent and interaction tool settings alongside the
@@ -916,9 +945,13 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         IAgentRunProfileProvider inner,
         AgentSubagentOptions? subagents,
         AgentInteractionTools? interactionTools,
-        SystemPromptComposer? promptComposer,
+        PromptOrchestrator promptOrchestrator,
+        ISystemPromptSource? systemPrompts,
+        Func<string?>? workspaceRootAccessor,
+        AgentSessionId sessionId,
         Func<(bool HumanRequests, bool ImageOutput)> interaction,
-        bool documents) : IAgentRunProfileProvider
+        bool documents,
+        Func<AgentSessionId, IReadOnlyDictionary<string, object?>> hostStateAccessor) : IAgentRunProfileProvider
     {
         public async Task<IAgentRunProfileLease> AcquireAsync(CancellationToken cancellationToken = default)
         {
@@ -928,16 +961,28 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             var lease = await inner.AcquireAsync(cancellationToken).ConfigureAwait(false) ??
                         throw new InvalidOperationException("The Agent run profile provider returned a null lease.");
             var profile = lease.Profile;
+            var innerOptions = profile.Options;
             var adjusted = new AgentRunProfile(
                 profile.ChatClient,
-                profile.Options with
+                innerOptions with
                 {
                     Subagents = subagents ?? profile.Options.Subagents,
                     InteractionTools = availableInteractionTools ?? profile.Options.InteractionTools,
                     OutputTarget = AgentOutputTarget.Human(settings.ImageOutput, documents),
-                    ComposeInstructions = promptComposer is null
-                        ? profile.Options.ComposeInstructions
-                        : promptComposer.ComposeAsync
+                    ComposeInstructions = innerOptions.ComposeInstructions ?? (async (request, cancellationToken) =>
+                    {
+                        var context = PromptComposeContext.Create(
+                            request,
+                            workspaceRootAccessor?.Invoke(),
+                            systemPrompts?.ActiveExtensionPoints().ToHashSet(StringComparer.Ordinal),
+                            hostStateAccessor(sessionId));
+                        var result = await promptOrchestrator.ComposeAsync(
+                            context,
+                            innerOptions.SystemPrompt,
+                            innerOptions.MaxInstructionCharacters,
+                            cancellationToken).ConfigureAwait(false);
+                        return result.Sections;
+                    })
                 },
                 profile.ModelIdentity,
                 profile.Capabilities,

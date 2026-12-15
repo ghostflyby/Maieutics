@@ -62,6 +62,22 @@
       "MaxToolProgressEventsPerCall": 256,
       "EventBufferCapacity": 128
     },
+    "Prompts": {
+      "Contributors": {
+        "builtin:agents-md": {
+          "Enabled": true,
+          "Phase": "workspace",
+          "Priority": 0,
+          "MaxCharacters": 32768,
+          "Options": {
+            "filenames": ["AGENTS.md"]
+          }
+        },
+        "builtin:memory": {
+          "Enabled": true
+        }
+      }
+    },
     "DenoRepl": {
       "Executable": "deno",
       "MaxSessionsPerAgent": 4,

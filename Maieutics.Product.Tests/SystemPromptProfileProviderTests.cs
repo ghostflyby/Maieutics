@@ -1,7 +1,8 @@
 using Maieutics.Agent;
 using Maieutics.Commands;
-using Maieutics.Plugins.Contributions;
 using Maieutics.Mcp;
+using Maieutics.Plugins.Contributions;
+using Maieutics.Prompts;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -28,7 +29,8 @@ public sealed class SystemPromptProfileProviderTests
         }
         Assert.Contains(client.Requests[0], message => message.Role == ChatRole.System && message.Text.Contains("First-run-only instruction", StringComparison.Ordinal));
         Assert.DoesNotContain(client.Requests[1], message => message.Text.Contains("First-run-only instruction", StringComparison.Ordinal));
-        Assert.StartsWith("Output target capabilities", Assert.Single(client.Requests[1], message => message.Role == ChatRole.System).Text);
+        var secondRunSystemMessages = client.Requests[1].Where(message => message.Role == ChatRole.System).ToArray();
+        Assert.StartsWith("Output target capabilities", Assert.Single(secondRunSystemMessages).Text);
         Assert.Equal("Configured instructions", client.Instructions[0]);
         Assert.Equal("Configured instructions", client.Instructions[1]);
         Assert.Equal("Configured instructions", profile.Options.SystemPrompt);
@@ -81,10 +83,10 @@ public sealed class SystemPromptProfileProviderTests
         {
             var messages = request.Where(message => message.Role == ChatRole.System).ToArray();
             Assert.Equal(3, messages.Length);
-            Assert.EndsWith(first, messages[0].Text);
-            Assert.EndsWith(second, messages[1].Text);
-            Assert.DoesNotContain(first, messages[1].Text);
-            Assert.StartsWith("Output target capabilities", messages[2].Text);
+            Assert.StartsWith("Output target capabilities", messages[0].Text);
+            Assert.EndsWith(first, messages[1].Text);
+            Assert.EndsWith(second, messages[2].Text);
+            Assert.DoesNotContain(first, messages[2].Text);
         });
         Assert.All(client.Instructions, instructions => Assert.Equal("Base", instructions));
         Assert.All(manager.GetTranscriptSnapshot().Turns,
@@ -99,17 +101,31 @@ public sealed class SystemPromptProfileProviderTests
             Extensions = ["Tool"],
             Entries =
             [
-                new("plugin", "exact", "Applicable", new(["search", "lookup"], ["catalog"], ["Tool"])),
-                new("plugin", "wrongTool", "Unknown tool", new(["Search"], null, null)),
-                new("plugin", "wrongServer", "Unknown server", new(null, ["Catalog"], null)),
-                new("plugin", "wrongExtension", "Unknown extension", new(null, null, ["tool"]))
+                new("plugin", "exact", "Applicable",
+                    new PromptApplicability(Tools: ["search", "lookup"], Mcp: ["catalog"], Extensions: ["Tool"])),
+                new("plugin", "wrongTool", "Unknown tool", new PromptApplicability(Tools: ["Search"])),
+                new("plugin", "wrongServer", "Unknown server", new PromptApplicability(Mcp: ["Catalog"])),
+                new("plugin", "wrongExtension", "Unknown extension", new PromptApplicability(Extensions: ["tool"]))
             ]
         };
         var function = AIFunctionFactory.Create((string value) => value, new AIFunctionFactoryOptions { Name = "search" });
-        var composer = new SystemPromptComposer(source, null, null);
-        var result = await composer.ComposeAsync([new McpTool(function)], TestContext.Current.CancellationToken);
-        Assert.EndsWith("Applicable", Assert.Single(result));
-        Assert.Empty(await composer.ComposeAsync([function], TestContext.Current.CancellationToken));
+        var orchestrator = new PromptOrchestrator([new PluginPromptContributor(source)]);
+        var withMcp = await orchestrator.ComposeAsync(
+            PromptComposeContext.Create(
+                new AgentPromptComposeRequest(AgentSessionId.Create(), AgentRunKind.Root,
+                    [new McpTool(function)], AgentModelCapabilities.None, null, null),
+                "workspace", new HashSet<string>(["Tool"], StringComparer.Ordinal)),
+            basePrompt: null, maxInstructionCharacters: 10_000,
+            TestContext.Current.CancellationToken);
+        Assert.EndsWith("Applicable", Assert.Single(withMcp.Sections));
+        var withoutMcp = await orchestrator.ComposeAsync(
+            PromptComposeContext.Create(
+                new AgentPromptComposeRequest(AgentSessionId.Create(), AgentRunKind.Root,
+                    [function], AgentModelCapabilities.None, null, null),
+                "workspace", new HashSet<string>(["Tool"], StringComparer.Ordinal)),
+            basePrompt: null, maxInstructionCharacters: 10_000,
+            TestContext.Current.CancellationToken);
+        Assert.Empty(withoutMcp.Sections);
     }
 
     private sealed class McpTool(AIFunction inner) : DelegatingAIFunction(inner), IMcpServerTool

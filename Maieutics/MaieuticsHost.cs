@@ -16,6 +16,7 @@ using Maieutics.Permissions;
 using Maieutics.Persistence;
 using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
+using Maieutics.Prompts;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
 using Maieutics.Providers.Gemini;
@@ -527,9 +528,8 @@ public static class MaieuticsHost
         // session factory pre-caches a REPL's policy through it before the host derives the REPL.
         builder.Services.AddSingleton<IReplPolicyRegistrar>(static services =>
             services.GetRequiredService<PluginHostManager>());
-        builder.Services.AddSingleton<ISystemPromptSource>(static services => new SystemPromptCatalog(
-            [],
-            services.GetRequiredService<PluginHostManager>()));
+        builder.Services.AddSingleton<ISystemPromptSource>(static services =>
+            services.GetRequiredService<PluginHostManager>());
         builder.Services.AddHostedService(static services => services.GetRequiredService<PluginHostManager>());
         builder.Services.AddSingleton(services =>
         {
@@ -679,6 +679,7 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<TaskResourceProvider>(static services =>
             (TaskResourceProvider)services.GetRequiredService<ResourceRegistry>()
                 .Providers.Single(provider => provider.Id == TaskResourceProvider.Scheme));
+        builder.Services.AddSingleton<PromptCompositionReportStore>();
         builder.Services.AddSingleton(static services =>
             new AgentSubagentFunctions(
                 services.GetRequiredService<TaskResourceProvider>(),
@@ -924,7 +925,9 @@ public static class MaieuticsHost
             services.GetRequiredService<WorkspaceInstructions>(),
             services.GetRequiredService<MemoryStore>(),
             services.GetRequiredService<WorkspaceCheckpointStore>(),
-            plans: services.GetService<AgentPlanStore>());
+            plans: services.GetService<AgentPlanStore>(),
+            workspaceRootAccessor: () => services.GetService<Workspace>()?.RootPath,
+            promptReports: services.GetService<PromptCompositionReportStore>());
     }
 
     /// <summary>Reads the composition-root subagent configuration (ADR 0030). Enabled by

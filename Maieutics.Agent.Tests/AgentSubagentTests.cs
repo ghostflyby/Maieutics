@@ -1089,9 +1089,18 @@ public sealed class AgentSubagentTests
             SystemInstructions = ["Top-level instruction"],
             OutputTarget = AgentOutputTarget.Human(true),
             Subagents = childOptions,
-            ComposeInstructions = static (tools, _, _, _) => Task.FromResult<ImmutableArray<string>>(
-                tools.Any(tool => tool.Name == "agent_spawn")
-                    ? ["Output instructions", "Spawn instructions"] : ["Output instructions"])
+            ComposeInstructions = static (request, _) =>
+            {
+                List<string> sections = request.Tools.Any(tool => tool.Name == "agent_spawn")
+                    ? request.TaskInstructions is { } task
+                        ? [task, "Output instructions", "Spawn instructions"]
+                        : ["Output instructions", "Spawn instructions"]
+                    : request.TaskInstructions is { } childTask
+                        ? [childTask, "Output instructions"]
+                        : ["Output instructions"];
+                if (request.OutputTarget is { } outputTarget) sections.Add(outputTarget.Instructions);
+                return Task.FromResult<ImmutableArray<string>>([.. sections]);
+            }
         };
         var capturedCapabilities = AgentModelCapabilities.StreamingText | AgentModelCapabilities.FunctionCalling | AgentModelCapabilities.ImageInput;
         var provider = new SwitchingProvider(new AgentRunProfile(captured, options, capabilities: capturedCapabilities, tools: [spawnTool]),

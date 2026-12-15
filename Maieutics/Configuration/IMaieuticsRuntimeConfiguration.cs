@@ -1,11 +1,13 @@
 using Maieutics.Agent;
 using Maieutics.Permissions;
 using Maieutics.Processes;
+using Maieutics.Prompts;
 using Maieutics.Providers.Probing;
 
 namespace Maieutics.Configuration;
 
-internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IMaieuticsModelProfileController
+internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IMaieuticsModelProfileController,
+    IPromptConfigurationSource
 {
     long Version { get; }
 
@@ -21,6 +23,9 @@ internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IM
         CancellationToken cancellationToken = default);
 
     MaieuticsRuntimeStatus GetStatus();
+
+    /// <summary>Resolves one contributor's live prompt configuration from the active snapshot.</summary>
+    PromptContributorConfig? ResolvePromptContributor(string contributorId);
 
     /// <summary>The preset bound from the active configuration generation.</summary>
     PermissionPreset ConfiguredPermissionPreset { get; }

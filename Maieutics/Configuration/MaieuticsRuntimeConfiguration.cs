@@ -9,6 +9,7 @@ using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Permissions;
 using Maieutics.Plugins;
+using Maieutics.Prompts;
 using Maieutics.Providers;
 using Maieutics.Providers.Plugins;
 using Maieutics.Providers.Probing;
@@ -344,6 +345,35 @@ internal sealed class MaieuticsRuntimeConfiguration :
             };
         }
     }
+
+    public PromptContributorConfig? ResolvePromptContributor(string contributorId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contributorId);
+        lock (_gate)
+        {
+            var contributors = GetCurrent().Options.Prompts.Contributors;
+            if (!contributors.TryGetValue(contributorId, out var configured))
+            {
+                var key = contributors.Keys.FirstOrDefault(candidate =>
+                    string.Equals(candidate, contributorId, StringComparison.OrdinalIgnoreCase));
+                if (key is null) return null;
+                configured = contributors[key];
+            }
+
+            return new PromptContributorConfig
+            {
+                Enabled = configured.Enabled ?? true,
+                Phase = configured.Phase is { } phase && PromptPhases.TryParse(phase, out var parsed)
+                    ? parsed
+                    : null,
+                Priority = configured.Priority,
+                MaxCharacters = configured.MaxCharacters,
+                Options = configured.RawOptions
+            };
+        }
+    }
+
+    public PromptContributorConfig? Resolve(string contributorId) => ResolvePromptContributor(contributorId);
 
     private static MaieuticsCapabilityInfo CreateCapabilityInfo(
         string sourceId,
@@ -1548,6 +1578,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         var root = _configuration.GetSection(MaieuticsOptions.SectionName);
         var options = new MaieuticsOptions();
         root.Bind(options);
+        BindPromptContributorOptions(root.GetSection("Prompts:Contributors"), options.Prompts.Contributors);
         // The two configuration-owned layers of the overlay (AGENTS.md invariant 20): the
         // app-wide defaults bound from Maieutics:Permissions and the workspace permissions.json
         // profile beside the active maieutics.json. Both are read here so the candidate carries
@@ -1820,7 +1851,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
             PermissionPresets.Parse(options.Permissions.Preset),
             ComputeToolApprovalFingerprint(),
             string.Join('\0', new[] { options.ProcessSandbox.Mode.ToString(), options.ProcessSandbox.ReadMode.ToString(),
-                options.ProcessSandbox.BubblewrapPath ?? "" }.Concat(options.ProcessSandbox.BuildCachePaths)));
+                options.ProcessSandbox.BubblewrapPath ?? "" }.Concat(options.ProcessSandbox.BuildCachePaths)),
+            ComputePromptsFingerprint(options.Prompts));
         return new Candidate(
             options,
             defaultProfileId,
@@ -1860,6 +1892,137 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 "Legacy Maieutics:Agent:MaxHistoryCharacters is too large to convert to MaxHistoryBytes.",
                 exception);
         }
+    }
+
+    private static string ComputePromptsFingerprint(MaieuticsPromptsOptions prompts)
+    {
+        var builder = new StringBuilder();
+        foreach (var (id, contributor) in prompts.Contributors.OrderBy(static pair => pair.Key,
+                     StringComparer.OrdinalIgnoreCase))
+        {
+            builder.Append(id).Append('\0')
+                .Append(contributor.Enabled).Append('\0')
+                .Append(contributor.Phase).Append('\0')
+                .Append(contributor.Priority).Append('\0')
+                .Append(contributor.MaxCharacters).Append('\0')
+                .Append(contributor.RawOptions?.GetRawText()).Append('\n');
+        }
+
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
+    }
+
+    private static void BindPromptContributorOptions(
+        IConfigurationSection section,
+        Dictionary<string, MaieuticsPromptContributorOptions> contributors)
+    {
+        contributors.Clear();
+        foreach (var child in section.GetChildren())
+            BindPromptContributorOptions("", child, contributors);
+    }
+
+    private static readonly HashSet<string> PromptContributorFieldNames =
+        new(StringComparer.OrdinalIgnoreCase) { "Enabled", "Phase", "Priority", "MaxCharacters", "Options" };
+
+    private static void BindPromptContributorOptions(
+        string prefix,
+        IConfigurationSection section,
+        Dictionary<string, MaieuticsPromptContributorOptions> contributors)
+    {
+        var id = prefix.Length == 0 ? section.Key : $"{prefix}:{section.Key}";
+        var children = section.GetChildren().ToArray();
+        if (children.Length == 0)
+        {
+            contributors[id] = new MaieuticsPromptContributorOptions
+            {
+                Phase = section.Value
+            };
+            return;
+        }
+
+        if (children.Any(child => PromptContributorFieldNames.Contains(child.Key)))
+        {
+            var options = new MaieuticsPromptContributorOptions();
+            if (bool.TryParse(section.GetSection("Enabled").Value, out var enabled)) options.Enabled = enabled;
+            options.Phase = section.GetSection("Phase").Value;
+            if (int.TryParse(section.GetSection("Priority").Value, NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out var priority)) options.Priority = priority;
+            if (int.TryParse(section.GetSection("MaxCharacters").Value, NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out var maxCharacters)) options.MaxCharacters = maxCharacters;
+            var optionsSection = section.GetSection("Options");
+            if (optionsSection.GetChildren().Any() || optionsSection.Value is not null)
+                options.RawOptions = SerializeSection(optionsSection);
+            contributors[id] = options;
+            return;
+        }
+
+        foreach (var child in children)
+            BindPromptContributorOptions(id, child, contributors);
+    }
+
+    private static JsonElement SerializeSection(IConfigurationSection section)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+            WriteSection(writer, section);
+        using var document = JsonDocument.Parse(stream.ToArray());
+        return document.RootElement.Clone();
+    }
+
+    private static void WriteSection(Utf8JsonWriter writer, IConfigurationSection section)
+    {
+        var children = section.GetChildren().ToArray();
+        if (children.Length == 0)
+        {
+            WriteScalar(writer, section.Value);
+            return;
+        }
+
+        if (children.All(static child => int.TryParse(child.Key, out _)))
+        {
+            writer.WriteStartArray();
+            foreach (var child in children.OrderBy(static child => int.Parse(child.Key)))
+                WriteSection(writer, child);
+            writer.WriteEndArray();
+            return;
+        }
+
+        writer.WriteStartObject();
+        foreach (var child in children)
+        {
+            writer.WritePropertyName(child.Key);
+            WriteSection(writer, child);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WriteScalar(Utf8JsonWriter writer, string? value)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        if (bool.TryParse(value, out var boolean))
+        {
+            writer.WriteBooleanValue(boolean);
+            return;
+        }
+
+        if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer))
+        {
+            writer.WriteNumberValue(integer);
+            return;
+        }
+
+        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+        {
+            writer.WriteNumberValue(number);
+            return;
+        }
+
+        writer.WriteStringValue(value);
     }
 
     private static bool HasSameConfiguration(RuntimeSnapshot snapshot, Candidate candidate)
@@ -2378,7 +2541,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         string PermissionsFingerprint,
         PermissionPreset Preset,
         string ToolApprovalFingerprint,
-        string SandboxFingerprint);
+        string SandboxFingerprint,
+        string PromptsFingerprint);
 
     private sealed record RuntimeSnapshot(
         long Version,

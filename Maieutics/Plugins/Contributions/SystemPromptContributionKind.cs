@@ -1,27 +1,29 @@
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.Control;
+using Maieutics.Prompts;
 
 namespace Maieutics.Plugins.Contributions;
 
 /// <summary>One named system instruction supplied by a built-in or approved plugin.</summary>
 internal sealed record SystemPromptContribution(
-    string Source, string Name, string Content, SystemPromptApplicability? AppliesTo = null);
-
-internal sealed record SystemPromptApplicability(
-    IReadOnlyCollection<string>? Tools,
-    IReadOnlyCollection<string>? Mcp,
-    IReadOnlyCollection<string>? Extensions)
-{
-    internal bool Matches(IReadOnlySet<string> tools, IReadOnlySet<string> mcp, IReadOnlySet<string> extensions) =>
-        (Tools is null || Tools.Any(tools.Contains)) &&
-        (Mcp is null || Mcp.Any(mcp.Contains)) &&
-        (Extensions is null || Extensions.Any(extensions.Contains));
-}
+    string Source,
+    string Name,
+    string Content,
+    PromptApplicability? AppliesTo = null,
+    PromptPhase? Phase = null,
+    int? Priority = null,
+    bool Truncated = false);
 
 /// <summary>Captures instructions for one run; acquired profiles retain their immutable copy.</summary>
 internal interface ISystemPromptSource
 {
     Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(
+        PromptComposeContext context,
+        JsonElement? options,
+        CancellationToken cancellationToken) => GetSystemPromptsAsync(cancellationToken);
 
     IReadOnlyCollection<string> ActiveExtensionPoints() => [];
 }
@@ -46,7 +48,7 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
 
     internal static bool TryRead(JsonElement value, string source,
         out IReadOnlyList<SystemPromptContribution> entries, out string? error,
-        bool allowApplicability = false)
+        PromptPhase defaultPhase = PromptPhase.Session, int defaultPriority = 0)
     {
         entries = [];
         error = "Expected a bounded array of unique named system instructions with supported fields.";
@@ -65,25 +67,51 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
                 contentValue.GetString() is not { Length: > 0 and <= MaximumEntryCharacters } content ||
                 string.IsNullOrWhiteSpace(content)) return false;
             var fields = new HashSet<string>(StringComparer.Ordinal);
-            SystemPromptApplicability? appliesTo = null;
+            PromptApplicability? appliesTo = null;
+            PromptPhase? phase = null;
+            int? priority = null;
+            var truncated = false;
             foreach (var property in entry.EnumerateObject())
             {
                 if (!fields.Add(property.Name)) return false;
                 if (property.Name is "name" or "content") continue;
-                if (!allowApplicability || property.Name != "appliesTo" ||
-                    !TryReadApplicability(property.Value, out appliesTo)) return false;
+                switch (property.Name)
+                {
+                    case "appliesTo":
+                        if (!TryReadApplicability(property.Value, out appliesTo)) return false;
+                        break;
+                    case "phase":
+                        if (property.Value.ValueKind != JsonValueKind.String ||
+                            !PromptPhases.TryParse(property.Value.GetString(), out var parsedPhase) ||
+                            parsedPhase == PromptPhase.Base) return false;
+                        phase = parsedPhase;
+                        break;
+                    case "priority":
+                        if (property.Value.ValueKind != JsonValueKind.Number ||
+                            !property.Value.TryGetInt32(out var parsedPriority) ||
+                            parsedPriority is < -1000 or > 1000) return false;
+                        priority = parsedPriority;
+                        break;
+                    case "truncated":
+                        if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
+                        truncated = property.Value.GetBoolean();
+                        break;
+                    default:
+                        return false;
+                }
             }
 
             characters += content.Length;
             if (characters > MaximumSourceCharacters) return false;
-            result.Add(new(source, name, content, appliesTo));
+            result.Add(new(source, name, content, appliesTo, phase ?? defaultPhase, priority ?? defaultPriority,
+                truncated));
         }
         entries = result.ToArray();
         error = null;
         return true;
     }
 
-    private static bool TryReadApplicability(JsonElement value, out SystemPromptApplicability? applicability)
+    private static bool TryReadApplicability(JsonElement value, out PromptApplicability? applicability)
     {
         applicability = null;
         if (value.ValueKind != JsonValueKind.Object) return false;
@@ -91,7 +119,7 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
         var categories = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (var category in value.EnumerateObject())
         {
-            if (category.Name is not ("tools" or "mcp" or "extensions") ||
+            if (category.Name is not ("tools" or "mcp" or "extensions" or "runKinds" or "outputTargets" or "capabilities") ||
                 category.Value.ValueKind != JsonValueKind.Array ||
                 category.Value.GetArrayLength() is 0 or > MaximumEntries)
                 return false;
@@ -106,8 +134,68 @@ internal sealed class SystemPromptContributionKind : ContributionKindContract
             if (!categories.TryAdd(category.Name, names.ToArray())) return false;
         }
 
-        applicability = new SystemPromptApplicability(categories.GetValueOrDefault("tools"),
-            categories.GetValueOrDefault("mcp"), categories.GetValueOrDefault("extensions"));
+        if (!TryParseRunKinds(categories.GetValueOrDefault("runKinds"), out var runKinds) ||
+            !TryParseOutputTargets(categories.GetValueOrDefault("outputTargets"), out var outputTargets) ||
+            !TryParseCapabilities(categories.GetValueOrDefault("capabilities"), out var capabilities))
+            return false;
+
+        applicability = new PromptApplicability(
+            categories.GetValueOrDefault("tools"),
+            categories.GetValueOrDefault("mcp"),
+            categories.GetValueOrDefault("extensions"),
+            runKinds,
+            outputTargets,
+            capabilities);
+        return true;
+    }
+
+    private static bool TryParseRunKinds(string[]? values, out IReadOnlyCollection<AgentRunKind>? runKinds)
+    {
+        runKinds = null;
+        if (values is null) return true;
+        var parsed = new HashSet<AgentRunKind>();
+        foreach (var value in values)
+        {
+            if (value switch
+            {
+                "root" => parsed.Add(AgentRunKind.Root),
+                "child" => parsed.Add(AgentRunKind.Child),
+                "detached" => parsed.Add(AgentRunKind.Detached),
+                _ => false
+            } is false) return false;
+        }
+
+        runKinds = parsed;
+        return true;
+    }
+
+    private static bool TryParseOutputTargets(string[]? values,
+        out IReadOnlyCollection<AgentOutputTargetKind>? outputTargets)
+    {
+        outputTargets = null;
+        if (values is null) return true;
+        var parsed = new HashSet<AgentOutputTargetKind>();
+        foreach (var value in values)
+        {
+            if (value switch
+            {
+                "human" => parsed.Add(AgentOutputTargetKind.Human),
+                "parentAgent" => parsed.Add(AgentOutputTargetKind.ParentAgent),
+                "unattended" => parsed.Add(AgentOutputTargetKind.Unattended),
+                _ => false
+            } is false) return false;
+        }
+
+        outputTargets = parsed;
+        return true;
+    }
+
+    private static bool TryParseCapabilities(string[]? values, out IReadOnlyCollection<string>? capabilities)
+    {
+        capabilities = null;
+        if (values is null) return true;
+        if (values.Any(value => !PromptCapabilityNames.All.Contains(value))) return false;
+        capabilities = values;
         return true;
     }
 }

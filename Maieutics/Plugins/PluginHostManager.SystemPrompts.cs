@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.Plugins.Contributions;
+using Maieutics.Prompts;
 using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Plugins;
@@ -11,10 +13,26 @@ internal sealed partial class PluginHostManager
     /// prompt survives revocation, removal or hook failure; running profiles retain their own text.</summary>
     public async Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(CancellationToken cancellationToken)
     {
+        return await CollectWithGuardsAsync(null, null, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<SystemPromptContribution>> GetSystemPromptsAsync(
+        PromptComposeContext context,
+        JsonElement? options,
+        CancellationToken cancellationToken)
+    {
+        return await CollectWithGuardsAsync(context, options, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<SystemPromptContribution>> CollectWithGuardsAsync(
+        PromptComposeContext? context,
+        JsonElement? options,
+        CancellationToken cancellationToken)
+    {
         if (!_contributionsEnabled) return [];
         try
         {
-            return await CollectSystemPromptsAsync(cancellationToken).ConfigureAwait(false);
+            return await CollectSystemPromptsAsync(context, options, cancellationToken).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
@@ -34,10 +52,13 @@ internal sealed partial class PluginHostManager
                 .Select(static registration => registration.ExtensionPoint).Distinct(StringComparer.Ordinal).ToArray();
     }
 
-    private async Task<IReadOnlyList<SystemPromptContribution>> CollectSystemPromptsAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<SystemPromptContribution>> CollectSystemPromptsAsync(
+        PromptComposeContext? context,
+        JsonElement? options,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        (PluginDescriptor Descriptor, PluginRegistration[] Exports)[] sources;
+        (PluginDescriptor Descriptor, SystemPromptProviderDeclaration[] Providers)[] sources;
         CancellationToken generation;
         lock (_lifecycleGate)
         {
@@ -49,19 +70,19 @@ internal sealed partial class PluginHostManager
             sources = (_contributions?.ActiveDescriptors ?? []).Where(descriptor => !IsApprovalBlockedLock(descriptor.Id))
                 .OrderBy(descriptor => descriptor.Id, StringComparer.Ordinal)
                 .Select(descriptor => (descriptor, descriptor.Extensions
-                    .Where(entry => entry.Kind == ReplExtensionPointName.SystemPrompt &&
-                        entry.Data.TryGetProperty("provider", out var provider) && provider.ValueKind == JsonValueKind.String)
-                    .Select(entry => new PluginRegistration(descriptor.Id,
-                        entry.Data.GetProperty("provider").GetString() ?? string.Empty, ReplExtensionPointName.SystemPrompt))
-                    .Distinct().OrderBy(registration => registration.ExportName, StringComparer.Ordinal).ToArray()))
+                    .Where(static entry => entry.Kind == ReplExtensionPointName.SystemPrompt)
+                    .Select(TryReadProviderDeclaration)
+                    .OfType<SystemPromptProviderDeclaration>()
+                    .OrderBy(static declaration => declaration.Export, StringComparer.Ordinal)
+                    .ToArray()))
                 .ToArray();
         }
         using var deadline = new CancellationTokenSource(SystemPromptContributionKind.CollectionWaitBudget, _timeProvider);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation, deadline.Token);
         var result = new List<(PluginDescriptor Descriptor, IReadOnlyList<SystemPromptContribution> Entries)>();
-        var request = JsonSerializer.SerializeToElement(new SystemPromptInvokePayload(workspaceRootAccessor?.Invoke()),
-            ReplControlJsonContext.Default.SystemPromptInvokePayload);
-        foreach (var (descriptor, exports) in sources)
+        var request = JsonSerializer.SerializeToElement(
+            CreateSystemPromptPayload(context, options), ReplControlJsonContext.Default.SystemPromptInvokePayload);
+        foreach (var (descriptor, providers) in sources)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (generation.IsCancellationRequested) break;
@@ -77,15 +98,16 @@ internal sealed partial class PluginHostManager
             {
                 if (declaration.Data.TryGetProperty("provider", out var provider))
                 {
-                    if (provider.ValueKind == JsonValueKind.String && provider.GetString() is { Length: > 0 and <= 256 } export &&
-                        descriptor.Workers.Any(worker => worker.ExportName == export) &&
-                        declaration.Data.EnumerateObject().Count() == 1) continue;
+                    if (TryReadProviderDeclaration(declaration) is { } providerDeclaration &&
+                        descriptor.Workers.Any(worker => worker.ExportName == providerDeclaration.Export))
+                        continue;
                     _logger.LogWarning("Plugin '{PluginId}' declares an invalid SystemPrompt provider export.", descriptor.Id);
                     valid = false;
                     break;
                 }
                 using var declared = JsonDocument.Parse($"[{declaration.Data.GetRawText()}]");
-                if (!SystemPromptContributionKind.TryRead(declared.RootElement, descriptor.Id, out var parsed, out var error, allowApplicability: true))
+                if (!SystemPromptContributionKind.TryRead(declared.RootElement, descriptor.Id, out var parsed,
+                        out var error, PromptPhase.Capabilities))
                 {
                     _logger.LogWarning("Plugin '{PluginId}' SystemPrompt declaration rejected: {Reason}", descriptor.Id, error);
                     valid = false;
@@ -94,12 +116,15 @@ internal sealed partial class PluginHostManager
                 entries.AddRange(parsed);
             }
             if (!valid) continue;
-            foreach (var registration in exports)
+            foreach (var providerDeclaration in providers)
             {
                 if (budget.IsCancellationRequested) break;
-                var outcome = await InvokeSystemPromptAsync(descriptor, registration, request, budget.Token, cancellationToken).ConfigureAwait(false);
+                var outcome = await InvokeSystemPromptAsync(descriptor,
+                    new PluginRegistration(descriptor.Id, providerDeclaration.Export, ReplExtensionPointName.SystemPrompt),
+                    request, budget.Token, cancellationToken).ConfigureAwait(false);
                 if (outcome?.Value is not { } value) continue;
-                if (SystemPromptContributionKind.TryRead(value, descriptor.Id, out var parsed, out var error))
+                if (SystemPromptContributionKind.TryRead(value, descriptor.Id, out var parsed, out var error,
+                        providerDeclaration.Phase, providerDeclaration.Priority))
                     entries.AddRange(parsed);
                 else
                     _logger.LogWarning("Plugin '{PluginId}' SystemPrompt hook rejected: {Reason}", descriptor.Id, error);
@@ -125,6 +150,69 @@ internal sealed partial class PluginHostManager
                     .SelectMany(source => source.Entries).ToArray();
         }
     }
+
+    private SystemPromptInvokePayload CreateSystemPromptPayload(PromptComposeContext? context, JsonElement? options)
+    {
+        if (context is null)
+            return new SystemPromptInvokePayload(workspaceRootAccessor?.Invoke());
+        return new SystemPromptInvokePayload(
+            context.WorkspaceRoot,
+            PromptRunKindNames.ToWireName(context.RunKind),
+            context.OutputTarget is { } target
+                ? new SystemPromptOutputTargetPayload(
+                    PromptOutputTargetNames.ToWireName(target.Kind),
+                    new SystemPromptOutputMediaPayload(
+                        HasMedia(target, AgentOutputMedia.Text),
+                        HasMedia(target, AgentOutputMedia.Structured),
+                        HasMedia(target, AgentOutputMedia.Image),
+                        HasMedia(target, AgentOutputMedia.Document)))
+                : null,
+            [.. context.ToolNames.Order(StringComparer.Ordinal)],
+            [.. context.McpServers.Order(StringComparer.Ordinal)],
+            [.. context.CapabilityNames.Order(StringComparer.Ordinal)],
+            options);
+    }
+
+    private static bool HasMedia(AgentOutputTarget target, AgentOutputMedia media) =>
+        target.Media.HasFlag(media);
+
+    private static SystemPromptProviderDeclaration? TryReadProviderDeclaration(PluginExtensionEntry entry)
+    {
+        if (entry.Kind != ReplExtensionPointName.SystemPrompt ||
+            !entry.Data.TryGetProperty("provider", out var provider) ||
+            provider.ValueKind != JsonValueKind.String ||
+            provider.GetString() is not { Length: > 0 and <= 256 } export)
+            return null;
+
+        var phase = PromptPhase.Session;
+        var priority = 0;
+        var fields = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in entry.Data.EnumerateObject())
+        {
+            if (!fields.Add(property.Name)) return null;
+            switch (property.Name)
+            {
+                case "provider":
+                    break;
+                case "phase":
+                    if (property.Value.ValueKind != JsonValueKind.String ||
+                        !PromptPhases.TryParse(property.Value.GetString(), out phase) ||
+                        phase == PromptPhase.Base) return null;
+                    break;
+                case "priority":
+                    if (property.Value.ValueKind != JsonValueKind.Number ||
+                        !property.Value.TryGetInt32(out priority) ||
+                        priority is < -1000 or > 1000) return null;
+                    break;
+                default:
+                    return null;
+            }
+        }
+
+        return new SystemPromptProviderDeclaration(export, phase, priority);
+    }
+
+    private sealed record SystemPromptProviderDeclaration(string Export, PromptPhase Phase, int Priority);
 
     private async Task<ExtensionCallOutcome?> InvokeSystemPromptAsync(PluginDescriptor descriptor, PluginRegistration registration,
         JsonElement request, CancellationToken budget, CancellationToken caller)

@@ -16,9 +16,14 @@ public sealed record AgentSessionOptions
     /// <summary>Gets the aggregate UTF-16 character limit for system instructions.</summary>
     public int MaxInstructionCharacters { get; init; } = 65_536;
 
-    internal Func<IReadOnlyList<AIFunction>, CancellationToken, AgentModelCapabilities, AgentOutputTargetKind?, Task<ImmutableArray<string>>>? ComposeInstructions { get; init; }
+    internal Func<AgentPromptComposeRequest, CancellationToken, Task<ImmutableArray<string>>>? ComposeInstructions { get; init; }
     internal AgentLifecycleHook? Lifecycle { get; init; }
     internal AIFunction? SessionTitleTool { get; init; }
+
+    /// <summary>The task instructions of a child or detached run, composed into the run's
+    /// system instructions by the host prompt orchestrator or, without one, appended by the
+    /// session directly.</summary>
+    internal string? TaskInstructions { get; init; }
 
     /// <summary>Gets the maximum number of complete turns retained in committed history.</summary>
     public int MaxRetainedTurns { get; init; } = 50;

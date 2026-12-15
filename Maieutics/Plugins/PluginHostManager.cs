@@ -569,6 +569,9 @@ internal sealed partial class PluginHostManager(
     private readonly ConcurrentDictionary<string, EffectivePolicy> _mcpServerPolicies = new(StringComparer.Ordinal);
 
     private PluginMcpCoordinator? _dynamicMcpCoordinator;
+    private HashSet<string> _localScannedRoots = [];
+    private HashSet<string> _localProcessIsolatedRoots = [];
+    private bool _localScannedWorkers;
     private McpAdjustmentChain? _adjustmentChain;
     private PluginHostProcess? _process;
     private Task _processExitObservation = Task.CompletedTask;
@@ -989,7 +992,10 @@ internal sealed partial class PluginHostManager(
     /// only its result is published under them.</summary>
     private readonly record struct PluginStartupPlan(
         IReadOnlyList<PluginDescriptor> Enabled,
-        PluginImportMergeResult ImportMerge);
+        PluginImportMergeResult ImportMerge,
+        HashSet<string> LocalRoots,
+        HashSet<string> LocalProcessIsolatedRoots,
+        bool LocalWorkers);
 
     /// <summary>Resolves the plugin set from the plugins root. Waits on child processes for up
     /// to a minute per registry entry, and touches none of the gated state, so callers must run
@@ -999,6 +1005,7 @@ internal sealed partial class PluginHostManager(
     private async Task<PluginStartupPlan> DiscoverPluginsAsync(CancellationToken cancellationToken)
     {
         EnsurePluginsRoot();
+        var localRoots = ScanLocalPluginRoots(out var localWorkers, out var localProcessIsolatedRoots);
         var scanned = await ScanPluginsAsync(cancellationToken).ConfigureAwait(false);
         var graph = PluginDependencyGraph.Validate(scanned);
         foreach (var exclusion in graph.Exclusions)
@@ -1031,7 +1038,12 @@ internal sealed partial class PluginHostManager(
         // The enabled list preserves the dependency-topological wave order, which is
         // the responsibility-chain order for MCP adjusters (ADR 0034).
         _pluginOrder = enabled.Select(static plugin => plugin.Id).ToArray();
-        return new PluginStartupPlan(enabled, importMerge);
+        return new PluginStartupPlan(
+            enabled,
+            importMerge,
+            localRoots,
+            localProcessIsolatedRoots,
+            localWorkers);
     }
 
     private void Start(PluginStartupPlan plan, ChildSlotLease? hostSlot)
@@ -1045,6 +1057,9 @@ internal sealed partial class PluginHostManager(
         // never observe a half-replaced registry.
         lock (_gate)
         {
+            _localScannedRoots = plan.LocalRoots;
+            _localProcessIsolatedRoots = plan.LocalProcessIsolatedRoots;
+            _localScannedWorkers = plan.LocalWorkers;
             _descriptors.Clear();
             _descriptors.AddRange(plan.Enabled);
             RecomputeApprovalStatesLock(_descriptors);
@@ -1191,7 +1206,7 @@ internal sealed partial class PluginHostManager(
             _logger,
             _adjustmentChain);
         coordinator.Start();
-        _dynamicMcpCoordinator = coordinator;
+        lock (_gate) _dynamicMcpCoordinator = coordinator;
     }
 
     /// <summary>Recomputes the MCP adjustment topology (ADR 0034): dependency-
@@ -1538,27 +1553,28 @@ internal sealed partial class PluginHostManager(
 
     /// <summary>Detects project membership, registry input and worker host transitions
     /// using only local manifests and lock metadata.</summary>
-    private bool LocalPluginSetDiffers()
+    internal bool LocalPluginSetDiffers()
     {
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
         if (!_registryInputs.SequenceEqual(RegistryImports())) return true;
         if (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock")))
             return true;
-        var scannedRoots = ScanLocalPluginRoots(out var scannedWorkers);
+        var scannedRoots = ScanLocalPluginRoots(out var scannedWorkers, out var scannedProcessIsolated);
         HashSet<string> current;
+        HashSet<string> previousProcessIsolated;
         bool localWorkers;
         lock (_gate)
         {
-            localWorkers = _descriptors.Any(plugin => plugin.Workers.Count > 0 && IsWithin(plugin.RootDirectory, pluginsRoot, comparison));
-            current = _descriptors
-                .Where(descriptor => IsWithin(descriptor.RootDirectory, pluginsRoot, comparison))
-                .Select(descriptor => NormalizeRoot(descriptor.RootDirectory))
-                .ToHashSet(StringComparer.FromComparison(comparison));
+            localWorkers = _localScannedWorkers;
+            current = _localScannedRoots;
+            previousProcessIsolated = _localProcessIsolatedRoots;
         }
 
-        return localWorkers != scannedWorkers || !current.SetEquals(scannedRoots);
+        // Comparing against the scanned local baseline keeps excluded roots (process isolation,
+        // dependency cycles, or import conflicts) from looping restarts; a previously
+        // process-isolated root that becomes in-process-loadable still triggers a restart.
+        return localWorkers != scannedWorkers ||
+               !current.SetEquals(scannedRoots) ||
+               previousProcessIsolated.Any(root => scannedRoots.Contains(root) && !scannedProcessIsolated.Contains(root));
     }
 
     /// <summary>Import-target directories outside the plugins root, warned about once per
@@ -1573,17 +1589,23 @@ internal sealed partial class PluginHostManager(
     /// maieutics.json. Roots are normalized full paths; targets resolving outside the
     /// plugins root are skipped with a one-time warning — the watcher cannot see them and
     /// the loaded set never contains them, so they are inert for set management.</summary>
-    private HashSet<string> ScanLocalPluginRoots(out bool workers)
+    private HashSet<string> ScanLocalPluginRoots(
+        out bool workers,
+        out HashSet<string> processIsolatedRoots)
     {
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
-        var roots = new HashSet<string>(StringComparer.FromComparison(comparison));
+        var comparer = StringComparer.FromComparison(comparison);
+        var roots = new HashSet<string>(comparer);
+        processIsolatedRoots = new HashSet<string>(comparer);
         workers = false;
         if (PluginManifest.TryLoad(pluginsRoot, manifestVariables, out var project, out _))
         {
-            roots.Add(NormalizeRoot(pluginsRoot));
+            var normalizedRoot = NormalizeRoot(pluginsRoot);
+            roots.Add(normalizedRoot);
             workers = project.Workers.Count > 0;
+            if (RequiresProcessIsolation(project)) processIsolatedRoots.Add(normalizedRoot);
         }
 
         foreach (var importTarget in PluginManifest.ReadLocalImportTargets(pluginsRoot))
@@ -1603,6 +1625,7 @@ internal sealed partial class PluginHostManager(
 
             workers |= package.Workers.Count > 0;
             roots.Add(normalized);
+            if (RequiresProcessIsolation(package)) processIsolatedRoots.Add(normalized);
         }
 
         return roots;
@@ -2172,7 +2195,7 @@ internal sealed partial class PluginHostManager(
     {
         if (!_contributionsEnabled) return [];
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
-        return _dynamicMcpCoordinator?.AcquireLeases() ?? [];
+        return Volatile.Read(ref _dynamicMcpCoordinator)?.AcquireLeases() ?? [];
     }
 
     /// <summary>Status snapshot of the plugin-discovered MCP servers (ADR 0033): the
@@ -2181,7 +2204,7 @@ internal sealed partial class PluginHostManager(
     /// still appear (reconnecting state, empty tool list).</summary>
     public IReadOnlyList<MaieuticsMcpServerInfo> GetDynamicMcpServerInfos()
     {
-        return _contributionsEnabled ? _dynamicMcpCoordinator?.GetServerInfos() ?? [] : [];
+        return _contributionsEnabled ? Volatile.Read(ref _dynamicMcpCoordinator)?.GetServerInfos() ?? [] : [];
     }
 
     /// <summary>Re-runs MCP discovery for every plugin and reconnects every published MCP
@@ -2189,8 +2212,9 @@ internal sealed partial class PluginHostManager(
     /// answers false instead of throwing.</summary>
     internal async Task<bool> RefreshDynamicMcpAsync(CancellationToken cancellationToken)
     {
-        if (_dynamicMcpCoordinator is not { } coordinator) return false;
+        if (Volatile.Read(ref _dynamicMcpCoordinator) is null) return false;
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+        if (Volatile.Read(ref _dynamicMcpCoordinator) is not { } coordinator) return false;
         PluginRegistration[] registrations;
         lock (_gate) registrations = _registrations.ToArray();
         return await coordinator.RefreshAsync(registrations).WaitAsync(cancellationToken)
@@ -2202,7 +2226,7 @@ internal sealed partial class PluginHostManager(
     /// reads with the typed unavailable error until the caller releases it.</summary>
     public IReadOnlyList<McpServerGeneration> SnapshotDynamicMcpGenerations()
     {
-        return _contributionsEnabled ? _dynamicMcpCoordinator?.SnapshotGenerations() ?? [] : [];
+        return _contributionsEnabled ? Volatile.Read(ref _dynamicMcpCoordinator)?.SnapshotGenerations() ?? [] : [];
     }
 
     /// <summary>
@@ -2361,6 +2385,10 @@ internal sealed partial class PluginHostManager(
         {
             // A retired generation can have an idle socket even after its process exits.
         }
+        catch (ObjectDisposedException) when (generation.IsCancellationRequested)
+        {
+            // A frame read right before stop can race coordinator disposal.
+        }
         finally
         {
             Task? writer;
@@ -2507,14 +2535,17 @@ internal sealed partial class PluginHostManager(
             }
         }
 
-        if (_dynamicMcpCoordinator is { } coordinator) await coordinator.DisposeAsync().ConfigureAwait(false);
+        PluginMcpCoordinator? coordinator;
         PluginToolCoordinator? tools;
         lock (_gate)
         {
+            coordinator = _dynamicMcpCoordinator;
+            _dynamicMcpCoordinator = null;
             tools = _toolCoordinator;
             _toolCoordinator = null;
         }
 
+        if (coordinator is not null) await coordinator.DisposeAsync().ConfigureAwait(false);
         if (tools is not null) await tools.DisposeAsync().ConfigureAwait(false);
         ClearSkillContributions();
         RegistryChanges.Writer.TryComplete();
@@ -2829,7 +2860,7 @@ internal sealed partial class PluginHostManager(
         _mcpDelivery = new McpContributionDelivery(
             McpDiscoverContributionKind.ExtensionKind,
             ReplExtensionPointName.McpDiscover,
-            () => _dynamicMcpCoordinator,
+            () => Volatile.Read(ref _dynamicMcpCoordinator),
             _logger);
         _skillsDelivery = new SkillsContributionDelivery(
             this,

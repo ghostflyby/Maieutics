@@ -142,7 +142,11 @@ internal sealed class MaieuticsConfigurationFileProvider : IDisposable
 
         if (!usePolling)
         {
-            var native = new PhysicalFileProvider(directory);
+            var native = new PhysicalFileProvider(directory)
+            {
+                UsePollingFileWatcher = false,
+                UseActivePolling = false
+            };
             try
             {
                 _ = native.Watch(relativePath);

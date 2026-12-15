@@ -681,7 +681,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
             listener.Stop();
             try { await server; }
             catch (Exception exception) when (serving.IsCancellationRequested &&
-                                               exception is OperationCanceledException or SocketException or ObjectDisposedException)
+                                               exception is OperationCanceledException or SocketException or ObjectDisposedException or InvalidOperationException)
             { }
         }
     }

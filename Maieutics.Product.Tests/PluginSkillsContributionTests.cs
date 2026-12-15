@@ -934,6 +934,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
                 Assert.False(manager.GetStatus().HostProcessRequired);
                 Assert.False(manager.GetStatus().ControlConnected);
                 Assert.Empty(manager.ListPluginApprovals());
+                Assert.False(manager.LocalPluginSetDiffers());
             }
             else
             {
@@ -941,6 +942,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
                 Assert.Equal("plugin.reload", stop.RootElement.GetProperty("type").GetString());
                 Assert.True(stop.RootElement.GetProperty("payload").GetProperty("stop").GetBoolean());
                 Assert.Equal(PluginApprovalState.PendingApproval, Assert.Single(manager.ListPluginApprovals()).State);
+                Assert.False(manager.LocalPluginSetDiffers());
             }
             await AwaitCatalogAsync(catalog, snapshot => snapshot.Skills.All(skill => skill.Name != "gen-skill"),
                 TestContext.Current.CancellationToken);
@@ -964,9 +966,6 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
     [Fact(Timeout = Deadline)]
     public async Task StoppingTheHostDetachesTheDynamicMcpCoordinatorBeforeDisposal()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The simulated host attaches over a Unix-socket harness.");
-
         var root = CreateGeneratorPluginsRoot();
         var approvals = PluginApprovalSeeds.SeedLocalPlugins(root);
         var pluginId = Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
@@ -985,6 +984,54 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
         {
             await manager.DisposeAsync();
             if (Directory.Exists(root)) await TempArea.DeleteAsync(root, CancellationToken.None);
+        }
+    }
+
+    [Fact(Timeout = Deadline)]
+    public async Task LocalPluginSetDiffersConvergesForExcludedPluginsAndDetectsRecovery()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var processRoot = CreateGeneratorPluginsRoot();
+        var depExcludedRoot = CreateGeneratorPluginsRoot();
+        var clock = new FakeTimeProvider();
+        await using var catalog = CreateCatalog(_workspaceRoot);
+        PluginHostManager? processManager = null;
+        PluginHostManager? depExcludedManager = null;
+        try
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(processRoot, "maieutics.json"),
+                """{"isolation":"process","entrypoints":{}}""",
+                ct);
+            processManager = CreateManager(processRoot, clock, catalog, CreateVariables([]),
+                PluginApprovalSeeds.SeedLocalPlugins(processRoot));
+            await processManager.StartAsync(ct);
+            Assert.False(processManager.GetStatus().HostProcessRequired);
+            Assert.Empty(processManager.ListPluginApprovals());
+            Assert.False(processManager.LocalPluginSetDiffers());
+
+            await File.WriteAllTextAsync(
+                Path.Combine(processRoot, "maieutics.json"),
+                """{"isolation":"auto","entrypoints":{}}""",
+                ct);
+            Assert.True(processManager.LocalPluginSetDiffers());
+
+            await File.WriteAllTextAsync(
+                Path.Combine(depExcludedRoot, "maieutics.json"),
+                """{"isolation":"auto","dependencies":["@missing/dependency"],"entrypoints":{}}""",
+                ct);
+            depExcludedManager = CreateManager(depExcludedRoot, clock, catalog, CreateVariables([]),
+                PluginApprovalSeeds.SeedLocalPlugins(depExcludedRoot));
+            await depExcludedManager.StartAsync(ct);
+            Assert.False(depExcludedManager.GetStatus().HostProcessRequired);
+            Assert.False(depExcludedManager.LocalPluginSetDiffers());
+        }
+        finally
+        {
+            if (processManager is not null) await processManager.DisposeAsync();
+            if (depExcludedManager is not null) await depExcludedManager.DisposeAsync();
+            if (Directory.Exists(processRoot)) await TempArea.DeleteAsync(processRoot, CancellationToken.None);
+            if (Directory.Exists(depExcludedRoot)) await TempArea.DeleteAsync(depExcludedRoot, CancellationToken.None);
         }
     }
 

@@ -1553,7 +1553,7 @@ internal sealed partial class PluginHostManager(
 
     /// <summary>Detects project membership, registry input and worker host transitions
     /// using only local manifests and lock metadata.</summary>
-    private bool LocalPluginSetDiffers()
+    internal bool LocalPluginSetDiffers()
     {
         if (!_registryInputs.SequenceEqual(RegistryImports())) return true;
         if (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock")))

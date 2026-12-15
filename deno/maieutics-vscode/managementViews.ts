@@ -29,8 +29,27 @@ export function managementSummary(state: ManagementSnapshot): string {
     ...state.plugins.map((plugin) =>
       `Plugin ${plugin.name} · ${plugin.state} · ${plugin.workers} workers`
     ),
+    ...(state.prompts ? promptSummary(state.prompts) : []),
     ...(state.sandbox ? [sandboxSummary(state.sandbox)] : []),
   ].join("\n");
+}
+
+function promptSummary(prompts: ManagementSnapshot["prompts"]): string[] {
+  if (!prompts) return [];
+  const enabled = prompts.contributors.filter((contributor) => contributor.enabled).length;
+  const report = prompts.latestReport;
+  if (!report) {
+    return [
+      `Prompts ${enabled}/${prompts.contributors.length} contributors enabled · no composition yet`,
+    ];
+  }
+  const skipped = report.entries.filter((entry) => entry.status !== "Included").length;
+  const truncated = report.entries.filter((entry) => entry.truncated).length;
+  return [
+    `Prompts ${enabled}/${prompts.contributors.length} contributors enabled`,
+    `Prompt composition ${report.totalCharacters}/${report.maxInstructionCharacters} chars · ` +
+    `${report.entries.length} entries · ${skipped} skipped · ${truncated} truncated`,
+  ];
 }
 
 export function permissionSummary(report: PermissionReport): string {

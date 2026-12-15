@@ -141,6 +141,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
     internal PromptCompositionReportStore PromptReports { get; }
 
+    internal PromptOrchestrator PromptOrchestrator => _promptOrchestrator;
+
     private bool OutputTargetFallbackNeeded()
     {
         return _systemPrompts is not PluginHostManager pluginHosts ||
@@ -684,6 +686,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 _live.Remove(key);
                 _volatileTitles.Remove(sessionId);
                 _volatileRetention.Remove(sessionId);
+                PromptReports.Remove(sessionId);
             }
         }
 
@@ -1174,6 +1177,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
             if (evicted)
             {
+                PromptReports.Remove(id);
                 _logger.LogInformation(
                     "Evicted session {SessionId} from the live set (last touched at {TouchedAt}).",
                     id,

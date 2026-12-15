@@ -182,6 +182,31 @@ internal sealed class PromptOrchestrator
         return new PromptCompositionResult(sections, report);
     }
 
+    internal IReadOnlyList<PromptContributorDescriptor> DescribeContributors()
+    {
+        return
+        [
+            .. _contributors
+                .Select(contributor =>
+                {
+                    var config = Resolve(contributor.Id);
+                    return new PromptContributorDescriptor(
+                        contributor.Id,
+                        contributor.Source,
+                        contributor.SourceKind,
+                        config?.Phase ?? contributor.Phase,
+                        ClampPriority(config?.Priority ?? contributor.Priority),
+                        config?.Enabled ?? true,
+                        config?.MaxCharacters);
+                })
+                .OrderBy(static descriptor => (int)descriptor.Phase)
+                .ThenBy(static descriptor => descriptor.Priority)
+                .ThenBy(static descriptor => (int)descriptor.SourceKind)
+                .ThenBy(static descriptor => descriptor.Source, StringComparer.Ordinal)
+                .ThenBy(static descriptor => descriptor.Id, StringComparer.Ordinal)
+        ];
+    }
+
     private PromptContributorConfig? Resolve(string id)
     {
         return _configuration?.Resolve(id) is { } config

@@ -1,5 +1,5 @@
-using System.Collections.Immutable;
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using Maieutics.Agent;
 
 namespace Maieutics.Prompts;
@@ -37,6 +37,16 @@ internal sealed record PromptCompositionReport(
 internal sealed record PromptCompositionResult(
     ImmutableArray<string> Sections,
     PromptCompositionReport Report);
+
+/// <summary>The effective registration state of one prompt contributor.</summary>
+internal sealed record PromptContributorDescriptor(
+    string Id,
+    string Source,
+    PromptSourceKind SourceKind,
+    PromptPhase Phase,
+    int Priority,
+    bool Enabled,
+    int? MaxCharacters);
 
 /// <summary>Holds the latest composition report per live session for management surfaces.</summary>
 internal sealed class PromptCompositionReportStore

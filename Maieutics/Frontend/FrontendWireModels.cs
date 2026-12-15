@@ -91,13 +91,48 @@ internal sealed record FrontendManagementCapability(int Version, bool Checkpoint
 internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, string ReloadOutcome, long ReloadAttempt,
     FrontendSessionProfile Profile, string WorkspaceRoot, FrontendProject[] Projects, FrontendMcpStatus[] Mcp,
     FrontendPermissionStatus[] Permissions, string PluginHostState, FrontendPluginStatus[] Plugins,
-    FrontendSandboxStatus? Sandbox = null);
+    FrontendSandboxStatus? Sandbox = null, FrontendPromptOrchestration? Prompts = null);
 internal sealed record FrontendSandboxStatus(string Mode, bool LauncherAvailable, string? Launcher, string Detail)
 {
     public string? ReadMode { get; init; }
     public string[] WritableRoots { get; init; } = [];
     public string[] ProtectedReadPaths { get; init; } = [];
 }
+
+/// <summary>The registered prompt contributor catalog and the addressed session's latest
+/// composition report.</summary>
+internal sealed record FrontendPromptOrchestration(
+    FrontendPromptContributor[] Contributors,
+    FrontendPromptReport? LatestReport = null);
+
+internal sealed record FrontendPromptContributor(
+    string Id,
+    string Source,
+    string SourceKind,
+    string Phase,
+    int Priority,
+    bool Enabled,
+    int? MaxCharacters = null);
+
+internal sealed record FrontendPromptReport(
+    DateTimeOffset ComposedAt,
+    string RunKind,
+    int BaseCharacters,
+    int TotalCharacters,
+    int MaxInstructionCharacters,
+    FrontendPromptEntryReport[] Entries);
+
+internal sealed record FrontendPromptEntryReport(
+    string Id,
+    string Source,
+    string Name,
+    string SourceKind,
+    string Phase,
+    int EffectivePriority,
+    string Status,
+    string? Reason,
+    int Characters,
+    bool Truncated);
 
 /// <summary>The effective permission report for one session: the active preset, its provenance,
 /// and every effective rule with the layers that contributed each pattern.</summary>
@@ -983,6 +1018,10 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendHistoryCursor))]
 [JsonSerializable(typeof(FrontendHistoryLocation))]
 [JsonSerializable(typeof(FrontendManagementSnapshot))]
+[JsonSerializable(typeof(FrontendPromptOrchestration))]
+[JsonSerializable(typeof(FrontendPromptContributor))]
+[JsonSerializable(typeof(FrontendPromptReport))]
+[JsonSerializable(typeof(FrontendPromptEntryReport))]
 [JsonSerializable(typeof(FrontendProjectMountRequest))]
 [JsonSerializable(typeof(FrontendPermissionReport))]
 [JsonSerializable(typeof(FrontendPermissionUpdateRequest))]

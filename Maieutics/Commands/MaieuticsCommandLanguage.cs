@@ -14,6 +14,7 @@ internal static class MaieuticsCommandLanguage
     private const string CanonicalModelCommand = "%model";
     private const string CanonicalPermissionsCommand = "%permissions";
     private const string CanonicalPluginCommand = "%plugin";
+    private const string CanonicalPromptsCommand = "%prompts";
     private const string CanonicalSessionCommand = "%session";
     private const string CanonicalCompactCommand = "/compact";
     private const string CanonicalStatusCommand = "%status";
@@ -23,6 +24,7 @@ internal static class MaieuticsCommandLanguage
     internal const string Model = "model";
     internal const string Permissions = "permissions";
     internal const string Plugin = "plugin";
+    internal const string Prompts = "prompts";
     internal const string Session = "session";
     internal const string Status = "status";
     internal const string Workspace = "workspace";
@@ -50,21 +52,21 @@ internal static class MaieuticsCommandLanguage
     private static readonly string[] CommandPrefixes =
     [
         CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand,
-        CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, LegacyRoot,
+        CanonicalPromptsCommand, CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, LegacyRoot,
         CanonicalCompactCommand
     ];
 
     private static readonly string[] RootCompletionMatches =
     [
         CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand,
-        CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, LegacyRoot,
+        CanonicalPromptsCommand, CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, LegacyRoot,
         CanonicalCompactCommand
     ];
 
     private static readonly string[] SlashCompletionMatches =
-        [CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand, CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, CanonicalCompactCommand];
+        [CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand, CanonicalPromptsCommand, CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, CanonicalCompactCommand];
 
-    private static readonly string[] RootCommandMatches = [Mcp, Model, Permissions, Plugin, Session, Workspace];
+    private static readonly string[] RootCommandMatches = [Mcp, Model, Permissions, Plugin, Prompts, Session, Workspace];
     private static readonly string[] McpCommandMatches = [List];
     private static readonly string[] ModelCommandMatches = [Current, List, Use, Reset, Available];
     private static readonly string[] PermissionsCommandMatches = [Current, Allow, Deny, Clear];
@@ -108,6 +110,9 @@ internal static class MaieuticsCommandLanguage
         if (arguments[0].Equals(CanonicalPluginCommand, StringComparison.OrdinalIgnoreCase))
             return [LegacyRoot, Plugin, .. arguments[1..]];
 
+        if (arguments[0].Equals(CanonicalPromptsCommand, StringComparison.OrdinalIgnoreCase))
+            return [LegacyRoot, Prompts, .. arguments[1..]];
+
         if (arguments[0].Equals(CanonicalPermissionsCommand, StringComparison.OrdinalIgnoreCase))
             return [LegacyRoot, Permissions, .. arguments[1..]];
 
@@ -126,6 +131,7 @@ internal static class MaieuticsCommandLanguage
                  arguments[1].Equals(Model, StringComparison.OrdinalIgnoreCase) ||
                  arguments[1].Equals(Permissions, StringComparison.OrdinalIgnoreCase) ||
                  arguments[1].Equals(Plugin, StringComparison.OrdinalIgnoreCase) ||
+                 arguments[1].Equals(Prompts, StringComparison.OrdinalIgnoreCase) ||
                  arguments[1].Equals(Session, StringComparison.OrdinalIgnoreCase) ||
                  arguments[1].Equals(Workspace, StringComparison.OrdinalIgnoreCase)))
                 return [.. arguments];

@@ -4,6 +4,7 @@ using Maieutics.DenoRepl;
 using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Plugins;
+using Maieutics.Prompts;
 using Maieutics.Skills;
 
 namespace Maieutics.Commands;
@@ -33,9 +34,22 @@ internal sealed class MaieuticsStatusProvider(
 
     private readonly Workspace _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
 
+    private readonly MaieuticsAgentSessionManager? _promptSessions =
+        session as MaieuticsAgentSessionManager;
+
     internal MaieuticsStatusSnapshot Capture()
     {
         var skills = skillCatalog.Current;
+        PromptStatus? prompts = null;
+        if (_promptSessions is { } promptSessions)
+        {
+            var contributors = promptSessions.PromptOrchestrator.DescribeContributors();
+            prompts = new PromptStatus(
+                contributors.Count,
+                contributors.Count(static contributor => contributor.Enabled),
+                promptSessions.PromptReports.Get(_session.Id));
+        }
+
         return new MaieuticsStatusSnapshot(
             _runtimeConfiguration.GetStatus(),
             _workspace.Capture(),
@@ -46,7 +60,8 @@ internal sealed class MaieuticsStatusProvider(
                 skills.Skills.Length,
                 skills.Count(SkillSource.Workspace),
                 skills.Count(SkillSource.User),
-                skills.Diagnostics.Length));
+                skills.Diagnostics.Length),
+            prompts);
     }
 }
 
@@ -58,10 +73,16 @@ internal sealed record SkillCatalogStatus(
     int UserSkills,
     int Diagnostics);
 
+internal sealed record PromptStatus(
+    int TotalContributors,
+    int EnabledContributors,
+    PromptCompositionReport? LatestReport);
+
 internal sealed record MaieuticsStatusSnapshot(
     MaieuticsRuntimeStatus Runtime,
     WorkspaceSnapshot Workspace,
     PluginHostStatus Plugins,
     IReadOnlyList<MaieuticsMcpServerInfo> McpServers,
     DenoReplListResult Repls,
-    SkillCatalogStatus? Skills = null);
+    SkillCatalogStatus? Skills = null,
+    PromptStatus? Prompts = null);

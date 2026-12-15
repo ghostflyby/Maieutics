@@ -24,6 +24,38 @@ export interface ManagementSnapshot {
   pluginHostState: string;
   plugins: { id: string; name: string; state: string; workers: number }[];
   sandbox?: SandboxStatus;
+  prompts?: PromptOrchestration;
+}
+
+export interface PromptOrchestration {
+  contributors: {
+    id: string;
+    source: string;
+    sourceKind: string;
+    phase: string;
+    priority: number;
+    enabled: boolean;
+    maxCharacters?: number;
+  }[];
+  latestReport?: {
+    composedAt: string;
+    runKind: string;
+    baseCharacters: number;
+    totalCharacters: number;
+    maxInstructionCharacters: number;
+    entries: {
+      id: string;
+      source: string;
+      name: string;
+      sourceKind: string;
+      phase: string;
+      effectivePriority: number;
+      status: string;
+      reason?: string;
+      characters: number;
+      truncated: boolean;
+    }[];
+  };
 }
 
 export interface SandboxStatus {

@@ -16,6 +16,26 @@ internal sealed partial class PluginHostManager
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        try
+        {
+            return await CollectSessionTitleAsync(context, providerId, optionsAccessor, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _logger.LogWarning(
+                "Plugin host wait resources were disposed while requesting a SessionTitle.");
+            return new SessionTitleCallResult(false, null);
+        }
+    }
+
+    private async Task<SessionTitleCallResult> CollectSessionTitleAsync(
+        SessionTitleContext context,
+        string providerId,
+        Func<string, JsonElement?>? optionsAccessor,
+        CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         if (!_contributionsEnabled) return new SessionTitleCallResult(false, null);
         CancellationToken generation;
@@ -59,6 +79,7 @@ internal sealed partial class PluginHostManager
             SessionTitleContributionKind.CollectionWaitBudget, _timeProvider);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken, generation, deadline.Token);
+        var timedOut = false;
         try
         {
             Task connected;
@@ -75,6 +96,7 @@ internal sealed partial class PluginHostManager
                     context.InitialRequest,
                     context.LatestAnswer,
                     context.CurrentTitle,
+                    context.Profile,
                     optionsAccessor?.Invoke(descriptor.Id) ?? EmptyOptions),
                 SessionTitleJsonContext.Default.SessionTitleInvokePayload);
             var outcome = await InvokeExtensionPointAsync(
@@ -86,10 +108,11 @@ internal sealed partial class PluginHostManager
                 SessionTitleContributionKind.CollectionWaitBudget).ConfigureAwait(false);
             if (outcome.IsError)
             {
+                timedOut = outcome.Code is "model_timeout" or "capability_timeout";
                 _logger.LogWarning(
                     "Plugin '{PluginId}' SessionTitle hook unavailable ({Code}).",
                     descriptor.Id, outcome.Code);
-                return new SessionTitleCallResult(false, null);
+                return new SessionTitleCallResult(false, null, timedOut);
             }
 
             if (!SessionTitleContributionKind.TryReadResult(outcome.Value ?? default, out var title))
@@ -103,6 +126,7 @@ internal sealed partial class PluginHostManager
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            timedOut = deadline.IsCancellationRequested;
             _logger.LogWarning(
                 "Plugin '{PluginId}' SessionTitle hook did not settle within its budget.", descriptor.Id);
         }
@@ -112,7 +136,7 @@ internal sealed partial class PluginHostManager
                 "Plugin '{PluginId}' SessionTitle hook has no connected host.", descriptor.Id);
         }
 
-        return new SessionTitleCallResult(false, null);
+        return new SessionTitleCallResult(false, null, timedOut);
     }
 }
 
@@ -124,4 +148,5 @@ internal sealed record SessionTitleInvokePayload(
     string InitialRequest,
     string? LatestAnswer,
     string? CurrentTitle,
+    string? Profile,
     JsonElement Options);

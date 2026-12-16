@@ -7,13 +7,14 @@ namespace Maieutics.Plugins.Contributions;
 internal sealed record SessionTitleContext(
     string InitialRequest,
     string? LatestAnswer,
-    string? CurrentTitle);
+    string? CurrentTitle,
+    string? Profile = null);
 
 /// <summary>The provider result; a null title explicitly declines to name the session.</summary>
 internal sealed record SessionTitleResult(string? Title);
 
 /// <summary>Whether a provider ran and, when it did, its title result.</summary>
-internal sealed record SessionTitleCallResult(bool Executed, string? Title);
+internal sealed record SessionTitleCallResult(bool Executed, string? Title, bool TimedOut = false);
 
 /// <summary>Bridge source for the active session-title worker provider.</summary>
 internal interface ISessionTitleSource
@@ -30,7 +31,8 @@ internal sealed class SessionTitleContributionKind : ContributionKindContract
 {
     public const string ExtensionKind = ReplExtensionPointName.SessionTitle;
     internal const int MaximumProviders = 4;
-    internal static readonly TimeSpan CollectionWaitBudget = TimeSpan.FromSeconds(10);
+    // Covers the maximum configured model.complete timeout (30 s) with margin.
+    internal static readonly TimeSpan CollectionWaitBudget = TimeSpan.FromSeconds(35);
 
     public static readonly SessionTitleContributionKind Instance = new();
 

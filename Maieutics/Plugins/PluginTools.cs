@@ -457,7 +457,7 @@ internal sealed class PluginToolAIFunction(
                 if (present)
                 {
                     writer.WritePropertyName("value");
-                    value.WriteTo(writer);
+                    PluginDeclarationFingerprint.WriteCanonical(writer, value);
                 }
 
                 writer.WriteEndObject();

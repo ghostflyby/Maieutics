@@ -140,6 +140,39 @@ public sealed class PluginToolProtocolTests
         Assert.Equal(nullScope, reorderedScope);
     }
 
+    [Fact]
+    public void ApprovalScopeCanonicalizesNestedObjectsNumbersAndPluginIdentity()
+    {
+        static PluginToolAIFunction Function(string pluginId)
+        {
+            using var document = JsonDocument.Parse(
+                """
+                {"name":"scoped","description":"d","inputSchema":{"type":"object"},
+                 "approvalScope":{"keys":["target"]}}
+                """);
+            Assert.True(PluginToolProtocol.TryReadDefinition(
+                pluginId, "./main", document.RootElement, out var definition, out _));
+            return new PluginToolAIFunction(
+                definition,
+                (_, _, _, _, _, _, _) => Task.FromResult(ExtensionCallOutcome.Result(null)));
+        }
+
+        using var first = JsonDocument.Parse("""{"target":{"z":1,"a":2}}""");
+        using var equivalent = JsonDocument.Parse("""{"target":{"a":2.0,"z":1.0}}""");
+        using var different = JsonDocument.Parse("""{"target":{"a":3,"z":1}}""");
+        var pluginOne = AgentToolApprovalScope.Resolve(Function("plugin-1"), first.RootElement);
+        var pluginOneEquivalent = AgentToolApprovalScope.Resolve(Function("plugin-1"), equivalent.RootElement);
+        var pluginOneDifferent = AgentToolApprovalScope.Resolve(Function("plugin-1"), different.RootElement);
+        var pluginTwo = AgentToolApprovalScope.Resolve(Function("plugin-2"), first.RootElement);
+
+        Assert.NotNull(pluginOne);
+        Assert.Equal(pluginOne, pluginOneEquivalent);
+        Assert.NotEqual(pluginOne, pluginOneDifferent);
+        Assert.NotNull(pluginTwo);
+        Assert.NotEqual(pluginOne.Kind, pluginTwo.Kind);
+        Assert.NotEqual(pluginOne, pluginTwo);
+    }
+
     [Theory]
     [InlineData("""{"name":"has space","description":"d","inputSchema":{"type":"object"}}""")]
     [InlineData("""{"name":"","description":"d","inputSchema":{"type":"object"}}""")]

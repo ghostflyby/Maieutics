@@ -61,8 +61,8 @@ internal sealed class SessionTitlePromptContributor : IPromptContributor
 {
     private static readonly IReadOnlyCollection<AgentRunKind> RootRuns = [AgentRunKind.Root];
 
-    public string Id => "builtin:session-title";
-    public string Source => "builtin:session-title";
+    public string Id => "builtin:session-title-prompt";
+    public string Source => "builtin:session-title-prompt";
     public PromptSourceKind SourceKind => PromptSourceKind.BuiltInCSharp;
     public PromptPhase Phase => PromptPhase.Session;
     public int Priority => 0;
@@ -123,8 +123,8 @@ internal sealed class SubagentTaskPromptContributor : IPromptContributor
 internal sealed class SubagentProfilesPromptContributor(SubagentProfileRegistry profiles)
     : IPromptContributor, IPromptContributorGate
 {
-    public string Id => "builtin:subagent-profiles";
-    public string Source => "builtin:subagent-profiles";
+    public string Id => "builtin:subagent-profiles-prompt";
+    public string Source => "builtin:subagent-profiles-prompt";
     public PromptSourceKind SourceKind => PromptSourceKind.BuiltInCSharp;
     public PromptPhase Phase => PromptPhase.Catalog;
     public int Priority => 0;

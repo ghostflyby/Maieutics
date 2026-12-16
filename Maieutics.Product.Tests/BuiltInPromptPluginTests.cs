@@ -74,6 +74,24 @@ public sealed class BuiltInPromptPluginTests
     }
 
     [Fact(Timeout = 120_000)]
+    public async Task RealHostExposesTheStaticCompanionExtensions()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(100));
+        using var temp = TemporaryWorkspace.Create();
+        var workspace = Workspace.Create(temp.Path, temp.Path);
+        await using var host = await BuiltInHost.StartAsync(workspace, deadline.Token);
+
+        var compaction = await host.Manager.GetCompactionPromptsAsync(
+            new CompactionPromptContext(null, "auto", 2, 1, 1, 512), null, deadline.Token);
+        Assert.Contains(compaction, static entry => entry.Source == "builtin:compaction");
+        Assert.Contains(host.Manager.SnapshotSubagentProfiles(), static profile =>
+            profile.PluginId == "builtin:subagent-profiles" && profile.Declaration.Name == "researcher");
+    }
+
+    [Fact(Timeout = 120_000)]
     public async Task AgentsMdPromptOptionsSelectFilesAndClampCharacterBudgets()
     {
         if (OperatingSystem.IsWindows())

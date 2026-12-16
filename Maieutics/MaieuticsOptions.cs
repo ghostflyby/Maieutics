@@ -61,7 +61,7 @@ public sealed class MaieuticsOptions
 /// <summary>Session-title provider selection (<c>Maieutics:SessionTitle</c>).</summary>
 public sealed class MaieuticsSessionTitleOptions
 {
-    /// <summary>The plugin id supplying SessionTitle, or null/empty for builtin:session-title.</summary>
+    /// <summary>The plugin id supplying SessionTitle, or null when omitted for builtin:session-title.</summary>
     public string? Provider { get; set; }
 
     internal void Validate()

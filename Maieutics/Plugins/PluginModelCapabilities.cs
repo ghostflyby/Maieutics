@@ -98,7 +98,8 @@ internal sealed class PluginModelCapabilities(
                 else
                     lease = await runtime.AcquireAsync(budget.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (budget.IsCancellationRequested)
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested &&
+                                                       budget.IsCancellationRequested)
             {
                 throw new PluginCapabilityException(
                     "model_timeout", "The model completion did not settle within its budget.");
@@ -125,7 +126,8 @@ internal sealed class PluginModelCapabilities(
 
             try
             {
-                var collected = new StringBuilder();
+                var collected = new StringBuilder(MaximumResponseCharacters);
+                var truncated = false;
                 await foreach (var update in lease.Profile.ChatClient.GetStreamingResponseAsync(
                     [new ChatMessage(ChatRole.User, input)],
                     new ChatOptions
@@ -137,11 +139,29 @@ internal sealed class PluginModelCapabilities(
                     budget.Token).ConfigureAwait(false))
                 {
                     foreach (var content in update.Contents.OfType<TextContent>())
-                        collected.Append(content.Text);
+                    {
+                        var value = content.Text;
+                        if (value.Length == 0) continue;
+                        var remaining = MaximumResponseCharacters - collected.Length;
+                        if (remaining <= 0)
+                        {
+                            truncated = true;
+                            break;
+                        }
+
+                        var take = Math.Min(remaining, value.Length);
+                        collected.Append(value, 0, take);
+                        if (take < value.Length)
+                        {
+                            truncated = true;
+                            break;
+                        }
+                    }
+
+                    if (truncated) break;
                 }
 
                 var text = collected.ToString();
-                var truncated = text.Length > MaximumResponseCharacters;
                 if (truncated)
                 {
                     var length = MaximumResponseCharacters - 1;
@@ -167,7 +187,8 @@ internal sealed class PluginModelCapabilities(
                 throw new PluginCapabilityException(
                     "model_timeout", "The model completion did not settle within its budget.");
             }
-            catch (OperationCanceledException) when (budget.IsCancellationRequested)
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested &&
+                                                       budget.IsCancellationRequested)
             {
                 throw new PluginCapabilityException(
                     "model_timeout", "The model completion did not settle within its budget.");

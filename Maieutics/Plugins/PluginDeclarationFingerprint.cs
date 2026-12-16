@@ -268,7 +268,7 @@ internal static class PluginDeclarationFingerprint
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    private static void WriteCanonical(Utf8JsonWriter writer, JsonElement element)
+    internal static void WriteCanonical(Utf8JsonWriter writer, JsonElement element)
     {
         switch (element.ValueKind)
         {

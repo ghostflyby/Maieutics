@@ -1390,11 +1390,6 @@ public sealed class AgentSession : IAgentSession
                     cancellationToken).ConfigureAwait(false);
             }
 
-            if (options.Lifecycle is { } before &&
-                !await NotifyAsync(before, ToolEvent("tool.before"), cancellationToken).ConfigureAwait(false))
-                return await FinishDeniedAsync(record, "Tool invocation declined by an Agent hook.", cancellationToken)
-                    .ConfigureAwait(false);
-
             var progressCount = 0;
             var context = new AgentToolContext(
                 owner.Id,
@@ -1606,7 +1601,8 @@ public sealed class AgentSession : IAgentSession
 
             // Report "remembered" only when something actually remembers it: a host that
             // configured no memory must not tell the UI the tool is allowed for the session.
-            var remembered = decision is { Approved: true, AlwaysAllow: true } && scope is not null && approval.Memory is not null;
+            var remembered = decision is { Approved: true, AlwaysAllow: true } &&
+                             escalationReason is null && scope is not null && approval.Memory is not null;
             if (remembered)
                 approval.Memory?.AllowAlways(owner.Id, function.Name, classification, scope);
 

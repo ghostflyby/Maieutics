@@ -15,6 +15,8 @@ internal sealed partial class PluginHostManager
     internal IReadOnlyList<PluginSubagentProfile> SnapshotSubagentProfiles()
     {
         if (!_contributionsEnabled) return [];
+        lock (_lifecycleGate)
+            if (_externallyStopped || _stopping is not null) return [];
         lock (_gate)
         {
             return _descriptors

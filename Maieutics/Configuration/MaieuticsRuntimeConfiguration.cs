@@ -1099,7 +1099,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
             if (_processSandbox is Processes.PolicyProcessSandboxPolicy sandbox)
                 sandbox.SetProfileSource(activePluginHosts.SnapshotSandboxProfiles);
             activePluginHosts.SetReservedToolNames(ReservedToolNames);
-            activePluginHosts.SetPluginEnabledResolver(id => ResolvePromptContributor(id)?.Enabled ?? true);
+            activePluginHosts.SetPluginEnabledResolver(id =>
+                (ResolvePromptContributor(id)?.Enabled ?? true) && IsCompactionContributorEnabled(id));
             activePluginHosts.ModelProvidersChanged = SignalReload;
             return _initialization ??= InitializeCoreAsync(cancellationToken);
         }
@@ -1475,6 +1476,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         string? removedOverride = null;
         var committed = false;
         var promptsChanged = false;
+        var companionChanged = false;
         try
         {
             lock (_gate)
@@ -1491,6 +1493,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 promptsChanged = !string.Equals(
                     previous.Key.PromptsFingerprint,
                     replacement.Key.PromptsFingerprint,
+                    StringComparison.Ordinal);
+                companionChanged = !string.Equals(
+                    previous.Key.CompanionFingerprint,
+                    replacement.Key.CompanionFingerprint,
                     StringComparison.Ordinal);
                 if (sandbox is not null && launchSettings is not null) sandbox.Publish(launchSettings);
                 committed = true;
@@ -1547,7 +1553,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             throw;
         }
 
-        if (committed && promptsChanged)
+        if (committed && (promptsChanged || companionChanged))
             Volatile.Read(ref _pluginHosts)?.RefreshPluginEnablement();
 
         if (removedOverride is not null)
@@ -1650,6 +1656,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         BindPromptContributorOptions(root.GetSection("Prompts:Contributors"), options.Prompts.Contributors);
         BindCompactionContributorOptions(
             root.GetSection("Compaction:Contributors"), options.Compaction.Contributors);
+        BindExplicitEmptySubagentToolArrays(root, options);
         // The two configuration-owned layers of the overlay (AGENTS.md invariant 20): the
         // app-wide defaults bound from Maieutics:Permissions and the workspace permissions.json
         // profile beside the active maieutics.json. Both are read here so the candidate carries
@@ -2023,6 +2030,26 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     private static readonly HashSet<string> CompactionContributorFieldNames =
         new(StringComparer.OrdinalIgnoreCase) { "Enabled" };
+
+    private static void BindExplicitEmptySubagentToolArrays(
+        IConfigurationSection root,
+        MaieuticsOptions options)
+    {
+        foreach (var section in root.GetSection("Subagents:Profiles").GetChildren())
+        {
+            if (!options.Subagents.Profiles.TryGetValue(section.Key, out var profile))
+            {
+                profile = new MaieuticsSubagentProfileOptions();
+                options.Subagents.Profiles[section.Key] = profile;
+            }
+
+            if (IsExplicitEmptyArray(section.GetSection("Tools"))) profile.Tools = [];
+            if (IsExplicitEmptyArray(section.GetSection("ExcludeTools"))) profile.ExcludeTools = [];
+        }
+    }
+
+    private static bool IsExplicitEmptyArray(IConfigurationSection section) =>
+        section.Exists() && section.Value is { Length: 0 } && !section.GetChildren().Any();
 
     private static void BindCompactionContributorOptions(
         IConfigurationSection section,

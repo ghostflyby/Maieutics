@@ -1,12 +1,15 @@
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.Control;
 using Maieutics.Execution;
 using Maieutics.Memory;
+using Maieutics.Persistence;
 using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Prompts;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -68,6 +71,36 @@ public sealed class CompanionCapabilityTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task MemoryWriteReportsTheAtomicLimitAndMissingIdOutcomes()
+    {
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        await using var area = TempArea.Create("plugin-memory-limit");
+        var store = new MemoryStore(Path.Combine(area.Path, "memory.json"), static () => null);
+        for (var index = 0; index < MemoryStore.MaximumNotesPerScope; index++)
+            store.TryWrite(MemoryScope.Project, null, $"note-{index}");
+        var capabilities = new PluginMemoryCapabilities(store);
+
+        var limit = Assert.Throws<PluginCapabilityException>(() =>
+            capabilities.Execute("plugin-1", write: true,
+                JsonSerializer.SerializeToElement(new
+                {
+                    method = "write",
+                    scope = "project",
+                    input = new { text = "one too many" }
+                })));
+        Assert.Equal("memory_limit_reached", limit.Code);
+        var missing = Assert.Throws<PluginCapabilityException>(() =>
+            capabilities.Execute("plugin-1", write: true,
+                JsonSerializer.SerializeToElement(new
+                {
+                    method = "write",
+                    scope = "project",
+                    input = new { id = "missing", text = "replacement" }
+                })));
+        Assert.Equal("memory_not_found", missing.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task SessionCapabilityReadsTheForegroundSessionWithoutCallerIdentity()
     {
         TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
@@ -109,6 +142,92 @@ public sealed class CompanionCapabilityTests
         var invalid = Assert.Throws<PluginCapabilityException>(() =>
             unavailable.Execute("plugin-1", JsonDocument.Parse("[]").RootElement.Clone()));
         Assert.Equal("session_invalid_arguments", invalid.Code);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task SessionCapabilityReadsStoredTurnsWithoutPrivateOrToolContent()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("plugin-session-capability");
+        var sessionId = AgentSessionId.Create();
+        var identity = new AgentModelIdentity(
+            new AgentModelProfileId("stored-profile"), "test-provider", "test-model");
+        using (var store = new SqliteTranscriptStore(
+                   SqliteTranscriptStore.FamilyDatabasePath(area.Path, sessionId)))
+        {
+            store.AppendTurn(
+                sessionId,
+                new AgentTranscriptTurn(
+                    AgentRunId.Create(),
+                    [
+                        new ChatMessage(ChatRole.User,
+                        [
+                            new TextContent("visible question"),
+                            new TextReasoningContent("private reasoning"),
+                            new DataContent(new byte[] { 1, 2, 3 }, "image/png")
+                        ]),
+                        new ChatMessage(ChatRole.Assistant, [new TextContent("visible answer")]),
+                        new ChatMessage(ChatRole.System, "system secret"),
+                        new ChatMessage(ChatRole.Tool,
+                        [
+                            new FunctionResultContent(
+                                "call-1", JsonSerializer.SerializeToElement(new { status = "ok" }))
+                        ]),
+                        new ChatMessage(ChatRole.Assistant,
+                            [new FunctionCallContent("call-2", "tool")])
+                    ],
+                    modelIdentity: identity),
+                []);
+        }
+
+        await using var manager = new MaieuticsAgentSessionManager(
+            new Maieutics.Testing.FixedProfileProvider(),
+            area.Path,
+            family => new SqliteTranscriptStore(
+                SqliteTranscriptStore.FamilyDatabasePath(area.Path, family)),
+            NullLogger<MaieuticsAgentSessionManager>.Instance);
+        var capabilities = new PluginSessionCapabilities(() => manager);
+        var metadata = capabilities.Execute("plugin-1",
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "getMetadata",
+                sessionId = sessionId.ToString()
+            }));
+        Assert.Equal(sessionId.ToString(), metadata.GetProperty("sessionId").GetString());
+        Assert.Equal(1, metadata.GetProperty("turnCount").GetInt32());
+        Assert.Equal("stored-profile", metadata.GetProperty("modelProfile").GetString());
+
+        var turns = capabilities.Execute("plugin-1",
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "getRecentTurns",
+                sessionId = sessionId.ToString(),
+                maxTurns = 4,
+                maxCharacters = 1_000
+            }));
+        var turn = Assert.Single(turns.GetProperty("turns").EnumerateArray());
+        Assert.Equal("visible question", turn.GetProperty("userText").GetString());
+        Assert.Equal("visible answer", turn.GetProperty("assistantText").GetString());
+        Assert.False(turns.GetProperty("truncated").GetBoolean());
+        Assert.DoesNotContain("private reasoning", turns.GetRawText());
+        Assert.DoesNotContain("system secret", turns.GetRawText());
+        Assert.DoesNotContain("status", turns.GetRawText());
+
+        var truncated = capabilities.Execute("plugin-1",
+            JsonSerializer.SerializeToElement(new
+            {
+                method = "getRecentTurns",
+                sessionId = sessionId.ToString(),
+                maxTurns = 4,
+                maxCharacters = 10
+            }));
+        Assert.True(truncated.GetProperty("truncated").GetBoolean());
+        var truncatedTurn = Assert.Single(truncated.GetProperty("turns").EnumerateArray());
+        var truncatedLength =
+            (truncatedTurn.GetProperty("userText").GetString()?.Length ?? 0) +
+            (truncatedTurn.GetProperty("assistantText").GetString()?.Length ?? 0);
+        Assert.InRange(truncatedLength, 0, 10);
+        token.ThrowIfCancellationRequested();
     }
 
     [Fact(Timeout = 30_000)]
@@ -174,7 +293,7 @@ public sealed class CompanionCapabilityTests
                   "MaxConcurrentPerPlugin": 3, "MaxOutputTokens": 512, "TimeoutSeconds": 7 } },
                 "Subagents": { "Profiles": { "researcher": {
                   "Enabled": false, "Tools": ["read_text"], "MaxDepth": 1,
-                  "MaxTurnDurationSeconds": 45 } } }
+                  "MaxTurnDurationSeconds": 45 }, "reviewer": { "Tools": [] } } }
               }
             }
             """,
@@ -194,12 +313,58 @@ public sealed class CompanionCapabilityTests
             Assert.Equal(3, settings.MaxConcurrentPerPlugin);
             Assert.Equal(512, settings.MaxOutputTokens);
             Assert.Equal(TimeSpan.FromSeconds(7), settings.Timeout);
-            var profile = Assert.Single(runtime.SnapshotSubagentProfileOverrides());
+            var profiles = runtime.SnapshotSubagentProfileOverrides();
+            var profile = Assert.Single(profiles, static item => item.Name == "researcher");
             Assert.Equal("researcher", profile.Name);
             Assert.False(profile.Enabled);
             Assert.Equal(["read_text"], profile.Tools);
             Assert.Equal(1, profile.MaxDepth);
             Assert.Equal(45, profile.MaxTurnDurationSeconds);
+            var reviewer = Assert.Single(profiles, static item => item.Name == "reviewer");
+            Assert.NotNull(reviewer.Tools);
+            Assert.Empty(reviewer.Tools ?? []);
+            Assert.Empty(await pluginHosts.GetCompactionPromptsAsync(
+                new CompactionPromptContext(null, "auto", 1, 1, 1, 128), null, token));
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task DisablingTheCompanionPromptContributorLeavesTheBuiltInPluginActive()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var area = TempArea.Create("companion-prompt-id");
+        var configurationFile = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(
+            configurationFile,
+            """
+            {
+              "Maieutics": {
+                "Model": { "Provider": "OpenAI", "Name": "test-model" },
+                "Providers": { "OpenAI": { "ApiFlavor": "Responses", "ApiKey": "test-key" } },
+                "Prompts": { "Contributors": {
+                  "builtin:subagent-profiles-prompt": { "Enabled": false }
+                } }
+              }
+            }
+            """,
+            token);
+        var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
+        var host = builder.Build();
+        try
+        {
+            var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+            var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
+            await pluginHosts.StartAsync(token);
+            await runtime.InitializeAsync(pluginHosts, token);
+            Assert.False(runtime.ResolvePromptContributor("builtin:subagent-profiles-prompt")?.Enabled);
+            Assert.Null(runtime.ResolvePromptContributor("builtin:subagent-profiles"));
+            var registry = new SubagentProfileRegistry(() => pluginHosts, () => runtime);
+            Assert.Contains(registry.Snapshot(), static profile =>
+                profile.Name == "researcher" && profile.Source == "builtin:subagent-profiles");
         }
         finally
         {
@@ -260,6 +425,53 @@ public sealed class CompanionCapabilityTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task NewCompanionDeclarationsRequireApprovalBeforeActivation()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(
+            TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var root = TempArea.Create("companion-approval");
+        await using var approvals = TempArea.Create("companion-approval-store");
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "deno.json"),
+            """{"name":"@test/companion"}""", budget.Token);
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "maieutics.json"),
+            """
+            {
+              "capabilities": ["model.complete", "session.read", "memory.read", "memory.write"],
+              "extensions": {
+                "SubagentProfile": [{ "name": "researcher", "description": "Read.",
+                  "instructions": "Explore." }],
+                "CompactionPrompt": [{ "name": "default", "content": "Summarize." }],
+                "SessionTitle": [{ "provider": "main" }]
+              }
+            }
+            """,
+            budget.Token);
+        var approvalsPath = Path.Combine(approvals.Path, "approvals.json");
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
+            root.Path, budget.Token, approvalsPath);
+        var pluginId = Path.GetFileName(root.Path);
+
+        var approval = Assert.Single(harness.Manager.ListPluginApprovals(),
+            plugin => plugin.PluginId == pluginId);
+        Assert.Equal(PluginApprovalState.PendingApproval, approval.State);
+        var review = Assert.IsType<PluginDeclarationReview>(
+            harness.Manager.ReviewDeclaration(pluginId));
+        Assert.Contains(review.Proposed, static item =>
+            item.Kind == "capability" && item.Name == "model.complete");
+        Assert.Contains(review.Proposed, static item =>
+            item.Kind == "capability" && item.Name == "session.read");
+        Assert.Contains(review.Proposed, static item =>
+            item.Kind == "extension" && item.Name == "SubagentProfile");
+        Assert.Contains(review.Proposed, static item =>
+            item.Kind == "extension" && item.Name == "CompactionPrompt");
+        Assert.Contains(review.Proposed, static item =>
+            item.Kind == "extension" && item.Name == "SessionTitle");
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task SessionTitleProviderRoundTripsThroughTheHostConnection()
     {
         if (OperatingSystem.IsWindows())
@@ -273,7 +485,7 @@ public sealed class CompanionCapabilityTests
             includeBuiltInPlugins: true);
 
         var call = harness.Manager.GetSessionTitleAsync(
-            new SessionTitleContext("request", "answer", null),
+            new SessionTitleContext("request", "answer", null, "session-profile"),
             "builtin:session-title",
             null,
             budget.Token);
@@ -291,6 +503,7 @@ public sealed class CompanionCapabilityTests
         using var request = JsonDocument.Parse(invoke.Request?.GetRawText() ?? "{}");
         Assert.Equal("request", request.RootElement.GetProperty("initialRequest").GetString());
         Assert.Equal("answer", request.RootElement.GetProperty("latestAnswer").GetString());
+        Assert.Equal("session-profile", request.RootElement.GetProperty("profile").GetString());
 
         using var title = JsonDocument.Parse("""{"title":"Plugin title"}""");
         var reply = new ReplEnvelope(
@@ -314,6 +527,9 @@ public sealed class CompanionCapabilityTests
             null,
             budget.Token);
         Assert.False(disabled.Executed);
+
+        Assert.True(
+            SessionTitleContributionKind.CollectionWaitBudget > TimeSpan.FromSeconds(30));
     }
 
     [Fact(Timeout = 30_000)]

@@ -518,6 +518,25 @@ public sealed class AgentSubagentTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task SubagentDepthCeilingOutsideTheSupportedRangeIsRejected()
+    {
+        var session = new AgentSession(new ScriptedChatClient((_, _) => StreamAsync("done")));
+        var options = new AgentSessionOptions
+        {
+            Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = new EventCollector() }
+        };
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+        {
+            await session.SubagentHost.StartDetachedChildAsync(
+                new AgentSubagentSpec { Input = "x", MaxDepth = 9 },
+                options,
+                [],
+                TestContext.Current.CancellationToken);
+        });
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task UnknownAllowlistToolNameRejectsTheSpec()
     {
         var session = new AgentSession(new ScriptedChatClient((_, _) => StreamAsync("done")));
@@ -541,6 +560,57 @@ public sealed class AgentSubagentTests
             await spawner.StartChildAsync(
                 new AgentSubagentSpec { Input = "x", Tools = ["nope"] }, TestContext.Current.CancellationToken);
         });
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ChildProfileFiltersCanOnlyRemoveParentTools()
+    {
+        var collector = new EventCollector();
+        var spawn = CreateSpawnTool("agent_spawn", async (arguments, token) =>
+        {
+            var child = await AgentSubagentContext.GetRequired(arguments).StartChildAsync(
+                new AgentSubagentSpec
+                {
+                    Input = "child",
+                    AllowedTools = ["keep", "drop"],
+                    ExcludeTools = ["keep"]
+                }, token);
+            var result = await child.Completion.WaitAsync(token);
+            return SpawnValue("completed", result.Report, null);
+        });
+        var keep = AIFunctionFactory.Create(
+            (string input) => input, new AIFunctionFactoryOptions { Name = "keep" });
+        var drop = AIFunctionFactory.Create(
+            (string input) => input, new AIFunctionFactoryOptions { Name = "drop" });
+        using var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("spawn", "agent_spawn")),
+            (_, _) => StreamAsync("child report"),
+            (_, _) => StreamAsync("parent report"));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                Subagents = new AgentSubagentOptions { MaxDepth = 1, EventSink = collector }
+            },
+            [spawn, keep, drop]);
+
+        await using var run = await session.StartTurnAsync(
+            AgentTurn.FromText("Spawn"), TestContext.Current.CancellationToken);
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["agent_spawn", "drop", "keep"], ToolNames(0));
+        Assert.Equal(["drop"], ToolNames(1));
+        Assert.Equal(["agent_spawn", "drop", "keep"], ToolNames(2));
+
+        string[] ToolNames(int request)
+        {
+            return (client.Options[request]?.Tools ?? [])
+                .OfType<AIFunction>()
+                .Select(static function => function.Name)
+                .OrderBy(static name => name, StringComparer.Ordinal)
+                .ToArray();
+        }
     }
 
     [Fact(Timeout = 30_000)]

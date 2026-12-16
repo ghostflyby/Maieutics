@@ -116,6 +116,50 @@ declarations define reusable `agent_spawn` role presets; profiles can only
 narrow the parent's tools and budgets, and `maieutics.json` can disable or
 override them.
 
+## Tool policy hooks and scoped approvals
+
+An `AgentToolPreInvoke` hook runs before the approval gate and returns `allow`,
+`deny`, or `requireApproval`. Declaring the hook in `inspections.agentHooks`
+authorizes its worker export; `arguments` are present only with
+`inspections.contentReadAll`.
+
+```json
+{
+  "entrypoints": { "worker": { "main": ["./mod.ts"] } },
+  "inspections": { "agentHooks": { "main": ["AgentToolPreInvoke"] } }
+}
+```
+
+```ts
+import { defineExtensionPoint } from "@maieutics/plugin-sdk"
+
+export const policy = defineExtensionPoint("AgentToolPreInvoke", ({ tool }) =>
+  tool === "write_text"
+    ? { decision: "requireApproval", reason: "Review the write first." }
+    : { decision: "allow" }
+)
+```
+
+The older `{ allow: boolean }` result remains accepted. `requireApproval`
+always prompts even when the policy or a remembered `AlwaysAllow` would
+otherwise allow the call, and that approval is not remembered for later calls.
+
+Plugin tools can declare a scoped approval key set on `defineTool`; the kernel
+hashes the declared argument properties so an always-allow decision applies only
+to the same target.
+
+```ts
+import { defineTool, schema } from "@maieutics/plugin-sdk"
+
+const edit = defineTool({
+  name: "edit_document",
+  description: "Edit one document.",
+  input: schema.object({ path: schema.string(), text: schema.string() }),
+  approvalScope: { keys: ["path"] },
+  handler: ({ text }) => ({ edited: text.length }),
+})
+```
+
 ## Protecting instruction files
 
 Declare `InstructionSurface` patterns to extend the files that require an

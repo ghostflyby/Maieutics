@@ -11,7 +11,8 @@
     "./maieutics-vscode",
     "./maieutics-frontend",
     "./maieutics-builtin-plugins/agents-md",
-    "./maieutics-builtin-plugins/output-target"
+    "./maieutics-builtin-plugins/output-target",
+    "./maieutics-builtin-plugins/session-title"
   ],
   "unstable": [
     "fmt-component"

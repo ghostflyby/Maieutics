@@ -19,9 +19,12 @@ export const generate: SessionTitle = defineExtensionPoint(
       initialRequest: bound(context.initialRequest, 1500),
       latestAnswer: bound(context.latestAnswer, 1000),
       currentTitle: bound(context.currentTitle, 80),
+      profile: context.profile ?? null,
       options: context.options,
     });
+    const profile = context.profile ?? undefined;
     const result = await capabilities.model.complete({
+      ...(profile === undefined ? {} : { profile }),
       systemPrompt: INSTRUCTIONS,
       input: excerpt,
       maxOutputTokens: 96,

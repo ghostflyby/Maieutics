@@ -112,24 +112,25 @@ internal sealed class PluginMemoryCapabilities(MemoryStore? store)
             throw new PluginCapabilityException(
                 "memory_invalid_arguments", "A supplied memory note id must not be blank.");
         var memory = RequireStore();
-        if (id is not null)
-        {
-            if (memory.Find(scope, id) is null)
-                throw new PluginCapabilityException(
-                    "memory_not_found", $"No {MemoryStore.ScopeName(scope)} memory note matches '{id}'.");
-        }
-        else if (memory.List(scope).Count >= MemoryStore.MaximumNotesPerScope)
-        {
-            throw new PluginCapabilityException(
-                "memory_limit_reached",
-                $"The {MemoryStore.ScopeName(scope)} memory already holds {MemoryStore.MaximumNotesPerScope} notes.");
-        }
-
         try
         {
-            var note = memory.Write(scope, id, text);
+            var outcome = memory.TryWrite(scope, id, text);
+            if (outcome.Status == MemoryWriteStatus.NotFound)
+                throw new PluginCapabilityException(
+                    "memory_not_found", $"No {MemoryStore.ScopeName(scope)} memory note matches '{id}'.");
+            if (outcome.Status == MemoryWriteStatus.LimitReached)
+                throw new PluginCapabilityException(
+                    "memory_limit_reached",
+                    $"The {MemoryStore.ScopeName(scope)} memory already holds {MemoryStore.MaximumNotesPerScope} notes.");
+            var note = outcome.Note ??
+                       throw new PluginCapabilityException(
+                           "memory_unavailable", "The memory write completed without a stored note.");
             return Serialize(MemoryFunctions.ToView(scope, note),
                 PluginMemoryCapabilityJsonContext.Default.MemoryNoteView);
+        }
+        catch (PluginCapabilityException)
+        {
+            throw;
         }
         catch (ArgumentException exception)
         {

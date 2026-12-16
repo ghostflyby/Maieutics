@@ -22,6 +22,9 @@ public sealed class ScriptedChatClient(
     /// <summary>The instructions of each streamed request, null when unset.</summary>
     public List<string?> Instructions { get; } = [];
 
+    /// <summary>The call options of each streamed request.</summary>
+    public List<ChatOptions?> Options { get; } = [];
+
     public Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,
         ChatOptions? options = null,
@@ -41,6 +44,7 @@ public sealed class ScriptedChatClient(
         {
             Requests.Add(request);
             Instructions.Add(options?.Instructions);
+            Options.Add(options);
             response = _responses.Dequeue();
         }
 

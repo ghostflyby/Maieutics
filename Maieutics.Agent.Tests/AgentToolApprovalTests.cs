@@ -12,10 +12,9 @@ namespace Maieutics.Agent.Tests;
 public sealed class AgentToolApprovalTests
 {
     [Theory(Timeout = 30_000)]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task HooksRespectApprovalAndObserveEachInvocationOnce(bool approved, bool allowed)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LifecycleHooksObserveToolOutcomesAndNeverReceivePreInvokeEvents(bool approved)
     {
         var token = TestContext.Current.CancellationToken;
         var events = new List<AgentLifecycleEvent>();
@@ -31,7 +30,7 @@ public sealed class AgentToolApprovalTests
             {
                 events.Add(item);
                 if (item.Event == "tool.after") throw new InvalidOperationException();
-                return Task.FromResult(item.Event != "tool.before" || allowed);
+                return Task.FromResult(true);
             });
         foreach (var input in new[] { "Run it.", "Continue." })
         {
@@ -39,16 +38,16 @@ public sealed class AgentToolApprovalTests
             await ReadEventsAsync(run, token);
             await run.Completion.WaitAsync(token);
         }
-        Assert.Equal(approved && allowed, invoked);
+        Assert.Equal(approved, invoked);
         var expected = new List<string> { "created", "turn.beforeSubmit" };
-        if (approved) expected.Add("tool.before");
         if (invoked)
         {
             expected.Add("tool.after");
-            Assert.Equal(events[2].CallId, events[3].CallId);
-            Assert.Equal("succeeded", events[3].Status);
-            Assert.NotNull(events[3].Result);
+            var after = Assert.Single(events, item => item.Event == "tool.after");
+            Assert.Equal("succeeded", after.Status);
+            Assert.NotNull(after.Result);
         }
+        Assert.DoesNotContain(events, item => item.Event == "tool.before");
         expected.AddRange(["turn.completed", "turn.beforeSubmit", "turn.completed"]);
         Assert.Equal(expected, events.Select(item => item.Event));
     }
@@ -105,15 +104,21 @@ public sealed class AgentToolApprovalTests
             preInvoke: (_, _) => Task.FromResult(
                 AgentToolPreInvokeDecision.RequireApproval("Policy escalation.")));
 
+        var events = new List<AgentEvent>();
         foreach (var input in new[] { "First.", "Second." })
         {
             await using var run = await session.StartTurnAsync(AgentTurn.FromText(input), token);
-            await ReadEventsAsync(run, token);
+            events.AddRange(await ReadEventsAsync(run, token));
             await run.Completion.WaitAsync(token);
         }
 
         Assert.Equal(2, gate.Requests.Count);
         Assert.All(gate.Requests, static request => Assert.True(request.Escalated));
+        var resolved = events.OfType<AgentToolApprovalResolved>().ToArray();
+        Assert.Equal(2, resolved.Length);
+        Assert.All(resolved, static item => Assert.False(item.AlwaysAllow));
+        Assert.False(memory.IsAllowed(
+            session.Id, "guarded", scope: AgentToolApprovalScope.CommandPrefix("same")));
     }
 
     [Fact(Timeout = 30_000)]
@@ -138,6 +143,32 @@ public sealed class AgentToolApprovalTests
 
         Assert.Single(gate.Requests);
         Assert.False(invoked);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RequireApprovalWithoutAGateFailsClosed()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var invoked = false;
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "guarded")),
+            (_, _) => StreamAsync("Done."));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                ToolPreInvoke = (_, _) => Task.FromResult(
+                    AgentToolPreInvokeDecision.RequireApproval("Review required."))
+            },
+            tools: [CreateTool("guarded", () => invoked = true)]);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run it."), token);
+        var events = await ReadEventsAsync(run, token);
+        await run.Completion.WaitAsync(token);
+
+        Assert.False(invoked);
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("tool_denied", finished.Result.GetProperty("code").GetString());
     }
 
     [Theory(Timeout = 30_000)]

@@ -93,6 +93,68 @@ public sealed class PluginAgentHookTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task PreInvokeAggregatesDenyOverRequireApprovalOverAllow()
+    {
+        RequireSimulatedHost();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        await using var root = TempArea.Create("agent-hook-aggregate");
+        await using var approvals = TempArea.Create("agent-hook-aggregate-approvals");
+        await WritePluginAsync(root.Path,
+            """
+            {"entrypoints":{"worker":{"main":["./mod.ts"],"other":["./mod.ts"]}},
+             "inspections":{"agentHooks":{
+               "main":["AgentToolPreInvoke"],"other":["AgentToolPreInvoke"]}}}
+            """,
+            budget.Token);
+
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
+            root.Path, budget.Token, SeedApprovals(root.Path, approvals.Path));
+        var id = Path.GetFileName(root.Path);
+        harness.Manager.HandleHostMessage(
+            JsonSerializer.Serialize(new ReplEnvelope(1, ReplMessageType.ExtensionRegistry, null,
+                JsonSerializer.SerializeToElement(new
+                {
+                    plugins = new[]
+                    {
+                        new
+                        {
+                            pluginId = id, exportName = "main",
+                            extensionPoints = new[] { "AgentToolPreInvoke" }
+                        },
+                        new
+                        {
+                            pluginId = id, exportName = "other",
+                            extensionPoints = new[] { "AgentToolPreInvoke" }
+                        }
+                    },
+                    reloadEpochs = new Dictionary<string, int> { [id] = 0 }
+                })),
+                ReplControlJsonContext.Default.ReplEnvelope));
+        var hook = harness.Manager.CaptureToolPreInvokeHook();
+        Assert.NotNull(hook);
+        var before = new AgentLifecycleEvent("tool.before", Guid.NewGuid(), Guid.NewGuid(), null,
+            Guid.NewGuid(), "read", default);
+
+        var firstDecision = hook(before, budget.Token);
+        var firstInvoke = await ReadInvokeAsync(harness, "AgentToolPreInvoke", budget.Token);
+        Assert.Equal("main", firstInvoke.Payload?.GetProperty("exportName").GetString());
+        Reply(harness.Manager, firstInvoke, """{"value":{"decision":"allow"}}""");
+        var secondInvoke = await ReadInvokeAsync(harness, "AgentToolPreInvoke", budget.Token);
+        Assert.Equal("other", secondInvoke.Payload?.GetProperty("exportName").GetString());
+        Reply(harness.Manager, secondInvoke,
+            """{"value":{"decision":"requireApproval","reason":"Review first."}}""");
+        Assert.Equal(AgentToolPreInvokeAction.RequireApproval, (await firstDecision).Action);
+
+        var secondDecision = hook(before, budget.Token);
+        firstInvoke = await ReadInvokeAsync(harness, "AgentToolPreInvoke", budget.Token);
+        Reply(harness.Manager, firstInvoke, """{"value":{"decision":"requireApproval"}}""");
+        secondInvoke = await ReadInvokeAsync(harness, "AgentToolPreInvoke", budget.Token);
+        Reply(harness.Manager, secondInvoke,
+            """{"value":{"decision":"deny","reason":"Blocked by the second hook."}}""");
+        Assert.Equal(AgentToolPreInvokeAction.Deny, (await secondDecision).Action);
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task ApprovedWorkerCannotAddHooksWithoutDeclarationApproval()
     {
         RequireSimulatedHost();

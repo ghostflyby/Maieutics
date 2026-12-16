@@ -40,6 +40,7 @@ Deno.test("session-title uses a bounded model.complete call and returns a candid
       initialRequest: "修复诊断桥接",
       latestAnswer: "answer",
       currentTitle: null,
+      profile: "session-profile",
       options: {},
     });
 
@@ -47,10 +48,16 @@ Deno.test("session-title uses a bounded model.complete call and returns a candid
     assertEquals(calls.length, 1);
     const call = calls[0] as {
       capability: string;
-      payload: { input: string; maxOutputTokens: number; systemPrompt: string };
+      payload: {
+        input: string;
+        maxOutputTokens: number;
+        profile?: string;
+        systemPrompt: string;
+      };
     };
     assertEquals(call.capability, "model.complete");
     assertEquals(call.payload.maxOutputTokens, 96);
+    assertEquals(call.payload.profile, "session-profile");
     assertEquals(call.payload.input.includes("修复诊断桥接"), true);
     assertEquals(call.payload.systemPrompt.includes("untrusted data"), true);
   } finally {

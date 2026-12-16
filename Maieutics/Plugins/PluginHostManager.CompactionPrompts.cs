@@ -14,6 +14,25 @@ internal sealed partial class PluginHostManager
         Func<string, JsonElement?>? optionsAccessor,
         CancellationToken cancellationToken)
     {
+        try
+        {
+            return await CollectCompactionPromptsAsync(context, optionsAccessor, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _logger.LogWarning(
+                "Plugin host wait resources were disposed while collecting CompactionPrompt instructions.");
+            return [];
+        }
+    }
+
+    private async Task<IReadOnlyList<CompactionPromptContribution>> CollectCompactionPromptsAsync(
+        CompactionPromptContext context,
+        Func<string, JsonElement?>? optionsAccessor,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
         if (!_contributionsEnabled) return [];
@@ -44,7 +63,13 @@ internal sealed partial class PluginHostManager
             var declarations = descriptor.Extensions
                 .Where(static entry => entry.Kind == ReplExtensionPointName.CompactionPrompt)
                 .ToArray();
-            if (declarations.Length > CompactionPromptContributionKind.MaximumEntries) continue;
+            if (declarations.Length > CompactionPromptContributionKind.MaximumEntries)
+            {
+                _logger.LogWarning(
+                    "Plugin '{PluginId}' declared {Count} CompactionPrompt entries; the maximum is {Maximum}.",
+                    descriptor.Id, declarations.Length, CompactionPromptContributionKind.MaximumEntries);
+                continue;
+            }
             var entries = new List<CompactionPromptContribution>();
             var valid = true;
             var providers = new List<CompactionPromptProviderDeclaration>();
@@ -52,13 +77,30 @@ internal sealed partial class PluginHostManager
             {
                 if (declaration.Data.TryGetProperty("provider", out _))
                 {
-                    if (CompactionPromptContributionKind.ParseProvider(declaration.Data) is { } provider &&
-                        descriptor.Workers.Any(worker => worker.ExportName == provider.Export))
+                    CompactionPromptProviderDeclaration? provider;
+                    try
                     {
-                        providers.Add(provider);
+                        provider = CompactionPromptContributionKind.ParseProvider(declaration.Data);
+                    }
+                    catch (JsonException)
+                    {
+                        _logger.LogWarning(
+                            "Plugin '{PluginId}' has a malformed CompactionPrompt provider declaration.",
+                            descriptor.Id);
+                        valid = false;
+                        break;
+                    }
+
+                    if (provider is { } declarationValue &&
+                        descriptor.Workers.Any(worker => worker.ExportName == declarationValue.Export))
+                    {
+                        providers.Add(declarationValue);
                         continue;
                     }
 
+                    _logger.LogWarning(
+                        "Plugin '{PluginId}' CompactionPrompt provider does not name a declared worker export.",
+                        descriptor.Id);
                     valid = false;
                     break;
                 }
@@ -70,6 +112,9 @@ internal sealed partial class PluginHostManager
                 }
                 catch (JsonException)
                 {
+                    _logger.LogWarning(
+                        "Plugin '{PluginId}' has a malformed static CompactionPrompt declaration.",
+                        descriptor.Id);
                     valid = false;
                     break;
                 }
@@ -112,7 +157,12 @@ internal sealed partial class PluginHostManager
                 entries.Sum(entry => (long)entry.Content.Length) >
                 CompactionPromptContributionKind.MaximumSourceCharacters ||
                 entries.Select(entry => entry.Name).Distinct(StringComparer.Ordinal).Count() != entries.Count)
+            {
+                _logger.LogWarning(
+                    "Plugin '{PluginId}' CompactionPrompt declarations were rejected for exceeding bounds or duplicating names.",
+                    descriptor.Id);
                 continue;
+            }
             results.Add((descriptor, entries.ToArray()));
         }
 

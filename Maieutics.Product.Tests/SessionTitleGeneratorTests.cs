@@ -219,8 +219,13 @@ public sealed class SessionTitleGeneratorTests
         using var client = new ScriptedChatClient((_, _) => Text("answer"),
             (_, _) => Text("C# fallback"));
         var source = new TitleSource("Plugin title");
+        var profile = new AgentRunProfile(
+            client,
+            new AgentSessionOptions(),
+            new AgentModelIdentity(
+                new AgentModelProfileId("session-profile"), "test-provider", "test-model"));
         await using var manager = new MaieuticsAgentSessionManager(
-            new FixedProfileProvider(client), null, null,
+            new FixedProfileProvider(profile), null, null,
             NullLogger<MaieuticsAgentSessionManager>.Instance,
             titleMode: "auto", systemPrompts: source);
 
@@ -232,6 +237,27 @@ public sealed class SessionTitleGeneratorTests
         Assert.Equal("builtin:session-title", source.ProviderId);
         Assert.Equal("original request", source.Context?.InitialRequest);
         Assert.Equal("answer", source.Context?.LatestAnswer);
+        Assert.Equal("session-profile", source.Context?.Profile);
+        Assert.Single(client.Requests);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TimedOutTitleProviderSkipsTheCSharpFallback()
+    {
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        await using var area = TempArea.Create("title-provider-timeout");
+        using var client = new ScriptedChatClient((_, _) => Text("answer"),
+            (_, _) => Text("C# fallback"));
+        var source = new TitleSource(null, executed: false, timedOut: true);
+        await using var manager = new MaieuticsAgentSessionManager(
+            new FixedProfileProvider(client), null, null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance,
+            titleMode: "auto", systemPrompts: source);
+
+        await CommitAsync(manager.Resolve(manager.Id), "original request", budget.Token);
+        await manager.Titles.WaitForIdleAsync(budget.Token);
+
+        Assert.Equal("original request", manager.GetTitleState(manager.Id).Title);
         Assert.Single(client.Requests);
     }
 
@@ -283,7 +309,10 @@ public sealed class SessionTitleGeneratorTests
         }
     }
 
-    private sealed class TitleSource(string? result) : ISystemPromptSource, ISessionTitleSource
+    private sealed class TitleSource(
+        string? result,
+        bool executed = true,
+        bool timedOut = false) : ISystemPromptSource, ISessionTitleSource
     {
         internal string? ProviderId { get; private set; }
         internal SessionTitleContext? Context { get; private set; }
@@ -304,7 +333,9 @@ public sealed class SessionTitleGeneratorTests
             cancellationToken.ThrowIfCancellationRequested();
             Context = context;
             ProviderId = providerId;
-            return Task.FromResult(new SessionTitleCallResult(true, result));
+            return Task.FromResult(executed
+                ? new SessionTitleCallResult(true, result)
+                : new SessionTitleCallResult(false, null, timedOut));
         }
     }
 

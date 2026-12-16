@@ -332,6 +332,8 @@ export interface SessionTitleContext {
   readonly latestAnswer: string | null;
   /** Current display title, when the session already has one. */
   readonly currentTitle: string | null;
+  /** The session's resolved model profile id, when known. */
+  readonly profile?: string | null;
   /** Read-only options supplied by the kernel. */
   readonly options: Readonly<Record<string, unknown>>;
 }
@@ -868,7 +870,7 @@ export interface AgentEventIdentity {
   readonly runId: string;
 }
 
-/** Agent tool metadata after approval. Arguments require inspections.contentReadAll. */
+/** Agent tool metadata before approval. Arguments require inspections.contentReadAll. */
 export interface AgentToolContext extends AgentEventIdentity {
   /** Lifecycle event discriminator. */
   readonly event: "tool.before";

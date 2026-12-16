@@ -29,7 +29,7 @@ public sealed class PromptOrchestrationObservabilityTests
             "%prompts", manager.Id, TestContext.Current.CancellationToken);
 
         Assert.Contains("### Prompts", answer.Markdown);
-        Assert.Contains("builtin:session-title", answer.Markdown);
+        Assert.Contains("builtin:session-title-prompt", answer.Markdown);
         Assert.Contains("run kind `root`", answer.Markdown);
         Assert.Contains("`25`/`100` chars", answer.Markdown);
         Assert.Contains("`filtered`", answer.Markdown);

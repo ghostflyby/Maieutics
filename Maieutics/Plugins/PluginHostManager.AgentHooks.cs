@@ -26,8 +26,11 @@ internal sealed partial class PluginHostManager
                 var point = notification.Event switch
                 {
                     "tool.after" => ReplExtensionPointName.AgentToolPostInvoke,
-                    _ => ReplExtensionPointName.SessionLifecycle
+                    "created" or "resumed" or "forked" or "turn.beforeSubmit" or "turn.completed"
+                        => ReplExtensionPointName.SessionLifecycle,
+                    _ => null
                 };
+                if (point is null) return true;
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5), _timeProvider);
                 using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
                 foreach (var hook in hooks)

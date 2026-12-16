@@ -5,9 +5,9 @@ using Maieutics.Control;
 using Maieutics.DenoRepl;
 using Maieutics.Frontend;
 using Maieutics.Plugins;
+using Maieutics.Plugins.Contributions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
-using Maieutics.Plugins.Contributions;
 
 namespace Maieutics.Product.Tests;
 
@@ -150,6 +150,36 @@ public sealed class PluginApprovalTests
               "inspections": { "contentReadAll": true }
             }
             """);
+    }
+
+    [Fact]
+    public void CompanionCapabilitiesAndExtensionsAreNeverApprovalExempt()
+    {
+        const string denoJson = """{ "name": "@maieutics/companion" }""";
+        var baseline = LoadManifest(denoJson, "{}");
+        var baselineFingerprint = PluginDeclarationFingerprint.Compute(baseline);
+        Assert.True(PluginDeclarationFingerprint.IsApprovalExempt(baseline));
+
+        foreach (var declaration in new[]
+                 {
+                     """{ "capabilities": ["model.complete"] }""",
+                     """{ "capabilities": ["session.read"] }""",
+                     """{ "capabilities": ["memory.read"] }""",
+                     """{ "capabilities": ["memory.write"] }""",
+                     """
+                     {"extensions":{"SubagentProfile":[{"name":"researcher","description":"Read.",
+                       "instructions":"Explore.","tools":["read_text"]}]}}
+                     """,
+                     """
+                     {"extensions":{"CompactionPrompt":[{"name":"default","priority":0,"content":"Summarize."}]}}
+                     """,
+                     """{"extensions":{"SessionTitle":[{"provider":"main"}]}}"""
+                 })
+        {
+            var descriptor = LoadManifest(denoJson, declaration);
+            Assert.False(PluginDeclarationFingerprint.IsApprovalExempt(descriptor), declaration);
+            Assert.NotEqual(baselineFingerprint, PluginDeclarationFingerprint.Compute(descriptor));
+        }
     }
 
     [Fact]

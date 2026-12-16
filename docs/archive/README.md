@@ -14,6 +14,7 @@ Jupyter libraries were extracted to the standalone JupyterSharp repository and a
 - [Model Providers, Built-In Tools & Probing](providers-tools-and-probing.md) — provider capability matrix, Gemini/Azure support, three-tier endpoint capability probing and graceful fallback, and Model Provider plugin integration
 - [Performance, Dependencies & Documentation Platform](performance-dependencies-and-docs.md) — runtime/startup/SQLite/rendering performance, NativeAOT NuGet dependency policy, and VitePress + built-in Skill + `llms.txt` documentation platform
 - [Extensible Prompt Orchestration and Built-in Prompt Extensions](prompt-orchestration.md) — declarative segmented prompt orchestration pipeline, kernel `workspace.read` discovery capability, declarative `InstructionSurface` patterns, and built-in Deno prompt plugins (`builtin:agents-md`, `builtin:output-target`)
+- [Plugin Companion Capabilities and Agent Extension Surfaces](plugin-capabilities-and-agent-extensions.md) — companion capability APIs (`model.complete`, `session.read`, `memory.read`/`memory.write`), declarative subagent role presets (`SubagentProfile`), extensible history compaction (`CompactionPrompt` / `builtin:compaction`), pluginized session titling (`SessionTitle` / `builtin:session-title`), and monotonic tool-policy/scoped-approval extensions
 
 ## Frontend
 

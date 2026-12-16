@@ -1,6 +1,6 @@
 # Plugin Companion Capabilities and Agent Extension Surfaces
 
-This document defines the next wave of Maieutics plugin extensibility, building on the declarative segmented prompt orchestration and built-in Deno plugin architecture in [Prompt Orchestration](archive/prompt-orchestration.md). It introduces:
+This document defines the next wave of Maieutics plugin extensibility, building on the declarative segmented prompt orchestration and built-in Deno plugin architecture in [Prompt Orchestration](prompt-orchestration.md). It introduces:
 
 1. **Three foundational companion capability APIs** (`model.complete`, `session.read`, `memory.read`/`memory.write`) that extend `PluginCapabilityCatalog` and reuse the existing `PluginDeclarationFingerprint` / `PluginApprovalStore` security stack.
 2. **Four high-leverage Agent extension surfaces** — declarative subagent role presets (`SubagentProfile`), extensible history compaction (`CompactionPrompt`), pluginized automatic session titling (`SessionTitle`), and monotonic tool-policy/scoped-approval extensions (`AgentToolPreInvoke` three-way decisions and declarative plugin `Tool` `approvalScope`).

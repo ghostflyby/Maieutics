@@ -108,7 +108,7 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         ArgumentNullException.ThrowIfNull(request);
         return request.HumanApprovalAllowed
             ? RequestAsync(request.SessionId, request.RunId, request.ToolName, request.Reason, BuildPrompt(request),
-                request.Arguments, allowAlways: request.Scope is not null, cancellationToken)
+                request.Arguments, allowAlways: request.Scope is not null && !request.Escalated, cancellationToken)
             : ValueTask.FromResult(AgentToolApprovalDecision.Deny("This run has no human approval route."));
     }
 
@@ -164,7 +164,7 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
                     ? "The approval request timed out or was cancelled."
                     : "No frontend answered the approval request.");
             var decision = MapDecision(answer.Outcome, answer.RawValue ?? "", allowAlways);
-            if (decision is { Approved: true, AlwaysAllow: true } && scope is not null)
+            if (decision is { Approved: true, AlwaysAllow: true } && allowAlways && scope is not null)
             {
                 if (_memory is not { } memory)
                     return AgentToolApprovalDecision.Deny(ProcessExecution.SingleUseApprovalReason);

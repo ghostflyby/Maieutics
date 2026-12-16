@@ -102,6 +102,8 @@ export const ExtensionPoint: {
   readonly UiEvent: symbol;
   readonly Skills: symbol;
   readonly SystemPrompt: symbol;
+  readonly CompactionPrompt: symbol;
+  readonly SessionTitle: symbol;
   readonly ModelProviderAuth: symbol;
   readonly ChatProvider: symbol;
 } = {
@@ -120,6 +122,8 @@ export const ExtensionPoint: {
   UiEvent: Symbol.for(`${NAMESPACE}/ui.event`),
   Skills: Symbol.for(`${NAMESPACE}/skills.generate`),
   SystemPrompt: Symbol.for(`${NAMESPACE}/system.prompt`),
+  CompactionPrompt: Symbol.for(`${NAMESPACE}/compaction.prompt`),
+  SessionTitle: Symbol.for(`${NAMESPACE}/session.title`),
   ModelProviderAuth: Symbol.for(`${NAMESPACE}/model.provider.auth`),
   ChatProvider: Symbol.for(`${NAMESPACE}/model.provider.chat`),
 };
@@ -261,6 +265,112 @@ export type SystemPromptFunction = SystemPromptFunctionInput & {
 
 export type SystemPromptInput = SystemPromptObjectInput | SystemPromptFunctionInput;
 export type SystemPrompt = SystemPromptObject | SystemPromptFunction;
+
+/** One compaction instruction contributed by a plugin. */
+export interface CompactionPromptEntry {
+  /** Unique entry name within the contributing plugin (1-64 ASCII letters/digits/`-_.`). */
+  readonly name: string;
+  /** Literal compaction guidance; at most 4,096 characters. */
+  readonly content: string;
+  /** Intra-source ordering priority (`-1000`..`1000`, ascending). */
+  readonly priority?: number;
+}
+
+/** Context for one history-compaction instruction request. */
+export interface CompactionPromptContext {
+  /** Active workspace root, or `null` when no workspace is bound. */
+  readonly workspaceRoot: string | null;
+  /** Trigger: `"auto"` for automatic compaction, `"command"` for `/compact`, or a host-provided reason. */
+  readonly trigger: string;
+  /** Total committed turns before compaction. */
+  readonly turnCount: number;
+  /** Number of older turns replaced by the generated summary. */
+  readonly cutoffTurns: number;
+  /** Number of recent turns retained verbatim. */
+  readonly retainedTurns: number;
+  /** Maximum summary length the model may return. */
+  readonly maxSummaryCharacters: number;
+  /** Reserved; the kernel currently passes an empty object. */
+  readonly options: Readonly<Record<string, unknown>>;
+}
+
+/** Collects bounded compaction guidance for one run. */
+export interface CompactionPromptObjectInput {
+  /** Returns the compaction directives contributed by this provider. */
+  handler(
+    context: CompactionPromptContext,
+  ): CompactionPromptEntry[] | Promise<CompactionPromptEntry[]>;
+}
+
+/** Object-form `CompactionPrompt` extension point. */
+export interface CompactionPromptObject extends CompactionPromptObjectInput {
+  /** Marks this export as a `CompactionPrompt` provider. */
+  readonly [ExtensionPoint.CompactionPrompt]: true;
+}
+
+/** Handler signature for a `CompactionPrompt` export. */
+export type CompactionPromptFunctionInput = (
+  context: CompactionPromptContext,
+) => CompactionPromptEntry[] | Promise<CompactionPromptEntry[]>;
+
+/** Callable-form `CompactionPrompt` export. */
+export type CompactionPromptFunction = CompactionPromptFunctionInput & {
+  readonly [ExtensionPoint.CompactionPrompt]: true;
+};
+
+/** Input accepted by `defineExtensionPoint("CompactionPrompt", ...)`. */
+export type CompactionPromptInput = CompactionPromptObjectInput | CompactionPromptFunctionInput;
+
+/** The marked `CompactionPrompt` extension-point export. */
+export type CompactionPrompt = CompactionPromptObject | CompactionPromptFunction;
+
+/** Context for one session-title request; excerpts are sanitized by the kernel. */
+export interface SessionTitleContext {
+  /** First user request text, bounded by the kernel. */
+  readonly initialRequest: string;
+  /** Latest assistant answer excerpt, or `null` when unavailable. */
+  readonly latestAnswer: string | null;
+  /** Current display title, when the session already has one. */
+  readonly currentTitle: string | null;
+  /** The session's resolved model profile id, when known. */
+  readonly profile?: string | null;
+  /** Reserved; the kernel currently passes an empty object. */
+  readonly options: Readonly<Record<string, unknown>>;
+}
+
+/** Result of a `SessionTitle` attempt; a null title declines to name the session. */
+export interface SessionTitleResult {
+  /** The generated title, or `null` to keep the current title. */
+  readonly title: string | null;
+}
+
+/** Object-form `SessionTitle` extension point. */
+export interface SessionTitleObjectInput {
+  /** Generates one session title candidate, or `null` to decline naming. */
+  handler(context: SessionTitleContext): SessionTitleResult | Promise<SessionTitleResult>;
+}
+
+/** Object-form `SessionTitle` export. */
+export interface SessionTitleObject extends SessionTitleObjectInput {
+  /** Marks this export as a `SessionTitle` provider. */
+  readonly [ExtensionPoint.SessionTitle]: true;
+}
+
+/** Handler signature for a `SessionTitle` export. */
+export type SessionTitleFunctionInput = (
+  context: SessionTitleContext,
+) => SessionTitleResult | Promise<SessionTitleResult>;
+
+/** Callable-form `SessionTitle` export. */
+export type SessionTitleFunction = SessionTitleFunctionInput & {
+  readonly [ExtensionPoint.SessionTitle]: true;
+};
+
+/** Input accepted by `defineExtensionPoint("SessionTitle", ...)`. */
+export type SessionTitleInput = SessionTitleObjectInput | SessionTitleFunctionInput;
+
+/** The marked `SessionTitle` extension-point export. */
+export type SessionTitle = SessionTitleObject | SessionTitleFunction;
 
 /** One generated skill: the catalog entry plus an inline bounded body. */
 export interface SkillGeneration {
@@ -714,6 +824,14 @@ export interface ToolDefinitionPayload {
     readonly idempotent?: boolean;
     readonly openWorld?: boolean;
   };
+  /** Declarative top-level argument subset that identifies one scoped approval. */
+  readonly approvalScope?: PluginToolApprovalScope;
+}
+
+/** Declares which top-level argument properties identify one scoped approval. */
+export interface PluginToolApprovalScope {
+  /** Unique ASCII property names (1-64 characters each) hashed by the kernel. */
+  readonly keys: readonly string[];
 }
 
 /** The call response. `ok` values are rendered as the tool result's `value`. */
@@ -752,7 +870,7 @@ export interface AgentEventIdentity {
   readonly runId: string;
 }
 
-/** Agent tool metadata after approval. Arguments require inspections.contentReadAll. */
+/** Agent tool metadata before approval. Arguments require inspections.contentReadAll. */
 export interface AgentToolContext extends AgentEventIdentity {
   /** Lifecycle event discriminator. */
   readonly event: "tool.before";
@@ -763,6 +881,14 @@ export interface AgentToolContext extends AgentEventIdentity {
   /** Tool arguments, present only when `inspections.contentReadAll` is approved. */
   readonly arguments?: unknown;
 }
+
+/** The monotonic tool-policy decision returned by an `AgentToolPreInvoke` hook. */
+export type AgentToolPreInvokeDecision =
+  | { readonly allow: boolean; readonly reason?: string }
+  | {
+    readonly decision: "allow" | "deny" | "requireApproval";
+    readonly reason?: string;
+  };
 
 /** Only content observers receive the tool result envelope. */
 export interface AgentToolResultContext extends Omit<AgentToolContext, "event"> {
@@ -832,13 +958,16 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "Tool" ? ToolRequest
     : K extends "Skills" ? SkillsContext
     : K extends "SystemPrompt" ? SystemPromptContext
+    : K extends "CompactionPrompt" ? CompactionPromptContext
+    : K extends "SessionTitle" ? SessionTitleContext
     : K extends "ModelProviderAuth" ? ModelProviderAuthContext
     : K extends "ChatProvider" ? PluginChatStreamRequest
     : ToolPostInvokeContext;
   input: K extends "McpDiscover" ? McpDiscoverInput
     : K extends "McpAdjust" ? McpAdjustInput
     : K extends "PluginEvent" ? PluginEventInput
-    : K extends "AgentToolPreInvoke" ? LifecycleHandler<AgentToolContext, { allow: boolean }>
+    : K extends "AgentToolPreInvoke"
+      ? LifecycleHandler<AgentToolContext, AgentToolPreInvokeDecision>
     : K extends "AgentToolPostInvoke" ? LifecycleHandler<AgentToolResultContext, void>
     : K extends "Command" ? LifecycleHandler<CommandRequest, CommandResult>
     : K extends "ContextProvider" ? LifecycleHandler<ContextProviderRequest, ContextProviderResult>
@@ -849,13 +978,16 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "Tool" ? ToolImplementationInput
     : K extends "Skills" ? SkillsInput
     : K extends "SystemPrompt" ? SystemPromptInput
+    : K extends "CompactionPrompt" ? CompactionPromptInput
+    : K extends "SessionTitle" ? SessionTitleInput
     : K extends "ModelProviderAuth" ? ModelProviderAuthInput
     : K extends "ChatProvider" ? ChatProviderInput
     : ToolPostInvokeInput;
   impl: K extends "McpDiscover" ? McpDiscover
     : K extends "McpAdjust" ? McpAdjust
     : K extends "PluginEvent" ? PluginEvent
-    : K extends "AgentToolPreInvoke" ? LifecycleHandler<AgentToolContext, { allow: boolean }> & {
+    : K extends "AgentToolPreInvoke"
+      ? LifecycleHandler<AgentToolContext, AgentToolPreInvokeDecision> & {
         readonly [ExtensionPoint.AgentToolPreInvoke]: true;
       }
     : K extends "AgentToolPostInvoke" ? LifecycleHandler<AgentToolResultContext, void> & {
@@ -879,6 +1011,8 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "Tool" ? ToolImplementation
     : K extends "Skills" ? Skills
     : K extends "SystemPrompt" ? SystemPrompt
+    : K extends "CompactionPrompt" ? CompactionPrompt
+    : K extends "SessionTitle" ? SessionTitle
     : K extends "ModelProviderAuth" ? ModelProviderAuth
     : K extends "ChatProvider" ? ChatProvider
     : ToolPostInvoke;
@@ -902,6 +1036,7 @@ interface CapabilityPending {
 
 const capabilityPending = new Map<string, CapabilityPending>();
 let capabilitySequence = 0;
+const MODEL_COMPLETE_CAPABILITY_TIMEOUT_MS = 35_000;
 
 /**
  * Requests one kernel capability on behalf of this plugin worker. The call is
@@ -920,7 +1055,11 @@ export function callCapability<T = unknown>(
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       if (capabilityPending.delete(id)) {
-        reject(new Error(`The capability call '${capability}' did not settle within its budget.`));
+        const error = new Error(
+          `The capability call '${capability}' did not settle within its budget.`,
+        ) as Error & { code?: string };
+        error.code = "capability_timeout";
+        reject(error);
       }
     }, options?.timeoutMs ?? 30_000);
     capabilityPending.set(id, {
@@ -1013,6 +1152,124 @@ export interface WorkspaceCallOptions {
   readonly timeoutMs?: number;
 }
 
+/** Request for one bounded, tool-free auxiliary model completion. */
+export interface ModelCompleteRequest {
+  /** Configured model profile id, or omitted for the active default profile. */
+  readonly profile?: string;
+  /** Optional system instructions, at most 8,192 characters. */
+  readonly systemPrompt?: string;
+  /** User input text, at most 32,768 characters. */
+  readonly input: string;
+  /** Requested output token ceiling (default 256, clamped by the kernel to 1-2048). */
+  readonly maxOutputTokens?: number;
+}
+
+/** Result of one auxiliary model completion. */
+export interface ModelCompleteResult {
+  /** Generated text, at most 32,768 characters. */
+  readonly text: string;
+  /** Model identifier that produced the text. */
+  readonly modelId: string;
+  /** Whether the kernel truncated text at the response ceiling. */
+  readonly truncated: boolean;
+}
+
+/** One persisted memory note returned by `memory.read` or `memory.write`. */
+export interface MemoryNote {
+  /** Stable note identifier. */
+  readonly id: string;
+  /** Note scope: user-wide or workspace-project. */
+  readonly scope: "user" | "project";
+  /** Stored note text, bounded by the memory store. */
+  readonly text: string;
+  /** Creation timestamp. */
+  readonly createdAt: string;
+  /** Last mutation timestamp. */
+  readonly updatedAt: string;
+}
+
+/** Result of listing one memory scope. */
+export interface MemoryList {
+  /** Notes in the requested scope, oldest first. */
+  readonly notes: readonly MemoryNote[];
+  /** Whether the kernel truncated the listing. */
+  readonly truncated: boolean;
+}
+
+/** Input for creating or replacing one memory note. */
+export interface MemoryWriteInput {
+  /** Existing note id to replace; omit to create a new note. */
+  readonly id?: string;
+  /** Note text; the store preserves its existing size bounds. */
+  readonly text: string;
+}
+
+/** Result of deleting one memory note. */
+export interface MemoryDeleteResult {
+  /** Whether the note existed and was deleted. */
+  readonly deleted: boolean;
+  /** Identifier of the deleted note. */
+  readonly id: string;
+}
+
+/** Read-only session metadata exposed by `session.read`. */
+export interface SessionMetadata {
+  /** Canonical session identifier. */
+  readonly sessionId: string;
+  /** Display title, or `null` before a title exists. */
+  readonly title: string | null;
+  /** Effective title mode (`auto`, `initial`, or `manual`). */
+  readonly titleMode: string;
+  /** Whether the title was manually authored. */
+  readonly manualTitle: boolean;
+  /** Number of committed turns. */
+  readonly turnCount: number;
+  /** Model profile associated with the session, when known. */
+  readonly modelProfile: string | null;
+  /** Session creation time in ISO-8601 form, when stored. */
+  readonly createdAt: string | null;
+  /** Last activity time in ISO-8601 form, when stored. */
+  readonly updatedAt: string | null;
+}
+
+/** One sanitized committed-turn excerpt. */
+export interface SessionTurn {
+  /** Run that produced the turn. */
+  readonly runId: string;
+  /** First user text of the turn. */
+  readonly userText: string;
+  /** Last assistant text of the turn. */
+  readonly assistantText: string;
+  /** Turn timestamp in ISO-8601 form, when known. */
+  readonly createdAt: string | null;
+}
+
+/** Ordered committed-turn excerpts returned by `session.read`. */
+export interface SessionTurns {
+  /** Canonical session identifier. */
+  readonly sessionId: string;
+  /** Excerpts in chronological order. */
+  readonly turns: readonly SessionTurn[];
+  /** Whether the kernel truncated or omitted turns to satisfy bounds. */
+  readonly truncated: boolean;
+}
+
+/** Per-call options for bounded session metadata reads. */
+export interface SessionReadOptions {
+  /** Optional per-call timeout budget in milliseconds. */
+  readonly timeoutMs?: number;
+  /** Session to address; omitted reads the foreground session. */
+  readonly sessionId?: string;
+}
+
+/** Per-call options for bounded recent-turn reads. */
+export interface SessionTurnsOptions extends SessionReadOptions {
+  /** Maximum turns to return (default 6, capped at 16). */
+  readonly maxTurns?: number;
+  /** Maximum combined excerpt characters (default 16,384, capped at 32,768). */
+  readonly maxCharacters?: number;
+}
+
 /**
  * The kernel capability surface available to plugin workers. Every entry maps
  * to one catalogued capability; the kernel remains the sole grant authority.
@@ -1054,6 +1311,47 @@ export const capabilities: {
       uri: string,
       options?: WorkspaceCallOptions & { readonly maxBytes?: number },
     ): Promise<WorkspaceText>;
+  };
+  model: {
+    /** Runs one bounded, tool-free auxiliary completion. Requires `model.complete`;
+     * defaults to a 35-second outer timeout so the kernel's 30-second model budget reports
+     * `model_timeout`. */
+    complete(
+      request: ModelCompleteRequest,
+      options?: { readonly timeoutMs?: number },
+    ): Promise<ModelCompleteResult>;
+  };
+  session: {
+    /** Reads bounded metadata for the current or addressed session. Requires `session.read`. */
+    getMetadata(
+      options?: SessionReadOptions,
+    ): Promise<SessionMetadata>;
+    /** Reads sanitized recent turns for the current or addressed session. Requires `session.read`. */
+    getRecentTurns(
+      options?: SessionTurnsOptions,
+    ): Promise<SessionTurns>;
+  };
+  memory: {
+    /** Lists notes in one scope. Requires `memory.read`. */
+    list(scope: "user" | "project", options?: { readonly timeoutMs?: number }): Promise<MemoryList>;
+    /** Finds one note by scope and id. Requires `memory.read`. */
+    find(
+      scope: "user" | "project",
+      id: string,
+      options?: { readonly timeoutMs?: number },
+    ): Promise<MemoryNote>;
+    /** Creates or replaces one note. Requires `memory.write`. */
+    write(
+      scope: "user" | "project",
+      input: MemoryWriteInput,
+      options?: { readonly timeoutMs?: number },
+    ): Promise<MemoryNote>;
+    /** Deletes one note by scope and id. Requires `memory.write`. */
+    delete(
+      scope: "user" | "project",
+      id: string,
+      options?: { readonly timeoutMs?: number },
+    ): Promise<MemoryDeleteResult>;
   };
 } = {
   /** Invokes one script-callable kernel tool (the same registry REPL scripts
@@ -1124,6 +1422,83 @@ export const capabilities: {
         method: "readText",
         uri,
         ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+      }, options);
+    },
+  },
+
+  model: {
+    complete(
+      request: ModelCompleteRequest,
+      options?: { readonly timeoutMs?: number },
+    ): Promise<ModelCompleteResult> {
+      return callCapability<ModelCompleteResult>("model.complete", request, {
+        timeoutMs: options?.timeoutMs ?? MODEL_COMPLETE_CAPABILITY_TIMEOUT_MS,
+      });
+    },
+  },
+
+  session: {
+    getMetadata(
+      options?: SessionReadOptions,
+    ): Promise<SessionMetadata> {
+      return callCapability<SessionMetadata>("session.read", {
+        method: "getMetadata",
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+      }, options);
+    },
+
+    getRecentTurns(
+      options?: SessionTurnsOptions,
+    ): Promise<SessionTurns> {
+      return callCapability<SessionTurns>("session.read", {
+        method: "getRecentTurns",
+        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+        ...(options?.maxTurns === undefined ? {} : { maxTurns: options.maxTurns }),
+        ...(options?.maxCharacters === undefined ? {} : { maxCharacters: options.maxCharacters }),
+      }, options);
+    },
+  },
+
+  memory: {
+    list(
+      scope: "user" | "project",
+      options?: { readonly timeoutMs?: number },
+    ): Promise<MemoryList> {
+      return callCapability<MemoryList>("memory.read", { method: "list", scope }, options);
+    },
+
+    find(
+      scope: "user" | "project",
+      id: string,
+      options?: { readonly timeoutMs?: number },
+    ): Promise<MemoryNote> {
+      return callCapability<MemoryNote>("memory.read", { method: "find", scope, id }, options);
+    },
+
+    write(
+      scope: "user" | "project",
+      input: MemoryWriteInput,
+      options?: { readonly timeoutMs?: number },
+    ): Promise<MemoryNote> {
+      return callCapability<MemoryNote>("memory.write", {
+        method: "write",
+        scope,
+        input: {
+          ...(input.id === undefined ? {} : { id: input.id }),
+          text: input.text,
+        },
+      }, options);
+    },
+
+    delete(
+      scope: "user" | "project",
+      id: string,
+      options?: { readonly timeoutMs?: number },
+    ): Promise<MemoryDeleteResult> {
+      return callCapability<MemoryDeleteResult>("memory.write", {
+        method: "delete",
+        scope,
+        id,
       }, options);
     },
   },

@@ -102,6 +102,7 @@ public sealed record AgentToolApprovalRequest(
 {
     internal AgentToolApprovalScope? Scope { get; init; }
     internal bool HumanApprovalAllowed { get; init; } = true;
+    internal bool Escalated { get; init; }
 }
 
 /// <summary>The terminal decision for one approval request.</summary>

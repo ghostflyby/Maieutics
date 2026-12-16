@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
+using Maieutics.Execution;
 using Maieutics.Memory;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Skills;
@@ -60,8 +61,8 @@ internal sealed class SessionTitlePromptContributor : IPromptContributor
 {
     private static readonly IReadOnlyCollection<AgentRunKind> RootRuns = [AgentRunKind.Root];
 
-    public string Id => "builtin:session-title";
-    public string Source => "builtin:session-title";
+    public string Id => "builtin:session-title-prompt";
+    public string Source => "builtin:session-title-prompt";
     public PromptSourceKind SourceKind => PromptSourceKind.BuiltInCSharp;
     public PromptPhase Phase => PromptPhase.Session;
     public int Priority => 0;
@@ -115,6 +116,38 @@ internal sealed class SubagentTaskPromptContributor : IPromptContributor
                 "task",
                 context.TaskInstructions,
                 AppliesTo: new PromptApplicability(RunKinds: ChildRuns))]);
+    }
+}
+
+/// <summary>Lists enabled subagent profiles when the parent run can call agent_spawn.</summary>
+internal sealed class SubagentProfilesPromptContributor(SubagentProfileRegistry profiles)
+    : IPromptContributor, IPromptContributorGate
+{
+    public string Id => "builtin:subagent-profiles-prompt";
+    public string Source => "builtin:subagent-profiles-prompt";
+    public PromptSourceKind SourceKind => PromptSourceKind.BuiltInCSharp;
+    public PromptPhase Phase => PromptPhase.Catalog;
+    public int Priority => 0;
+
+    public bool IsActive(PromptComposeContext context, PromptContributorConfig? config)
+    {
+        return context.ToolNames.Contains("agent_spawn", StringComparer.Ordinal) &&
+               profiles.Snapshot().Any(static profile => profile.Enabled);
+    }
+
+    public Task<IReadOnlyList<PromptSegmentCandidate>> CollectAsync(
+        PromptComposeContext context,
+        PromptContributorConfig? config,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var active = profiles.Snapshot().Where(static profile => profile.Enabled).ToArray();
+        if (active.Length == 0 || !context.ToolNames.Contains("agent_spawn", StringComparer.Ordinal))
+            return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>([]);
+        var content = "Available subagent profiles for agent_spawn:\n" +
+                      string.Join('\n', active.Select(static profile => $"- {profile.Name}: {profile.Description}"));
+        return Task.FromResult<IReadOnlyList<PromptSegmentCandidate>>(
+            [new PromptSegmentCandidate("subagent-profiles", content)]);
     }
 }
 

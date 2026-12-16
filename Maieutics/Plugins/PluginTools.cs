@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -39,7 +40,8 @@ internal sealed record PluginToolDefinition(
     string Description,
     JsonElement InputSchema,
     TimeSpan Timeout,
-    PluginToolAnnotations Annotations)
+    PluginToolAnnotations Annotations,
+    IReadOnlyList<string>? ApprovalScopeKeys = null)
 {
     /// <summary>The default per-call budget when the declaration omits one.</summary>
     internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(120);
@@ -178,6 +180,7 @@ internal static partial class PluginToolProtocol
         }
 
         if (!TryReadAnnotations(name, payload, out var annotations, out error)) return false;
+        if (!TryReadApprovalScope(name, payload, out var approvalScopeKeys, out error)) return false;
 
         definition = new PluginToolDefinition(
             pluginId,
@@ -186,8 +189,63 @@ internal static partial class PluginToolProtocol
             description,
             schema.Clone(),
             timeout,
-            annotations);
+            annotations,
+            approvalScopeKeys);
         error = null;
+        return true;
+    }
+
+    private static bool TryReadApprovalScope(
+        string name,
+        JsonElement payload,
+        out IReadOnlyList<string>? keys,
+        [NotNullWhen(false)] out string? error)
+    {
+        keys = null;
+        error = null;
+        if (!payload.TryGetProperty("approvalScope", out var element) ||
+            element.ValueKind == JsonValueKind.Null)
+            return true;
+
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            error = $"The tool '{name}' approvalScope must be a JSON object.";
+            return false;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in element.EnumerateObject())
+            if (!seen.Add(field.Name) || field.Name != "keys")
+            {
+                error = $"The tool '{name}' approvalScope accepts only a 'keys' array.";
+                return false;
+            }
+
+        if (!element.TryGetProperty("keys", out var keysElement) ||
+            keysElement.ValueKind != JsonValueKind.Array ||
+            keysElement.GetArrayLength() is 0 or > 8)
+        {
+            error = $"The tool '{name}' approvalScope.keys must contain 1-8 property names.";
+            return false;
+        }
+
+        var result = new List<string>();
+        var unique = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in keysElement.EnumerateArray())
+        {
+            if (key.ValueKind != JsonValueKind.String ||
+                key.GetString() is not { Length: >= 1 and <= 64 } value ||
+                value.Any(static character => !char.IsAscii(character) || char.IsControl(character)) ||
+                !unique.Add(value))
+            {
+                error = $"The tool '{name}' approvalScope.keys must contain unique ASCII property names of 1-64 characters.";
+                return false;
+            }
+
+            result.Add(value);
+        }
+
+        keys = result;
         return true;
     }
 
@@ -357,7 +415,7 @@ internal sealed class PluginToolAIFunction(
     private static AdditionalPropertiesDictionary CreateProperties(PluginToolDefinition definition)
     {
         var annotations = definition.Annotations;
-        return new AdditionalPropertiesDictionary
+        var properties = new AdditionalPropertiesDictionary
         {
             // The Agent runtime's own narrow shape: Maieutics.Agent cannot reference this
             // executable's plugin types, so the bridge publishes the provider-neutral record.
@@ -368,6 +426,50 @@ internal sealed class PluginToolAIFunction(
             ["pluginId"] = definition.PluginId,
             ["exportName"] = definition.ExportName,
         };
+        if (definition.ApprovalScopeKeys is { Count: > 0 } keys)
+        {
+            properties[AgentToolApprovalScope.ResolverKey] =
+                (Func<JsonElement, AgentToolApprovalScope?>)(arguments => ComputeApprovalScope(definition, keys, arguments));
+        }
+
+        return properties;
+    }
+
+    private static AgentToolApprovalScope ComputeApprovalScope(
+        PluginToolDefinition definition,
+        IReadOnlyList<string> keys,
+        JsonElement arguments)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            foreach (var key in keys.OrderBy(static key => key, StringComparer.Ordinal))
+            {
+                writer.WritePropertyName(key);
+                writer.WriteStartObject();
+                var present = false;
+                JsonElement value = default;
+                if (arguments.ValueKind == JsonValueKind.Object &&
+                    arguments.TryGetProperty(key, out value))
+                    present = true;
+                writer.WriteBoolean("present", present);
+                if (present)
+                {
+                    writer.WritePropertyName("value");
+                    PluginDeclarationFingerprint.WriteCanonical(writer, value);
+                }
+
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndObject();
+        }
+
+        var digest = SHA256.HashData(buffer.ToArray());
+        return new AgentToolApprovalScope(
+            $"plugin:{definition.PluginId}:{definition.Name}",
+            Convert.ToHexStringLower(digest));
     }
 
     protected override async ValueTask<object?> InvokeCoreAsync(

@@ -30,6 +30,7 @@
 import { finishCall, installCancelListener, startCall } from "./callCancellation.ts";
 import {
   defineExtensionPoint,
+  type PluginToolApprovalScope,
   type ToolDefinitionPayload,
   type ToolDispatch,
   type ToolImplementation,
@@ -429,6 +430,8 @@ export interface ToolOptions<T> {
   readonly timeoutMs?: number;
   /** Classification hints for approval and presentation surfaces. */
   readonly annotations?: ToolAnnotations;
+  /** Declares the argument subset that identifies one scoped approval. */
+  readonly approvalScope?: PluginToolApprovalScope;
   /** Executes one validated call. Return a JSON-serializable value. */
   handler(input: T, context: ToolCallContext): unknown | Promise<unknown>;
 }
@@ -481,6 +484,40 @@ function NormalizeAnnotations(
   return Object.keys(normalized).length === 0 ? undefined : normalized;
 }
 
+function NormalizeApprovalScope(
+  toolName: string,
+  scope: PluginToolApprovalScope | undefined,
+): PluginToolApprovalScope | undefined {
+  if (scope === undefined) return undefined;
+  if (
+    scope === null || typeof scope !== "object" || Array.isArray(scope) ||
+    Object.keys(scope).some((key) => key !== "keys") ||
+    !Array.isArray(scope.keys) || scope.keys.length < 1 || scope.keys.length > 8
+  ) {
+    throw new TypeError(
+      `Tool '${toolName}' approvalScope must contain 1-8 keys.`,
+    );
+  }
+  const keys: string[] = [];
+  const unique = new Set<string>();
+  for (const value of scope.keys) {
+    if (
+      typeof value !== "string" || value.length < 1 || value.length > 64 ||
+      [...value].some((character) => {
+        const code = character.codePointAt(0) ?? 0;
+        return code > 0x7e || code < 0x20;
+      }) || unique.has(value)
+    ) {
+      throw new TypeError(
+        `Tool '${toolName}' approvalScope.keys must contain unique ASCII property names of 1-64 characters.`,
+      );
+    }
+    unique.add(value);
+    keys.push(value);
+  }
+  return { keys };
+}
+
 /**
  * Declares one model-callable tool. The returned value carries the `Tool` extension
  * point marker and is dispatched with the describe/call phases the kernel speaks.
@@ -519,6 +556,7 @@ export function defineTool<T>(options: ToolOptions<T>): Tool {
     throw new TypeError(`Tool '${options.name}' input schema must be a JSON object schema.`);
   }
   const annotations = NormalizeAnnotations(options.name, options.annotations);
+  const approvalScope = NormalizeApprovalScope(options.name, options.approvalScope);
 
   const definition: ToolDefinitionPayload = {
     name: options.name,
@@ -526,6 +564,7 @@ export function defineTool<T>(options: ToolOptions<T>): Tool {
     inputSchema,
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
     ...(annotations === undefined ? {} : { annotations }),
+    ...(approvalScope === undefined ? {} : { approvalScope }),
   };
 
   const dispatch: ToolDispatch = Object.assign(

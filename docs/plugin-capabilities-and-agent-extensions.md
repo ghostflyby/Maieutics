@@ -116,7 +116,7 @@ Allows built-in plugins, approved external plugins, and `maieutics.json` to defi
           "name": "researcher",
           "description": "Read-only codebase exploration and evidence gathering.",
           "instructions": "Explore the codebase using read-only tools and return concise file-and-line citations.",
-          "tools": ["read_text", "workspace_list", "workspace_search", "read_instructions"],
+          "tools": ["read_text", "list_directory", "search_text"],
           "excludeTools": ["agent_spawn"],
           "maxTurnDurationSeconds": 180,
           "maxDepth": 0
@@ -136,12 +136,12 @@ Allows built-in plugins, approved external plugins, and `maieutics.json` to defi
 - **Monotonic narrowing invariants**:
   - A profile **never** expands authority beyond the parent run or host configuration:
     - Effective allowed tools = `parentAdmittedTools ∩ (profile.tools ?? parentAdmittedTools) \ (profile.excludeTools ?? ∅) ∩ (caller.tools ?? parentAdmittedTools)`.
-    - Effective `MaxTurnDuration` = minimum positive duration among host `MaxChildTurnDuration`, `profile.maxTurnDuration`, and caller override.
+    - Effective `MaxTurnDuration` = minimum positive duration among host `MaxChildTurnDuration` and `profile.maxTurnDuration`.
     - Effective `MaxDepth` = `min(parent.MaxDepth - 1, profile.maxDepth)` when `profile.maxDepth` is set.
     - Effective `AgentSubagentSpec.Instructions` = `profile.instructions` followed by caller `instructions` (when both are non-empty), flowing through the existing `task` phase of `PromptOrchestrator`.
 - **Integration**:
   - `AgentSubagentFunctions.SpawnAsync` (`agent_spawn`) and `ReplControlHost.HandleSubagentSpawnAsync` (`SubagentSpawnRequest`) accept an optional `profile?: string` parameter; unknown or disabled profile names return typed `agent_spawn_invalid_arguments`.
-  - A C# companion `IPromptContributor` (`builtin:subagent-profiles`, `catalog` phase, applicable only when `agent_spawn` is in admitted tools and at least one profile is active) lists available profile names and short descriptions so the parent model can select them.
+  - A C# companion `IPromptContributor` (`builtin:subagent-profiles-prompt`, `catalog` phase, applicable only when `agent_spawn` is in admitted tools and at least one profile is active) lists available profile names and short descriptions so the parent model can select them.
   - Ship an optional built-in Deno plugin (`builtin:subagent-profiles`, static-only manifest requiring no worker process) or built-in defaults that users can enable, disable, or override in `maieutics.json` under `Subagents.Profiles`.
 
 ### 3.2 Extensible History Compaction (`CompactionPrompt`)
@@ -158,14 +158,15 @@ Extracts compaction guidance from the hardcoded `AgentSession.CompactionInstruct
     ```ts
     export interface CompactionPromptContext {
       readonly workspaceRoot: string | null;
-      readonly trigger: "auto" | "manual";
+      readonly trigger: "auto" | "command" | string;
       readonly turnCount: number;
       readonly cutoffTurns: number;
       readonly retainedTurns: number;
       readonly maxSummaryCharacters: number;
-      readonly options: Readonly<Record<string, unknown>>;
+      readonly options: Readonly<Record<string, unknown>>; // reserved: currently {}
     }
     ```
+  - `trigger` is `"auto"` for automatic compaction, `"command"` for `/compact`, or a host-provided reason.
   - Worker returns `{ name: string; content: string; priority?: number }[]` (max 8 entries, 4,096 chars per entry, 8,192 chars per plugin, 5-second total collection wait budget).
 - **Built-in plugin migration (`builtin:compaction`)**:
   - Ship `deno/maieutics-builtin-plugins/compaction/` (static or lightweight worker, zero Deno permissions) carrying the default coding-assistant compaction prompt.
@@ -184,18 +185,19 @@ Migrates the auxiliary prompt and LLM call in `Maieutics/Commands/SessionTitleGe
       readonly initialRequest: string;
       readonly latestAnswer: string | null;
       readonly currentTitle: string | null;
-      readonly options: Readonly<Record<string, unknown>>;
+      readonly profile?: string | null;
+      readonly options: Readonly<Record<string, unknown>>; // reserved: currently {}
     }
 
     export interface SessionTitleResult {
       readonly title: string | null;
     }
     ```
-  - The plugin uses `capabilities.model.complete` (e.g. `maxOutputTokens: 96`) to generate a candidate title and returns `{ title }`.
+  - The plugin passes the session's resolved `profile` to `capabilities.model.complete` (e.g. `maxOutputTokens: 96`) to generate a candidate title and returns `{ title }`.
   - The **kernel** validates and sanitizes the returned string through `SessionTitleGenerator.Normalize` (single plain line, ≤ 80 chars, no control chars, surrogate-safe) and re-checks `ControlRevision` before committing.
 - **Built-in plugin (`builtin:session-title`)**:
   - Declares `capabilities: ["model.complete"]` and `extensions.SessionTitle: [{ "provider": "main" }]`, with zero Deno permissions.
-  - If the plugin host is disabled/unavailable or the hook times out (10-second budget), `SessionTitleService` falls back gracefully (either to the existing C# generator when fallback is enabled, or skips naming without failing the turn).
+  - If the plugin host is disabled/unavailable, `SessionTitleService` falls back to the existing C# generator; a provider timeout skips naming rather than issuing a duplicate model request. The host waits beyond the configured model-completion timeout and does not fail the turn.
 - **Broader post-turn intelligence pattern**:
   - Because `SessionLifecycle` already fires on run completion, external plugins that declare `SessionLifecycle` + `session.read` + `model.complete` + `memory.write` can implement automatic memory extraction, session tagging, or audit summaries without requiring bespoke kernel hooks for each workflow.
 
@@ -285,6 +287,7 @@ Add NativeAOT-safe configuration sections to `MaieuticsOptions` (`maieutics.json
 - **Observability**:
   - `%status` and management snapshots expose active `SubagentProfile` names (and source/enabled state) alongside prompt orchestration contributors.
   - Compaction and title-generation diagnostics log only safe metadata (plugin ID, duration, status, character counts — never prompt contents, transcript excerpts, or model credentials).
+  - `CompactionPromptContext.options` and `SessionTitleContext.options` are reserved in this stage: the kernel forwards `{}` until configuration-level per-contributor options are added.
 
 ---
 
@@ -295,7 +298,7 @@ Each phase is independently testable and shippable:
 1. **Subagent Role Presets (`SubagentProfile`)**
    - Add `SubagentProfileContributionKind` to `ContributionKindCatalog` and `SubagentProfileRegistry` with monotonic narrowing rules.
    - Extend `agent_spawn` (`AgentSubagentFunctions`), `SubagentSpawnRequest` (`ReplControlHost.Model`), and `MaieuticsOptions.Subagents.Profiles`.
-   - Register the C# `builtin:subagent-profiles` companion `IPromptContributor` (when `agent_spawn` is admitted) and surface active profiles in management/status views.
+   - Register the C# `builtin:subagent-profiles-prompt` companion `IPromptContributor` (when `agent_spawn` is admitted) and surface active profiles in management/status views.
 2. **Monotonic Tool Policy and Plugin Tool Approval Scopes**
    - Upgrade `AgentToolPreInvoke` to three-way `{ decision: "allow" | "deny" | "requireApproval", reason? }` (backward-compatible with `{ allow: boolean }`) and run pre-invoke policy ahead of `ApproveAsync` in `AgentSession.cs` with monotonic escalation enforcement.
    - Add `approvalScope: { keys }` validation to `PluginToolProtocol` / `@maieutics/plugin-sdk` and attach kernel-hashed `AgentToolApprovalScope` resolvers to `PluginToolFunction`.

@@ -6,6 +6,7 @@ using Maieutics.Execution;
 using Maieutics.Plugins;
 using Maieutics.Prompts;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Product.Tests;
@@ -16,8 +17,6 @@ public sealed class BuiltInPromptPluginTests
     [Fact(Timeout = 120_000)]
     public async Task ColdStartCollectsAgentsMdAndOutputTargetWithoutAttribution()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(100));
         using var temp = TemporaryWorkspace.Create();
@@ -74,10 +73,24 @@ public sealed class BuiltInPromptPluginTests
     }
 
     [Fact(Timeout = 120_000)]
+    public async Task RealHostExposesTheStaticCompanionExtensions()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(100));
+        using var temp = TemporaryWorkspace.Create();
+        var workspace = Workspace.Create(temp.Path, temp.Path);
+        await using var host = await BuiltInHost.StartAsync(workspace, deadline.Token);
+
+        var compaction = await host.Manager.GetCompactionPromptsAsync(
+            new CompactionPromptContext(null, "auto", 2, 1, 1, 512), null, deadline.Token);
+        Assert.Contains(compaction, static entry => entry.Source == "builtin:compaction");
+        Assert.Contains(host.Manager.SnapshotSubagentProfiles(), static profile =>
+            profile.PluginId == "builtin:subagent-profiles" && profile.Declaration.Name == "researcher");
+    }
+
+    [Fact(Timeout = 120_000)]
     public async Task AgentsMdPromptOptionsSelectFilesAndClampCharacterBudgets()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(100));
         using var temp = TemporaryWorkspace.Create();
@@ -111,8 +124,6 @@ public sealed class BuiltInPromptPluginTests
     [Fact(Timeout = 120_000)]
     public async Task AgentsMdSectionsRespectTheKernelCeilingInsteadOfBeingRejected()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(100));
         using var temp = TemporaryWorkspace.Create();
@@ -131,8 +142,6 @@ public sealed class BuiltInPromptPluginTests
     [Fact(Timeout = 120_000)]
     public async Task ReenablingABuiltInPluginRestoresItsPromptProvider()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(100));
         using var temp = TemporaryWorkspace.Create();
@@ -161,8 +170,6 @@ public sealed class BuiltInPromptPluginTests
     [Fact(Timeout = 120_000)]
     public async Task ReadInstructionsToolWalksAncestorsAndReportsMissingTargets()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(100));
         using var temp = TemporaryWorkspace.Create();
@@ -204,8 +211,6 @@ public sealed class BuiltInPromptPluginTests
     [Fact(Timeout = 120_000)]
     public async Task AgentsMdReadsHealthyMountedProjectsAndSkipsWithheldLinks()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(100));
         using var temp = TemporaryWorkspace.Create();
@@ -254,8 +259,6 @@ public sealed class BuiltInPromptPluginTests
     [Fact(Timeout = 120_000)]
     public async Task AgentsMdFailsClosedWhenAProjectIdentityChangesAfterTheSnapshot()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(100));
         using var temp = TemporaryWorkspace.Create();
@@ -279,8 +282,6 @@ public sealed class BuiltInPromptPluginTests
     [Fact(Timeout = 120_000)]
     public async Task ReadInstructionsToolBoundsTheAncestorChain()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The plugin host harness attaches over a Unix-socket control channel.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(100));
         using var temp = TemporaryWorkspace.Create();
@@ -356,10 +357,10 @@ public sealed class BuiltInPromptPluginTests
 
     private sealed class BuiltInHost : IAsyncDisposable
     {
-        private readonly WebApplication _application;
+        private readonly IAsyncDisposable _application;
         private readonly TempArea _area;
 
-        private BuiltInHost(WebApplication application, TempArea area, PluginHostManager manager)
+        private BuiltInHost(IAsyncDisposable application, TempArea area, PluginHostManager manager)
         {
             _application = application;
             _area = area;
@@ -371,50 +372,36 @@ public sealed class BuiltInPromptPluginTests
         internal static async Task<BuiltInHost> StartAsync(Workspace workspace, CancellationToken cancellationToken)
         {
             var area = TempArea.Create("builtin-prompt-host");
-            var pluginsRoot = Path.Combine(area.Path, "plugins");
-            Directory.CreateDirectory(pluginsRoot);
-            var socketPath = ReplControlHost.CreateSocketPath();
-            var registry = new ReplControlSessionRegistry();
-            var manager = new PluginHostManager(
-                pluginsRoot,
-                Path.Combine(area.Path, "data"),
-                socketPath,
-                new DenoReplOptions { Executable = "deno" },
-                new PluginHostModule(),
-                registry,
-                NullLogger<PluginHostManager>.Instance,
-                NullLoggerFactory.Instance,
-                TimeProvider.System,
-                pluginApprovalsPath: Path.Combine(area.Path, "approvals.json"),
-                workspaceCapabilities: new PluginWorkspaceCapabilities(workspace),
-                includeBuiltInPlugins: true);
-            var controlHost = new ReplControlHost(
-                socketPath,
-                registry,
-                NullLogger<ReplControlHost>.Instance,
-                pluginHosts: manager);
-            var application = await ReplControlTestHost.StartAsync(socketPath, controlHost, cancellationToken);
+            IAsyncDisposable? application = null;
             try
             {
-                await manager.StartAsync(cancellationToken);
+                var configurationFile = Path.Combine(area.Path, "maieutics.json");
+                await File.WriteAllTextAsync(
+                    configurationFile, """{"Maieutics":{}}""", cancellationToken);
+                var host = MaieuticsHost.CreateApplication(
+                    [
+                        "--config", configurationFile,
+                        "--Maieutics:DataRoot", Path.Combine(area.Path, "data"),
+                        "--workspace", workspace.RootPath
+                    ]);
+                application = host;
+                await host.StartAsync(cancellationToken);
+                var manager = host.Services.GetRequiredService<PluginHostManager>();
                 await manager.WaitUntilReadyAsync(cancellationToken);
+                return new BuiltInHost(host, area, manager);
             }
             catch
             {
-                await manager.DisposeAsync();
-                await application.DisposeAsync();
-                await TempArea.DeleteAsync(area.Path, CancellationToken.None);
+                if (application is not null) await application.DisposeAsync();
+                await area.DisposeAsync();
                 throw;
             }
-
-            return new BuiltInHost(application, area, manager);
         }
 
         public async ValueTask DisposeAsync()
         {
-            await Manager.DisposeAsync();
             await _application.DisposeAsync();
-            await TempArea.DeleteAsync(_area.Path, CancellationToken.None);
+            await _area.DisposeAsync();
         }
     }
 }

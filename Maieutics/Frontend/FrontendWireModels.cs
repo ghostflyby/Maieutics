@@ -91,7 +91,14 @@ internal sealed record FrontendManagementCapability(int Version, bool Checkpoint
 internal sealed record FrontendManagementSnapshot(long ConfigurationVersion, string ReloadOutcome, long ReloadAttempt,
     FrontendSessionProfile Profile, string WorkspaceRoot, FrontendProject[] Projects, FrontendMcpStatus[] Mcp,
     FrontendPermissionStatus[] Permissions, string PluginHostState, FrontendPluginStatus[] Plugins,
-    FrontendSandboxStatus? Sandbox = null, FrontendPromptOrchestration? Prompts = null);
+    FrontendSandboxStatus? Sandbox = null, FrontendPromptOrchestration? Prompts = null,
+    FrontendSubagentProfile[]? SubagentProfiles = null);
+
+internal sealed record FrontendSubagentProfile(
+    string Name,
+    string Source,
+    bool IsBuiltIn,
+    bool Enabled);
 internal sealed record FrontendSandboxStatus(string Mode, bool LauncherAvailable, string? Launcher, string Detail)
 {
     public string? ReadMode { get; init; }
@@ -1022,6 +1029,7 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendPromptContributor))]
 [JsonSerializable(typeof(FrontendPromptReport))]
 [JsonSerializable(typeof(FrontendPromptEntryReport))]
+[JsonSerializable(typeof(FrontendSubagentProfile))]
 [JsonSerializable(typeof(FrontendProjectMountRequest))]
 [JsonSerializable(typeof(FrontendPermissionReport))]
 [JsonSerializable(typeof(FrontendPermissionUpdateRequest))]

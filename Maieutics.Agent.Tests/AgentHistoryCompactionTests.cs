@@ -113,6 +113,66 @@ public sealed class AgentHistoryCompactionTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task CustomCompositionReceivesRequestMetadataAndSuppliesInstructions()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var client = new CompactionChatClient("summary");
+        var requests = new List<AgentCompactionComposeRequest>();
+        var session = new AgentSession(
+            new FixedProfileProvider(new AgentRunProfile(client, new AgentSessionOptions
+            {
+                CompactionRetainTurns = 1,
+                ComposeCompactionInstructions = (request, _) =>
+                {
+                    requests.Add(request);
+                    return Task.FromResult("CUSTOM COMPACTION INSTRUCTIONS");
+                }
+            })));
+        await CompleteTurnAsync(session, "one", token);
+        await CompleteTurnAsync(session, "two", token);
+
+        await session.CompactHistoryAsync("manual", token);
+
+        var request = Assert.Single(requests);
+        Assert.Equal(session.Id, request.SessionId);
+        Assert.Equal("manual", request.Trigger);
+        Assert.Equal(2, request.TurnCount);
+        Assert.Equal(1, request.CutoffTurns);
+        Assert.Equal(1, request.RetainedTurns);
+        Assert.Equal("CUSTOM COMPACTION INSTRUCTIONS", client.LastCompactionOptions?.Instructions);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task EmptyOversizedOrFailingCompositionFallsBackToDefault()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var cases = new Func<AgentCompactionComposeRequest, CancellationToken, Task<string>>[]
+        {
+            static (_, _) => Task.FromResult(string.Empty),
+            static (_, _) => Task.FromResult(new string('x', 16_385)),
+            static (_, _) => Task.FromException<string>(new InvalidOperationException("host failed"))
+        };
+        foreach (var compose in cases)
+        {
+            var client = new CompactionChatClient("summary");
+            var session = new AgentSession(
+                new FixedProfileProvider(new AgentRunProfile(client, new AgentSessionOptions
+                {
+                    CompactionRetainTurns = 1,
+                    ComposeCompactionInstructions = compose
+                })));
+            await CompleteTurnAsync(session, "one", token);
+            await CompleteTurnAsync(session, "two", token);
+
+            await session.CompactHistoryAsync("manual", token);
+
+            Assert.Contains(
+                "You compress an ongoing coding-assistant conversation",
+                client.LastCompactionOptions?.Instructions);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task EvictionEmitsTypedTrimNotification()
     {
         var token = TestContext.Current.CancellationToken;
@@ -194,6 +254,7 @@ public sealed class AgentHistoryCompactionTests
     {
         private readonly Lock _gate = new();
         private IReadOnlyList<ChatMessage> _lastStreamingRequest = [];
+        private ChatOptions? _lastCompactionOptions;
 
         internal int SummaryCalls { get; private set; }
 
@@ -202,13 +263,22 @@ public sealed class AgentHistoryCompactionTests
             get { lock (_gate) return _lastStreamingRequest; }
         }
 
+        internal ChatOptions? LastCompactionOptions
+        {
+            get { lock (_gate) return _lastCompactionOptions; }
+        }
+
         public Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions? options = null,
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            lock (_gate) SummaryCalls++;
+            lock (_gate)
+            {
+                SummaryCalls++;
+                _lastCompactionOptions = options;
+            }
             return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, summary)));
         }
 

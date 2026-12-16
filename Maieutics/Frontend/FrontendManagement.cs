@@ -50,7 +50,11 @@ internal sealed class FrontendManagement(
             snapshot.Plugins.State.ToString(),
             plugins.GetStatus(),
             ToSandbox(sandboxPolicy.GetStatus()),
-            sessionManager is null ? null : ToPromptOrchestration(sessionManager, id));
+            sessionManager is null ? null : ToPromptOrchestration(sessionManager, id),
+            snapshot.SubagentProfiles?
+                .Select(static profile => new FrontendSubagentProfile(
+                    profile.Name, profile.Source, profile.IsBuiltIn, profile.Enabled))
+                .ToArray());
     }
 
     private static FrontendPromptOrchestration ToPromptOrchestration(

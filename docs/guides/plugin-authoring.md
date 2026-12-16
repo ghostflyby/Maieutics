@@ -57,6 +57,109 @@ const agents = await capabilities.workspace.readText("workspace://local/AGENTS.m
 `stat` reports existence and file size; `listEntries` is bounded by depth and
 entry count; `readText` returns strict UTF-8 within a bounded byte range.
 
+## Auxiliary model calls, session context, and memory
+
+The kernel exposes bounded helper capabilities so a plugin can summarize,
+classify, read recent session context, or manage scoped memory without provider
+keys or Deno filesystem grants. Declare exactly the capabilities the handler
+uses.
+
+```json
+{
+  "capabilities": ["model.complete", "session.read", "memory.read", "memory.write"]
+}
+```
+
+```ts
+import { capabilities } from "@maieutics/plugin-sdk"
+
+const metadata = await capabilities.session.getMetadata()
+const turns = await capabilities.session.getRecentTurns({ maxTurns: 4 })
+const completion = await capabilities.model.complete({
+  input: "Summarize the recent work.",
+  maxOutputTokens: 256,
+})
+const notes = await capabilities.memory.list("user")
+await capabilities.memory.write("project", { text: "Preserve the migration order." })
+```
+
+`model.complete` runs without tools, never mutates the transcript, and is
+bounded by the configured per-plugin concurrency, output-token, and time
+limits. `session.read` returns metadata and sanitized committed-turn excerpts
+for the foreground session or a named `sessionId`, never reasoning blocks,
+system prompts, or attachments. `memory.read` lists and finds notes;
+`memory.write` creates, replaces, and deletes them. Call options accept a
+per-call `timeoutMs`; omit `sessionId` to read the foreground session. Failures
+use typed codes such as `model_rate_limited`, `session_not_found`, and
+`memory_not_found`.
+
+## Compaction, title, and subagent contributions
+
+Static `CompactionPrompt` entries and worker providers add bounded guidance to
+history compaction. The kernel orders them by priority and plugin identity and
+falls back to its built-in instructions when no replacement is available.
+
+```json
+{
+  "extensions": {
+    "CompactionPrompt": [
+      { "name": "notebook-state", "priority": 10, "content": "Preserve active variable names." }
+    ]
+  }
+}
+```
+
+`SessionTitle` worker providers receive sanitized excerpts and return
+`{ title }`, or `{ title: null }` to keep the current title. The kernel still
+owns title precedence, manual overrides, and revision fencing. `SubagentProfile`
+declarations define reusable `agent_spawn` role presets; profiles can only
+narrow the parent's tools and budgets, and `maieutics.json` can disable or
+override them.
+
+## Tool policy hooks and scoped approvals
+
+An `AgentToolPreInvoke` hook runs before the approval gate and returns `allow`,
+`deny`, or `requireApproval`. Declaring the hook in `inspections.agentHooks`
+authorizes its worker export; `arguments` are present only with
+`inspections.contentReadAll`.
+
+```json
+{
+  "entrypoints": { "worker": { "main": ["./mod.ts"] } },
+  "inspections": { "agentHooks": { "main": ["AgentToolPreInvoke"] } }
+}
+```
+
+```ts
+import { defineExtensionPoint } from "@maieutics/plugin-sdk"
+
+export const policy = defineExtensionPoint("AgentToolPreInvoke", ({ tool }) =>
+  tool === "write_text"
+    ? { decision: "requireApproval", reason: "Review the write first." }
+    : { decision: "allow" }
+)
+```
+
+The older `{ allow: boolean }` result remains accepted. `requireApproval`
+always prompts even when the policy or a remembered `AlwaysAllow` would
+otherwise allow the call, and that approval is not remembered for later calls.
+
+Plugin tools can declare a scoped approval key set on `defineTool`; the kernel
+hashes the declared argument properties so an always-allow decision applies only
+to the same target.
+
+```ts
+import { defineTool, schema } from "@maieutics/plugin-sdk"
+
+const edit = defineTool({
+  name: "edit_document",
+  description: "Edit one document.",
+  input: schema.object({ path: schema.string(), text: schema.string() }),
+  approvalScope: { keys: ["path"] },
+  handler: ({ text }) => ({ edited: text.length }),
+})
+```
+
 ## Protecting instruction files
 
 Declare `InstructionSurface` patterns to extend the files that require an

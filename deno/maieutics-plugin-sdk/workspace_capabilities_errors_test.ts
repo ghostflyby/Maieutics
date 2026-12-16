@@ -57,6 +57,14 @@ Deno.test("workspace errors preserve kernel codes and timeout budgets", async ()
       (timeout as Error).message.includes("did not settle within its budget"),
       true,
     );
+    assertEquals((timeout as Error & { code?: string }).code, "capability_timeout");
+    let modelTimeout: unknown;
+    try {
+      await capabilities.model.complete({ input: "hello" }, { timeoutMs: 10 });
+    } catch (error) {
+      modelTimeout = error;
+    }
+    assertEquals((modelTimeout as Error & { code?: string }).code, "capability_timeout");
   } finally {
     if (original) Object.defineProperty(globalThis, "self", original);
     else Reflect.deleteProperty(globalThis, "self");

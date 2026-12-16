@@ -346,6 +346,52 @@ Deno.test("a partial annotation block keeps only the declared members", async ()
   assertEquals(definition.annotations, { readOnly: true });
 });
 
+Deno.test("approvalScope is normalized and validated at load time", async () => {
+  const tool = defineTool({
+    name: "scoped",
+    description: "Scoped edits.",
+    input: schema.object({ path: schema.string() }),
+    approvalScope: { keys: ["path"] },
+    handler: () => null,
+  });
+
+  const definition = await tool({ phase: "describe" });
+  assertEquals(definition.approvalScope, { keys: ["path"] });
+  assertThrows(
+    () =>
+      defineTool({
+        name: "empty-scope",
+        description: "Empty scope.",
+        input: schema.object({}),
+        approvalScope: { keys: [] },
+        handler: () => null,
+      }),
+    TypeError,
+  );
+  assertThrows(
+    () =>
+      defineTool({
+        name: "duplicate-scope",
+        description: "Duplicate keys.",
+        input: schema.object({}),
+        approvalScope: { keys: ["path", "path"] },
+        handler: () => null,
+      }),
+    TypeError,
+  );
+  assertThrows(
+    () =>
+      defineTool({
+        name: "unicode-scope",
+        description: "Non-ASCII keys.",
+        input: schema.object({}),
+        approvalScope: { keys: ["é"] },
+        handler: () => null,
+      }),
+    TypeError,
+  );
+});
+
 Deno.test("an empty annotation object is normalized away", async () => {
   const tool = defineTool({
     name: "empty-hints",

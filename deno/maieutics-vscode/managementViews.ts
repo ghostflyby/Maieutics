@@ -30,6 +30,15 @@ export function managementSummary(state: ManagementSnapshot): string {
       `Plugin ${plugin.name} · ${plugin.state} · ${plugin.workers} workers`
     ),
     ...(state.prompts ? promptSummary(state.prompts) : []),
+    ...(state.subagentProfiles?.length
+      ? [
+        `Subagent profiles ${
+          state.subagentProfiles.map((profile) =>
+            `${profile.name} (${profile.source}${profile.enabled ? "" : ", disabled"})`
+          ).join(", ")
+        }`,
+      ]
+      : []),
     ...(state.sandbox ? [sandboxSummary(state.sandbox)] : []),
   ].join("\n");
 }

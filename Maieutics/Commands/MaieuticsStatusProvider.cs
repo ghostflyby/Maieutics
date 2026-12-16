@@ -16,7 +16,8 @@ internal sealed class MaieuticsStatusProvider(
     PluginHostManager pluginHosts,
     IMaieuticsMcpController mcpController,
     DenoReplRegistry replRegistry,
-    SkillCatalog skillCatalog)
+    SkillCatalog skillCatalog,
+    SubagentProfileRegistry? subagentProfiles = null)
 {
     private readonly IMaieuticsMcpController _mcpController =
         mcpController ?? throw new ArgumentNullException(nameof(mcpController));
@@ -49,6 +50,10 @@ internal sealed class MaieuticsStatusProvider(
                 contributors.Count(static contributor => contributor.Enabled),
                 promptSessions.PromptReports.Get(_session.Id));
         }
+        var profiles = subagentProfiles?.Snapshot()
+            .Select(static profile => new SubagentProfileStatus(
+                profile.Name, profile.Source, profile.IsBuiltIn, profile.Enabled))
+            .ToArray();
 
         return new MaieuticsStatusSnapshot(
             _runtimeConfiguration.GetStatus(),
@@ -61,7 +66,8 @@ internal sealed class MaieuticsStatusProvider(
                 skills.Count(SkillSource.Workspace),
                 skills.Count(SkillSource.User),
                 skills.Diagnostics.Length),
-            prompts);
+            prompts,
+            profiles);
     }
 }
 
@@ -78,6 +84,13 @@ internal sealed record PromptStatus(
     int EnabledContributors,
     PromptCompositionReport? LatestReport);
 
+/// <summary>One resolved subagent profile exposed by status and management surfaces.</summary>
+internal sealed record SubagentProfileStatus(
+    string Name,
+    string Source,
+    bool IsBuiltIn,
+    bool Enabled);
+
 internal sealed record MaieuticsStatusSnapshot(
     MaieuticsRuntimeStatus Runtime,
     WorkspaceSnapshot Workspace,
@@ -85,4 +98,5 @@ internal sealed record MaieuticsStatusSnapshot(
     IReadOnlyList<MaieuticsMcpServerInfo> McpServers,
     DenoReplListResult Repls,
     SkillCatalogStatus? Skills = null,
-    PromptStatus? Prompts = null);
+    PromptStatus? Prompts = null,
+    SubagentProfileStatus[]? SubagentProfiles = null);

@@ -1,4 +1,5 @@
 using Maieutics.Agent;
+using Maieutics.Execution;
 using Maieutics.Permissions;
 using Maieutics.Processes;
 using Maieutics.Prompts;
@@ -26,6 +27,18 @@ internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IM
 
     /// <summary>Resolves one contributor's live prompt configuration from the active snapshot.</summary>
     PromptContributorConfig? ResolvePromptContributor(string contributorId);
+
+    /// <summary>The active configuration's subagent profile overrides, in ordinal name order.</summary>
+    IReadOnlyList<SubagentProfileOverride> SnapshotSubagentProfileOverrides();
+
+    /// <summary>The active limits for plugin auxiliary model completions.</summary>
+    PluginModelCompleteSettings GetPluginModelCompleteSettings();
+
+    /// <summary>Whether the named compaction-prompt contributor is enabled.</summary>
+    bool IsCompactionContributorEnabled(string contributorId);
+
+    /// <summary>The active SessionTitle provider plugin id.</summary>
+    string GetSessionTitleProviderId();
 
     /// <summary>The preset bound from the active configuration generation.</summary>
     PermissionPreset ConfiguredPermissionPreset { get; }
@@ -64,6 +77,12 @@ internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IM
     /// <summary>Clears every persisted endpoint probe entry.</summary>
     void ClearEndpointProbes();
 }
+
+/// <summary>The active, validated <c>model.complete</c> limits.</summary>
+internal sealed record PluginModelCompleteSettings(
+    int MaxConcurrentPerPlugin,
+    int MaxOutputTokens,
+    TimeSpan Timeout);
 
 internal interface IMaieuticsModelProfileController
 {

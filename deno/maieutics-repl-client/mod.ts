@@ -135,6 +135,8 @@ export interface SubagentSpawnOptions {
   instructions?: string;
   /** Names of parent-registered tools the subagent may use; omitted means all. */
   tools?: string[];
+  /** Named subagent profile; omitted uses the parent's unprofiled settings. */
+  profile?: string;
   /** The REPL session presenting the request; defaults to the environment-provided session. */
   sessionId?: string;
 }
@@ -871,6 +873,7 @@ function createModel(
           input: options.input,
           ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
           ...(options.tools === undefined ? {} : { tools: options.tools }),
+          ...(options.profile === undefined ? {} : { profile: options.profile }),
           sessionId: options.sessionId ?? resolveSession(),
         },
         undefined,

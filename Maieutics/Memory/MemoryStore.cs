@@ -17,6 +17,22 @@ internal enum MemoryScope
 /// <summary>One durable memory note.</summary>
 internal sealed record MemoryNote(string Id, string Text, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 
+/// <summary>The outcome of one atomic memory write attempt.</summary>
+internal enum MemoryWriteStatus
+{
+    /// <summary>The note was created or replaced.</summary>
+    Stored,
+
+    /// <summary>An explicit note id was not present in the scope.</summary>
+    NotFound,
+
+    /// <summary>The scope already holds the maximum number of notes.</summary>
+    LimitReached
+}
+
+/// <summary>One atomic memory write result.</summary>
+internal sealed record MemoryWriteOutcome(MemoryNote? Note, MemoryWriteStatus Status);
+
 /// <summary>
 ///     Owns the structured, user-inspectable memory layer: user-scoped notes and notes scoped
 ///     to the active workspace. The store persists one atomic JSON document under the Agent
@@ -58,6 +74,23 @@ internal sealed class MemoryStore
     /// <summary>Creates or replaces one note, returning the stored value.</summary>
     internal MemoryNote Write(MemoryScope scope, string? id, string text)
     {
+        var outcome = TryWrite(scope, id, text);
+        return outcome.Status switch
+        {
+            MemoryWriteStatus.Stored => outcome.Note ??
+                throw new InvalidOperationException("The memory write completed without a stored note."),
+            MemoryWriteStatus.NotFound =>
+                throw new InvalidOperationException($"No {ScopeName(scope)} memory note matches '{id}'."),
+            MemoryWriteStatus.LimitReached =>
+                throw new InvalidOperationException(
+                    $"The {ScopeName(scope)} memory already holds {MaximumNotesPerScope} notes."),
+            _ => throw new InvalidOperationException("The memory write returned an unknown outcome.")
+        };
+    }
+
+    /// <summary>Atomically creates or replaces one note without losing limit and missing-id outcomes.</summary>
+    internal MemoryWriteOutcome TryWrite(MemoryScope scope, string? id, string text)
+    {
         var trimmed = Normalize(text);
         lock (_gate)
         {
@@ -71,8 +104,7 @@ internal sealed class MemoryStore
             if (id is null)
             {
                 if (notes.Count >= MaximumNotesPerScope)
-                    throw new InvalidOperationException(
-                        $"The {ScopeName(scope)} memory already holds {MaximumNotesPerScope} notes.");
+                    return new MemoryWriteOutcome(null, MemoryWriteStatus.LimitReached);
                 note = new MemoryNote(Guid.NewGuid().ToString("N"), trimmed, now, now);
                 notes.Add(note);
             }
@@ -80,13 +112,13 @@ internal sealed class MemoryStore
             {
                 var index = notes.FindIndex(existing => string.Equals(existing.Id, id, StringComparison.Ordinal));
                 if (index < 0)
-                    throw new InvalidOperationException($"No {ScopeName(scope)} memory note matches '{id}'.");
+                    return new MemoryWriteOutcome(null, MemoryWriteStatus.NotFound);
                 note = notes[index] with { Text = trimmed, UpdatedAt = now };
                 notes[index] = note;
             }
 
             Persist();
-            return note;
+            return new MemoryWriteOutcome(note, MemoryWriteStatus.Stored);
         }
     }
 

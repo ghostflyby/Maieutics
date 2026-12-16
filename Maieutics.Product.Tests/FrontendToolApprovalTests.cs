@@ -1,8 +1,8 @@
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Execution;
-using Maieutics.Processes;
 using Maieutics.Frontend;
+using Maieutics.Processes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -85,6 +85,32 @@ public sealed class FrontendToolApprovalTests
         }
         Assert.True(memory.Revoke(session, "terminal_run", scope: scope));
         Assert.Empty(memory.Snapshot(session));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task EscalatedApprovalDoesNotOfferOrAcceptAlwaysAllow()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(Deadline);
+        var publisher = new RecordingFramePublisher();
+        var presenter = CreatePresenter(publisher);
+        var request = Request(AgentSessionId.Create(), "remove_file") with
+        {
+            Scope = new AgentToolApprovalScope("file", "/tmp/example.txt"),
+            Escalated = true
+        };
+
+        var approval = presenter.RequestApprovalAsync(request, deadline.Token);
+        await publisher.WaitForCountAsync(1, deadline.Token);
+        var input = publisher.Single("input.request").Data
+            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest) ??
+            throw new InvalidOperationException("Missing input request.");
+        Assert.False(input.AllowAlways);
+        Assert.True(presenter.TryCompleteInput(input.RequestId, "always", string.Empty));
+
+        var decision = await approval;
+        Assert.False(decision.Approved);
+        Assert.False(decision.AlwaysAllow);
     }
 
     [Fact(Timeout = 30_000)]

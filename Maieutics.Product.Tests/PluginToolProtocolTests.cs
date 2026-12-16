@@ -1,6 +1,9 @@
 using System.Text.Json;
+using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.Plugins;
+using Maieutics.Testing;
+using Microsoft.Extensions.AI;
 
 namespace Maieutics.Product.Tests;
 
@@ -87,6 +90,93 @@ public sealed class PluginToolProtocolTests
 
         Assert.True(valid);
         Assert.Equal(PluginToolDefinition.DefaultTimeout, definition!.Timeout);
+    }
+
+    [Theory]
+    [InlineData("""{"keys":[]}""")]
+    [InlineData("""{"keys":["a","a"]}""")]
+    [InlineData("""{"keys":["a","b","c","d","e","f","g","h","i"]}""")]
+    [InlineData("""{"keys":[""]}""")]
+    [InlineData("""{"keys":["é"]}""")]
+    [InlineData("""{"keys":[1]}""")]
+    [InlineData("""{"keys":["a"],"extra":true}""")]
+    [InlineData("""{"keys":["a"],"keys":["b"]}""")]
+    [InlineData("""{"keys":null}""")]
+    [InlineData("""{"keys":[null]}""")]
+    [InlineData("""{"keys":["a\n"]}""")]
+    [InlineData("""{"keys":"a"}""")]
+    public void InvalidApprovalScopeIsRejected(string approvalScope)
+    {
+        using var document = JsonDocument.Parse(
+            $$"""{"name":"scoped","description":"d","inputSchema":{"type":"object"},"approvalScope":{{approvalScope}}}""");
+
+        var valid = PluginToolProtocol.TryReadDefinition(
+            "plugin-1", "./main", document.RootElement, out var definition, out var error);
+
+        Assert.False(valid);
+        Assert.Null(definition);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void ApprovalScopeKeysResolveDistinctMissingAndNullTargets()
+    {
+        using var declaration = JsonDocument.Parse(
+            """
+            {"name":"scoped","description":"d","inputSchema":{"type":"object"},
+             "approvalScope":{"keys":["path","mode"]}}
+            """);
+        Assert.True(PluginToolProtocol.TryReadDefinition(
+            "plugin-1", "./main", declaration.RootElement, out var definition, out _));
+        var function = new PluginToolAIFunction(
+            definition,
+            (_, _, _, _, _, _, _) => Task.FromResult(ExtensionCallOutcome.Result(null)));
+        using var missing = JsonDocument.Parse("""{"path":"README.md"}""");
+        using var nullMode = JsonDocument.Parse("""{"path":"README.md","mode":null}""");
+        using var reordered = JsonDocument.Parse("""{"mode":null,"path":"README.md"}""");
+
+        var missingScope = AgentToolApprovalScope.Resolve(function, missing.RootElement);
+        var nullScope = AgentToolApprovalScope.Resolve(function, nullMode.RootElement);
+        var reorderedScope = AgentToolApprovalScope.Resolve(function, reordered.RootElement);
+
+        Assert.NotNull(missingScope);
+        Assert.NotNull(nullScope);
+        Assert.Equal("plugin:plugin-1:scoped", missingScope.Kind);
+        Assert.NotEqual(missingScope.Value, nullScope.Value);
+        Assert.Equal(nullScope, reorderedScope);
+    }
+
+    [Fact]
+    public void ApprovalScopeCanonicalizesNestedObjectsNumbersAndPluginIdentity()
+    {
+        static PluginToolAIFunction Function(string pluginId)
+        {
+            using var document = JsonDocument.Parse(
+                """
+                {"name":"scoped","description":"d","inputSchema":{"type":"object"},
+                 "approvalScope":{"keys":["target"]}}
+                """);
+            Assert.True(PluginToolProtocol.TryReadDefinition(
+                pluginId, "./main", document.RootElement, out var definition, out _));
+            return new PluginToolAIFunction(
+                definition,
+                (_, _, _, _, _, _, _) => Task.FromResult(ExtensionCallOutcome.Result(null)));
+        }
+
+        using var first = JsonDocument.Parse("""{"target":{"z":1,"a":2}}""");
+        using var equivalent = JsonDocument.Parse("""{"target":{"a":2.0,"z":1.0}}""");
+        using var different = JsonDocument.Parse("""{"target":{"a":3,"z":1}}""");
+        var pluginOne = AgentToolApprovalScope.Resolve(Function("plugin-1"), first.RootElement);
+        var pluginOneEquivalent = AgentToolApprovalScope.Resolve(Function("plugin-1"), equivalent.RootElement);
+        var pluginOneDifferent = AgentToolApprovalScope.Resolve(Function("plugin-1"), different.RootElement);
+        var pluginTwo = AgentToolApprovalScope.Resolve(Function("plugin-2"), first.RootElement);
+
+        Assert.NotNull(pluginOne);
+        Assert.Equal(pluginOne, pluginOneEquivalent);
+        Assert.NotEqual(pluginOne, pluginOneDifferent);
+        Assert.NotNull(pluginTwo);
+        Assert.NotEqual(pluginOne.Kind, pluginTwo.Kind);
+        Assert.NotEqual(pluginOne, pluginTwo);
     }
 
     [Theory]
@@ -467,5 +557,95 @@ public sealed class PluginToolProtocolTests
         Assert.Equal("plugin-1", function.AdditionalProperties["pluginId"]);
         Assert.Equal("./echo", function.AdditionalProperties["exportName"]);
         Assert.Equal(JsonValueKind.Object, function.JsonSchema.ValueKind);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task PluginApprovalScopeAllowsTheSameTargetAndAsksAgainForAnother()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var invoked = 0;
+        using var declaration = JsonDocument.Parse(
+            """
+            {"name":"scoped","description":"Edit one document.","inputSchema":{"type":"object"},
+             "approvalScope":{"keys":["path"]}}
+            """);
+        Assert.True(PluginToolProtocol.TryReadDefinition(
+            "plugin-1", "./main", declaration.RootElement, out var definition, out _));
+        var function = new PluginToolAIFunction(
+            definition,
+            (_, _, _, _, _, _, _) =>
+            {
+                invoked++;
+                return Task.FromResult(ExtensionCallOutcome.Result(
+                    JsonSerializer.SerializeToElement(new { outcome = "ok", value = new { changed = true } })));
+            });
+        var gate = new ApprovalGate();
+        var memory = new AgentToolApprovalMemory();
+        using var client = new ScriptedChatClient(
+            (_, _) => Text(ToolCall("call-1", "a.md")),
+            (_, _) => Text("first done"),
+            (_, _) => Text(ToolCall("call-2", "a.md")),
+            (_, _) => Text("second done"),
+            (_, _) => Text(ToolCall("call-3", "b.md")),
+            (_, _) => Text("third done"));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                ToolApproval = new AgentToolApprovalOptions
+                {
+                    Gate = gate,
+                    Policy = new AgentToolApprovalPolicy(),
+                    Memory = memory
+                }
+            },
+            [function]);
+
+        foreach (var input in new[] { "one", "two", "three" })
+        {
+            await using var run = await session.StartTurnAsync(AgentTurn.FromText(input), token);
+            await foreach (var _ in run.Events.WithCancellation(token)) { }
+            await run.Completion.WaitAsync(token);
+        }
+
+        Assert.Equal(3, invoked);
+        Assert.Equal(2, gate.Requests.Count);
+        Assert.All(gate.Requests, static request =>
+            Assert.Equal("plugin:plugin-1:scoped", request.Scope?.Kind));
+        Assert.NotEqual(gate.Requests[0].Scope?.Value, gate.Requests[1].Scope?.Value);
+        Assert.Single(memory.Snapshot(session.Id));
+    }
+
+    private static ChatResponseUpdate ToolCall(string callId, string path) =>
+        new(ChatRole.Assistant,
+        [
+            new FunctionCallContent(callId, "scoped",
+                new Dictionary<string, object?> { ["path"] = path })
+        ]);
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> Text(ChatResponseUpdate update)
+    {
+        await Task.Yield();
+        yield return update;
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> Text(string text)
+    {
+        await Task.Yield();
+        yield return new ChatResponseUpdate(ChatRole.Assistant, text);
+    }
+
+    private sealed class ApprovalGate : IAgentToolApprovalGate
+    {
+        internal List<AgentToolApprovalRequest> Requests { get; } = [];
+
+        public ValueTask<AgentToolApprovalDecision> RequestApprovalAsync(
+            AgentToolApprovalRequest request,
+            CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            return ValueTask.FromResult(new AgentToolApprovalDecision(
+                true, "Approved by the test gate.", AlwaysAllow: Requests.Count == 1));
+        }
     }
 }

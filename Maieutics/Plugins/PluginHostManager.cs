@@ -153,8 +153,11 @@ internal sealed partial class PluginHostManager(
     Func<string?>? workspaceRootAccessor = null,
     PluginWorkspaceCapabilities? workspaceCapabilities = null,
     bool includeBuiltInPlugins = false,
-    IWindowsPipeBootstrap? windowsPipeBootstrap = null)
-    : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource
+    IWindowsPipeBootstrap? windowsPipeBootstrap = null,
+    PluginModelCapabilities? modelCapabilities = null,
+    PluginSessionCapabilities? sessionCapabilities = null,
+    PluginMemoryCapabilities? memoryCapabilities = null)
+    : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource, ICompactionPromptSource, ISessionTitleSource
 {
     /// <summary>The read-only IDE tools `ide.query` may invoke (ADR 0042 decision 8's
     /// read group, as tool names): hover, navigation, symbols, the aggregate and
@@ -224,6 +227,9 @@ internal sealed partial class PluginHostManager(
     // the outer hook await gives up first, after which the capability result no
     // longer has an observer and is simply dropped.
     private static readonly TimeSpan CapabilityCallTimeout = TimeSpan.FromSeconds(30);
+    // model.complete enforces up to a 30 s provider budget; the outer call budget leaves
+    // room for its typed timeout to reach the worker before this call is cancelled.
+    private static readonly TimeSpan ModelCompleteCapabilityCallTimeout = TimeSpan.FromSeconds(35);
 
     /// <summary>Debounce window a watched plugin-file change waits before its reload starts.
     /// Internal so tests advancing a fake time provider step past exactly this window.</summary>
@@ -236,6 +242,9 @@ internal sealed partial class PluginHostManager(
 
     private readonly DenoReplOptions _denoOptions = denoOptions ?? throw new ArgumentNullException(nameof(denoOptions));
     private readonly PluginWorkspaceCapabilities? _workspaceCapabilities = workspaceCapabilities;
+    private readonly PluginModelCapabilities? _modelCapabilities = modelCapabilities;
+    private readonly PluginSessionCapabilities? _sessionCapabilities = sessionCapabilities;
+    private readonly PluginMemoryCapabilities? _memoryCapabilities = memoryCapabilities;
     private readonly bool _includeBuiltInPlugins = includeBuiltInPlugins;
     private readonly string? _windowsPipeName = windowsPipeBootstrap?.PipeName;
     private readonly List<PluginDescriptor> _descriptors = [];
@@ -3707,6 +3716,8 @@ internal sealed partial class PluginHostManager(
         try
         {
             var request = ParsePayload<CapabilityInvokePayload>(envelope);
+            if (request?.Capability == ReplCapabilityName.ModelComplete)
+                budget.CancelAfter(ModelCompleteCapabilityCallTimeout);
             if (request is null ||
                 string.IsNullOrWhiteSpace(request.PluginId) ||
                 string.IsNullOrWhiteSpace(request.Capability))
@@ -3789,6 +3800,47 @@ internal sealed partial class PluginHostManager(
                         exception.Code,
                         exception.Message,
                         budget.Token).ConfigureAwait(false);
+                }
+
+                return;
+            }
+
+            if (request.Capability is ReplCapabilityName.ModelComplete
+                or ReplCapabilityName.SessionRead
+                or ReplCapabilityName.MemoryRead
+                or ReplCapabilityName.MemoryWrite)
+            {
+                try
+                {
+                    var capabilityResult = request.Capability switch
+                    {
+                        ReplCapabilityName.ModelComplete when _modelCapabilities is { } model =>
+                            await model.ExecuteAsync(request.PluginId, payload, budget.Token).ConfigureAwait(false),
+                        ReplCapabilityName.SessionRead when _sessionCapabilities is { } session =>
+                            session.Execute(request.PluginId, payload),
+                        ReplCapabilityName.MemoryRead when _memoryCapabilities is { } memory =>
+                            memory.Execute(request.PluginId, write: false, payload),
+                        ReplCapabilityName.MemoryWrite when _memoryCapabilities is { } memory =>
+                            memory.Execute(request.PluginId, write: true, payload),
+                        _ => throw new PluginCapabilityException(
+                            "capability_unavailable", "The kernel companion capability is not available.")
+                    };
+                    await PushCapabilityReplyAsync(
+                        socket,
+                        new ReplEnvelope(
+                            envelope.Version,
+                            ReplMessageType.CapabilityResult,
+                            envelope.CorrelationId,
+                            JsonSerializer.SerializeToElement(
+                                new CapabilityResultPayload(capabilityResult),
+                                ReplControlJsonContext.Default.CapabilityResultPayload)),
+                        budget.Token).ConfigureAwait(false);
+                }
+                catch (PluginCapabilityException exception)
+                {
+                    await PushCapabilityErrorAsync(
+                        socket, envelope.CorrelationId, exception.Code, exception.Message, budget.Token)
+                        .ConfigureAwait(false);
                 }
 
                 return;

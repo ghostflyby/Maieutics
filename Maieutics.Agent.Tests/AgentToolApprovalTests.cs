@@ -12,10 +12,9 @@ namespace Maieutics.Agent.Tests;
 public sealed class AgentToolApprovalTests
 {
     [Theory(Timeout = 30_000)]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task HooksRespectApprovalAndObserveEachInvocationOnce(bool approved, bool allowed)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LifecycleHooksObserveToolOutcomesAndNeverReceivePreInvokeEvents(bool approved)
     {
         var token = TestContext.Current.CancellationToken;
         var events = new List<AgentLifecycleEvent>();
@@ -31,7 +30,7 @@ public sealed class AgentToolApprovalTests
             {
                 events.Add(item);
                 if (item.Event == "tool.after") throw new InvalidOperationException();
-                return Task.FromResult(item.Event != "tool.before" || allowed);
+                return Task.FromResult(true);
             });
         foreach (var input in new[] { "Run it.", "Continue." })
         {
@@ -39,18 +38,137 @@ public sealed class AgentToolApprovalTests
             await ReadEventsAsync(run, token);
             await run.Completion.WaitAsync(token);
         }
-        Assert.Equal(approved && allowed, invoked);
+        Assert.Equal(approved, invoked);
         var expected = new List<string> { "created", "turn.beforeSubmit" };
-        if (approved) expected.Add("tool.before");
         if (invoked)
         {
             expected.Add("tool.after");
-            Assert.Equal(events[2].CallId, events[3].CallId);
-            Assert.Equal("succeeded", events[3].Status);
-            Assert.NotNull(events[3].Result);
+            var after = Assert.Single(events, item => item.Event == "tool.after");
+            Assert.Equal("succeeded", after.Status);
+            Assert.NotNull(after.Result);
         }
+        Assert.DoesNotContain(events, item => item.Event == "tool.before");
         expected.AddRange(["turn.completed", "turn.beforeSubmit", "turn.completed"]);
         Assert.Equal(expected, events.Select(item => item.Event));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task PreInvokeDenyPreventsApprovalAndExecution()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var invoked = false;
+        var gate = new RecordingGate(_ => throw new InvalidOperationException("The gate must not run."));
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "guarded")),
+            (_, _) => StreamAsync("Done."));
+        var session = CreateSession(
+            client,
+            gate,
+            RequireAll("guarded"),
+            CreateTool("guarded", () => invoked = true),
+            preInvoke: (_, _) => Task.FromResult(
+                AgentToolPreInvokeDecision.Deny("Blocked by tool policy.")));
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run it."), token);
+        var events = await ReadEventsAsync(run, token);
+        await run.Completion.WaitAsync(token);
+
+        Assert.False(invoked);
+        Assert.Empty(gate.Requests);
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("tool_denied", finished.Result.GetProperty("code").GetString());
+        Assert.Contains("Blocked by tool policy.", finished.Result.GetProperty("message").GetString());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RequireApprovalEscalatesPastRememberedScopedAllowance()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var gate = new RecordingGate(_ => new AgentToolApprovalDecision(true, "Approved", true));
+        var memory = new AgentToolApprovalMemory();
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "guarded")),
+            (_, _) => StreamAsync("Done."),
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call-2", "guarded")),
+            (_, _) => StreamAsync("Again."));
+        var tool = new ClassifiedTool(
+            CreateTool("guarded"),
+            classification: null,
+            scope: _ => AgentToolApprovalScope.CommandPrefix("same"));
+        var session = CreateSession(
+            client,
+            gate,
+            new AgentToolApprovalPolicy(),
+            tool,
+            memory,
+            preInvoke: (_, _) => Task.FromResult(
+                AgentToolPreInvokeDecision.RequireApproval("Policy escalation.")));
+
+        var events = new List<AgentEvent>();
+        foreach (var input in new[] { "First.", "Second." })
+        {
+            await using var run = await session.StartTurnAsync(AgentTurn.FromText(input), token);
+            events.AddRange(await ReadEventsAsync(run, token));
+            await run.Completion.WaitAsync(token);
+        }
+
+        Assert.Equal(2, gate.Requests.Count);
+        Assert.All(gate.Requests, static request => Assert.True(request.Escalated));
+        var resolved = events.OfType<AgentToolApprovalResolved>().ToArray();
+        Assert.Equal(2, resolved.Length);
+        Assert.All(resolved, static item => Assert.False(item.AlwaysAllow));
+        Assert.False(memory.IsAllowed(
+            session.Id, "guarded", scope: AgentToolApprovalScope.CommandPrefix("same")));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AllowDoesNotBypassKernelRequiredApproval()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var invoked = false;
+        var gate = new RecordingGate(_ => new AgentToolApprovalDecision(false, "Needs approval.", false));
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "guarded")),
+            (_, _) => StreamAsync("Done."));
+        var session = CreateSession(
+            client,
+            gate,
+            RequireAll("guarded"),
+            CreateTool("guarded", () => invoked = true),
+            preInvoke: (_, _) => Task.FromResult(AgentToolPreInvokeDecision.Allow));
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run it."), token);
+        await ReadEventsAsync(run, token);
+        await run.Completion.WaitAsync(token);
+
+        Assert.Single(gate.Requests);
+        Assert.False(invoked);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task RequireApprovalWithoutAGateFailsClosed()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var invoked = false;
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("provider-call", "guarded")),
+            (_, _) => StreamAsync("Done."));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                ToolPreInvoke = (_, _) => Task.FromResult(
+                    AgentToolPreInvokeDecision.RequireApproval("Review required."))
+            },
+            tools: [CreateTool("guarded", () => invoked = true)]);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run it."), token);
+        var events = await ReadEventsAsync(run, token);
+        await run.Completion.WaitAsync(token);
+
+        Assert.False(invoked);
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("tool_denied", finished.Result.GetProperty("code").GetString());
     }
 
     [Theory(Timeout = 30_000)]
@@ -660,13 +778,15 @@ public sealed class AgentToolApprovalTests
         IAgentToolApprovalGate gate,
         AgentToolApprovalPolicy policy,
         AIFunction? tool = null,
-        AgentToolApprovalMemory? memory = null, AgentLifecycleHook? hook = null)
+        AgentToolApprovalMemory? memory = null, AgentLifecycleHook? hook = null,
+        AgentToolPreInvokeHook? preInvoke = null)
     {
         return new AgentSession(
             client,
             new AgentSessionOptions
             {
                 Lifecycle = hook,
+                ToolPreInvoke = preInvoke,
                 ToolApproval = new AgentToolApprovalOptions
                 {
                     Gate = gate,

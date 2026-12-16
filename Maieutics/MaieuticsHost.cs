@@ -531,7 +531,14 @@ public static class MaieuticsHost
             includeBuiltInPlugins: true,
             windowsPipeBootstrap: OperatingSystem.IsWindows()
                 ? services.GetRequiredService<IWindowsPipeBootstrap>()
-                : null));
+                : null,
+            modelCapabilities: new PluginModelCapabilities(
+                () => services.GetService<IMaieuticsRuntimeConfiguration>()),
+            sessionCapabilities: new PluginSessionCapabilities(
+                () => services.GetService<MaieuticsAgentSessionManager>(),
+                () => services.GetService<IMaieuticsRuntimeConfiguration>()),
+            memoryCapabilities: new PluginMemoryCapabilities(
+                services.GetService<MemoryStore>())));
         // The host manager is the kernel-facing REPL policy registrar (ADR 0020 decision 1): the
         // session factory pre-caches a REPL's policy through it before the host derives the REPL.
         builder.Services.AddSingleton<IReplPolicyRegistrar>(static services =>
@@ -688,6 +695,11 @@ public static class MaieuticsHost
                 .Providers.Single(provider => provider.Id == TaskResourceProvider.Scheme));
         builder.Services.AddSingleton<PromptCompositionReportStore>();
         builder.Services.AddSingleton(static services =>
+            new SubagentProfileRegistry(
+                () => services.GetService<PluginHostManager>(),
+                () => services.GetService<IMaieuticsRuntimeConfiguration>(),
+                services.GetService<ILogger<SubagentProfileRegistry>>()));
+        builder.Services.AddSingleton(static services =>
             new AgentSubagentFunctions(
                 services.GetRequiredService<TaskResourceProvider>(),
                 services.GetRequiredService<PermissionOverrideRegistry>(),
@@ -695,7 +707,8 @@ public static class MaieuticsHost
                 // this tool list through the run-profile provider. Resolving per spawn breaks
                 // the construction cycle without changing the registration.
                 services.GetService<IAgentChildScopeRegistry>,
-                services.GetRequiredService<AgentRequestRegistry>()));
+                services.GetRequiredService<AgentRequestRegistry>(),
+                services.GetRequiredService<SubagentProfileRegistry>()));
         builder.Services.AddSingleton<AgentPlanStore>();
         builder.Services.AddSingleton(static services =>
             new PlanFunctions(services.GetRequiredService<AgentPlanStore>()));
@@ -936,7 +949,8 @@ public static class MaieuticsHost
             services.GetRequiredService<WorkspaceCheckpointStore>(),
             plans: services.GetService<AgentPlanStore>(),
             workspaceRootAccessor: () => services.GetService<Workspace>()?.RootPath,
-            promptReports: services.GetService<PromptCompositionReportStore>());
+            promptReports: services.GetService<PromptCompositionReportStore>(),
+            subagentProfiles: services.GetService<SubagentProfileRegistry>());
     }
 
     /// <summary>Reads the composition-root subagent configuration (ADR 0030). Enabled by
@@ -987,7 +1001,8 @@ public static class MaieuticsHost
                 .TryGetOwnerSessionId(replSessionId),
             () => new AgentSessionOptions { Subagents = subagents },
             services.GetRequiredService<IReadOnlyList<AIFunction>>,
-            services.GetService<PermissionOverrideRegistry>)
+            services.GetService<PermissionOverrideRegistry>,
+            () => services.GetService<SubagentProfileRegistry>())
         {
             TaskResources = services.GetRequiredService<TaskResourceProvider>
         };

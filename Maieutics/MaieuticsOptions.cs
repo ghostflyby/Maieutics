@@ -33,12 +33,157 @@ public sealed class MaieuticsOptions
     /// <summary>Per-contributor prompt orchestration overrides.</summary>
     public MaieuticsPromptsOptions Prompts { get; set; } = new();
 
+    /// <summary>Declarative subagent role presets and their overrides.</summary>
+    public MaieuticsSubagentsOptions Subagents { get; set; } = new();
+
+    /// <summary>Plugin capability limits and companion capability configuration.</summary>
+    public MaieuticsPluginsOptions Plugins { get; set; } = new();
+
+    /// <summary>Compaction-prompt contributor overrides.</summary>
+    public MaieuticsCompactionOptions Compaction { get; set; } = new();
+
+    /// <summary>Session-title generation configuration.</summary>
+    public MaieuticsSessionTitleOptions SessionTitle { get; set; } = new();
+
     internal void ValidateCommon()
     {
         Agent.Validate();
         Permissions.Validate();
         ProcessSandbox.Validate();
         Prompts.Validate();
+        Subagents.Validate();
+        Plugins.Validate();
+        Compaction.Validate();
+        SessionTitle.Validate();
+    }
+}
+
+/// <summary>Session-title provider selection (<c>Maieutics:SessionTitle</c>).</summary>
+public sealed class MaieuticsSessionTitleOptions
+{
+    /// <summary>The plugin id supplying SessionTitle, or null when omitted for builtin:session-title.</summary>
+    public string? Provider { get; set; }
+
+    internal void Validate()
+    {
+        if (Provider is not null && string.IsNullOrWhiteSpace(Provider))
+            throw new ArgumentException("SessionTitle.Provider must not be blank when supplied.");
+    }
+}
+
+/// <summary>Compaction-prompt configuration (<c>Maieutics:Compaction</c>).</summary>
+public sealed class MaieuticsCompactionOptions
+{
+    public Dictionary<string, MaieuticsCompactionContributorOptions> Contributors { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    internal void Validate()
+    {
+        foreach (var id in Contributors.Keys)
+            ArgumentException.ThrowIfNullOrWhiteSpace(id);
+    }
+}
+
+/// <summary>One compaction-prompt contributor override.</summary>
+public sealed class MaieuticsCompactionContributorOptions
+{
+    public bool? Enabled { get; set; }
+}
+
+/// <summary>Plugin capability configuration (<c>Maieutics:Plugins</c>).</summary>
+public sealed class MaieuticsPluginsOptions
+{
+    /// <summary>Limits for <c>model.complete</c>.</summary>
+    public MaieuticsModelCompleteOptions ModelComplete { get; set; } = new();
+
+    internal void Validate() => ModelComplete.Validate();
+}
+
+/// <summary>Kernel limits for plugin auxiliary model completions.</summary>
+public sealed class MaieuticsModelCompleteOptions
+{
+    public int MaxConcurrentPerPlugin { get; set; } = 2;
+    public int MaxOutputTokens { get; set; } = 2_048;
+    public int TimeoutSeconds { get; set; } = 15;
+
+    internal void Validate()
+    {
+        if (MaxConcurrentPerPlugin is < 1 or > 16)
+            throw new ArgumentException("Plugins.ModelComplete.MaxConcurrentPerPlugin must be between 1 and 16.");
+        if (MaxOutputTokens is < 1 or > 2_048)
+            throw new ArgumentException("Plugins.ModelComplete.MaxOutputTokens must be between 1 and 2048.");
+        if (TimeoutSeconds is < 1 or > 30)
+            throw new ArgumentException("Plugins.ModelComplete.TimeoutSeconds must be between 1 and 30.");
+    }
+}
+
+/// <summary>Subagent role preset overrides (<c>Maieutics:Subagents</c>).</summary>
+public sealed class MaieuticsSubagentsOptions
+{
+    /// <summary>Profile names mapped to their overrides; a profile may also be defined entirely here.</summary>
+    public Dictionary<string, MaieuticsSubagentProfileOptions> Profiles { get; set; } =
+        new(StringComparer.Ordinal);
+
+    internal void Validate()
+    {
+        foreach (var (name, profile) in Profiles)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            if (name.Length > 64 ||
+                name.Any(static character => !char.IsAsciiLetterOrDigit(character) &&
+                                           character is not ('_' or '-')))
+                throw new ArgumentException(
+                    $"Subagent profile '{name}' must name a role of 1-64 ASCII letters, digits, '_' or '-'.");
+            profile.Validate(name);
+        }
+    }
+}
+
+/// <summary>One subagent profile override or definition.</summary>
+public sealed class MaieuticsSubagentProfileOptions
+{
+    public bool? Enabled { get; set; }
+    public string? Description { get; set; }
+    public string? Instructions { get; set; }
+    public string[]? Tools { get; set; }
+    public string[]? ExcludeTools { get; set; }
+    public int? MaxTurnDurationSeconds { get; set; }
+    public int? MaxDepth { get; set; }
+
+    internal void Validate(string name)
+    {
+        if (Description is { } description &&
+            (string.IsNullOrWhiteSpace(description) || description.Length > 512))
+            throw new ArgumentException(
+                $"Subagent profile '{name}' description must be non-blank and at most 512 characters.");
+        if (Instructions is { } instructions &&
+            (string.IsNullOrWhiteSpace(instructions) || instructions.Length > 8_192))
+            throw new ArgumentException(
+                $"Subagent profile '{name}' instructions must be non-blank and at most 8192 characters.");
+        ValidateToolNames(name, "tools", Tools);
+        ValidateToolNames(name, "excludeTools", ExcludeTools);
+        if (MaxTurnDurationSeconds is < 1 or > 3_600)
+            throw new ArgumentException(
+                $"Subagent profile '{name}' MaxTurnDurationSeconds must be between 1 and 3600.");
+        if (MaxDepth is < 0 or > 8)
+            throw new ArgumentException($"Subagent profile '{name}' MaxDepth must be between 0 and 8.");
+    }
+
+    private static void ValidateToolNames(string name, string field, string[]? values)
+    {
+        if (values is null) return;
+        if (values.Length > 64)
+            throw new ArgumentException($"Subagent profile '{name}' {field} must contain at most 64 tool names.");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var value in values)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length > 64 ||
+                !seen.Add(value) ||
+                value.Any(static character => !char.IsAsciiLetterOrDigit(character) &&
+                                             character is not ('_' or '-')))
+                throw new ArgumentException(
+                    $"Subagent profile '{name}' {field} must contain unique valid tool names.");
+        }
     }
 }
 

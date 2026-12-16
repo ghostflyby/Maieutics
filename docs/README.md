@@ -14,7 +14,6 @@ Usage guides and Plugin SDK API reference for Maieutics.
 
 Evolving architecture plans and historical design records stay in the repository and are not published to the documentation site:
 
-- [Plugin Companion Capabilities & Agent Extension Surfaces](https://github.com/ghostflyby/Maieutics/blob/main/docs/plugin-capabilities-and-agent-extensions.md) — companion capability APIs (`model.complete`, `session.read`, `memory.read`/`memory.write`) and extensible Agent surfaces (`SubagentProfile`, `CompactionPrompt`, `SessionTitle`, monotonic `AgentToolPreInvoke`, and plugin tool approval scopes).
 - [Actor Runtime & Host Refactoring](https://github.com/ghostflyby/Maieutics/blob/main/docs/actor-and-host-refactoring.md) — active refactoring plan for trusted JS bidirectional Actor boundaries (Deno host/workers and VS Code Extension Host ↔ Webview), plugin SDK, and `PluginHostManager`.
 - [Future JS Actor Boundaries](https://github.com/ghostflyby/Maieutics/blob/main/docs/future-js-actor-boundaries.md) — reserved architecture notes and untrusted-peer prerequisites for deferred JS Actor boundaries (component worker, sandboxed plugin page `iframe`, and Kestrel-relayed plugin worker ↔ frontend channels).
 - [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md) — completed GUI Agent design documents, migration plans, and Architecture Decision Records (ADRs 0001–0059).

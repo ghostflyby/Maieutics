@@ -1,4 +1,9 @@
-import { capabilities, defineExtensionPoint, type SessionTitle } from "@maieutics/plugin-sdk";
+import {
+  capabilities,
+  defineExtensionPoint,
+  type ModelCompleteResult,
+  type SessionTitle,
+} from "@maieutics/plugin-sdk";
 
 const INSTRUCTIONS =
   `Generate a short task title for a coding conversation. Return only one plain-text line,
@@ -12,6 +17,14 @@ function bound(value: string | null | undefined, length: number): string | null 
   return value === null || value === undefined ? null : value.slice(0, length);
 }
 
+function capabilityCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("code" in error)) {
+    return undefined;
+  }
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
+}
+
 export const generate: SessionTitle = defineExtensionPoint(
   "SessionTitle",
   async (context) => {
@@ -19,16 +32,24 @@ export const generate: SessionTitle = defineExtensionPoint(
       initialRequest: bound(context.initialRequest, 1500),
       latestAnswer: bound(context.latestAnswer, 1000),
       currentTitle: bound(context.currentTitle, 80),
-      profile: context.profile ?? null,
       options: context.options,
     });
     const profile = context.profile ?? undefined;
-    const result = await capabilities.model.complete({
-      ...(profile === undefined ? {} : { profile }),
-      systemPrompt: INSTRUCTIONS,
-      input: excerpt,
-      maxOutputTokens: 96,
-    });
+    let result: ModelCompleteResult;
+    try {
+      result = await capabilities.model.complete({
+        ...(profile === undefined ? {} : { profile }),
+        systemPrompt: INSTRUCTIONS,
+        input: excerpt,
+        maxOutputTokens: 96,
+      });
+    } catch (error) {
+      const code = capabilityCode(error);
+      if (code === "model_timeout" || code === "capability_timeout") {
+        return { title: null };
+      }
+      throw error;
+    }
     const title = result.text.trim().slice(0, 80);
     return { title: title.length > 0 ? title : null };
   },

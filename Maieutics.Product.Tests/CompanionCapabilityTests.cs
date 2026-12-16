@@ -529,7 +529,7 @@ public sealed class CompanionCapabilityTests
         Assert.False(disabled.Executed);
 
         Assert.True(
-            SessionTitleContributionKind.CollectionWaitBudget > TimeSpan.FromSeconds(30));
+            SessionTitleContributionKind.CollectionWaitBudget > TimeSpan.FromSeconds(35));
     }
 
     [Fact(Timeout = 30_000)]

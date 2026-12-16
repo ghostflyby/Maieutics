@@ -1,13 +1,16 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Maieutics.Configuration;
 using Maieutics.Plugins.Contributions;
+using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Prompts;
 
 /// <summary>Orders active compaction directives and applies contributor enablement.</summary>
 internal sealed class CompactionPromptOrchestrator(
     ICompactionPromptSource? source,
-    IMaieuticsRuntimeConfiguration? configuration)
+    IMaieuticsRuntimeConfiguration? configuration,
+    ILogger? logger = null)
 {
     internal async Task<string> ComposeAsync(
         CompactionPromptContext context,
@@ -15,6 +18,7 @@ internal sealed class CompactionPromptOrchestrator(
         CancellationToken cancellationToken)
     {
         if (source is null) return string.Empty;
+        var started = Stopwatch.GetTimestamp();
         var entries = await source.GetCompactionPromptsAsync(context, optionsAccessor, cancellationToken)
             .ConfigureAwait(false);
         var ordered = entries
@@ -25,6 +29,12 @@ internal sealed class CompactionPromptOrchestrator(
             .ThenBy(static entry => entry.Name, StringComparer.Ordinal)
             .Select(static entry => entry.Content)
             .ToArray();
-        return string.Join("\n\n", ordered);
+        var composed = string.Join("\n\n", ordered);
+        logger?.LogDebug(
+            "CompactionPrompt composition status={Status} collected={Collected} selected={Selected} characters={Characters} durationMs={DurationMs}.",
+            ordered.Length == 0 ? "empty" : "ok",
+            entries.Count, ordered.Length, composed.Length,
+            (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        return composed;
     }
 }

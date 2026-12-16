@@ -227,6 +227,9 @@ internal sealed partial class PluginHostManager(
     // the outer hook await gives up first, after which the capability result no
     // longer has an observer and is simply dropped.
     private static readonly TimeSpan CapabilityCallTimeout = TimeSpan.FromSeconds(30);
+    // model.complete enforces up to a 30 s provider budget; the outer call budget leaves
+    // room for its typed timeout to reach the worker before this call is cancelled.
+    private static readonly TimeSpan ModelCompleteCapabilityCallTimeout = TimeSpan.FromSeconds(35);
 
     /// <summary>Debounce window a watched plugin-file change waits before its reload starts.
     /// Internal so tests advancing a fake time provider step past exactly this window.</summary>
@@ -3713,6 +3716,8 @@ internal sealed partial class PluginHostManager(
         try
         {
             var request = ParsePayload<CapabilityInvokePayload>(envelope);
+            if (request?.Capability == ReplCapabilityName.ModelComplete)
+                budget.CancelAfter(ModelCompleteCapabilityCallTimeout);
             if (request is null ||
                 string.IsNullOrWhiteSpace(request.PluginId) ||
                 string.IsNullOrWhiteSpace(request.Capability))

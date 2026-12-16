@@ -168,6 +168,29 @@ public sealed class PluginAgentHookTests
         Assert.Null(harness.Manager.CaptureAgentHooks());
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task CapturedPreInvokeIsSkippedAfterContributionsAreDisabled()
+    {
+        RequireSimulatedHost();
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        await using var root = TempArea.Create("agent-hook-disabled");
+        await using var approvals = TempArea.Create("agent-hook-disabled-approvals");
+        await WritePluginAsync(root.Path,
+            """{"entrypoints":{"worker":{"main":["./mod.ts"]}},"inspections":{"agentHooks":{"main":["AgentToolPreInvoke"]}}}""",
+            budget.Token);
+        await using var harness = await PluginHostInvokeTests.CreateHarnessAsync(
+            root.Path, budget.Token, SeedApprovals(root.Path, approvals.Path));
+        Register(harness.Manager, Path.GetFileName(root.Path), 0);
+        var hook = harness.Manager.CaptureToolPreInvokeHook();
+        Assert.NotNull(hook);
+        var before = new AgentLifecycleEvent("tool.before", Guid.NewGuid(), Guid.NewGuid(), null,
+            Guid.NewGuid(), "read", default);
+
+        harness.Manager.SetContributionsEnabled(false);
+
+        Assert.Equal(AgentToolPreInvokeAction.Allow, (await hook(before, budget.Token)).Action);
+    }
+
     private static void Register(PluginHostManager manager, string id, int epoch) => manager.HandleHostMessage(
         JsonSerializer.Serialize(new ReplEnvelope(1, ReplMessageType.ExtensionRegistry, null,
             JsonSerializer.SerializeToElement(new

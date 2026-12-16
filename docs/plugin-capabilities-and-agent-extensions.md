@@ -116,7 +116,7 @@ Allows built-in plugins, approved external plugins, and `maieutics.json` to defi
           "name": "researcher",
           "description": "Read-only codebase exploration and evidence gathering.",
           "instructions": "Explore the codebase using read-only tools and return concise file-and-line citations.",
-          "tools": ["read_text", "workspace_list", "workspace_search", "read_instructions"],
+          "tools": ["read_text", "list_directory", "search_text"],
           "excludeTools": ["agent_spawn"],
           "maxTurnDurationSeconds": 180,
           "maxDepth": 0
@@ -136,7 +136,7 @@ Allows built-in plugins, approved external plugins, and `maieutics.json` to defi
 - **Monotonic narrowing invariants**:
   - A profile **never** expands authority beyond the parent run or host configuration:
     - Effective allowed tools = `parentAdmittedTools ∩ (profile.tools ?? parentAdmittedTools) \ (profile.excludeTools ?? ∅) ∩ (caller.tools ?? parentAdmittedTools)`.
-    - Effective `MaxTurnDuration` = minimum positive duration among host `MaxChildTurnDuration`, `profile.maxTurnDuration`, and caller override.
+    - Effective `MaxTurnDuration` = minimum positive duration among host `MaxChildTurnDuration` and `profile.maxTurnDuration`.
     - Effective `MaxDepth` = `min(parent.MaxDepth - 1, profile.maxDepth)` when `profile.maxDepth` is set.
     - Effective `AgentSubagentSpec.Instructions` = `profile.instructions` followed by caller `instructions` (when both are non-empty), flowing through the existing `task` phase of `PromptOrchestrator`.
 - **Integration**:
@@ -158,14 +158,15 @@ Extracts compaction guidance from the hardcoded `AgentSession.CompactionInstruct
     ```ts
     export interface CompactionPromptContext {
       readonly workspaceRoot: string | null;
-      readonly trigger: "auto" | "manual";
+      readonly trigger: "auto" | "command" | string;
       readonly turnCount: number;
       readonly cutoffTurns: number;
       readonly retainedTurns: number;
       readonly maxSummaryCharacters: number;
-      readonly options: Readonly<Record<string, unknown>>;
+      readonly options: Readonly<Record<string, unknown>>; // reserved: currently {}
     }
     ```
+  - `trigger` is `"auto"` for automatic compaction, `"command"` for `/compact`, or a host-provided reason.
   - Worker returns `{ name: string; content: string; priority?: number }[]` (max 8 entries, 4,096 chars per entry, 8,192 chars per plugin, 5-second total collection wait budget).
 - **Built-in plugin migration (`builtin:compaction`)**:
   - Ship `deno/maieutics-builtin-plugins/compaction/` (static or lightweight worker, zero Deno permissions) carrying the default coding-assistant compaction prompt.
@@ -185,7 +186,7 @@ Migrates the auxiliary prompt and LLM call in `Maieutics/Commands/SessionTitleGe
       readonly latestAnswer: string | null;
       readonly currentTitle: string | null;
       readonly profile?: string | null;
-      readonly options: Readonly<Record<string, unknown>>;
+      readonly options: Readonly<Record<string, unknown>>; // reserved: currently {}
     }
 
     export interface SessionTitleResult {
@@ -286,6 +287,7 @@ Add NativeAOT-safe configuration sections to `MaieuticsOptions` (`maieutics.json
 - **Observability**:
   - `%status` and management snapshots expose active `SubagentProfile` names (and source/enabled state) alongside prompt orchestration contributors.
   - Compaction and title-generation diagnostics log only safe metadata (plugin ID, duration, status, character counts — never prompt contents, transcript excerpts, or model credentials).
+  - `CompactionPromptContext.options` and `SessionTitleContext.options` are reserved in this stage: the kernel forwards `{}` until configuration-level per-contributor options are added.
 
 ---
 

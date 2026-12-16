@@ -137,7 +137,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _subagentProfiles = subagentProfiles;
         _workspaceRootAccessor = workspaceRootAccessor;
         _compactionPromptOrchestrator = new CompactionPromptOrchestrator(
-            systemPrompts as ICompactionPromptSource, runtimeConfiguration);
+            systemPrompts as ICompactionPromptSource, runtimeConfiguration, _logger);
         PromptReports = promptReports ?? new PromptCompositionReportStore();
         var contributors = new List<IPromptContributor>
         {

@@ -31,8 +31,8 @@ internal sealed class SessionTitleContributionKind : ContributionKindContract
 {
     public const string ExtensionKind = ReplExtensionPointName.SessionTitle;
     internal const int MaximumProviders = 4;
-    // Covers the maximum configured model.complete timeout (30 s) with margin.
-    internal static readonly TimeSpan CollectionWaitBudget = TimeSpan.FromSeconds(35);
+    // Covers the outer model.complete capability budget (35 s) with margin.
+    internal static readonly TimeSpan CollectionWaitBudget = TimeSpan.FromSeconds(40);
 
     public static readonly SessionTitleContributionKind Instance = new();
 

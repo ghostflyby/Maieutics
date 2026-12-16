@@ -280,7 +280,7 @@ export interface CompactionPromptEntry {
 export interface CompactionPromptContext {
   /** Active workspace root, or `null` when no workspace is bound. */
   readonly workspaceRoot: string | null;
-  /** Trigger (`auto`, `explicit`, or a host-provided reason). */
+  /** Trigger: `"auto"` for automatic compaction, `"command"` for `/compact`, or a host-provided reason. */
   readonly trigger: string;
   /** Total committed turns before compaction. */
   readonly turnCount: number;
@@ -290,7 +290,7 @@ export interface CompactionPromptContext {
   readonly retainedTurns: number;
   /** Maximum summary length the model may return. */
   readonly maxSummaryCharacters: number;
-  /** Read-only per-contributor options from `Compaction.Contributors`. */
+  /** Reserved; the kernel currently passes an empty object. */
   readonly options: Readonly<Record<string, unknown>>;
 }
 
@@ -334,7 +334,7 @@ export interface SessionTitleContext {
   readonly currentTitle: string | null;
   /** The session's resolved model profile id, when known. */
   readonly profile?: string | null;
-  /** Read-only options supplied by the kernel. */
+  /** Reserved; the kernel currently passes an empty object. */
   readonly options: Readonly<Record<string, unknown>>;
 }
 
@@ -1036,6 +1036,7 @@ interface CapabilityPending {
 
 const capabilityPending = new Map<string, CapabilityPending>();
 let capabilitySequence = 0;
+const MODEL_COMPLETE_CAPABILITY_TIMEOUT_MS = 35_000;
 
 /**
  * Requests one kernel capability on behalf of this plugin worker. The call is
@@ -1054,7 +1055,11 @@ export function callCapability<T = unknown>(
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       if (capabilityPending.delete(id)) {
-        reject(new Error(`The capability call '${capability}' did not settle within its budget.`));
+        const error = new Error(
+          `The capability call '${capability}' did not settle within its budget.`,
+        ) as Error & { code?: string };
+        error.code = "capability_timeout";
+        reject(error);
       }
     }, options?.timeoutMs ?? 30_000);
     capabilityPending.set(id, {
@@ -1308,7 +1313,9 @@ export const capabilities: {
     ): Promise<WorkspaceText>;
   };
   model: {
-    /** Runs one bounded, tool-free auxiliary completion. Requires `model.complete`. */
+    /** Runs one bounded, tool-free auxiliary completion. Requires `model.complete`;
+     * defaults to a 35-second outer timeout so the kernel's 30-second model budget reports
+     * `model_timeout`. */
     complete(
       request: ModelCompleteRequest,
       options?: { readonly timeoutMs?: number },
@@ -1424,7 +1431,9 @@ export const capabilities: {
       request: ModelCompleteRequest,
       options?: { readonly timeoutMs?: number },
     ): Promise<ModelCompleteResult> {
-      return callCapability<ModelCompleteResult>("model.complete", request, options);
+      return callCapability<ModelCompleteResult>("model.complete", request, {
+        timeoutMs: options?.timeoutMs ?? MODEL_COMPLETE_CAPABILITY_TIMEOUT_MS,
+      });
     },
   },
 

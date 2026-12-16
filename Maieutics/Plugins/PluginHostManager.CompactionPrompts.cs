@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Maieutics.Control;
@@ -60,6 +61,7 @@ internal sealed partial class PluginHostManager
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (generation.IsCancellationRequested) break;
+            var pluginStarted = Stopwatch.GetTimestamp();
             var declarations = descriptor.Extensions
                 .Where(static entry => entry.Kind == ReplExtensionPointName.CompactionPrompt)
                 .ToArray();
@@ -68,6 +70,9 @@ internal sealed partial class PluginHostManager
                 _logger.LogWarning(
                     "Plugin '{PluginId}' declared {Count} CompactionPrompt entries; the maximum is {Maximum}.",
                     descriptor.Id, declarations.Length, CompactionPromptContributionKind.MaximumEntries);
+                _logger.LogDebug(
+                    "CompactionPrompt plugin '{PluginId}' finished status=rejected directives=0 characters=0 durationMs={DurationMs}.",
+                    descriptor.Id, ElapsedMilliseconds(pluginStarted));
                 continue;
             }
             var entries = new List<CompactionPromptContribution>();
@@ -120,7 +125,13 @@ internal sealed partial class PluginHostManager
                 }
             }
 
-            if (!valid) continue;
+            if (!valid)
+            {
+                _logger.LogDebug(
+                    "CompactionPrompt plugin '{PluginId}' finished status=rejected directives=0 characters=0 durationMs={DurationMs}.",
+                    descriptor.Id, ElapsedMilliseconds(pluginStarted));
+                continue;
+            }
             var request = JsonSerializer.SerializeToElement(
                 new CompactionPromptInvokePayload(
                     context.WorkspaceRoot,
@@ -134,23 +145,39 @@ internal sealed partial class PluginHostManager
             foreach (var provider in providers.DistinctBy(static declaration => declaration.Export))
             {
                 if (budget.IsCancellationRequested) break;
+                var providerStarted = Stopwatch.GetTimestamp();
                 var outcome = await InvokeCompactionPromptAsync(
                     descriptor,
                     new PluginRegistration(descriptor.Id, provider.Export, ReplExtensionPointName.CompactionPrompt),
                     request, budget.Token, cancellationToken).ConfigureAwait(false);
-                if (outcome?.Value is not { } value) continue;
+                var providerDuration = ElapsedMilliseconds(providerStarted);
+                if (outcome?.Value is not { } value)
+                {
+                    _logger.LogDebug(
+                        "CompactionPrompt plugin '{PluginId}' provider '{Export}' finished status={Status} directives=0 characters=0 durationMs={DurationMs}.",
+                        descriptor.Id, provider.Export,
+                        outcome is { IsError: true } failed ? failed.Code : "unavailable",
+                        providerDuration);
+                    continue;
+                }
                 if (CompactionPromptContributionKind.TryRead(value, descriptor.Id, provider.Priority,
                         out var parsed, out var error))
                 {
                     entries.AddRange(parsed);
                     _logger.LogDebug(
-                        "CompactionPrompt plugin '{PluginId}' returned {Count} directive(s) ({Characters} chars).",
-                        descriptor.Id, parsed.Count, parsed.Sum(static entry => entry.Content.Length));
+                        "CompactionPrompt plugin '{PluginId}' provider '{Export}' finished status=ok directives={Count} characters={Characters} durationMs={DurationMs}.",
+                        descriptor.Id, provider.Export, parsed.Count,
+                        parsed.Sum(static entry => entry.Content.Length), providerDuration);
                 }
                 else
+                {
                     _logger.LogWarning(
                         "Plugin '{PluginId}' CompactionPrompt hook rejected: {Reason}",
                         descriptor.Id, error);
+                    _logger.LogDebug(
+                        "CompactionPrompt plugin '{PluginId}' provider '{Export}' finished status=invalid_result directives=0 characters=0 durationMs={DurationMs}.",
+                        descriptor.Id, provider.Export, providerDuration);
+                }
             }
 
             if (entries.Count > CompactionPromptContributionKind.MaximumEntries ||
@@ -161,8 +188,17 @@ internal sealed partial class PluginHostManager
                 _logger.LogWarning(
                     "Plugin '{PluginId}' CompactionPrompt declarations were rejected for exceeding bounds or duplicating names.",
                     descriptor.Id);
+                _logger.LogDebug(
+                    "CompactionPrompt plugin '{PluginId}' finished status=rejected directives={Count} characters={Characters} durationMs={DurationMs}.",
+                    descriptor.Id, entries.Count, entries.Sum(static entry => entry.Content.Length),
+                    ElapsedMilliseconds(pluginStarted));
                 continue;
             }
+            _logger.LogDebug(
+                "CompactionPrompt plugin '{PluginId}' finished status={Status} directives={Count} characters={Characters} durationMs={DurationMs}.",
+                descriptor.Id, budget.IsCancellationRequested ? "budget_exhausted" : "ok",
+                entries.Count, entries.Sum(static entry => entry.Content.Length),
+                ElapsedMilliseconds(pluginStarted));
             results.Add((descriptor, entries.ToArray()));
         }
 
@@ -177,6 +213,9 @@ internal sealed partial class PluginHostManager
                     .SelectMany(source => source.Entries).ToArray();
         }
     }
+
+    private static long ElapsedMilliseconds(long started) =>
+        (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
     private async Task<ExtensionCallOutcome?> InvokeCompactionPromptAsync(
         PluginDescriptor descriptor,

@@ -262,6 +262,26 @@ public sealed class SessionTitleGeneratorTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task DeclinedTitleProviderSkipsTheCSharpFallback()
+    {
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        await using var area = TempArea.Create("title-provider-declined");
+        using var client = new ScriptedChatClient((_, _) => Text("answer"),
+            (_, _) => Text("C# fallback"));
+        var source = new TitleSource(null);
+        await using var manager = new MaieuticsAgentSessionManager(
+            new FixedProfileProvider(client), null, null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance,
+            titleMode: "auto", systemPrompts: source);
+
+        await CommitAsync(manager.Resolve(manager.Id), "original request", budget.Token);
+        await manager.Titles.WaitForIdleAsync(budget.Token);
+
+        Assert.Equal("original request", manager.GetTitleState(manager.Id).Title);
+        Assert.Single(client.Requests);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task ShutdownJoinsActiveNamingAndReleasesQueuedProfileLeasesAndPins()
     {
         using var budget = Budget(TestContext.Current.CancellationToken);

@@ -2,6 +2,8 @@ using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Control;
 using Maieutics.Plugins;
+using Maieutics.Testing;
+using Microsoft.Extensions.AI;
 
 namespace Maieutics.Product.Tests;
 
@@ -98,6 +100,10 @@ public sealed class PluginToolProtocolTests
     [InlineData("""{"keys":["é"]}""")]
     [InlineData("""{"keys":[1]}""")]
     [InlineData("""{"keys":["a"],"extra":true}""")]
+    [InlineData("""{"keys":["a"],"keys":["b"]}""")]
+    [InlineData("""{"keys":null}""")]
+    [InlineData("""{"keys":[null]}""")]
+    [InlineData("""{"keys":["a\n"]}""")]
     [InlineData("""{"keys":"a"}""")]
     public void InvalidApprovalScopeIsRejected(string approvalScope)
     {
@@ -551,5 +557,95 @@ public sealed class PluginToolProtocolTests
         Assert.Equal("plugin-1", function.AdditionalProperties["pluginId"]);
         Assert.Equal("./echo", function.AdditionalProperties["exportName"]);
         Assert.Equal(JsonValueKind.Object, function.JsonSchema.ValueKind);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task PluginApprovalScopeAllowsTheSameTargetAndAsksAgainForAnother()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var invoked = 0;
+        using var declaration = JsonDocument.Parse(
+            """
+            {"name":"scoped","description":"Edit one document.","inputSchema":{"type":"object"},
+             "approvalScope":{"keys":["path"]}}
+            """);
+        Assert.True(PluginToolProtocol.TryReadDefinition(
+            "plugin-1", "./main", declaration.RootElement, out var definition, out _));
+        var function = new PluginToolAIFunction(
+            definition,
+            (_, _, _, _, _, _, _) =>
+            {
+                invoked++;
+                return Task.FromResult(ExtensionCallOutcome.Result(
+                    JsonSerializer.SerializeToElement(new { outcome = "ok", value = new { changed = true } })));
+            });
+        var gate = new ApprovalGate();
+        var memory = new AgentToolApprovalMemory();
+        using var client = new ScriptedChatClient(
+            (_, _) => Text(ToolCall("call-1", "a.md")),
+            (_, _) => Text("first done"),
+            (_, _) => Text(ToolCall("call-2", "a.md")),
+            (_, _) => Text("second done"),
+            (_, _) => Text(ToolCall("call-3", "b.md")),
+            (_, _) => Text("third done"));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                ToolApproval = new AgentToolApprovalOptions
+                {
+                    Gate = gate,
+                    Policy = new AgentToolApprovalPolicy(),
+                    Memory = memory
+                }
+            },
+            [function]);
+
+        foreach (var input in new[] { "one", "two", "three" })
+        {
+            await using var run = await session.StartTurnAsync(AgentTurn.FromText(input), token);
+            await foreach (var _ in run.Events.WithCancellation(token)) { }
+            await run.Completion.WaitAsync(token);
+        }
+
+        Assert.Equal(3, invoked);
+        Assert.Equal(2, gate.Requests.Count);
+        Assert.All(gate.Requests, static request =>
+            Assert.Equal("plugin:plugin-1:scoped", request.Scope?.Kind));
+        Assert.NotEqual(gate.Requests[0].Scope?.Value, gate.Requests[1].Scope?.Value);
+        Assert.Single(memory.Snapshot(session.Id));
+    }
+
+    private static ChatResponseUpdate ToolCall(string callId, string path) =>
+        new(ChatRole.Assistant,
+        [
+            new FunctionCallContent(callId, "scoped",
+                new Dictionary<string, object?> { ["path"] = path })
+        ]);
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> Text(ChatResponseUpdate update)
+    {
+        await Task.Yield();
+        yield return update;
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> Text(string text)
+    {
+        await Task.Yield();
+        yield return new ChatResponseUpdate(ChatRole.Assistant, text);
+    }
+
+    private sealed class ApprovalGate : IAgentToolApprovalGate
+    {
+        internal List<AgentToolApprovalRequest> Requests { get; } = [];
+
+        public ValueTask<AgentToolApprovalDecision> RequestApprovalAsync(
+            AgentToolApprovalRequest request,
+            CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            return ValueTask.FromResult(new AgentToolApprovalDecision(
+                true, "Approved by the test gate.", AlwaysAllow: Requests.Count == 1));
+        }
     }
 }

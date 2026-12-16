@@ -23,6 +23,18 @@ const CONFIG_ENV = "MAIEUTICS_PLUGIN_CONFIG";
 const SDK_ENV = "MAIEUTICS_PLUGIN_SDK";
 const WORKER_ENTRY_ENV = "MAIEUTICS_PLUGIN_WORKER_ENTRY";
 const REPL_ENTRY_ENV = "MAIEUTICS_REPL_PROCESS_ENTRY";
+const MODEL_COMPLETE_CAPABILITY_TIMEOUT = 35_000;
+const KNOWN_CAPABILITY_ERROR_CODES = new Set([
+  "capability_timeout",
+  "capability_unavailable",
+  "capability_denied",
+  "capability_unknown",
+  "model_timeout",
+  "model_unavailable",
+  "model_rate_limited",
+  "model_profile_unknown",
+  "model_invalid_arguments",
+]);
 
 function requireEnv(name: string): string {
   const value = Deno.env.get(name);
@@ -172,9 +184,13 @@ async function main(): Promise<void> {
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (capabilityPending.delete(correlationId)) {
-          reject(new Error("The capability call did not settle within its budget."));
+          const error = new Error(
+            "The capability call did not settle within its budget.",
+          ) as Error & { code?: string };
+          error.code = "capability_timeout";
+          reject(error);
         }
-      }, 30_000);
+      }, capability === "model.complete" ? MODEL_COMPLETE_CAPABILITY_TIMEOUT : 30_000);
       capabilityPending.set(correlationId, {
         resolve: (value: unknown) => {
           clearTimeout(timer);
@@ -284,9 +300,14 @@ async function main(): Promise<void> {
             correlationId: envelope.correlationId,
           });
         }).catch((error: Error) => {
+          const errorCode = (error as Error & { code?: unknown }).code;
+          const code = typeof errorCode === "string" &&
+              KNOWN_CAPABILITY_ERROR_CODES.has(errorCode)
+            ? errorCode
+            : "host_invoke_failed";
           busHolder.bus!.send({
             type: "host.invokeError",
-            payload: { code: "host_invoke_failed", message: error.message },
+            payload: { code, message: error.message },
             correlationId: envelope.correlationId,
           });
         });

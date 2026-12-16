@@ -4,8 +4,8 @@ using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Control;
-using Maieutics.Frontend;
 using Maieutics.Execution;
+using Maieutics.Frontend;
 using Maieutics.Permissions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.AI;
@@ -181,13 +181,83 @@ public sealed class ModelOrchestrationEndpointTests
         }
     }
 
-    private static async Task<Harness> CreateHarnessAsync(CancellationToken cancellationToken)
+    [Fact(Timeout = 30_000)]
+    public async Task SpawnProfileAppliesInstructionsAndRejectsUnknownOrDisabledProfiles()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The control-host test harness rides a Unix domain socket.");
+        var token = TestContext.Current.CancellationToken;
+        var registry = SubagentProfileTestSupport.CreateRegistry(
+            new SubagentProfileOverride(
+                "researcher",
+                Enabled: true,
+                Description: "Researcher.",
+                Instructions: "PROFILE INSTRUCTIONS",
+                Tools: null,
+                ExcludeTools: null,
+                MaxTurnDurationSeconds: 60,
+                MaxDepth: 1),
+            new SubagentProfileOverride(
+                "disabled",
+                Enabled: false,
+                Description: "Disabled.",
+                Instructions: "DISABLED INSTRUCTIONS",
+                Tools: null,
+                ExcludeTools: null,
+                MaxTurnDurationSeconds: 60,
+                MaxDepth: 1));
+        var client = new ScriptedChatClient((_, _) => StreamAsync("done"));
+        var harness = await CreateHarnessAsync(token, profiles: registry, client: client);
+        await using (harness.Application)
+        {
+            var spawn = await harness.SendJsonAsync(
+                "POST",
+                "/v1/model/subagents?session=test-session",
+                """
+                {"version":1,"input":"orchestrated task","sessionId":"test-session",
+                 "profile":"researcher","instructions":"CALLER INSTRUCTIONS"}
+                """,
+                token);
+            Assert.Equal(200, spawn.StatusCode);
+            var runId = JsonDocument.Parse(spawn.Body).RootElement.GetProperty("runId").GetString();
+            var wait = await harness.SendJsonAsync(
+                "GET",
+                $"/v1/model/subagents/{runId}?session=test-session&timeoutMs=10000",
+                null,
+                token);
+            Assert.Equal(200, wait.StatusCode);
+            var childText = string.Join("\n", client.Requests[0]
+                .SelectMany(static message => message.Contents)
+                .OfType<TextContent>()
+                .Select(static content => content.Text));
+            Assert.Contains("PROFILE INSTRUCTIONS", childText);
+            Assert.Contains("CALLER INSTRUCTIONS", childText);
+
+            foreach (var profile in new[] { "missing", "disabled" })
+            {
+                var rejected = await harness.SendJsonAsync(
+                    "POST",
+                    "/v1/model/subagents?session=test-session",
+                    $$"""
+                      {"version":1,"input":"task","sessionId":"test-session","profile":"{{profile}}"}
+                      """,
+                    token);
+                Assert.Equal(400, rejected.StatusCode);
+                Assert.Contains("agent_spawn_invalid_arguments", rejected.Body);
+            }
+        }
+    }
+
+    private static async Task<Harness> CreateHarnessAsync(
+        CancellationToken cancellationToken,
+        SubagentProfileRegistry? profiles = null,
+        IChatClient? client = null)
     {
         var registry = new ReplControlSessionRegistry();
         registry.Register(Environment.ProcessId, "test-session");
         var buffer = new SubagentEventBuffer();
         var overrides = new PermissionOverrideRegistry();
-        var scripted = new ScriptedChatClient((_, _) => StreamAsync("done"));
+        var scripted = client ?? new ScriptedChatClient((_, _) => StreamAsync("done"));
         var subagents = new AgentSubagentOptions
         {
             MaxDepth = 1,
@@ -222,7 +292,8 @@ public sealed class ModelOrchestrationEndpointTests
             _ => manager.Id,
             () => new AgentSessionOptions { Subagents = subagents },
             () => [],
-            () => overrides)
+            () => overrides,
+            profiles is null ? null : () => profiles)
         {
             TaskResources = () => taskResources
         };

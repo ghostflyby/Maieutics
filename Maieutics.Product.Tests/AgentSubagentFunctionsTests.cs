@@ -141,6 +141,239 @@ public sealed class AgentSubagentFunctionsTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task AgentSpawnProfileCombinesInstructionsAndNarrowsTools()
+    {
+        var registry = SubagentProfileTestSupport.CreateRegistry(
+            new SubagentProfileOverride(
+                "wide",
+                Enabled: true,
+                Description: "Wide role.",
+                Instructions: "PROFILE INSTRUCTIONS",
+                Tools: ["keep"],
+                ExcludeTools: null,
+                MaxTurnDurationSeconds: 60,
+                MaxDepth: 1));
+        var provider = new TaskResourceProvider([new AgentTaskResourceSource(_ => null, () => [])]);
+        var functions = new AgentSubagentFunctions(provider, profiles: registry);
+        var keep = AIFunctionFactory.Create(
+            (string input) => input, new AIFunctionFactoryOptions { Name = "keep" });
+        var drop = AIFunctionFactory.Create(
+            (string input) => input, new AIFunctionFactoryOptions { Name = "drop" });
+        var buffer = new SubagentEventBuffer();
+        using var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("spawn", "agent_spawn",
+                ("input", "child task"), ("instructions", "CALLER INSTRUCTIONS"), ("profile", "wide"))),
+            (_, _) => StreamAsync("child report"),
+            (_, _) => StreamAsync("done"));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                Subagents = new AgentSubagentOptions { MaxDepth = 2, EventSink = buffer }
+            },
+            [.. functions.Functions, keep, drop]);
+
+        await using var run = await session.StartTurnAsync(
+            AgentTurn.FromText("Spawn"), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("child report",
+            finished.Result.GetProperty("value").GetProperty("terminal").GetProperty("report").GetString());
+        var childText = string.Join("\n", client.Requests[1]
+            .SelectMany(static message => message.Contents)
+            .OfType<TextContent>()
+            .Select(static content => content.Text));
+        Assert.Contains("PROFILE INSTRUCTIONS", childText);
+        Assert.Contains("CALLER INSTRUCTIONS", childText);
+        var childTools = (client.Options[1]?.Tools ?? [])
+            .OfType<AIFunction>()
+            .Select(static function => function.Name)
+            .OrderBy(static name => name, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(["keep"], childTools);
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData("missing")]
+    [InlineData("disabled")]
+    public async Task AgentSpawnUnknownOrDisabledProfileIsRejected(string profile)
+    {
+        var registry = SubagentProfileTestSupport.CreateRegistry(
+            new SubagentProfileOverride(
+                "disabled",
+                Enabled: false,
+                Description: "Disabled role.",
+                Instructions: "DISABLED INSTRUCTIONS",
+                Tools: null,
+                ExcludeTools: null,
+                MaxTurnDurationSeconds: 60,
+                MaxDepth: 1));
+        var provider = new TaskResourceProvider([new AgentTaskResourceSource(_ => null, () => [])]);
+        var functions = new AgentSubagentFunctions(provider, profiles: registry);
+        using var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(ToolCallUpdate("spawn", "agent_spawn",
+                ("input", "child task"), ("profile", profile))),
+            (_, _) => StreamAsync("done"));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                Subagents = new AgentSubagentOptions
+                {
+                    MaxDepth = 1,
+                    EventSink = new SubagentEventBuffer()
+                }
+            },
+            functions.Functions);
+
+        await using var run = await session.StartTurnAsync(
+            AgentTurn.FromText("Spawn"), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+
+        var failed = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("agent_spawn_invalid_arguments",
+            failed.Result.GetProperty("code").GetString());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AgentSpawnProfileCannotExpandTheParentDepthCeiling()
+    {
+        var registry = SubagentProfileTestSupport.CreateRegistry(
+            new SubagentProfileOverride(
+                "deep",
+                Enabled: true,
+                Description: "Deep role.",
+                Instructions: "DEEP INSTRUCTIONS",
+                Tools: ["spawner_probe"],
+                ExcludeTools: null,
+                MaxTurnDurationSeconds: 60,
+                MaxDepth: 8));
+        var provider = new TaskResourceProvider([new AgentTaskResourceSource(_ => null, () => [])]);
+        var functions = new AgentSubagentFunctions(provider, profiles: registry);
+        ValueTask<JsonElement> Probe(AIFunctionArguments arguments, CancellationToken cancellationToken)
+        {
+            var attached = arguments.Context?.ContainsKey(typeof(IAgentSubagentSpawner)) == true;
+            return ValueTask.FromResult(JsonSerializer.SerializeToElement(attached ? "attached" : "missing"));
+        }
+
+        var probe = AIFunctionFactory.Create(
+            (Func<AIFunctionArguments, CancellationToken, ValueTask<JsonElement>>)Probe,
+            new AIFunctionFactoryOptions
+            {
+                Name = "spawner_probe",
+                Description = "Reports whether a spawner is attached.",
+                ExcludeResultSchema = true
+            });
+        using var client = new ScriptedChatClient(Route, Route, Route, Route);
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                Subagents = new AgentSubagentOptions
+                {
+                    MaxDepth = 1,
+                    EventSink = new SubagentEventBuffer()
+                }
+            },
+            [.. functions.Functions, probe]);
+
+        await using var run = await session.StartTurnAsync(
+            AgentTurn.FromText("Spawn"), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        var report = finished.Result.GetProperty("value").GetProperty("terminal").GetProperty("report").GetString();
+        Assert.Contains("missing", report);
+        Assert.Equal(4, client.Requests.Count);
+
+        IAsyncEnumerable<ChatResponseUpdate> Route(
+            IReadOnlyList<ChatMessage> messages,
+            CancellationToken cancellationToken)
+        {
+            var user = messages.LastOrDefault(static message => message.Role == ChatRole.User)?.Text;
+            var result = messages.SelectMany(static message => message.Contents)
+                .OfType<FunctionResultContent>()
+                .LastOrDefault();
+            if (user == "Spawn")
+                return result is null
+                    ? StreamAsync(ToolCallUpdate("parent-spawn", "agent_spawn",
+                        ("input", "child"), ("profile", "deep")))
+                    : StreamAsync("done");
+            return result is null
+                ? StreamAsync(ToolCallUpdate("probe", "spawner_probe"))
+                : StreamAsync("child report " + result.Result);
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task AgentSpawnProfileCannotExpandTheHostChildDurationBudget()
+    {
+        var registry = SubagentProfileTestSupport.CreateRegistry(
+            new SubagentProfileOverride(
+                "long",
+                Enabled: true,
+                Description: "Long role.",
+                Instructions: "LONG INSTRUCTIONS",
+                Tools: null,
+                ExcludeTools: null,
+                MaxTurnDurationSeconds: 3_600,
+                MaxDepth: 1));
+        var provider = new TaskResourceProvider([new AgentTaskResourceSource(_ => null, () => [])]);
+        var functions = new AgentSubagentFunctions(provider, profiles: registry);
+        var childEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = new ScriptedChatClient(Route, Route, Route);
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                Subagents = new AgentSubagentOptions
+                {
+                    MaxDepth = 1,
+                    MaxChildTurnDuration = TimeSpan.FromSeconds(2),
+                    EventSink = new SubagentEventBuffer()
+                }
+            },
+            functions.Functions);
+
+        await using var run = await session.StartTurnAsync(
+            AgentTurn.FromText("Spawn"), TestContext.Current.CancellationToken);
+        var eventsTask = ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await childEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        var events = await eventsTask;
+
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("fail",
+            finished.Result.GetProperty("value").GetProperty("terminal").GetProperty("status").GetString());
+
+        IAsyncEnumerable<ChatResponseUpdate> Route(
+            IReadOnlyList<ChatMessage> messages,
+            CancellationToken cancellationToken)
+        {
+            var user = messages.LastOrDefault(static message => message.Role == ChatRole.User)?.Text;
+            if (messages.Any(static message =>
+                    message.Contents.Any(static content => content is FunctionResultContent)))
+                return StreamAsync("done");
+            if (user == "Spawn")
+                return StreamAsync(ToolCallUpdate("spawn", "agent_spawn",
+                    ("input", "child"), ("profile", "long")));
+            childEntered.TrySetResult();
+            return WaitAsync(cancellationToken);
+        }
+
+        static async IAsyncEnumerable<ChatResponseUpdate> WaitAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            yield break;
+        }
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task BlockingSpawnReturnsToTheParentForAnAnswerAndResumesTheSameChild()
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

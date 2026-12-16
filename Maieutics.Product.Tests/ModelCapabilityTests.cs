@@ -1,30 +1,45 @@
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Maieutics.Agent;
+using Maieutics.Commands;
 using Maieutics.Configuration;
-using Maieutics.Control;
 using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
+using Maieutics.Prompts;
 using Maieutics.Providers;
+using Maieutics.Testing;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Product.Tests;
 
+[Collection(ProductIntegrationCollection.Name)]
 public sealed class ModelCapabilityTests
 {
     [Fact(Timeout = 60_000)]
     public async Task StreamingCompletionRecordsGatesAndTruncatesTheBoundedResponse()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The real plugin host attaches over a Unix-socket control channel.");
         var token = TestContext.Current.CancellationToken;
         var client = new RecordingModelClient();
         client.Stream = _ => Text(new string('x', 33_000));
-        await using var fixture = await ModelFixture.CreateAsync(client, token);
-        var capabilities = new PluginModelCapabilities(() => fixture.Runtime);
+        await using var fixture = await RuntimeFixture.CreateAsync(client, token);
+        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var leases);
+        var capabilities = new PluginModelCapabilities(() => runtime);
+        using var transcriptClient = new ScriptedChatClient(
+            (_, _) => Text("stored answer"));
+        var session = new AgentSession(transcriptClient);
+        await using (var run = await session.StartTurnAsync(
+                         AgentTurn.FromText("stored question"), token))
+        {
+            await foreach (var _ in run.Events.WithCancellation(token)) { }
+            await run.Completion.WaitAsync(token);
+        }
+        var before = session.GetTranscriptSnapshot();
 
         var result = await capabilities.ExecuteAsync("plugin-1",
             JsonSerializer.SerializeToElement(new
@@ -45,13 +60,16 @@ public sealed class ModelCapabilityTests
         Assert.Equal(64, options?.MaxOutputTokens);
         Assert.Equal("be brief", options?.Instructions);
         Assert.Equal("hello", Assert.Single(Assert.Single(client.Requests)).Text);
+        Assert.True(Assert.Single(leases.Leases).Disposed);
+        var after = session.GetTranscriptSnapshot();
+        Assert.Equal(before.Version, after.Version);
+        Assert.Equal(before.Turns.Length, after.Turns.Length);
+        Assert.Equal(before.Turns[0].RunId, after.Turns[0].RunId);
     }
 
     [Fact(Timeout = 60_000)]
     public async Task ConcurrentCallsRespectThePerPluginLimitAndRecover()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The real plugin host attaches over a Unix-socket control channel.");
         var token = TestContext.Current.CancellationToken;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -69,8 +87,9 @@ public sealed class ModelCapabilityTests
         }
 
         var client = new RecordingModelClient { Stream = Stream };
-        await using var fixture = await ModelFixture.CreateAsync(client, token);
-        var capabilities = new PluginModelCapabilities(() => fixture.Runtime);
+        await using var fixture = await RuntimeFixture.CreateAsync(client, token);
+        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var leases);
+        var capabilities = new PluginModelCapabilities(() => runtime);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
         var first = capabilities.ExecuteAsync("plugin-1", request, token);
@@ -82,13 +101,13 @@ public sealed class ModelCapabilityTests
         Assert.Equal("ok", (await first).GetProperty("text").GetString());
         Assert.Equal("ok", (await capabilities.ExecuteAsync("plugin-1", request, token))
             .GetProperty("text").GetString());
+        Assert.Equal(2, leases.Leases.Count);
+        Assert.All(leases.Leases, static lease => Assert.True(lease.Disposed));
     }
 
     [Fact(Timeout = 60_000)]
     public async Task CallerCancellationPropagatesAndReleasesTheInFlightSlot()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The real plugin host attaches over a Unix-socket control channel.");
         var token = TestContext.Current.CancellationToken;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async IAsyncEnumerable<ChatResponseUpdate> Blocked(
@@ -103,8 +122,9 @@ public sealed class ModelCapabilityTests
         {
             Stream = Blocked
         };
-        await using var fixture = await ModelFixture.CreateAsync(client, token);
-        var capabilities = new PluginModelCapabilities(() => fixture.Runtime);
+        await using var fixture = await RuntimeFixture.CreateAsync(client, token);
+        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var leases);
+        var capabilities = new PluginModelCapabilities(() => runtime);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         var pending = capabilities.ExecuteAsync("plugin-1", request, cancellation.Token);
@@ -112,6 +132,7 @@ public sealed class ModelCapabilityTests
         await cancellation.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.True(Assert.Single(leases.Leases).Disposed);
         client.Stream = _ => Text("ok");
         Assert.Equal("ok", (await capabilities.ExecuteAsync("plugin-1", request, token))
             .GetProperty("text").GetString());
@@ -120,8 +141,6 @@ public sealed class ModelCapabilityTests
     [Fact(Timeout = 60_000)]
     public async Task ProviderTimeoutUsesTheTypedErrorAndReleasesTheInFlightSlot()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The real plugin host attaches over a Unix-socket control channel.");
         var token = TestContext.Current.CancellationToken;
         async IAsyncEnumerable<ChatResponseUpdate> Blocked(
             [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -134,26 +153,50 @@ public sealed class ModelCapabilityTests
         {
             Stream = Blocked
         };
-        await using var fixture = await ModelFixture.CreateAsync(client, token, timeoutSeconds: 1);
-        var capabilities = new PluginModelCapabilities(() => fixture.Runtime);
+        await using var fixture = await RuntimeFixture.CreateAsync(client, token, timeoutSeconds: 1);
+        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var leases);
+        var capabilities = new PluginModelCapabilities(() => runtime);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
         var timeout = await Assert.ThrowsAsync<PluginCapabilityException>(() =>
             capabilities.ExecuteAsync("plugin-1", request, token));
         Assert.Equal("model_timeout", timeout.Code);
+        Assert.True(Assert.Single(leases.Leases).Disposed);
         client.Stream = _ => Text("ok");
         Assert.Equal("ok", (await capabilities.ExecuteAsync("plugin-1", request, token))
             .GetProperty("text").GetString());
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task ProviderFailureDisposesTheLease()
+    {
+        var token = TestContext.Current.CancellationToken;
+        async IAsyncEnumerable<ChatResponseUpdate> Failure()
+        {
+            await Task.Yield();
+            var fail = true;
+            if (fail) throw new InvalidOperationException("provider failed");
+            yield break;
+        }
+
+        var client = new RecordingModelClient { Stream = _ => Failure() };
+        await using var fixture = await RuntimeFixture.CreateAsync(client, token);
+        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var leases);
+        var capabilities = new PluginModelCapabilities(() => runtime);
+        var request = JsonSerializer.SerializeToElement(new { input = "hello" });
+
+        var failure = await Assert.ThrowsAsync<PluginCapabilityException>(() =>
+            capabilities.ExecuteAsync("plugin-1", request, token));
+        Assert.Equal("model_unavailable", failure.Code);
+        Assert.True(Assert.Single(leases.Leases).Disposed);
+    }
+
     [Fact(Timeout = 120_000)]
     public async Task BuiltInSessionTitleUsesModelCompleteThroughARealHost()
     {
-        if (OperatingSystem.IsWindows())
-            Assert.Skip("The real plugin host attaches over a Unix-socket control channel.");
         var token = TestContext.Current.CancellationToken;
         var client = new RecordingModelClient { Stream = _ => Text("Generated title") };
-        await using var fixture = await ModelFixture.CreateAsync(client, token);
+        await using var fixture = await RealHostFixture.CreateAsync(client, token);
 
         var result = await fixture.PluginHosts.GetSessionTitleAsync(
             new SessionTitleContext("initial request", "final answer", null, "primary"),
@@ -168,6 +211,128 @@ public sealed class ModelCapabilityTests
         Assert.Contains("final answer", Assert.Single(Assert.Single(client.Requests)).Text);
     }
 
+    [Fact(Timeout = 120_000)]
+    public async Task BuiltInSessionTitleTimeoutDeclinesThroughARealHost()
+    {
+        var token = TestContext.Current.CancellationToken;
+        async IAsyncEnumerable<ChatResponseUpdate> Blocked(
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            yield break;
+        }
+
+        var client = new RecordingModelClient { Stream = Blocked };
+        await using var fixture = await RealHostFixture.CreateAsync(client, token, timeoutSeconds: 1);
+
+        var result = await fixture.PluginHosts.GetSessionTitleAsync(
+            new SessionTitleContext("initial request", "final answer", null, "primary"),
+            "builtin:session-title",
+            null,
+            token);
+
+        Assert.True(result.Executed);
+        Assert.Null(result.Title);
+        Assert.False(result.TimedOut);
+        Assert.Single(client.Requests);
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task DisabledBuiltInCompactionFallsBackToDefaultInstructions()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var client = new RecordingModelClient
+        {
+            Stream = _ => Text("turn answer"),
+            Response = static (_, _, _) => Task.FromResult(
+                new ChatResponse(new ChatMessage(ChatRole.Assistant, "summary")))
+        };
+        await using var fixture = await RealHostFixture.CreateAsync(
+            client, token, disableBuiltInCompanions: true);
+        Assert.Empty(await fixture.PluginHosts.GetCompactionPromptsAsync(
+            new CompactionPromptContext(null, "auto", 2, 1, 1, 512), null, token));
+        fixture.PluginHosts.SetContributionsEnabled(false);
+        Assert.Empty(await fixture.PluginHosts.GetCompactionPromptsAsync(
+            new CompactionPromptContext(null, "auto", 2, 1, 1, 512), null, token));
+        var orchestrator = new CompactionPromptOrchestrator(fixture.PluginHosts, fixture.Runtime);
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                CompactionRetainTurns = 1,
+                ComposeCompactionInstructions = async (request, cancellationToken) =>
+                    await orchestrator.ComposeAsync(
+                        new CompactionPromptContext(
+                            null,
+                            request.Trigger,
+                            request.TurnCount,
+                            request.CutoffTurns,
+                            request.RetainedTurns,
+                            request.MaxSummaryCharacters),
+                        null,
+                        cancellationToken)
+            });
+        for (var index = 0; index < 2; index++)
+        {
+            await using var run = await session.StartTurnAsync(
+                AgentTurn.FromText($"turn {index}"), token);
+            await foreach (var _ in run.Events.WithCancellation(token)) { }
+            await run.Completion.WaitAsync(token);
+        }
+
+        var result = await session.CompactHistoryAsync("auto", token);
+
+        Assert.Equal(1, result.SummarizedTurns);
+        var options = Assert.Single(client.ResponseOptions);
+        Assert.Contains(
+            "You compress an ongoing coding-assistant conversation", options?.Instructions ?? "");
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task DisabledBuiltInSessionTitleFallsBackToCSharpThroughRealHost()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var replies = 0;
+        var client = new RecordingModelClient
+        {
+            Stream = _ => Text(Interlocked.Increment(ref replies) == 1
+                ? "answer"
+                : "C# fallback title")
+        };
+        await using var fixture = await RealHostFixture.CreateAsync(
+            client, token, disableBuiltInCompanions: true);
+        var disabled = await fixture.PluginHosts.GetSessionTitleAsync(
+            new SessionTitleContext("initial request", "final answer", null),
+            "builtin:session-title",
+            null,
+            token);
+        Assert.False(disabled.Executed);
+        fixture.PluginHosts.SetContributionsEnabled(false);
+        var unavailable = await fixture.PluginHosts.GetSessionTitleAsync(
+            new SessionTitleContext("initial request", "final answer", null),
+            "builtin:session-title",
+            null,
+            token);
+        Assert.False(unavailable.Executed);
+
+        await using var manager = new MaieuticsAgentSessionManager(
+            new FixedProfileProvider(client), null, null,
+            NullLogger<MaieuticsAgentSessionManager>.Instance,
+            runtimeConfiguration: fixture.Runtime,
+            titleMode: "auto",
+            systemPrompts: fixture.PluginHosts);
+        await using (var run = await manager.Resolve(manager.Id).StartTurnAsync(
+                         AgentTurn.FromText("initial request"), token))
+        {
+            await foreach (var _ in run.Events.WithCancellation(token)) { }
+            await run.Completion.WaitAsync(token);
+        }
+        await manager.Titles.WaitForIdleAsync(token);
+
+        Assert.Equal("C# fallback title", manager.GetTitleState(manager.Id).Title);
+        Assert.Equal(2, client.Requests.Count);
+    }
+
     private static async IAsyncEnumerable<ChatResponseUpdate> Text(string text)
     {
         await Task.Yield();
@@ -178,10 +343,15 @@ public sealed class ModelCapabilityTests
     {
         private readonly Lock _gate = new();
         private readonly List<ChatOptions?> _options = [];
+        private readonly List<ChatOptions?> _responseOptions = [];
         private readonly List<IReadOnlyList<ChatMessage>> _requests = [];
 
         internal Func<CancellationToken, IAsyncEnumerable<ChatResponseUpdate>> Stream { get; set; } =
             static _ => Text("ok");
+
+        internal Func<IReadOnlyList<ChatMessage>, ChatOptions?, CancellationToken, Task<ChatResponse>>?
+            Response
+        { get; set; }
 
         internal IReadOnlyList<ChatOptions?> Options
         {
@@ -193,11 +363,21 @@ public sealed class ModelCapabilityTests
             get { lock (_gate) return [.. _requests]; }
         }
 
+        internal IReadOnlyList<ChatOptions?> ResponseOptions
+        {
+            get { lock (_gate) return [.. _responseOptions]; }
+        }
+
         public Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions? options = null,
-            CancellationToken cancellationToken = default) =>
-            Task.FromException<ChatResponse>(new NotSupportedException());
+            CancellationToken cancellationToken = default)
+        {
+            lock (_gate) _responseOptions.Add(options);
+            return Response is { } response
+                ? response(messages.ToArray(), options, cancellationToken)
+                : Task.FromException<ChatResponse>(new NotSupportedException());
+        }
 
         public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
             IEnumerable<ChatMessage> messages,
@@ -241,9 +421,114 @@ public sealed class ModelCapabilityTests
         }
     }
 
-    private sealed class ModelFixture(
+    private class LeaseTrackingRuntime : DispatchProxy
+    {
+        private readonly Lock _gate = new();
+        private readonly List<TrackingLease> _leases = [];
+        private IMaieuticsRuntimeConfiguration? _inner;
+
+        internal IReadOnlyList<TrackingLease> Leases
+        {
+            get { lock (_gate) return [.. _leases]; }
+        }
+
+        internal static IMaieuticsRuntimeConfiguration Create(
+            IMaieuticsRuntimeConfiguration inner,
+            out LeaseTrackingRuntime tracker)
+        {
+            var proxy = DispatchProxy.Create<IMaieuticsRuntimeConfiguration, LeaseTrackingRuntime>();
+            tracker = (LeaseTrackingRuntime)(object)proxy;
+            tracker._inner = inner;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod is null || _inner is not { } inner)
+                throw new InvalidOperationException("The lease-tracking runtime is not initialized.");
+            if (targetMethod.Name == nameof(IAgentRunProfileProvider.AcquireAsync))
+            {
+                var callToken = args is [CancellationToken token] ? token : default;
+                return TrackAsync(inner.AcquireAsync(callToken));
+            }
+
+            if (targetMethod.Name == nameof(IMaieuticsRuntimeConfiguration.AcquireProfileAsync) &&
+                args is [string profileId, CancellationToken profileToken])
+            {
+                return TrackProfileAsync(inner.AcquireProfileAsync(profileId, profileToken));
+            }
+
+            return targetMethod.Invoke(inner, args);
+        }
+
+        private async Task<IAgentRunProfileLease> TrackAsync(Task<IAgentRunProfileLease> pending)
+        {
+            var lease = new TrackingLease(await pending.ConfigureAwait(false));
+            lock (_gate) _leases.Add(lease);
+            return lease;
+        }
+
+        private async Task<IAgentRunProfileLease?> TrackProfileAsync(
+            Task<IAgentRunProfileLease?> pending)
+        {
+            if (await pending.ConfigureAwait(false) is not { } inner) return null;
+            var lease = new TrackingLease(inner);
+            lock (_gate) _leases.Add(lease);
+            return lease;
+        }
+    }
+
+    private sealed class TrackingLease(IAgentRunProfileLease inner) : IAgentRunProfileLease
+    {
+        private int _disposed;
+
+        internal bool Disposed => Volatile.Read(ref _disposed) != 0;
+
+        public AgentRunProfile Profile => inner.Profile;
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                await inner.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<string> WriteConfigurationAsync(
+        TempArea area,
+        int timeoutSeconds,
+        bool disableBuiltInCompanions,
+        CancellationToken cancellationToken)
+    {
+        var companionConfiguration = disableBuiltInCompanions
+            ? """
+              ,
+              "Compaction": { "Contributors": { "builtin:compaction": { "Enabled": false } } },
+              "Prompts": { "Contributors": { "builtin:session-title": { "Enabled": false } } }
+              """
+            : string.Empty;
+        var configurationFile = Path.Combine(area.Path, "maieutics.json");
+        await File.WriteAllTextAsync(
+            configurationFile,
+            $$"""
+            {
+              "Maieutics": {
+                "DefaultProfile": "primary",
+                "Sources": { "fake": { "Provider": "Fake", "Revision": "1" } },
+                "Profiles": { "primary": { "Source": "fake", "Model": "model-1" } },
+                "Plugins": { "ModelComplete": {
+                  "MaxConcurrentPerPlugin": 1,
+                  "MaxOutputTokens": 64,
+                  "TimeoutSeconds": {{timeoutSeconds}}
+                } }{{companionConfiguration}}
+              }
+            }
+            """,
+            cancellationToken);
+        return configurationFile;
+    }
+
+    private sealed class RuntimeFixture(
         IAsyncDisposable host,
-        IAsyncDisposable controlApplication,
         TempArea area,
         MaieuticsRuntimeConfiguration runtime,
         PluginHostManager pluginHosts) : IAsyncDisposable
@@ -251,53 +536,38 @@ public sealed class ModelCapabilityTests
         internal MaieuticsRuntimeConfiguration Runtime { get; } = runtime;
         internal PluginHostManager PluginHosts { get; } = pluginHosts;
 
-        internal static async Task<ModelFixture> CreateAsync(
+        internal static async Task<RuntimeFixture> CreateAsync(
             IChatClient client,
             CancellationToken cancellationToken,
             int timeoutSeconds = 20)
         {
             var area = TempArea.Create("model-capability");
-            var configurationFile = Path.Combine(area.Path, "maieutics.json");
-            await File.WriteAllTextAsync(
-                configurationFile,
-                $$"""
-                {
-                  "Maieutics": {
-                    "DefaultProfile": "primary",
-                    "Sources": { "fake": { "Provider": "Fake", "Revision": "1" } },
-                    "Profiles": { "primary": { "Source": "fake", "Model": "model-1" } },
-                    "Plugins": { "ModelComplete": {
-                      "MaxConcurrentPerPlugin": 1,
-                      "MaxOutputTokens": 64,
-                      "TimeoutSeconds": {{timeoutSeconds}}
-                    } }
-                  }
-                }
-                """,
-                cancellationToken);
-            var builder = TestMaieuticsHost.CreateApplicationBuilder(["--config", configurationFile]);
-            builder.Services.RemoveAll<IConfiguredChatClientFactory>();
-            builder.Services.AddSingleton<IConfiguredChatClientFactory>(new FixedModelClientFactory(client));
-            var host = builder.Build();
-            IAsyncDisposable? controlApplication = null;
             try
             {
-                var controlHost = host.Services.GetRequiredService<ReplControlHost>();
-                var application = await ReplControlTestHost.StartAsync(
-                    controlHost.SocketPath, controlHost, cancellationToken);
-                controlApplication = application;
-                var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
-                var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
-                await pluginHosts.StartAsync(cancellationToken);
-                await pluginHosts.WaitUntilReadyAsync(cancellationToken);
-                await runtime.InitializeAsync(pluginHosts, cancellationToken);
-                return new ModelFixture(host, application, area, runtime, pluginHosts);
+                var configurationFile = await WriteConfigurationAsync(
+                    area, timeoutSeconds, false, cancellationToken);
+                var builder = TestMaieuticsHost.CreateApplicationBuilder(
+                    ["--config", configurationFile]);
+                builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+                builder.Services.AddSingleton<IConfiguredChatClientFactory>(
+                    new FixedModelClientFactory(client));
+                var host = builder.Build();
+                try
+                {
+                    var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+                    var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
+                    pluginHosts.SetContributionsEnabled(false);
+                    await runtime.InitializeAsync(pluginHosts, cancellationToken);
+                    return new RuntimeFixture(host, area, runtime, pluginHosts);
+                }
+                catch
+                {
+                    await host.DisposeAsync();
+                    throw;
+                }
             }
             catch
             {
-                if (controlApplication is not null)
-                    await controlApplication.DisposeAsync();
-                await host.DisposeAsync();
                 await area.DisposeAsync();
                 throw;
             }
@@ -305,7 +575,69 @@ public sealed class ModelCapabilityTests
 
         public async ValueTask DisposeAsync()
         {
-            await controlApplication.DisposeAsync();
+            await host.DisposeAsync();
+            await area.DisposeAsync();
+        }
+    }
+
+    private sealed class RealHostFixture(
+        IAsyncDisposable host,
+        TempArea area,
+        MaieuticsRuntimeConfiguration runtime,
+        PluginHostManager pluginHosts) : IAsyncDisposable
+    {
+        internal MaieuticsRuntimeConfiguration Runtime { get; } = runtime;
+        internal PluginHostManager PluginHosts { get; } = pluginHosts;
+
+        internal static async Task<RealHostFixture> CreateAsync(
+            IChatClient client,
+            CancellationToken cancellationToken,
+            int timeoutSeconds = 20,
+            bool disableBuiltInCompanions = false)
+        {
+            var area = TempArea.Create("model-capability-host");
+            try
+            {
+                var configurationFile = await WriteConfigurationAsync(
+                    area, timeoutSeconds, disableBuiltInCompanions, cancellationToken);
+                var workspaceRoot = Path.Combine(area.Path, "workspace");
+                Directory.CreateDirectory(workspaceRoot);
+                var host = MaieuticsHost.CreateApplication(
+                    [
+                        "--config", configurationFile,
+                        "--Maieutics:DataRoot", Path.Combine(area.Path, "data"),
+                        "--workspace", workspaceRoot
+                    ],
+                    builder =>
+                    {
+                        builder.Services.RemoveAll<IConfiguredChatClientFactory>();
+                        builder.Services.AddSingleton<IConfiguredChatClientFactory>(
+                            new FixedModelClientFactory(client));
+                    });
+                try
+                {
+                    await host.StartAsync(cancellationToken);
+                    var runtime = host.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+                    var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
+                    await pluginHosts.WaitUntilReadyAsync(cancellationToken);
+                    await runtime.InitializeAsync(pluginHosts, cancellationToken);
+                    return new RealHostFixture(host, area, runtime, pluginHosts);
+                }
+                catch
+                {
+                    await host.DisposeAsync();
+                    throw;
+                }
+            }
+            catch
+            {
+                await area.DisposeAsync();
+                throw;
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
             await host.DisposeAsync();
             await area.DisposeAsync();
         }

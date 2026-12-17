@@ -1,4 +1,4 @@
-import { createRefRpc, type RemoteActor } from "./actor_ref.ts";
+import { createRefRpc, releaseRefChannel, type RemoteActor } from "./actor_ref.ts";
 import {
   connectChannel,
   getActiveRegistry,
@@ -65,7 +65,7 @@ registerControlHandler("__ref-acquired", ({ refId, port }) => {
     // retire our own acquires, since actor references share the control bus.
     const late = /^dependency:[^:]*:\d+:(.+)$/u.exec(refId);
     if (late) {
-      port.close();
+      releaseRefChannel(connectChannel(port));
       notifyRefReleased(late[1]);
     }
     return;
@@ -143,11 +143,14 @@ export function createDependencyStub(
       const channel = connectChannel(port);
       try {
         const registry = getActiveRegistry() ?? new PayloadCodecRegistry();
+        // registerChannel closes rejected channels before throwing, leaving no
+        // opportunity to tell the owner that its reference was abandoned.
+        if (registry.closed) throw new Error("Actor codec registry is closed");
         registry.registerChannel(channel);
         reference = createRefRpc(channel, registry);
         request.resolve(reference);
       } catch (error) {
-        channel.close(error);
+        releaseRefChannel(channel, error);
         notifyRefReleased(specifier);
         request.reject(error);
       }

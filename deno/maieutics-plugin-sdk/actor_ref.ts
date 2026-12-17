@@ -365,6 +365,20 @@ function serveRefOwner(
   });
 }
 
+export function releaseRefChannel(
+  channel: Channel,
+  reason: unknown = new Error("Actor reference disposed"),
+): void {
+  if (channel.closed) return;
+  try {
+    channel.send({ type: "released" } satisfies RefFrame);
+  } catch {
+    // A disconnected transport cannot deliver the best-effort release frame.
+  } finally {
+    channel.close(reason);
+  }
+}
+
 /** Reference channels use call/result frames while the Actor runtime owns correlation and codecs. */
 export function createRefRpc(channel: Channel, registry: DecodeContext["registry"]) {
   const rpc = createRpcProxy(registry, {
@@ -383,12 +397,7 @@ export function createRefRpc(channel: Channel, registry: DecodeContext["registry
   return {
     call: rpc.call,
     dispose(): void {
-      if (channel.closed) return;
-      try {
-        channel.send({ type: "released" } satisfies RefFrame);
-      } finally {
-        channel.close(new Error("Actor reference disposed"));
-      }
+      releaseRefChannel(channel);
     },
   };
 }

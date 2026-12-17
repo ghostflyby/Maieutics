@@ -41,13 +41,20 @@ export class SyncMailbox {
     offset = 0,
     limit = this.payload.length - offset,
   ): TextEncoderEncodeIntoResult {
-    return encoder.encodeInto(text, this.payload.subarray(offset, offset + limit));
+    return encoder.encodeInto(text, this.#region(offset, limit));
   }
 
   readText(length: number, offset = 0): string {
-    if (offset < 0 || length < 0 || offset + length > this.payload.length) {
+    return decoder.decode(this.#region(offset, length));
+  }
+
+  #region(offset: number, length: number): Uint8Array {
+    if (
+      !Number.isSafeInteger(offset) || !Number.isSafeInteger(length) ||
+      offset < 0 || length < 0 || offset + length > this.payload.length
+    ) {
       throw new RangeError("Mailbox text exceeds the payload region.");
     }
-    return decoder.decode(this.payload.subarray(offset, offset + length));
+    return this.payload.subarray(offset, offset + length);
   }
 }

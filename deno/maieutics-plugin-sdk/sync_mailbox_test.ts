@@ -30,3 +30,13 @@ Deno.test("a shared buffer cannot shorten or extend the protocol payload region"
   assertThrows(() => mailbox.readText(-1), RangeError);
   assertThrows(() => mailbox.readText(4, 1), RangeError);
 });
+
+Deno.test("invalid mailbox ranges fail before reading or writing", () => {
+  const mailbox = new SyncMailbox(4);
+  mailbox.writeText("safe");
+  for (const [offset, length] of [[-1, 1], [0, -1], [NaN, 1], [1, NaN], [3, 2], [5, 0], [0.5, 1]]) {
+    assertThrows(() => mailbox.writeText("x", offset, length), RangeError);
+    assertThrows(() => mailbox.readText(length, offset), RangeError);
+  }
+  assertEquals(mailbox.readText(4), "safe");
+});

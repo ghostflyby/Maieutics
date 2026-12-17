@@ -46,50 +46,76 @@ Deno.test("registry shutdown rejects outstanding and future reference calls", as
   }
 });
 
-Deno.test("disposing a dependency during a shared acquire releases the late port", async () => {
-  const code = `
+Deno.test("a disconnected reference still closes when sending the release frame fails", () => {
+  const { port1, port2 } = new MessageChannel();
+  const channel = connectChannel(port1);
+  const rpc = createRefRpc(channel, new PayloadCodecRegistry());
+  channel.send = () => {
+    throw new Error("disconnected");
+  };
+  try {
+    rpc.dispose();
+    assertEquals(channel.closed, true);
+  } finally {
+    port2.close();
+  }
+});
+
+for (const failure of ["disposed stub", "closed registry"]) {
+  Deno.test(`a shared acquire releases the owner and host after a ${failure}`, async () => {
+    const code = `
     import { createDependencyStub } from ${
-    JSON.stringify(new URL("./dependency_stubs.ts", import.meta.url).href)
-  };
-    import { dispatchControlFrame } from ${
-    JSON.stringify(new URL("./actor-runtime/codec.ts", import.meta.url).href)
-  };
+      JSON.stringify(new URL("./dependency_stubs.ts", import.meta.url).href)
+    };
+    import { dispatchControlFrame, PayloadCodecRegistry, setActiveRegistry } from ${
+      JSON.stringify(new URL("./actor-runtime/codec.ts", import.meta.url).href)
+    };
     self.onmessage = ({ data }) => {
       dispatchControlFrame(data);
       self.postMessage({ type: "handled" });
     };
     const stub = createDependencyStub("jsr:@example/math");
     const calls = Promise.allSettled([stub.math.add(1, 2), stub.math.add(3, 4)]);
-    await stub.dispose();
+    if (${failure === "disposed stub"}) await stub.dispose();
+    else {
+      const registry = new PayloadCodecRegistry();
+      registry.failAll();
+      setActiveRegistry(registry);
+    }
     self.postMessage({ type: "settled", results: (await calls).map(call => call.status) });
   `;
-  const worker = new Worker(`data:application/javascript,${encodeURIComponent(code)}`, {
-    type: "module",
-  });
-  const { port1, port2 } = new MessageChannel();
-  const events: string[] = [];
-  const done = Promise.withResolvers<void>();
-  worker.onerror = (event) => done.reject(event.error ?? new Error(event.message));
-  worker.onmessage = ({ data }) => {
-    events.push(data.type);
+    const worker = new Worker(`data:application/javascript,${encodeURIComponent(code)}`, {
+      type: "module",
+    });
+    const { port1, port2 } = new MessageChannel();
+    const released = Promise.withResolvers<unknown>();
+    port1.onmessage = ({ data }) => released.resolve(data);
+    const events: string[] = [];
+    const done = Promise.withResolvers<void>();
+    worker.onerror = (event) => done.reject(event.error ?? new Error(event.message));
+    worker.onmessage = ({ data }) => {
+      events.push(data.type);
+      try {
+        if (data.type === "__acquire-actor") {
+          worker.postMessage({ type: "__ref-acquired", refId: data.refId, port: port2 }, [port2]);
+        } else if (data.type === "settled") {
+          assertEquals(data.results, ["rejected", "rejected"]);
+        } else if (data.type === "__ref-released") {
+          assertEquals(data.specifier, "jsr:@example/math");
+        }
+        if (events.includes("settled") && events.includes("handled")) done.resolve();
+      } catch (error) {
+        done.reject(error);
+      }
+    };
     try {
-      if (data.type === "__acquire-actor") {
-        worker.postMessage({ type: "__ref-acquired", refId: data.refId, port: port2 }, [port2]);
-      } else if (data.type === "settled") {
-        assertEquals(data.results, ["rejected", "rejected"]);
-      } else if (data.type === "__ref-released") {
-        assertEquals(data.specifier, "jsr:@example/math");
-      } else if (data.type === "handled") done.resolve();
-    } catch (error) {
-      done.reject(error);
+      await done.promise;
+      assertEquals(events.sort(), ["__acquire-actor", "__ref-released", "handled", "settled"]);
+      assertEquals(await released.promise, { type: "released" });
+    } finally {
+      worker.terminate();
+      port1.close();
+      port2.close();
     }
-  };
-  try {
-    await done.promise;
-    assertEquals(events, ["__acquire-actor", "settled", "__ref-released", "handled"]);
-  } finally {
-    worker.terminate();
-    port1.close();
-    port2.close();
-  }
-});
+  });
+}

@@ -6,7 +6,10 @@ internal sealed partial class ContributionCoordinator
 {
     internal IEnumerable<Export> ExportsFor(string point, string? alternate = null) =>
         _active.Values.Where(item => item.Registration.ExtensionPoint == point ||
-            item.Registration.ExtensionPoint == alternate);
+            item.Registration.ExtensionPoint == alternate)
+            .OrderBy(item => item.Registration.PluginId, StringComparer.Ordinal)
+            .ThenBy(item => item.Registration.ExportName, StringComparer.Ordinal)
+            .ThenBy(item => item.Registration.ExtensionPoint, StringComparer.Ordinal);
 
     internal sealed class Invocations(
         ContributionCoordinator coordinator,

@@ -15,6 +15,27 @@ namespace Maieutics.Product.Tests;
 /// PluginSkillsContributionTests / PluginDeclarativeExtensionsTests.</summary>
 public sealed class PluginContributionCoordinatorTests
 {
+    [Fact]
+    public void ReenabledExportsRetainHostEpochsAndOrdinalOrder()
+    {
+        var coordinator = new ContributionCoordinator(NullLogger.Instance);
+        var none = PluginPermissionGrant.None;
+        var descriptor = new PluginDescriptor("plugin", "Plugin", ".",
+            [new PluginWorkerDescriptor("z", "z.ts"), new PluginWorkerDescriptor("a", "a.ts")],
+            new PluginPermissionGrants(none, none, none, none, none, none, none, none),
+            null, [], [], [], [], [], [], [], [], false);
+        const string point = ReplExtensionPointName.SystemPrompt;
+        coordinator.ApplyRegistryLock(new ExtensionRegistryPayload([
+            new ExtensionRegistryPlugin(descriptor.Id, "z", [point]),
+            new ExtensionRegistryPlugin(descriptor.Id, "a", [point])
+        ], ReloadEpochs: new Dictionary<string, int> { [descriptor.Id] = 7 }), [descriptor], _ => false);
+        coordinator.RefreshEnablementLock([]);
+        coordinator.RefreshEnablementLock([descriptor]);
+        var exports = coordinator.ExportsFor(point).ToArray();
+        Assert.Equal(new[] { "a", "z" }, exports.Select(item => item.Registration.ExportName));
+        Assert.All(exports, item => Assert.Equal(7, item.Epoch));
+    }
+
     [Theory(Timeout = 30_000)]
     [InlineData(true)]
     [InlineData(false)]

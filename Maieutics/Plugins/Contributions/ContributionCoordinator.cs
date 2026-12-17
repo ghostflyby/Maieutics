@@ -94,7 +94,9 @@ internal sealed partial class ContributionCoordinator
                     or ReplExtensionPointName.AgentToolPostInvoke or ReplExtensionPointName.SessionLifecycle &&
                 !owner.AgentHooks.Contains(new AgentHookGrant(registration.ExportName, registration.ExtensionPoint))) continue;
             _active.TryGetValue(registration, out var previous);
-            var epoch = epochs is not null && epochs.TryGetValue(owner.Id, out var value) ? value : previous?.Epoch ?? 0;
+            var epoch = epochs is not null && epochs.TryGetValue(owner.Id, out var value)
+                ? value
+                : previous?.Epoch ?? _hostReloadEpochs.GetValueOrDefault(owner.Id);
             next[registration] = previous is not null && ReferenceEquals(previous.Descriptor, owner) && previous.Epoch == epoch
                 ? previous : new Export(registration, owner, epoch);
         }

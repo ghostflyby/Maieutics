@@ -20,6 +20,11 @@ internal sealed class PluginHostConnection(ILogger logger)
         get { lock (_gate) return _outbound is null ? null : _socket; }
     }
 
+    internal Task WhenDetached
+    {
+        get { lock (_gate) return _socket is null ? Task.CompletedTask : _hostConnectionReleased.Task; }
+    }
+
     internal Task WhenConnected
     {
         get
@@ -28,6 +33,7 @@ internal sealed class PluginHostConnection(ILogger logger)
                 return _outbound is not null && _socket is { State: WebSocketState.Open } ? Task.CompletedTask : _hostConnectionAttached.Task;
         }
     }
+
     internal const int EnvelopeVersion = 1;
 
     // 30s: the extension-point channel also covers on-demand worker starts
@@ -69,9 +75,8 @@ internal sealed class PluginHostConnection(ILogger logger)
     private TaskCompletionSource _hostConnectionReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Internal test observability: completed when a host connection is accepted, in
-    /// the same locked section that installs the socket. Swapped for a fresh source at the
-    /// accept and again when the live connection detaches, so the property always reflects the
-    /// next accept (see <see cref="HostConnectionAttached"/>).</summary>
+    /// the same locked section that installs the socket. The next waiter always
+    /// observes a fresh source.</summary>
     private TaskCompletionSource _hostConnectionAttached = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ExtensionCallOutcome>> _pendingInvokes =
@@ -83,6 +88,7 @@ internal sealed class PluginHostConnection(ILogger logger)
     private const int OutboundCapacity = 512;
 
     private Channel<byte[]>? _outbound;
+
     internal Task HostConnectionReleased
     {
         get
@@ -212,6 +218,7 @@ internal sealed class PluginHostConnection(ILogger logger)
         ArgumentException.ThrowIfNullOrWhiteSpace(derive.SessionId);
         ArgumentOutOfRangeException.ThrowIfNegative(derive.Generation);
 
+        var socket = Socket;
         var key = DeriveKey(derive.SessionId, derive.Generation);
         var tcs = new TaskCompletionSource<ReplDeriveOutcome>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -219,10 +226,11 @@ internal sealed class PluginHostConnection(ILogger logger)
             throw new InvalidOperationException(
                 $"A REPL derive is already in flight for session '{derive.SessionId}' generation {derive.Generation}.");
 
-        return SendDeriveAsync(derive, tcs, key, lifetime, cancellationToken);
+        return SendDeriveAsync(socket, derive, tcs, key, lifetime, cancellationToken);
     }
 
     private async Task<ReplDeriveOutcome> SendDeriveAsync(
+        WebSocket? socket,
         HostReplDerivePayload derive,
         TaskCompletionSource<ReplDeriveOutcome> tcs,
         string key,
@@ -241,7 +249,7 @@ internal sealed class PluginHostConnection(ILogger logger)
                 static state => (state as TaskCompletionSource<ReplDeriveOutcome>)?.TrySetCanceled(),
                 tcs);
             if (!await PushAsync(
-                Socket ?? throw new InvalidOperationException("The plugin host is not connected."),
+                socket ?? throw new InvalidOperationException("The plugin host is not connected."),
                 new ReplEnvelope(
                     EnvelopeVersion,
                     ReplMessageType.HostReplDerive,
@@ -502,15 +510,13 @@ internal sealed class PluginHostConnection(ILogger logger)
 
     internal void FailPending(string message)
     {
-        foreach (var completion in _pendingInvokes.Values)
-            completion.TrySetResult(ExtensionCallOutcome.Error("host_disconnected", message));
+        foreach (var entry in _pendingInvokes)
+            if (_pendingInvokes.TryRemove(entry))
+                entry.Value.TrySetResult(ExtensionCallOutcome.Error("host_disconnected", message));
 
-        _pendingInvokes.Clear();
-
-        foreach (var completion in _pendingDerives.Values)
-            completion.TrySetResult(ReplDeriveOutcome.DeriveFailed(message));
-
-        _pendingDerives.Clear();
+        foreach (var entry in _pendingDerives)
+            if (_pendingDerives.TryRemove(entry))
+                entry.Value.TrySetResult(ReplDeriveOutcome.DeriveFailed(message));
     }
 
     internal static T? ParsePayload<T>(ReplEnvelope envelope)

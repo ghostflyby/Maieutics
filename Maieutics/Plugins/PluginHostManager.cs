@@ -1546,6 +1546,8 @@ internal sealed partial class PluginHostManager
                 // Best-effort temp cleanup must not mask shutdown.
             }
 
+        // The successor cannot attach while the old receiver still owns its slot.
+        await _connection.WhenDetached.ConfigureAwait(false);
         _lifetime.Dispose();
     }
 

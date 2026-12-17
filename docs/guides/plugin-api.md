@@ -1,0 +1,213 @@
+---
+title: Plugin API reference
+description: Complete manifest schema, capability catalog, extension points, tool definitions, and host configuration for Maieutics plugins.
+---
+
+# Plugin API reference
+
+This reference documents the complete public plugin contract supported by the Maieutics kernel and `@maieutics/plugin-sdk`. For a task-oriented quickstart, see [Plugin authoring](plugin-authoring.md). For generated TypeScript symbol documentation, open **Plugin SDK API** in the site navigation (or consult `llms-plugin-sdk.txt`).
+
+---
+
+## 1. Package layout and lifecycle
+
+A Maieutics plugin is a directory containing a `maieutics.json` manifest and an optional `deno.json` package file.
+
+- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `capabilities`, `extensions`, `inspections`, `triggers`, `dependencies`, and `isolation`.
+- **`deno.json`** (package metadata and Deno runtime permissions): declares `name`, `imports`, and `permissions.default` (`env`, `net`, `read`, `write`, `run`, `ffi`, `sys`, `import`). Exports in `deno.json` never start workers; only `maieutics.json` entrypoints do.
+- **Namespace**: Third-party plugin directory names cannot use the reserved `builtin:` prefix. Built-in plugins materialized by the kernel carry `builtin:<id>` identifiers (`builtin:agents-md`, `builtin:output-target`, `builtin:compaction`, `builtin:session-title`, `builtin:subagent-profiles`).
+- **Approval & fingerprinting**: Every non-empty declaration enters `PluginDeclarationFingerprint`. Third-party plugins start in `PendingApproval` until approved via `%plugin approve <id>` (or the management UI). Any change to entrypoints, capabilities, extensions, inspections, MCP servers, or Deno permissions changes the fingerprint and requires re-approval. Use `%plugin list` and `%plugin revoke <id>` to inspect or withdraw access.
+
+---
+
+## 2. Manifest schema (`maieutics.json`)
+
+```json
+{
+  "entrypoints": {
+    "worker": {
+      "main": ["./mod.ts"]
+    },
+    "mcp": "./mcp.json",
+    "ui": "./ui.json"
+  },
+  "capabilities": [
+    "workspace.read",
+    "model.complete",
+    "session.read",
+    "memory.read",
+    "memory.write"
+  ],
+  "extensions": {
+    "SystemPrompt": [{ "provider": "main" }],
+    "CompactionPrompt": [{ "name": "default", "priority": 0, "content": "..." }],
+    "SessionTitle": [{ "provider": "main" }],
+    "SubagentProfile": [{ "name": "researcher", "description": "...", "instructions": "..." }],
+    "InstructionSurface": [{ "pattern": "**/TASKS.md" }],
+    "SandboxProfile": [{ "read": [], "write": [] }]
+  },
+  "inspections": {
+    "agentHooks": {
+      "main": ["AgentToolPreInvoke", "AgentToolPostInvoke", "SessionLifecycle"]
+    },
+    "contentReadAll": false
+  },
+  "dependencies": [],
+  "isolation": "worker",
+  "triggers": []
+}
+```
+
+### Top-level fields
+
+| Field | Type | Purpose |
+| --- | --- | --- |
+| `entrypoints.worker` | `Record<string, string[]>` | Maps export group names (e.g., `"main"`) to relative TypeScript module paths run inside isolated Deno workers. |
+| `entrypoints.<data>` | `string` | Relative path to a kernel-parsed JSON data file. Supported data entry names: `mcp`, `ui`. |
+| `capabilities` | `string[]` | Deny-by-default kernel capabilities requested by this plugin (must be listed in the capability catalog below). |
+| `extensions` | `Record<string, object[]>` | Declarative contributions and worker-provider registrations keyed by contribution kind. |
+| `inspections.agentHooks` | `Record<string, string[]>` | Explicitly authorizes worker exports to receive `AgentToolPreInvoke`, `AgentToolPostInvoke`, or `SessionLifecycle` hooks. |
+| `inspections.contentReadAll` | `boolean` | Opts approved hooks into receiving tool `arguments` and `result` payloads (redacted when `false`). |
+| `dependencies` | `string[]` | Declared plugin package dependencies for cross-plugin Actor/service interop. |
+| `isolation` | `string` | Worker isolation mode. |
+| `triggers` | `object[]` | Declarative activation triggers. |
+
+### `deno.json` permission grants
+
+Workers default to **zero** Deno permissions. To request OS permissions, declare `permissions.default` in `deno.json` (`env`, `net`, `read`, `write`, `run`, `ffi`, `sys`, `import`), each as a boolean or string array. Prefer kernel capabilities (`workspace.read`, `model.complete`, `session.read`, `memory.read`/`memory.write`) over raw OS grants whenever possible.
+
+---
+
+## 3. Kernel capability catalog
+
+All capabilities are invoked via `capabilities.*` (or `callCapability`) from `@maieutics/plugin-sdk`, gated twice by the kernel (catalog membership + approved manifest declaration), and never carry caller-spoofable identity.
+
+| Capability | SDK Helper | Bounds & Invariants | Typed Error Codes |
+| --- | --- | --- | --- |
+| `workspace.read` | `capabilities.workspace.getRoots()`, `stat(uri)`, `listEntries(uri, opts?)`, `readText(uri, opts?)` | Read-only against live `WorkspaceSnapshot` and global workspace read policy; no Deno `--allow-read` required. Strict UTF-8, bounded bytes/depth/entries. | `workspace_invalid_arguments`, `workspace_read_forbidden`, `workspace_not_found`, `workspace_not_directory`, `workspace_not_file`, `workspace_not_regular_file`, `workspace_file_too_large`, `workspace_invalid_utf8`, `workspace_read_failed` |
+| `model.complete` | `capabilities.model.complete(request, opts?)` | Bounded tool-free (`ChatToolMode.None`) auxiliary completion; never mutates canonical transcript; disposes profile lease in `finally`. Hard ceilings: `input` ≤ 32,768 chars, `systemPrompt` ≤ 8,192 chars, `maxOutputTokens` clamped to `1..2048` (default 256), response ≤ 32,768 chars, timeout default 15s (max 30s; SDK outer default 35s), per-plugin concurrency default 2 (max 16). | `model_invalid_arguments`, `model_profile_unknown`, `model_unavailable`, `model_rate_limited`, `model_timeout` |
+| `session.read` | `capabilities.session.getMetadata(opts?)`, `getRecentTurns(opts?)` | Read-only projection over committed turns (foreground session when `sessionId` omitted). Strips reasoning blocks, system prompts, binary attachments, and tool payloads. `maxTurns` default 6 (max 16); `maxCharacters` default 16,384 (max 32,768). | `session_invalid_arguments`, `session_not_found`, `session_unavailable` |
+| `memory.read` | `capabilities.memory.list(scope, opts?)`, `find(scope, id, opts?)` | Reads `"user"` or `"project"` notes from `MemoryStore`. | `memory_invalid_arguments`, `memory_not_found`, `memory_unavailable` |
+| `memory.write` | `capabilities.memory.write(scope, input, opts?)`, `delete(scope, id, opts?)` | Atomic create/replace/delete in `"user"` or `"project"` scope (`MaximumNotesPerScope = 256`, `MaximumNoteCharacters = 4,000`). | `memory_invalid_arguments`, `memory_limit_reached`, `memory_not_found`, `memory_unavailable` |
+| `ide.query` | `capabilities.ide.query(tool, args, opts?)` | Whitelisted read-only IDE tools (diagnostics, hover, navigation, document/workspace symbols, code actions, IDE FS read/list/search). Write tools are unreachable. | `invalid_capability_invoke`, `capability_unavailable` |
+| `tools.invoke` | `capabilities.tools.invoke(tool, args, opts?)` | Invokes script-callable kernel tools through the control registry. | `invalid_capability_invoke`, `capability_unavailable` |
+| `ui.models` | `capabilities.ui.*` / `callCapability("ui.models", frame)` | Pushes versioned `maieutics.form` comm frames (`open` / `message` / `close`) into the active session comm plane. | `invalid_capability_invoke`, `ui_frame_rejected`, `capability_unavailable` |
+| `skills.publish` | `callCapability("skills.publish", skills)` | Atomically replaces the plugin's runtime-published skill entries (`{ name, description, body? }[]`). | `invalid_capability_invoke`, `capability_unavailable` |
+
+Common kernel/host capability error codes across all capabilities: `capability_unknown`, `capability_denied`, `capability_timeout`, `capability_unavailable`, `capability_failed`, `invalid_capability_invoke`.
+
+---
+
+## 4. Extension points and contribution kinds
+
+Register worker extension points with `defineExtensionPoint(kind, handler)` (or `defineTool` / `defineChatProvider`) from `@maieutics/plugin-sdk`.
+
+### 4.1 Prompts, compaction, titles, and subagents
+
+| Contribution / Extension Point | Form | Summary & Bounds |
+| --- | --- | --- |
+| `SystemPrompt` | Static manifest entries or worker provider (`{ "provider": "main" }`) | Contributes segmented system instructions (`phase`, `priority`, `name`, `content`) to `PromptOrchestrator`. |
+| `CompactionPrompt` | Static entries (`{ name, content, priority? }`) or worker provider (`{ provider, priority? }`) | Contributes bounded history-compaction directives (max 8 entries, 4,096 chars/entry, 8,192 chars/plugin, 5s wait budget). Receives `CompactionPromptContext` (`workspaceRoot`, `trigger` (`"auto"` / `"command"` / host reason), `turnCount`, `cutoffTurns`, `retainedTurns`, `maxSummaryCharacters`, `options` (reserved `{}`)). |
+| `SessionTitle` | Worker provider (`extensions.SessionTitle: [{ "provider": "main" }]`) | Receives `SessionTitleContext` (`initialRequest`, `latestAnswer`, `currentTitle`, `profile?`, `options` (reserved `{}`)) and returns `{ title: string | null }`. Kernel normalizes title (single line, ≤ 80 chars) and owns `ControlRevision` fencing. |
+| `SubagentProfile` | Static manifest entries only (no worker required, max 16/plugin) | Declares reusable `agent_spawn` presets (`name`, `description` ≤ 512 chars, `instructions` ≤ 8,192 chars, optional `tools`/`excludeTools` ≤ 64 names, `maxTurnDurationSeconds` `1..3600`, `maxDepth` `0..8`). Strictly monotonic narrowing against parent tools, depth, and duration. |
+| `InstructionSurface` | Static manifest entries (`{ "pattern": "<glob>" }`) | Additive workspace-relative glob patterns protected alongside built-in `AGENTS.md` and `.agents/` rules. |
+
+### 4.2 Tools, hooks, and lifecycle governance
+
+| Extension Point | Authorization | Contract |
+| --- | --- | --- |
+| `Tool` | `defineTool(...)` export | Model-callable tool with JSON Schema input validation (`schema.*`), timeout (`1s..10m`, default `120s`), MCP-style `annotations` (`readOnly`, `destructive`, `idempotent`, `openWorld`, `title`), optional `approvalScope: { keys: string[] }` (1–8 unique ASCII keys, 1–64 chars each), and `AbortSignal` cancellation on `context.signal`. |
+| `AgentToolPreInvoke` | `inspections.agentHooks` | Runs **before** the approval gate. Returns `{ decision: "allow" | "deny" | "requireApproval", reason? }` (backward-compatible with `{ allow: boolean, reason? }`). Monotonic: `allow` never weakens kernel approval; `requireApproval` bypasses prior `AlwaysAllow` and cannot be remembered; `deny` rejects immediately as `tool_denied`; stale/revoked hooks are skipped. |
+| `AgentToolPostInvoke` | `inspections.agentHooks` | Observational hook invoked in `finally` after tool execution (`event: "tool.after"`, `status`, optional `result` when `contentReadAll: true`). 5s budget. |
+| `SessionLifecycle` | `inspections.agentHooks` | Observational hook receiving `created`, `resumed`, `forked`, `turn.beforeSubmit`, and `turn.completed`. |
+| `ToolPreInvoke` / `ToolPostInvoke` | Worker export | REPL/control-bus tool lifecycle hooks. |
+
+#### Kernel-hashed `approvalScope` for plugin tools
+
+When a tool declares `approvalScope: { keys: ["path"] }`, the kernel computes a deterministic `SHA-256` digest over canonicalized JSON of the declared top-level argument properties (explicitly distinguishing missing keys from `null`) and binds `AgentToolApprovalScope.Kind` to `plugin:<pluginId>:<toolName>`. Omitting `approvalScope` keeps the tool fresh-decision-per-call.
+
+```ts
+import { defineTool, schema, ToolError } from "@maieutics/plugin-sdk";
+
+export const editDoc = defineTool({
+  name: "edit_document",
+  description: "Replace content in one tracked document.",
+  input: schema.object({
+    path: schema.string(),
+    text: schema.string(),
+  }),
+  annotations: { readOnly: false, destructive: false, idempotent: true, openWorld: false },
+  approvalScope: { keys: ["path"] },
+  handler({ path, text }, { signal }) {
+    if (signal.aborted) throw new ToolError("cancelled", "The call was cancelled.");
+    return { path, bytes: text.length };
+  },
+});
+```
+
+### 4.3 Commands, context, resources, skills, MCP, providers, sandbox, and UI
+
+| Contribution / Extension Point | Form | Summary |
+| --- | --- | --- |
+| `Command` | Worker export | Registers custom slash/management commands (`CommandRequest` → `CommandResult`). |
+| `ContextProvider` | Worker export | Supplies `@`-mentionable context attachments (`ContextProviderRequest` → `ContextProviderResult`). |
+| `ResourceProvider` | Worker export | Exposes read-only virtual `resource://` URIs bounded by kernel byte ceilings. |
+| `Skills` | Worker export and/or `skills.publish` | Dynamically generates or publishes bounded `SkillGeneration[]` entries into `SkillCatalog`. |
+| `McpDiscover` / `McpAdjust` | `entrypoints.mcp` data file and/or worker export | Declares MCP servers (with variable interpolation) or adjusts discovered server definitions. |
+| `ModelProviderAuth` / `ChatProvider` | `extensions.ModelProvider` + worker exports (`defineChatProvider`) | Supplies dynamic auth tokens for declarative providers or implements a Tier 2 streaming chat provider (requires explicit Deno `net` grant). |
+| `SandboxProfile` | Static manifest entries (max 16/plugin) | Declares additive process-sandbox read/write/env profile allowances subject to kernel validation and approval. |
+| `UiEvent` / `entrypoints.ui` / `http` | Data entry `ui` JSON, worker `UiEvent`, and SDK `http` router | Supports declarative `maieutics.form` UI definitions, `ui.models` interactive comm updates, and host-mounted zero-permission plugin HTTP pages (`/v1/plugins/{pluginId}/ui/...`). |
+
+---
+
+## 5. Cross-plugin actors and reactive collections
+
+`@maieutics/plugin-sdk` includes Vue-based reactivity and typed Actor primitives for plugin-to-plugin composition:
+
+- **Actors**: `defineActor`, `defineDependency`, `depActor`, `defineService`, `defineServiceExtensionPoint`.
+- **Reactive collections**: `collection`, `provide`, `unprovide`, `snapshot`, `subscribe`, `values`, `providerCount`, `markCollectionStream`.
+- **Reactivity primitives**: `ref`, `shallowRef`, `reactive`, `shallowReactive`, `readonly`, `shallowReadonly`, `computed`, `watch`, `effectScope`, `onScopeDispose`.
+
+---
+
+## 6. Host configuration (`maieutics.json`)
+
+Operators configure built-in and third-party plugin behavior in the host `maieutics.json` under `"Maieutics"` (supports live reload):
+
+```json
+{
+  "Maieutics": {
+    "Prompts": {
+      "Contributors": {
+        "builtin:agents-md": { "Enabled": true, "Options": {} },
+        "builtin:subagent-profiles-prompt": { "Enabled": true }
+      }
+    },
+    "Subagents": {
+      "Profiles": {
+        "researcher": {
+          "Enabled": true,
+          "Tools": ["read_text", "list_directory", "search_text"],
+          "MaxTurnDurationSeconds": 180,
+          "MaxDepth": 0
+        }
+      }
+    },
+    "Compaction": {
+      "Contributors": {
+        "builtin:compaction": { "Enabled": true }
+      }
+    },
+    "SessionTitle": {
+      "Provider": "builtin:session-title"
+    },
+    "Plugins": {
+      "ModelComplete": {
+        "MaxConcurrentPerPlugin": 2,
+        "MaxOutputTokens": 2048,
+        "TimeoutSeconds": 15
+      }
+    }
+  }
+}
+```

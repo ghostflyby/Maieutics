@@ -9,10 +9,17 @@ Usage guides and Plugin SDK API reference for Maieutics.
 - [Workspace resources](guides/workspace.md)
 - [Management commands](guides/commands.md)
 - [Plugin authoring](guides/plugin-authoring.md)
+- [Plugin API reference](guides/plugin-api.md)
 
 ## Internal design documents (repository only)
 
-Evolving architecture plans and historical design records stay in the repository and are not published to the documentation site:
+Evolving architecture plans and historical design records stay in the repository and are not published to the documentation site. Ordered next-wave plugin extensibility plans:
+
+1. [Agent Hooks, User Submission Plane, and Loop Governance](https://github.com/ghostflyby/Maieutics/blob/main/docs/agent-hooks-and-loop-governance.md) — `PromptTemplate`, `UserPromptSubmit`, bounded `TurnStop` verification gate, expanded `SessionLifecycle` events, controlled `AgentToolPostInvoke` output sanitization, and unified plugin `settingsSchema` / `options` plumbing.
+2. [External Agent Plugin and Declarative Asset Compatibility](https://github.com/ghostflyby/Maieutics/blob/main/docs/external-agent-plugin-compatibility.md) — compile-to-native-descriptor adapters for Claude Code and `.agents/` Markdown+frontmatter assets, `ToolAliasCatalog`, `ProcessSandbox`-isolated `ExternalHookCommand`, and plugin distribution / lockfile / workspace recommendations.
+3. [Inline Tool Presenters and Assistant Artifact Rendering](https://github.com/ghostflyby/Maieutics/blob/main/docs/inline-tool-and-artifact-rendering.md) — two-tier inline `ToolPresenter` (declarative zero-JS blocks + sandboxed interactive `component-worker.js` Vue components) and `ArtifactPresenter` for assistant replies across Web and VS Code.
+
+Other active architecture notes:
 
 - [Actor Runtime & Host Refactoring](https://github.com/ghostflyby/Maieutics/blob/main/docs/actor-and-host-refactoring.md) — active refactoring plan for trusted JS bidirectional Actor boundaries (Deno host/workers and VS Code Extension Host ↔ Webview), plugin SDK, and `PluginHostManager`.
 - [Future JS Actor Boundaries](https://github.com/ghostflyby/Maieutics/blob/main/docs/future-js-actor-boundaries.md) — reserved architecture notes and untrusted-peer prerequisites for deferred JS Actor boundaries (component worker, sandboxed plugin page `iframe`, and Kestrel-relayed plugin worker ↔ frontend channels).

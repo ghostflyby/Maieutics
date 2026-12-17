@@ -340,7 +340,8 @@ export class PluginHost {
     this.#http = resources.http;
     // The pool workers' grants are narrower than the host's: read+write on
     // the plugin-data root plus read on the materialized module directories
-    // (the pool worker entry, the engine, and the shared channel module).
+    // for the pool worker, engine, and storage_channel.ts. The channel
+    // statically imports ../maieutics-plugin-sdk/sync_mailbox.ts.
     const moduleDirs = [
       dirnameOf(filePathOf(options.workerEntryUrl)),
       dirnameOf(filePathOf(BOOTSTRAP_WRAPPER_URL)),

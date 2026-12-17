@@ -140,6 +140,11 @@ export class PayloadCodecRegistry {
   #channels = new Set<Channel>();
   #failed = false;
 
+  /** A closed registry immediately closes any newly registered channel. */
+  get closed(): boolean {
+    return this.#failed;
+  }
+
   register(codec: Codec): this {
     if (this.#codecs.has(codec.tag)) {
       throw new Error(`Codec tag "${codec.tag}" is already registered`);

@@ -88,23 +88,29 @@ Deno.test("defineExtensionPoint rejects a bare object without a handler", () => 
 });
 
 Deno.test("the sdk module imports only its local runtime, Vue reactivity and its local modules", async () => {
-  const source = await Deno.readTextFile(new URL("./mod.ts", import.meta.url));
-  const imports = [...source.matchAll(/^import[^\n]*?from\s+"([^"]+)"/gm)].map((match) => match[1]);
-  assert(imports.length > 0, "expected at least one import in the sdk module");
-  for (const specifier of imports) {
-    assert(
-      specifier === "./actor_ref.ts" ||
-        specifier === "./collection_stream.ts" ||
-        specifier === "./reactive.ts" ||
-        specifier === "./reactive_ref.ts" ||
-        specifier === "./http.ts" ||
-        specifier === "./admission.ts" ||
-        specifier === "./callCancellation.ts" ||
-        specifier === "./http_codec.ts" ||
-        specifier.startsWith("./actor-runtime/") ||
-        specifier === "@vue/reactivity",
-      `unexpected import '${specifier}' in the sdk module`,
-    );
+  const entries = [
+    "mod",
+    "extension_points",
+    "service_proxies",
+    "capabilities",
+    "dependency_stubs",
+    "worker_init",
+  ];
+  for (const entry of entries) {
+    const source = await Deno.readTextFile(new URL(`./${entry}.ts`, import.meta.url));
+    const imports = [
+      ...source.matchAll(
+        /^(?:import|export)\s+(?:type\s+)?(?:\{[^}]*\}|\*|\w+)\s+from\s+"([^"]+)"/gm,
+      ),
+    ];
+    assert(imports.length > 0, `expected dependencies in ${entry}`);
+    for (const [, specifier] of imports) {
+      assert(
+        (specifier.startsWith("./") && !specifier.includes("../")) ||
+          specifier === "@vue/reactivity",
+        `unexpected import '${specifier}' in ${entry}`,
+      );
+    }
   }
 });
 

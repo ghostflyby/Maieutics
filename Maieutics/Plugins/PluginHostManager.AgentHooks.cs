@@ -12,13 +12,9 @@ internal sealed partial class PluginHostManager
     {
         lock (_gate)
         {
-            if (!_contributionsEnabled || _contributions is null) return null;
-            var hooks = _contributions.ActiveExports
-                .Where(entry => entry.Registration.ExtensionPoint is ReplExtensionPointName.AgentToolPostInvoke
-                    or ReplExtensionPointName.SessionLifecycle)
-                .OrderBy(entry => entry.Registration.PluginId, StringComparer.Ordinal)
-                .ThenBy(entry => entry.Registration.ExportName, StringComparer.Ordinal)
-                .ToArray();
+            if (!_contributionsEnabled) return null;
+            var hooks = _contributions.ExportsFor(ReplExtensionPointName.AgentToolPostInvoke,
+                ReplExtensionPointName.SessionLifecycle).ToArray();
             if (hooks.Length == 0) return null;
 
             return async (notification, cancellationToken) =>
@@ -38,25 +34,15 @@ internal sealed partial class PluginHostManager
                     var registration = hook.Registration;
                     if (registration.ExtensionPoint != point) continue;
                     var id = registration.PluginId;
-                    bool Current()
-                    {
-                        lock (_gate)
-                            return _contributionsEnabled && !_lifetime.IsCancellationRequested &&
-                                IsPluginActiveLock(id) && _contributions.IsCurrent(hook);
-                    }
-
-                    if (!Current()) continue;
-
                     var payload = hook.Descriptor.InspectionsContentReadAll
                         ? notification : notification with { Arguments = null, Result = null };
                     try
                     {
                         budget.Token.ThrowIfCancellationRequested();
                         var request = JsonSerializer.SerializeToElement(payload, AgentHookJsonContext.Default.AgentLifecycleEvent);
-                        var outcome = await InvokeExtensionPointAsync(id, registration.ExportName, point, request, budget.Token)
-                            .ConfigureAwait(false);
+                        var response = await _invocations.InvokeExportAsync(hook, request, budget.Token).ConfigureAwait(false);
                         cancellationToken.ThrowIfCancellationRequested();
-                        if (!Current()) continue;
+                        if (response is not { } outcome) continue;
                         if (outcome.IsError)
                             _logger.LogWarning("Agent hook {Point} failed for plugin {PluginId}.", point, id);
                     }
@@ -66,7 +52,7 @@ internal sealed partial class PluginHostManager
                     }
                     catch (Exception)
                     {
-                        if (!Current()) continue;
+                        if (!_invocations.IsCurrent(hook)) continue;
                         _logger.LogWarning("Agent hook {Point} unavailable for plugin {PluginId}.", point, id);
                         if (timeout.IsCancellationRequested) return false;
                     }
@@ -81,12 +67,8 @@ internal sealed partial class PluginHostManager
     {
         lock (_gate)
         {
-            if (!_contributionsEnabled || _contributions is null) return null;
-            var hooks = _contributions.ActiveExports
-                .Where(entry => entry.Registration.ExtensionPoint == ReplExtensionPointName.AgentToolPreInvoke)
-                .OrderBy(entry => entry.Registration.PluginId, StringComparer.Ordinal)
-                .ThenBy(entry => entry.Registration.ExportName, StringComparer.Ordinal)
-                .ToArray();
+            if (!_contributionsEnabled) return null;
+            var hooks = _contributions.ExportsFor(ReplExtensionPointName.AgentToolPreInvoke).ToArray();
             if (hooks.Length == 0) return null;
 
             return async (notification, cancellationToken) =>
@@ -99,14 +81,6 @@ internal sealed partial class PluginHostManager
                 {
                     var registration = hook.Registration;
                     var id = registration.PluginId;
-                    bool Current()
-                    {
-                        lock (_gate)
-                            return _contributionsEnabled && !_lifetime.IsCancellationRequested &&
-                                IsPluginActiveLock(id) && _contributions.IsCurrent(hook);
-                    }
-
-                    if (!Current()) continue;
                     var payload = hook.Descriptor.InspectionsContentReadAll
                         ? notification : notification with { Arguments = null, Result = null };
                     try
@@ -114,11 +88,9 @@ internal sealed partial class PluginHostManager
                         budget.Token.ThrowIfCancellationRequested();
                         var request = JsonSerializer.SerializeToElement(
                             payload, AgentHookJsonContext.Default.AgentLifecycleEvent);
-                        var outcome = await InvokeExtensionPointAsync(
-                            id, registration.ExportName, ReplExtensionPointName.AgentToolPreInvoke,
-                            request, budget.Token).ConfigureAwait(false);
+                        var response = await _invocations.InvokeExportAsync(hook, request, budget.Token).ConfigureAwait(false);
                         cancellationToken.ThrowIfCancellationRequested();
-                        if (!Current()) continue;
+                        if (response is not { } outcome) continue;
                         if (outcome.IsError)
                         {
                             _logger.LogWarning(
@@ -143,7 +115,7 @@ internal sealed partial class PluginHostManager
                     }
                     catch (Exception)
                     {
-                        if (!Current()) continue;
+                        if (!_invocations.IsCurrent(hook)) continue;
                         _logger.LogWarning(
                             "Agent hook {Point} unavailable for plugin {PluginId}.",
                             ReplExtensionPointName.AgentToolPreInvoke, id);

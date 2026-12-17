@@ -19,7 +19,7 @@ internal sealed partial class PluginHostManager
             if (_externallyStopped || _stopping is not null) return [];
         lock (_gate)
         {
-            return _descriptors
+            return _contributions.ActiveDescriptors
                 .Where(descriptor => IsPluginActiveLock(descriptor.Id))
                 .OrderBy(static descriptor => descriptor.Id, StringComparer.Ordinal)
                 .SelectMany(descriptor => descriptor.Extensions

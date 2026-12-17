@@ -60,3 +60,11 @@ Deno.test("mailboxFor views a transferred buffer with the same layout", () => {
   const result = waitForInputMailbox(mailbox, 100);
   assertEquals(result.answer, "world");
 });
+
+Deno.test("prompt text stops before a partial UTF-8 character", () => {
+  const mailbox = createInputMailbox();
+  const prefix = "x".repeat(4095);
+  writeInputMailboxAnswer(mailboxFor(mailbox.sab), "prompt", prefix + "🌱");
+  assertEquals([...new Int32Array(mailbox.sab, 0, 3)], [1, 1, 4095]);
+  assertEquals(waitForInputMailbox(mailbox, 0).answer, prefix);
+});

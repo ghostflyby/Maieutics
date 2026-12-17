@@ -58,7 +58,7 @@ internal sealed partial class PluginHostManager
     {
         if (!_contributionsEnabled) return [];
         lock (_gate)
-            return _registrations.Where(registration => IsPluginActiveLock(registration.PluginId))
+            return _contributions.Registrations.Where(registration => IsPluginActiveLock(registration.PluginId))
                 .Select(static registration => registration.ExtensionPoint).Distinct(StringComparer.Ordinal).ToArray();
     }
 
@@ -110,7 +110,7 @@ internal sealed partial class PluginHostManager
         if (!_contributionsEnabled) return [];
         lock (_gate)
         {
-            return _descriptors
+            return _contributions.ActiveDescriptors
                 .Where(descriptor => IsPluginActiveLock(descriptor.Id))
                 .SelectMany(static descriptor => descriptor.InstructionSurfacePatterns)
                 .Distinct(StringComparer.Ordinal)
@@ -157,7 +157,7 @@ internal sealed partial class PluginHostManager
         }
         lock (_gate)
         {
-            sources = (_contributions?.ActiveDescriptors ?? []).Where(descriptor => IsPluginActiveLock(descriptor.Id))
+            sources = _contributions.ActiveDescriptors.Where(descriptor => IsPluginActiveLock(descriptor.Id))
                 .OrderBy(descriptor => descriptor.Id, StringComparer.Ordinal)
                 .Select(descriptor => (descriptor, descriptor.Extensions
                     .Where(static entry => entry.Kind == ReplExtensionPointName.SystemPrompt)
@@ -237,8 +237,7 @@ internal sealed partial class PluginHostManager
         {
             if (generation.IsCancellationRequested || _externallyStopped || _stopping is not null) return [];
             lock (_gate)
-                return result.Where(source => IsPluginActiveLock(source.Descriptor.Id) &&
-                        _descriptors.Any(current => ReferenceEquals(current, source.Descriptor)))
+                return result.Where(source => _invocations.IsCurrent(source.Descriptor))
                     .SelectMany(source => source.Entries).ToArray();
         }
     }
@@ -247,7 +246,7 @@ internal sealed partial class PluginHostManager
     {
         if (context is null)
             return new SystemPromptInvokePayload(
-                workspaceRootAccessor?.Invoke(),
+                _workspaceRootAccessor?.Invoke(),
                 "root",
                 null,
                 [],
@@ -323,19 +322,10 @@ internal sealed partial class PluginHostManager
     {
         try
         {
-            Task connected;
-            lock (_gate)
-                connected = Socket is { State: System.Net.WebSockets.WebSocketState.Open }
-                    ? Task.CompletedTask : _hostConnectionAttached.Task;
-            // Provider declarations are the authority: do not lose the first run's prompt
-            // because a cold worker has not published its registry frame yet.
-            await connected.WaitAsync(budget).ConfigureAwait(false);
-            lock (_gate)
-                if (!IsPluginActiveLock(descriptor.Id) ||
-                    !_descriptors.Any(current => ReferenceEquals(current, descriptor)))
-                    return null;
-            var outcome = await InvokeExtensionPointAsync(registration.PluginId, registration.ExportName,
-                ReplExtensionPointName.SystemPrompt, request, budget, SystemPromptContributionKind.CollectionWaitBudget).ConfigureAwait(false);
+            if (await _invocations.InvokeDeclaredAsync(descriptor, registration, request, budget,
+                    SystemPromptContributionKind.CollectionWaitBudget).ConfigureAwait(false) is not { } outcome)
+                return null;
+
             if (!outcome.IsError && outcome.Value is not null) return outcome;
             if (!outcome.IsError)
             {

@@ -47,7 +47,7 @@ internal sealed partial class PluginHostManager
         }
         lock (_gate)
         {
-            descriptor = _descriptors.FirstOrDefault(candidate =>
+            descriptor = _contributions.ActiveDescriptors.FirstOrDefault(candidate =>
                 string.Equals(candidate.Id, providerId, StringComparison.Ordinal) &&
                 IsPluginActiveLock(candidate.Id) &&
                 candidate.Extensions.Any(static entry => entry.Kind == ReplExtensionPointName.SessionTitle));
@@ -82,15 +82,6 @@ internal sealed partial class PluginHostManager
         var timedOut = false;
         try
         {
-            Task connected;
-            lock (_gate)
-                connected = Socket is { State: System.Net.WebSockets.WebSocketState.Open }
-                    ? Task.CompletedTask : _hostConnectionAttached.Task;
-            await connected.WaitAsync(budget.Token).ConfigureAwait(false);
-            lock (_gate)
-                if (!IsPluginActiveLock(descriptor.Id) ||
-                    !_descriptors.Any(current => ReferenceEquals(current, descriptor)))
-                    return new SessionTitleCallResult(false, null);
             var request = JsonSerializer.SerializeToElement(
                 new SessionTitleInvokePayload(
                     context.InitialRequest,
@@ -99,13 +90,10 @@ internal sealed partial class PluginHostManager
                     context.Profile,
                     optionsAccessor?.Invoke(descriptor.Id) ?? EmptyOptions),
                 SessionTitleJsonContext.Default.SessionTitleInvokePayload);
-            var outcome = await InvokeExtensionPointAsync(
-                registration.PluginId,
-                registration.ExportName,
-                ReplExtensionPointName.SessionTitle,
-                request,
-                budget.Token,
-                SessionTitleContributionKind.CollectionWaitBudget).ConfigureAwait(false);
+            if (await _invocations.InvokeDeclaredAsync(descriptor, registration, request, budget.Token,
+                    SessionTitleContributionKind.CollectionWaitBudget).ConfigureAwait(false) is not { } outcome)
+                return new SessionTitleCallResult(false, null);
+
             if (outcome.IsError)
             {
                 timedOut = outcome.Code is "model_timeout" or "capability_timeout";

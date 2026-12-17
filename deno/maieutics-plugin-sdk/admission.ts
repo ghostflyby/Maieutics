@@ -27,8 +27,10 @@
  *   bytes 12+   UTF-8 error name, then UTF-8 error message (contiguous)
  */
 
+import { SyncMailbox } from "./sync_mailbox.ts";
+
 export const ADMISSION_TEXT_BYTES = 4096;
-export const ADMISSION_BYTES = 12 + ADMISSION_TEXT_BYTES;
+export const ADMISSION_BYTES = SyncMailbox.headerBytes + ADMISSION_TEXT_BYTES;
 
 /** Bounded wait for the aggregator's verdict; a timeout fails closed. */
 export const ADMISSION_TIMEOUT_MS = 15_000;
@@ -39,12 +41,15 @@ export const AdmissionStatus = {
   rejected: 2,
 } as const;
 
-export interface AdmissionMailbox {
-  readonly sab: SharedArrayBuffer;
-  readonly status: Int32Array; // byte 0
-  readonly nameLen: Int32Array; // byte 4
-  readonly msgLen: Int32Array; // byte 8
-  readonly text: Uint8Array; // byte 12+
+export class AdmissionMailbox extends SyncMailbox {
+  readonly status = this.state;
+  readonly nameLen = this.first;
+  readonly msgLen = this.second;
+  readonly text = this.payload;
+
+  constructor(sab?: SharedArrayBuffer) {
+    super(ADMISSION_TEXT_BYTES, sab);
+  }
 }
 
 /** The wire frame a provider posts to its parent before blocking. */
@@ -87,44 +92,24 @@ export class AdmissionTimeoutError extends Error {
 }
 
 export function createAdmissionMailbox(): AdmissionMailbox {
-  const sab = new SharedArrayBuffer(ADMISSION_BYTES);
-  return {
-    sab,
-    status: new Int32Array(sab, 0, 1),
-    nameLen: new Int32Array(sab, 4, 1),
-    msgLen: new Int32Array(sab, 8, 1),
-    text: new Uint8Array(sab, 12),
-  };
+  return new AdmissionMailbox();
 }
 
 export function admissionMailboxFor(sab: SharedArrayBuffer): AdmissionMailbox {
-  return {
-    sab,
-    status: new Int32Array(sab, 0, 1),
-    nameLen: new Int32Array(sab, 4, 1),
-    msgLen: new Int32Array(sab, 8, 1),
-    text: new Uint8Array(sab, 12),
-  };
+  return new AdmissionMailbox(sab);
 }
 
 /** Aggregator-side writer: accept the contribution. */
 export function acceptAdmission(mailbox: AdmissionMailbox): void {
-  Atomics.store(mailbox.status, 0, AdmissionStatus.accepted);
-  Atomics.notify(mailbox.status, 0, 1);
+  mailbox.publish(AdmissionStatus.accepted);
 }
 
 /** Aggregator-side writer: reject with a cross-isolate error. */
 export function rejectAdmission(mailbox: AdmissionMailbox, error: Error): void {
-  const name = new TextEncoder().encode(error.name || "Error");
-  const message = new TextEncoder().encode(error.message);
-  mailbox.nameLen[0] = Math.min(name.length, 256);
-  mailbox.text.set(name.subarray(0, mailbox.nameLen[0]));
-  const messageStart = mailbox.nameLen[0];
-  const messageSpace = ADMISSION_TEXT_BYTES - messageStart;
-  mailbox.msgLen[0] = Math.min(message.length, messageSpace);
-  mailbox.text.set(message.subarray(0, mailbox.msgLen[0]), messageStart);
-  Atomics.store(mailbox.status, 0, AdmissionStatus.rejected);
-  Atomics.notify(mailbox.status, 0, 1);
+  const nameLength = mailbox.writeText(error.name || "Error", 0, 256).written;
+  mailbox.nameLen[0] = nameLength;
+  mailbox.msgLen[0] = mailbox.writeText(error.message, nameLength).written;
+  mailbox.publish(AdmissionStatus.rejected);
 }
 
 export interface AdmissionVerdict {
@@ -138,24 +123,15 @@ export function waitForAdmission(
   mailbox: AdmissionMailbox,
   timeoutMs: number = ADMISSION_TIMEOUT_MS,
 ): AdmissionVerdict {
-  const result = Atomics.wait(
-    mailbox.status,
-    0,
-    AdmissionStatus.pending,
-    timeoutMs,
-  );
-  if (result === "timed-out") return { status: "timeout" };
-  const state = Atomics.load(mailbox.status, 0);
-  if (state === AdmissionStatus.rejected) {
-    const nameLen = mailbox.nameLen[0];
-    const msgLen = mailbox.msgLen[0];
-    const name = new TextDecoder().decode(mailbox.text.subarray(0, nameLen));
-    const message = new TextDecoder().decode(
-      mailbox.text.subarray(nameLen, nameLen + msgLen),
-    );
-    return { status: "rejected", errorName: name, errorMessage: message };
-  }
-  return { status: "accepted" };
+  const state = mailbox.wait(AdmissionStatus.pending, timeoutMs);
+  if (state === AdmissionStatus.accepted) return { status: "accepted" };
+  if (state !== AdmissionStatus.rejected) return { status: "timeout" };
+  const nameLength = mailbox.nameLen[0];
+  return {
+    status: "rejected",
+    errorName: mailbox.readText(nameLength),
+    errorMessage: mailbox.readText(mailbox.msgLen[0], nameLength),
+  };
 }
 
 /**

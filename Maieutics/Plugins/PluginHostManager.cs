@@ -1,9 +1,6 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 using System.Net.WebSockets;
-using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
 using System.Threading.Channels;
 using Maieutics.Control;
 using Maieutics.DenoExecution;
@@ -18,6 +15,7 @@ using Maieutics.Skills;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using static Maieutics.Plugins.PluginHostConnection;
 
 namespace Maieutics.Plugins;
 
@@ -134,70 +132,76 @@ internal readonly record struct ReplDeriveOutcome(bool Failed, string Message, i
 ///     host connections are attached here so the kernel can call into plugin workers without a
 ///     reverse dependency. The generic host starts and stops this same instance.
 /// </summary>
-internal sealed partial class PluginHostManager(
-    string pluginsRoot,
-    string pluginDataRoot,
-    string socketPath,
-    DenoReplOptions denoOptions,
-    PluginHostModule modules,
-    ReplControlSessionRegistry sessionRegistry,
-    ILogger<PluginHostManager> logger,
-    ILoggerFactory loggerFactory,
-    TimeProvider timeProvider,
-    IMcpWorkspaceRootsSource? workspaceRootsSource = null,
-    IMcpElicitationPresenter? elicitationPresenter = null,
-    DenoPermissionBroker? broker = null,
-    string? pluginApprovalsPath = null,
-    SkillCatalog? skillCatalog = null,
-    VariableTable? manifestVariables = null,
-    Func<string?>? workspaceRootAccessor = null,
-    PluginWorkspaceCapabilities? workspaceCapabilities = null,
-    bool includeBuiltInPlugins = false,
-    IWindowsPipeBootstrap? windowsPipeBootstrap = null,
-    PluginModelCapabilities? modelCapabilities = null,
-    PluginSessionCapabilities? sessionCapabilities = null,
-    PluginMemoryCapabilities? memoryCapabilities = null)
+internal sealed partial class PluginHostManager
     : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource, ICompactionPromptSource, ISessionTitleSource
 {
-    /// <summary>The read-only IDE tools `ide.query` may invoke (ADR 0042 decision 8's
-    /// read group, as tool names): hover, navigation, symbols, the aggregate and
-    /// per-document diagnostics, and the read-only request escape hatch. This copy
-    /// exists because Plugins sits below Frontend in the dependency direction; a
-    /// Product.Tests sync test pins it against the kernel's IdeFunction names —
-    /// keep both lists aligned when the read group changes.</summary>
-    internal static readonly IReadOnlySet<string> IdeQueryToolNames = new HashSet<string>(StringComparer.Ordinal)
+    private readonly string _pluginsRoot;
+    private readonly string _pluginDataRoot;
+    private readonly string _socketPath;
+    private readonly IMcpWorkspaceRootsSource? _workspaceRootsSource;
+    private readonly IMcpElicitationPresenter? _elicitationPresenter;
+    private readonly SkillCatalog? _skillCatalog;
+    private readonly VariableTable? _manifestVariables;
+    private readonly Func<string?>? _workspaceRootAccessor;
+    private readonly PluginCapabilityDispatcher _capabilities;
+
+    public PluginHostManager(
+        string pluginsRoot,
+        string pluginDataRoot,
+        string socketPath,
+        DenoReplOptions denoOptions,
+        PluginHostModule modules,
+        ReplControlSessionRegistry sessionRegistry,
+        ILogger<PluginHostManager> logger,
+        ILoggerFactory loggerFactory,
+        TimeProvider timeProvider,
+        IMcpWorkspaceRootsSource? workspaceRootsSource = null,
+        IMcpElicitationPresenter? elicitationPresenter = null,
+        DenoPermissionBroker? broker = null,
+        string? pluginApprovalsPath = null,
+        SkillCatalog? skillCatalog = null,
+        VariableTable? manifestVariables = null,
+        Func<string?>? workspaceRootAccessor = null,
+        PluginWorkspaceCapabilities? workspaceCapabilities = null,
+        bool includeBuiltInPlugins = false,
+        IWindowsPipeBootstrap? windowsPipeBootstrap = null,
+        PluginModelCapabilities? modelCapabilities = null,
+        PluginSessionCapabilities? sessionCapabilities = null,
+        PluginMemoryCapabilities? memoryCapabilities = null)
     {
-        "ide_diagnostics", "ide_hover", "ide_navigate", "ide_document_symbols", "ide_workspace_symbols", "ide_request"
-    };
-
-    private const int EnvelopeVersion = 1;
-
-    // 30s: the extension-point channel also covers on-demand worker starts
-    // (ADR 0035) — a cold spawn's handshake rides the same budget.
-    private static readonly TimeSpan InvokeTimeout = TimeSpan.FromSeconds(30);
-
-    /// <summary>The allowance added to a *declared* per-call budget so the caller's wait covers
-    /// an on-demand worker start (ADR 0035) rather than charging that startup to the call. A
-    /// tool declaration's timeout is the handler's budget — the worker enforces it from the
-    /// moment the handler begins — so the kernel needs a bound that cannot fire first.
-    ///
-    /// It applies only when a caller supplied its own budget. Every other extension-point call
-    /// (discovery, skills, triggers, hooks) has no declared handler budget to protect, and its
-    /// existing ceiling already includes a cold spawn by design; adding the allowance there
-    /// would silently double how long a wedged call blocks.</summary>
-    private static readonly TimeSpan WorkerStartAllowance = TimeSpan.FromSeconds(30);
-
-    /// <summary>The longest wait the kernel applies to one extension-point call.</summary>
-    private static TimeSpan CallWaitBudget(TimeSpan? timeout)
-    {
-        // No caller budget: the default already covers a cold start, so it is the ceiling.
-        if (timeout is not { } handlerBudget) return InvokeTimeout;
-        return handlerBudget + WorkerStartAllowance;
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _loggerFactory = loggerFactory ?? throw new ArgumentNullException(nameof(loggerFactory));
+        _modules = modules ?? throw new ArgumentNullException(nameof(modules));
+        _denoOptions = denoOptions ?? throw new ArgumentNullException(nameof(denoOptions));
+        _includeBuiltInPlugins = includeBuiltInPlugins;
+        _windowsPipeName = windowsPipeBootstrap?.PipeName;
+        _sessionRegistry = sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
+        _broker = broker;
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _connection = new PluginHostConnection(_logger);
+        _contributions = new ContributionCoordinator(_logger);
+        _invocations = new ContributionCoordinator.Invocations(_contributions, _gate,
+            id => _contributionsEnabled && !_lifetime.IsCancellationRequested && IsPluginActiveLock(id),
+            () => _connection.WhenConnected, InvokeExtensionPointAsync);
+        _approvals = new PluginApprovalCoordinator(_gate, _reconcile, _descriptors, pluginDataRoot,
+            pluginApprovalsPath, _timeProvider, _logger, InvalidatePluginViewsLock,
+            blocked => ApplyApprovalSnapshotAsync(blocked));
+        _pluginsRoot = pluginsRoot;
+        _pluginDataRoot = pluginDataRoot;
+        _socketPath = socketPath;
+        _workspaceRootsSource = workspaceRootsSource;
+        _elicitationPresenter = elicitationPresenter;
+        _skillCatalog = skillCatalog;
+        _manifestVariables = manifestVariables;
+        _workspaceRootAccessor = workspaceRootAccessor;
+        _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, _pluginsRoot, _manifestVariables,
+            _timeProvider, _logger, _approvals, _descriptors, RegistryChanged, ReloadChangedPluginAsync,
+            () => _stopping is not null || _externallyStopped, EnsureStoppedAsync, StartNextGenerationLock);
+        _capabilities = new PluginCapabilityDispatcher(_connection, _logger, IsCapabilityGranted,
+            () => _skillsDelivery, workspaceCapabilities, modelCapabilities, sessionCapabilities, memoryCapabilities);
     }
 
-    /// <summary>The best-effort budget for delivering one cancel instruction. It must never
-    /// extend the caller's own deadline or host shutdown, so it is deliberately short.</summary>
-    private static readonly TimeSpan CallCancellationBudget = TimeSpan.FromSeconds(2);
+    internal static IReadOnlySet<string> IdeQueryToolNames => PluginCapabilityDispatcher.IdeQueryToolNames;
 
     /// <summary>Idle grace before an unreferenced worker is reclaimed
     /// (ADR 0035); MAIEUTICS_PLUGIN_IDLE_GRACE_MS overrides (milliseconds).</summary>
@@ -207,46 +211,16 @@ internal sealed partial class PluginHostManager(
         return int.TryParse(raw, out var parsed) && parsed > 0 ? parsed : 30_000;
     }
 
-    /// <summary>Default approvals-file location: beside the plugin data root (the data
-    /// root's parent), so a test that relocates only the data root stays isolated.</summary>
-    private static string DeriveApprovalsPath(string dataRoot)
-    {
-        var trimmed = dataRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var parent = Path.GetDirectoryName(trimmed);
-        return Path.Combine(string.IsNullOrEmpty(parent) ? trimmed : parent, "plugin-approvals.json");
-    }
-
     /// <summary>The synthetic export name given to manifest-declared extension entries.
     /// They have no worker export; discovery reads the kernel-parsed manifest snapshot
     /// directly instead of performing a host invoke.</summary>
     internal const string ManifestExportName = "maieutics.json";
 
-    // Capability calls wrap kernel tool invokes, which legitimately run longer than
-    // extension-point hooks; the budget bounds one call, it is not a stage reset.
-    // Note the effective ceiling for hook-initiated calls is InvokeTimeout (15 s):
-    // the outer hook await gives up first, after which the capability result no
-    // longer has an observer and is simply dropped.
-    private static readonly TimeSpan CapabilityCallTimeout = TimeSpan.FromSeconds(30);
-    // model.complete enforces up to a 30 s provider budget; the outer call budget leaves
-    // room for its typed timeout to reach the worker before this call is cancelled.
-    private static readonly TimeSpan ModelCompleteCapabilityCallTimeout = TimeSpan.FromSeconds(35);
+    internal static TimeSpan PluginReloadDebounce => PluginWatcherReloadCoordinator.PluginReloadDebounce;
 
-    /// <summary>Debounce window a watched plugin-file change waits before its reload starts.
-    /// Internal so tests advancing a fake time provider step past exactly this window.</summary>
-    internal static readonly TimeSpan PluginReloadDebounce = TimeSpan.FromMilliseconds(500);
-
-    /// <summary>How long a <c>host.repl.derive</c> instruction waits for the host's spawned /
-    /// deriveFailed report before the derive is treated as failed (bounded by the session
-    /// factory's startup timeout, which is the overall start budget).</summary>
-    private static readonly TimeSpan ReplDeriveTimeout = TimeSpan.FromSeconds(15);
-
-    private readonly DenoReplOptions _denoOptions = denoOptions ?? throw new ArgumentNullException(nameof(denoOptions));
-    private readonly PluginWorkspaceCapabilities? _workspaceCapabilities = workspaceCapabilities;
-    private readonly PluginModelCapabilities? _modelCapabilities = modelCapabilities;
-    private readonly PluginSessionCapabilities? _sessionCapabilities = sessionCapabilities;
-    private readonly PluginMemoryCapabilities? _memoryCapabilities = memoryCapabilities;
-    private readonly bool _includeBuiltInPlugins = includeBuiltInPlugins;
-    private readonly string? _windowsPipeName = windowsPipeBootstrap?.PipeName;
+    private readonly DenoReplOptions _denoOptions;
+    private readonly bool _includeBuiltInPlugins;
+    private readonly string? _windowsPipeName;
     private readonly List<PluginDescriptor> _descriptors = [];
     private PluginHttpGatewayPayload? _httpGateway;
     private readonly Lock _gate = new();
@@ -259,9 +233,7 @@ internal sealed partial class PluginHostManager(
     private TaskCompletionSource _readiness =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    /// <summary>The in-flight plugin-set restart, coalescing watcher events that arrive while
-    /// one restart is already running. Null when the manager is in its normal running state.</summary>
-    private Task? _restart;
+    private readonly PluginWatcherReloadCoordinator _watcher;
 
     /// <summary>Set only by an EXTERNAL stop (DisposeAsync / StopAsync), never by the restart
     /// machinery's own teardown. A restart's lifecycle reset checks this under the same lock:
@@ -270,29 +242,14 @@ internal sealed partial class PluginHostManager(
     /// EnsureStoppedAsync call must not set this — that would make every restart abort.)</summary>
     private bool _externallyStopped;
 
-    /// <summary>Internal test observability: completed by the detach finally of the live host
-    /// connection, in the same locked section that clears the attach slot. Replaced with a fresh
-    /// source when a connection is accepted, so the property always reflects the current
-    /// connection (see <see cref="HostConnectionReleased"/>).</summary>
-    private TaskCompletionSource _hostConnectionReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly PluginHostConnection _connection;
 
-    /// <summary>Internal test observability: completed when a host connection is accepted, in
-    /// the same locked section that installs the socket. Swapped for a fresh source at the
-    /// accept and again when the live connection detaches, so the property always reflects the
-    /// next accept (see <see cref="HostConnectionAttached"/>).</summary>
-    private TaskCompletionSource _hostConnectionAttached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ILogger<PluginHostManager> _logger;
 
-    private readonly ILogger<PluginHostManager> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    private readonly ILoggerFactory _loggerFactory;
 
-    private readonly ILoggerFactory _loggerFactory =
-        loggerFactory ?? throw new ArgumentNullException(nameof(loggerFactory));
+    private readonly PluginHostModule _modules;
 
-    private readonly PluginHostModule _modules = modules ?? throw new ArgumentNullException(nameof(modules));
-
-    /// <summary>Completions for in-flight <c>host.invoke</c> extension point calls, keyed by
-    /// correlation id. A <c>host.invokeResult</c> / <c>host.invokeError</c> response for the same
-    /// correlation id completes the matching call (the retired <c>extension.invoke</c> protocol
-    /// used the same pending/complete shape; only the message family changed).</summary>
     /// <summary>Resolves whether one loaded plugin declared content observation in its
     /// inspections section (ADR 0032): a post-invoke hook on a plugin without the declaration
     /// fires without the result payload. Unknown plugin ids report false.</summary>
@@ -306,49 +263,14 @@ internal sealed partial class PluginHostManager(
         }
     }
 
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<ExtensionCallOutcome>> _pendingInvokes =
-        new(StringComparer.Ordinal);
-
-    /// <summary>Completions for in-flight <c>host.repl.derive</c> instructions, keyed by
-    /// <c>sessionId\0generation</c>. A <c>host.repl.spawned</c> report for the same session and
-    /// generation completes the <see cref="ReplDeriveOutcome.Spawned"/> branch (the host has
-    /// registered the pid + broker policy and may have exited already); a
-    /// <c>host.repl.deriveFailed</c> report completes it with the failure so the session factory
-    /// can surface or downgrade. The host reports no correlation id (B5a), so matching is by
-    /// session and generation — a report for a session/generation no derivation is waiting on is
-    /// ignored (a spontaneous host-derived REPL still registers its pid through
-    /// <see cref="RegisterHostRepl"/>).</summary>
-    private const int OutboundCapacity = 512;
-
-    private Channel<byte[]>? _outbound;
-    private Task? _outboundWriter;
-    private readonly List<Task> _capabilityCalls = [];
-
     private readonly Dictionary<string, IReadOnlyList<string>> _capabilityGrants =
         new(StringComparer.Ordinal);
-
-    private readonly Dictionary<string, IReadOnlyList<PluginExtensionEntry>> _descriptorExtensions =
-        new(StringComparer.Ordinal);
-
-    /// <summary>Per-(kind, plugin) recorded declaration interpretations (the kind
-    /// contract's <c>ParseDeclared</c> products, re-derived from the loaded descriptor):
-    /// a non-empty result is the kind's declarative registration face, refreshed with
-    /// the descriptor at start and reload. Pure kernel-side data — the host process
-    /// never sees it.</summary>
-    private readonly Dictionary<(string KindName, string PluginId), ContributionDeclarationResult> _recordedDeclarations =
-        new(DeclarationRecordKeyComparer.Ordinal);
 
     /// <summary>Dependency-topological plugin id order from the last discovery
     /// (ADR 0034): the chain order for MCP adjusters.</summary>
     private IReadOnlyList<string> _pluginOrder = [];
-
-    // —— Plugin contribution coordination (plugin-contribution framework A 期) ——
-
-    /// <summary>The shared event differential engine (plugin-contribution framework
-    /// §4.1): per-kind delivery endpoints, the per-plugin single-flight drain, the
-    /// kernel retry set, and the reload-epoch forced set. Created at start; per-host-
-    /// generation state clears through <see cref="Contributions.ContributionCoordinator.Reset"/>.</summary>
-    private ContributionCoordinator? _contributions;
+    private readonly ContributionCoordinator _contributions;
+    private readonly ContributionCoordinator.Invocations _invocations;
 
     /// <summary>The MCP kind's RegistryWide delivery: it filters the frame snapshot to
     /// McpDiscover and republishes through <see cref="_dynamicMcpCoordinator"/>.</summary>
@@ -363,15 +285,7 @@ internal sealed partial class PluginHostManager(
     /// generation (describe passes die with the host they address).</summary>
     private PluginToolCoordinator? _toolCoordinator;
 
-    // —— Plugin declaration approval (ADR 0037) ——
-
-    /// <summary>The persisted approval registry, loaded once from
-    /// <c>pluginApprovalsPath</c> (derived from the data root when null) on first use.</summary>
-    private readonly string _approvalsPath =
-        pluginApprovalsPath ?? DeriveApprovalsPath(pluginDataRoot);
-
-    private PluginApprovalStore _approvalStore = PluginApprovalStore.Empty();
-    private volatile bool _approvalStoreLoaded;
+    private readonly PluginApprovalCoordinator _approvals;
     private volatile bool _contributionsEnabled = true;
     private Func<string, bool>? _pluginEnabledResolver;
 
@@ -382,45 +296,7 @@ internal sealed partial class PluginHostManager(
     /// mutated only while this is held.</summary>
     private readonly SemaphoreSlim _reconcile = new(1, 1);
 
-    /// <summary>Current declaration fingerprint per plugin id, recomputed with the
-    /// descriptor set at start and reload.</summary>
-    private readonly Dictionary<string, string> _declarationFingerprints =
-        new(StringComparer.Ordinal);
-
-    /// <summary>Current approval classification per plugin id. Pending and blocked entries
-    /// are excluded from the host config, declaration recording, and extension invokes.</summary>
-    private readonly Dictionary<string, PluginApprovalState> _approvalStates =
-        new(StringComparer.Ordinal);
-
-    /// <summary>Internal test observability: completes when approval classifications were
-    /// recomputed (start, watched reload, approve, revoke). A completed source is handed
-    /// back once and a fresh one installed in the same gate section, so a reader that races
-    /// the transition still observes that edge.</summary>
-    private TaskCompletionSource _approvalsChanged =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    /// <summary>Completes on the next approval-classification recomputation. Capture it
-    /// before the triggering action and await it under the caller's deadline.</summary>
-    internal Task ApprovalsChanged
-    {
-        get
-        {
-            lock (_gate)
-            {
-                var changed = _approvalsChanged.Task;
-                if (changed.IsCompleted)
-                    _approvalsChanged = new TaskCompletionSource(
-                        TaskCreationOptions.RunContinuationsAsynchronously);
-                return changed;
-            }
-        }
-    }
-
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<ReplDeriveOutcome>> _pendingDerives =
-        new(StringComparer.Ordinal);
-
-    private readonly List<PluginRegistration> _registrations = [];
-    private readonly List<PluginRegistration> _hostRegistrations = [];
+    internal Task ApprovalsChanged => _approvals.ApprovalsChanged;
 
     /// <summary>Pids of the REPL processes the attached plugin host derived, keyed by pid to the
     /// session id the host reported. Used to release the pid-scoped registrations (session identity
@@ -428,98 +304,11 @@ internal sealed partial class PluginHostManager(
     /// crashed or killed host never drains its children's registrations; ADR 0020 follow-up).</summary>
     private readonly ConcurrentDictionary<int, string> _hostReplSessions = new();
 
-    private FileSystemWatcher? _pluginWatcher;
-    private FileSystemWatcher? _approvalWatcher;
-    private CancellationTokenSource? _approvalWatcherDebounce;
-    private CancellationTokenSource? _watcherDebounce;
-    private readonly Dictionary<string, string> _pendingPluginChanges = new(StringComparer.Ordinal);
+    internal Task ReloadApplied => _watcher.ReloadApplied;
+    internal Task WatcherDebounceRegistered => _watcher.WatcherDebounceRegistered;
 
-    /// <summary>Tracked debounce/reload tasks spawned by the plugin watcher, pruned the same way
-    /// as <see cref="_capabilityCalls"/> so stop can observe them instead of leaving unobserved
-    /// task exceptions behind.</summary>
-    private readonly List<Task> _watcherReloads = [];
-
-    /// <summary>Internal test observability: completes when a debounced watcher reload has been
-    /// applied — the same transition that finishes the reload task — so tests can await the
-    /// application deterministically instead of sleeping past the debounce. A completed task is
-    /// replaced on the next read, so the property is safe to await repeatedly (one await observes
-    /// one applied reload). Capture it before the watched change and await it after. Await it
-    /// under the caller's deadline.</summary>
-    private TaskCompletionSource _reloadApplied = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    internal Task ReloadApplied
-    {
-        get
-        {
-            lock (_gate)
-            {
-                if (_reloadApplied.Task.IsCompleted)
-                    _reloadApplied = new TaskCompletionSource(
-                        TaskCreationOptions.RunContinuationsAsynchronously);
-                return _reloadApplied.Task;
-            }
-        }
-    }
-
-    /// <summary>The per-event debounced wait, completed (under the gate) only after its
-    /// timer is registered with the injected time provider; the completion and the
-    /// property's per-read swap share the same gate, so a reader either observes the
-    /// completed task or hands the completer the fresh source. Internal test observability
-    /// for virtual time: advancing a fake clock past <see cref="PluginReloadDebounce"/> once
-    /// this completes is guaranteed to fire the wait, so tests never sleep out the debounce
-    /// in real time.</summary>
-    private TaskCompletionSource _watcherDebounceRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    /// <summary>Internal test observability: returns a task that completes when a watcher
-    /// event's debounced wait has been registered with the time provider (see the field
-    /// above). An already-completed registration is handed back once and a fresh source is
-    /// installed in the same locked section, so a read that races the watcher chain never
-    /// drops the observation: the caller sees the completed task and can advance the clock
-    /// instead of waiting for a second registration that a single change never produces.</summary>
-    internal Task WatcherDebounceRegistered
-    {
-        get
-        {
-            lock (_gate)
-            {
-                Task registered = _watcherDebounceRegistered.Task;
-                if (registered.IsCompleted)
-                    _watcherDebounceRegistered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                return registered;
-            }
-        }
-    }
-
-    /// <summary>Internal test observability: completes when the live host connection's receive
-    /// loop releases the attach slot — the same locked transition that clears the slot, so an
-    /// awaited task guarantees a subsequent attach is accepted. A fresh source is installed when
-    /// a connection is accepted, so the property always reflects the current connection: capture
-    /// the task before detaching and await it after, instead of racing re-attach attempts against
-    /// the asynchronous unwind (until the old loop's finally runs, refusals complete instantly and
-    /// an attempt-count retry loop spins without ever waiting). Await it under the caller's
-    /// deadline.</summary>
-    internal Task HostConnectionReleased
-    {
-        get
-        {
-            lock (_gate) return _hostConnectionReleased.Task;
-        }
-    }
-
-    /// <summary>Internal test observability: completes when a live host connection is accepted —
-    /// the same locked transition that installs the socket — so an awaited task proves the
-    /// attach (and with it the connected status) without polling <c>GetStatus()</c>. The
-    /// completed source is replaced in the same lock section, and a fresh source is installed
-    /// again when the current connection detaches, so the property always reflects the next
-    /// accept: capture the task before triggering the attach and await it under the caller's
-    /// deadline.</summary>
-    internal Task HostConnectionAttached
-    {
-        get
-        {
-            lock (_gate) return _hostConnectionAttached.Task;
-        }
-    }
+    internal Task HostConnectionReleased => _connection.HostConnectionReleased;
+    internal Task HostConnectionAttached => _connection.HostConnectionAttached;
 
     /// <summary>
     ///     Publishes the latest registry snapshot produced by the plugin host so tests can wait for a
@@ -558,12 +347,11 @@ internal sealed partial class PluginHostManager(
         }
     }
 
-    private readonly ReplControlSessionRegistry _sessionRegistry =
-        sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
+    private readonly ReplControlSessionRegistry _sessionRegistry;
 
-    private readonly DenoPermissionBroker? _broker = broker;
+    private readonly DenoPermissionBroker? _broker;
 
-    private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+    private readonly TimeProvider _timeProvider;
     private string? _configPath;
 
     /// <summary>
@@ -587,17 +375,12 @@ internal sealed partial class PluginHostManager(
     private readonly ConcurrentDictionary<string, EffectivePolicy> _mcpServerPolicies = new(StringComparer.Ordinal);
 
     private PluginMcpCoordinator? _dynamicMcpCoordinator;
-    private HashSet<string> _localScannedRoots = [];
-    private HashSet<string> _localProcessIsolatedRoots = [];
-    private bool _localScannedWorkers;
     private McpAdjustmentChain? _adjustmentChain;
     private PluginHostProcess? _process;
     private Task _processExitObservation = Task.CompletedTask;
     private IReadOnlySet<string> _reservedToolNames = new HashSet<string>(StringComparer.Ordinal);
     private Task? _starting;
     private Task? _stopping;
-    private WebSocket? Socket { get; set; }
-
     private string HostId { get; } = $"host-{Guid.NewGuid():N}"[..12];
 
     public async ValueTask DisposeAsync()
@@ -608,10 +391,7 @@ internal sealed partial class PluginHostManager(
         lock (_lifecycleGate)
         {
             _externallyStopped = true;
-            // A restart clears `restart` in the same locked transition that swaps in the
-            // successor generation's startup, so past that point the in-flight work is the
-            // startup task itself; capture both under one gate read.
-            inFlightRestart = _restart;
+            inFlightRestart = _watcher.Restart;
             inFlightStartup = _starting;
             stop = EnsureStoppedAsync();
         }
@@ -640,9 +420,7 @@ internal sealed partial class PluginHostManager(
         lock (_lifecycleGate)
         {
             _externallyStopped = true;
-            // Same capture as DisposeAsync: the restart's swap moves the in-flight work from
-            // `restart` to the successor generation's `starting`, so both are read together.
-            inFlightRestart = _restart;
+            inFlightRestart = _watcher.Restart;
             inFlightStartup = _starting;
             stop = EnsureStoppedAsync();
         }
@@ -672,7 +450,11 @@ internal sealed partial class PluginHostManager(
     /// <summary>Gets or sets the kernel capability executor. The composition root binds
     /// this to the control host's script tool registry; capability requests arriving
     /// before it is bound are refused with a typed <c>capability_unavailable</c> error.</summary>
-    internal PluginCapabilityExecutor? CapabilityExecutor { get; set; }
+    internal PluginCapabilityExecutor? CapabilityExecutor
+    {
+        get => _capabilities.CapabilityExecutor;
+        set => _capabilities.CapabilityExecutor = value;
+    }
 
     /// <summary>
     ///     Composition-root sink for plugin UI frames (ADR 0038 stage 3): the comm plane
@@ -681,7 +463,11 @@ internal sealed partial class PluginHostManager(
     ///     raised as <see cref="InvalidOperationException" /> and answered to the worker
     ///     as <c>ui_frame_rejected</c>.
     /// </summary>
-    internal PluginUiFrameSink? UiFrameSink { get; set; }
+    internal PluginUiFrameSink? UiFrameSink
+    {
+        get => _capabilities.UiFrameSink;
+        set => _capabilities.UiFrameSink = value;
+    }
 
     /// <summary>The export name serving <c>UiEvent</c> for a plugin (ADR 0038 stage 3):
     /// the kernel routes frontend uplink for the plugin's models there via
@@ -691,10 +477,9 @@ internal sealed partial class PluginHostManager(
         lock (_gate)
         {
             if (!_contributionsEnabled) return null;
-            return _contributions?.ActiveExports.Select(item => item.Registration)
+            return _contributions.ExportsFor(ReplExtensionPointName.UiEvent).Select(item => item.Registration)
                 .FirstOrDefault(registration =>
-                    registration.PluginId == pluginId &&
-                    registration.ExtensionPoint == ReplExtensionPointName.UiEvent)
+                    registration.PluginId == pluginId)
                 ?.ExportName;
         }
     }
@@ -725,7 +510,7 @@ internal sealed partial class PluginHostManager(
         {
             snapshot = [.. _descriptors];
             surfaceStates = snapshot.Select(descriptor =>
-                _approvalStates.GetValueOrDefault(descriptor.Id, PluginApprovalState.PendingApproval)).ToArray();
+                _approvals.StateLock(descriptor.Id)).ToArray();
         }
 
         var surfaces = new List<PluginSurfaceInfo>(snapshot.Length);
@@ -827,10 +612,9 @@ internal sealed partial class PluginHostManager(
         lock (_gate)
         {
             pluginCount = _descriptors.Count;
-            registrationCount = _registrations.Count;
-            controlConnected = Socket?.State == WebSocketState.Open;
-            pendingApprovals = _approvalStates.Values.Count(static state =>
-                state is PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency);
+            registrationCount = _contributions.Registrations.Count;
+            controlConnected = _connection.Socket?.State == WebSocketState.Open;
+            pendingApprovals = _approvals.BlockedCountLock;
         }
 
         var hostProcessRequired = hostProcess is not null;
@@ -864,7 +648,7 @@ internal sealed partial class PluginHostManager(
 
             // The approval registry is a tiny local read; loading it before discovery keeps
             // every later gate decision off the filesystem.
-            EnsureApprovalStoreLoaded();
+            _approvals.EnsureApprovalStoreLoaded();
 
             // Discovery waits on child processes and touches no gated state, so it runs
             // before the lifecycle gate. Holding that gate across it blocked GetStatus for
@@ -970,7 +754,7 @@ internal sealed partial class PluginHostManager(
     {
         lock (_gate)
         {
-            return _registrations
+            return _contributions.Registrations
                 .Where(registration => registration.ExtensionPoint == extensionPoint &&
                                        IsPluginActiveLock(registration.PluginId))
                 .ToArray();
@@ -1001,7 +785,7 @@ internal sealed partial class PluginHostManager(
         lock (_gate)
         {
             return PluginModelProviderDeclaration.Read(_contributionsEnabled
-                ? _contributions?.ActiveDescriptors ?? [] : []);
+                ? _contributions.ActiveDescriptors : []);
         }
     }
 
@@ -1024,7 +808,7 @@ internal sealed partial class PluginHostManager(
     private async Task<PluginStartupPlan> DiscoverPluginsAsync(CancellationToken cancellationToken)
     {
         EnsurePluginsRoot();
-        var localRoots = ScanLocalPluginRoots(out var localWorkers, out var localProcessIsolatedRoots);
+        var localRoots = _watcher.ScanLocalPluginRoots(out var localWorkers, out var localProcessIsolatedRoots);
         var builtIn = ScanBuiltInPlugins();
         var scanned = new List<PluginDescriptor>(builtIn);
         scanned.AddRange(await ScanPluginsAsync(cancellationToken).ConfigureAwait(false));
@@ -1074,19 +858,15 @@ internal sealed partial class PluginHostManager(
         EnsureContributionEngine();
         EnsureToolCoordinator();
 
-        // Publication stays under one lock: a concurrent GetStatus/PushAsync reader must
+        // Publication stays under one lock: a concurrent GetStatus/_connection.PushAsync reader must
         // never observe a half-replaced registry.
         lock (_gate)
         {
-            _localScannedRoots = plan.LocalRoots;
-            _localProcessIsolatedRoots = plan.LocalProcessIsolatedRoots;
-            _localScannedWorkers = plan.LocalWorkers;
+            _watcher.SetSnapshotLock(plan.LocalRoots, plan.LocalProcessIsolatedRoots, plan.LocalWorkers);
             _descriptors.Clear();
             _descriptors.AddRange(plan.Enabled);
-            RecomputeApprovalStatesLock(_descriptors);
+            _approvals.RecomputeApprovalStatesLock();
             _capabilityGrants.Clear();
-            _descriptorExtensions.Clear();
-            _recordedDeclarations.Clear();
             foreach (var descriptor in _descriptors)
             {
                 // Approval gate (ADR 0037): an unapproved plugin stays discovered but
@@ -1100,20 +880,11 @@ internal sealed partial class PluginHostManager(
                     continue;
                 }
 
-                RecordDescriptorDeclarationsLock(descriptor);
                 _capabilityGrants[descriptor.Id] = descriptor.Capabilities;
             }
 
-            // Manifest-declared entries seed the registry before any host payload:
-            // a declarative-only plugin contributes without ever spawning a worker.
-            _hostRegistrations.Clear();
-            _registrations.Clear();
-            _registrations.AddRange(DeclarativeRegistrationsLock());
-            // The reload-epoch bookkeeping belongs to one host generation: a fresh
-            // process restarts its epochs at zero, and its start seed reconciles
-            // everything anyway, so no deferred force may survive the swap.
-            _contributions?.Reset();
-            PublishContributionsLock();
+            _contributions.Reset();
+            ReconcileDescriptorsLock();
         }
 
         // Outside the gate: Reset cancels any describe pass still awaiting the previous
@@ -1133,7 +904,7 @@ internal sealed partial class PluginHostManager(
                 new PluginHostProcessOptions(
                     _denoOptions.Executable,
                     _modules.HostUrl,
-                    socketPath,
+                    _socketPath,
                     _configPath,
                     HostId,
                     _modules.SdkUrl,
@@ -1147,7 +918,7 @@ internal sealed partial class PluginHostManager(
             _processExitObservation = ObserveExitAsync(_process, _configPath);
         }
         StartDynamicMcpCoordinator();
-        StartPluginWatcher();
+        _watcher.Start(_lifetime.Token);
         // The MCP coordinator missed Start()'s seed (it starts later), so publish the
         // initial declarative snapshot now; the host's own registry payload will
         // union with it when it arrives. Progressive per-plugin seeding rides the same
@@ -1159,7 +930,7 @@ internal sealed partial class PluginHostManager(
         string[] seedPlugins;
         lock (_gate)
         {
-            initialSnapshot = _registrations.ToArray();
+            initialSnapshot = _contributions.Registrations.ToArray();
             seedPlugins = _descriptors
                 .Where(descriptor => IsPluginActiveLock(descriptor.Id) &&
                                      descriptor.Extensions.Any(static entry => SkillsContributionKind.Instance.OwnsExtensionKind(entry.Kind)))
@@ -1167,7 +938,7 @@ internal sealed partial class PluginHostManager(
                 .ToArray();
         }
 
-        _contributions?.Seed(new ContributionFrameInput(
+        _contributions.Seed(new ContributionFrameInput(
             initialSnapshot,
             ContributionFrameInput.NoForcedPlugins,
             seedPlugins));
@@ -1179,10 +950,10 @@ internal sealed partial class PluginHostManager(
     /// overwritten.</summary>
     private void EnsurePluginsRoot()
     {
-        if (Directory.Exists(pluginsRoot)) return;
+        if (Directory.Exists(_pluginsRoot)) return;
 
-        Directory.CreateDirectory(pluginsRoot);
-        var denoJson = Path.Combine(pluginsRoot, "deno.json");
+        Directory.CreateDirectory(_pluginsRoot);
+        var denoJson = Path.Combine(_pluginsRoot, "deno.json");
         if (!File.Exists(denoJson))
             File.WriteAllText(
                 denoJson,
@@ -1195,7 +966,7 @@ internal sealed partial class PluginHostManager(
                   }
                 }
                 """);
-        var manifestPath = Path.Combine(pluginsRoot, "maieutics.json");
+        var manifestPath = Path.Combine(_pluginsRoot, "maieutics.json");
         if (!File.Exists(manifestPath))
             File.WriteAllText(
                 manifestPath,
@@ -1207,7 +978,7 @@ internal sealed partial class PluginHostManager(
                 """);
         _logger.LogInformation(
             "Created the plugin directory '{PluginsRoot}' with an empty deno project skeleton.",
-            pluginsRoot);
+            _pluginsRoot);
     }
 
     private void StartDynamicMcpCoordinator()
@@ -1246,7 +1017,7 @@ internal sealed partial class PluginHostManager(
             var dependencies = _descriptors.ToDictionary(
                 static descriptor => descriptor.Id,
                 static descriptor => descriptor.Dependencies);
-            var adjusters = _registrations
+            var adjusters = _contributions.Registrations
                 .Where(registration => registration.ExtensionPoint == ReplExtensionPointName.McpAdjust)
                 .Select(registration => new McpAdjusterRegistration(registration.PluginId, registration.ExportName))
                 .Distinct()
@@ -1257,560 +1028,50 @@ internal sealed partial class PluginHostManager(
         chain.UpdateSnapshot(snapshot);
     }
 
-    /// <summary>Watches the plugins root for manifest/permission/source changes and reloads the
-    /// owning plugin's worker in-process with its latest config (the config file is re-resolved
-    /// per reload, so a permission change applies without restarting the host process). Changes
-    /// are debounced into one batch that reloads every changed plugin.</summary>
-    private void StartPluginWatcher()
+    internal bool LocalPluginSetDiffers() => _watcher.LocalPluginSetDiffers();
+    internal void StopPluginWatcher() => _watcher.Stop();
+    internal void OnPluginFileChanged(object sender, FileSystemEventArgs args) => _watcher.OnPluginFileChanged(sender, args);
+    internal void OnApprovalFileChanged(object sender, FileSystemEventArgs args) => _watcher.OnApprovalFileChanged(sender, args);
+
+    private bool RegistryChanged() =>
+        !_registryInputs.SequenceEqual(RegistryImports()) ||
+        (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(_pluginsRoot, "deno.lock")));
+
+    private Task? StartNextGenerationLock()
     {
-        // The plugins root always exists (EnsurePluginsRoot ran in Start), so the
-        // watcher always runs; a plugin added later is picked up by a reload.
-        var watcher = new FileSystemWatcher(pluginsRoot)
-        {
-            IncludeSubdirectories = true,
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName |
-                           NotifyFilters.DirectoryName | NotifyFilters.Size
-        };
-        watcher.Changed += OnPluginFileChanged;
-        watcher.Created += OnPluginFileChanged;
-        watcher.Deleted += OnPluginFileChanged;
-        watcher.Renamed += OnPluginFileChanged;
-        watcher.EnableRaisingEvents = true;
-        _pluginWatcher = watcher;
-        _logger.LogInformation("Watching '{PluginsRoot}' for plugin changes.", pluginsRoot);
-        StartApprovalWatcher();
+        if (_externallyStopped) return null;
+        _process = null;
+        _configPath = null;
+        _starting = null;
+        _stopping = null;
+        _readiness = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _lifetime = new CancellationTokenSource();
+        RegistryChanges = Channel.CreateBounded<PluginRegistration[]>(
+            new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
+        var startupToken = _lifetime.Token;
+        _logger.LogInformation("Starting a fresh plugin host generation with the recomputed plugin set.");
+        // Bound the new generation's discovery to its own lifetime: a dispose racing
+        // the restart cancels the scan instead of letting it complete against a stopped
+        // manager. StartCoreAsync yields immediately, so assigning under the lock is
+        // safe and closes the NotStarted observation window.
+        _starting = StartCoreAsync(startupToken);
+        lock (_gate) _registryChangesReplaced.TrySetResult();
+        return _starting;
     }
 
-    /// <summary>Watches the persisted approval registry so an external edit (a user or tool
-    /// changing <c>plugin-approvals.json</c> while the process runs) applies without a restart.
-    /// The file is our own atomic-write target too, so an observed event is reloaded and
-    /// recomputed; an identical rewrite produces no approval transitions.</summary>
-    private void StartApprovalWatcher()
-    {
-        var directory = Path.GetDirectoryName(_approvalsPath);
-        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return;
-        var watcher = new FileSystemWatcher(directory, Path.GetFileName(_approvalsPath))
-        {
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
-        };
-        watcher.Changed += OnApprovalFileChanged;
-        watcher.Created += OnApprovalFileChanged;
-        watcher.Deleted += OnApprovalFileChanged;
-        watcher.Renamed += OnApprovalFileChanged;
-        watcher.EnableRaisingEvents = true;
-        _approvalWatcher = watcher;
-        _logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", _approvalsPath);
-    }
-
-    /// <summary>Debounces one external approval-file edit and applies it. The reload is
-    /// tracked with the plugin watcher reloads so stop observes it instead of leaving an
-    /// unobserved task behind.</summary>
-    internal void OnApprovalFileChanged(object sender, FileSystemEventArgs args)
-    {
-        CancellationTokenSource debounce;
-        CancellationTokenSource generation;
-        lock (_gate)
-        {
-            generation = _lifetime;
-            if (generation.IsCancellationRequested) return;
-            try
-            {
-                _approvalWatcherDebounce?.Cancel();
-                _approvalWatcherDebounce =
-                    debounce = CancellationTokenSource.CreateLinkedTokenSource(generation.Token);
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-        }
-
-        TrackWatcherReload(Task.Run(async () =>
-        {
-            try
-            {
-                Task debounceWait = Task.Delay(PluginReloadDebounce, _timeProvider, debounce.Token);
-                lock (_gate)
-                {
-                    _watcherDebounceRegistered.TrySetResult();
-                }
-
-                try
-                {
-                    await debounceWait.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-
-                if (generation.IsCancellationRequested) return;
-                await ReloadApprovalFileAsync(generation.Token).ConfigureAwait(false);
-                lock (_gate)
-                {
-                    _reloadApplied.TrySetResult();
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // A superseding edit or shutdown owns the outcome.
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(
-                    exception,
-                    "The externally edited plugin approvals file '{ApprovalsPath}' was not applied.",
-                    _approvalsPath);
-            }
-        }));
-    }
-
-    private async Task ReloadApprovalFileAsync(CancellationToken cancellationToken)
-    {
-        // Load outside the gate: the reload's file I/O must not stall unrelated manager state.
-        var reloaded = PluginApprovalStore.Load(_approvalsPath, out var error);
-        if (error is { } loadError)
-            _logger.LogError("Plugin approvals are unavailable after an external edit: {Error}.", loadError);
-
-        await _reconcile.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            HashSet<string> previouslyBlocked;
-            lock (_gate)
-            {
-                if (cancellationToken.IsCancellationRequested) return;
-                previouslyBlocked = BlockedIdsLock();
-                _approvalStore = reloaded;
-                _approvalStoreLoaded = true;
-                RecomputeApprovalStatesLock(_descriptors);
-            }
-
-            await ApplyApprovalSnapshotAsync(previouslyBlocked).ConfigureAwait(false);
-            _logger.LogInformation(
-                "Applied the externally edited plugin approvals file '{ApprovalsPath}'.",
-                _approvalsPath);
-        }
-        finally
-        {
-            _reconcile.Release();
-        }
-    }
-
-    internal void StopPluginWatcher()
-    {
-        lock (_gate)
-        {
-            _watcherDebounce?.Cancel();
-            _watcherDebounce?.Dispose();
-            _watcherDebounce = null;
-            _pendingPluginChanges.Clear();
-            _pluginWatcher?.Dispose();
-            _pluginWatcher = null;
-            _approvalWatcherDebounce?.Cancel();
-            _approvalWatcherDebounce?.Dispose();
-            _approvalWatcherDebounce = null;
-            _approvalWatcher?.Dispose();
-            _approvalWatcher = null;
-        }
-    }
-
-    internal void OnPluginFileChanged(object sender, FileSystemEventArgs args)
-    {
-        // Debounce: a burst of file writes (e.g. deno fmt, git checkout) collapses into one
-        // batch. Each owning plugin keeps one changed path across superseded waits. The
-        // generation's CTS is captured with the debounce so a handler that resumes after a
-        // restart replaced `lifetime` still dies with its own generation instead of linking
-        // against (or observing) the new one.
-        CancellationTokenSource debounce;
-        CancellationTokenSource generation;
-        lock (_gate)
-        {
-            generation = _lifetime;
-            if (generation.IsCancellationRequested) return;
-            foreach (var path in args is RenamedEventArgs renamed
-                         ? new[] { renamed.OldFullPath, renamed.FullPath }
-                         : new[] { args.FullPath })
-            {
-                var comparison = OperatingSystem.IsWindows()
-                    ? StringComparison.OrdinalIgnoreCase
-                    : StringComparison.Ordinal;
-                var owner = _descriptors
-                    .Where(descriptor => IsWithin(path, descriptor.RootDirectory, comparison))
-                    .MaxBy(static descriptor => descriptor.RootDirectory.Length);
-                if (owner is not null) _pendingPluginChanges[owner.Id] = path;
-            }
-            try
-            {
-                _watcherDebounce?.Cancel();
-                _watcherDebounce = debounce = CancellationTokenSource.CreateLinkedTokenSource(generation.Token);
-            }
-            catch (ObjectDisposedException)
-            {
-                // The generation's CTS was disposed between the check and the link (stop path
-                // runs outside this lock); the event belongs to a dead generation.
-                return;
-            }
-        }
-
-        // Tracked like the capability calls so stop can observe the reloads; the body catches
-        // every exception (the known transient cases and anything unexpected) so the
-        // fire-and-forget task never surfaces as an unobserved task exception.
-        TrackWatcherReload(Task.Run(async () =>
-        {
-            try
-            {
-                if (generation.IsCancellationRequested) return;
-
-                // The debounce rides the injected time provider (a fake clock in tests
-                // advances past it) with the same linked-CTS cancellation as before: the
-                // linked debounce token cancels the wait, an earlier event supersedes it,
-                // and generation shutdown cancels the linked source. The registration is
-                // reported (WatcherDebounceRegistered) only after Task.Delay returned, so
-                // the wait's timer provably exists in the provider by then.
-                Task debounceWait = Task.Delay(PluginReloadDebounce, _timeProvider, debounce.Token);
-                lock (_gate)
-                {
-                    _watcherDebounceRegistered.TrySetResult();
-                }
-
-                try
-                {
-                    await debounceWait.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-
-                // Set recompute first: a watched change that adds or removes a local plugin
-                // (a directory at/under the plugins root carrying a maieutics.json) cannot be
-                // applied in-process — the new module entries belong to the process import
-                // map, which is fixed at host start. The restart re-runs full discovery, so
-                // removals cascade through the dependency graph's exclusion rules. Pure
-                // content changes leave the set unchanged and fall through to the in-process
-                // worker reload below.
-                if (LocalPluginSetDiffers())
-                {
-                    _logger.LogInformation(
-                        "Watched change at '{Path}' changes the local plugin set; restarting the plugin host.",
-                        args.FullPath);
-                    // A set change settles the reload through the restart: the new host
-                    // re-runs full discovery, so the applied signal completes here — a
-                    // waiter watching this edit would otherwise park forever on a signal
-                    // the restart path never completed.
-                    lock (_gate)
-                    {
-                        _reloadApplied.TrySetResult();
-                    }
-
-                    _ = RestartForPluginSetChangeAsync();
-                    return;
-                }
-
-                string[] changedPaths;
-                lock (_gate)
-                {
-                    if (!ReferenceEquals(_watcherDebounce, debounce)) return;
-                    changedPaths = [.. _pendingPluginChanges.Values];
-                    _pendingPluginChanges.Clear();
-                }
-
-                foreach (var changedPath in changedPaths)
-                {
-                    try
-                    {
-                        await ReloadChangedPluginAsync(changedPath).ConfigureAwait(false);
-                    }
-                    catch (Exception exception)
-                    {
-                        _logger.LogWarning(exception, "Plugin reload for '{Path}' did not complete.", changedPath);
-                    }
-                }
-                _logger.LogDebug(
-                    "Watched change at '{Path}' applied.",
-                    args.FullPath);
-                lock (_gate)
-                {
-                    _reloadApplied.TrySetResult();
-                }
-            }
-            catch (Exception exception)
-            {
-                // A deleted plugin directory, an unreadable manifest, a host socket that closed
-                // mid-send, or a shutdown-during-reload must not crash the watcher; the next
-                // change (or the next startup) re-resolves. Unknown failures are observed here
-                // too instead of escaping as unobserved task exceptions.
-                _logger.LogDebug(
-                    exception,
-                    "Plugin reload for '{Path}' did not complete.",
-                    args.FullPath);
-            }
-            finally
-            {
-                lock (_gate)
-                {
-                    if (ReferenceEquals(_watcherDebounce, debounce)) _watcherDebounce = null;
-                }
-                debounce.Dispose();
-            }
-        }));
-    }
-
-    /// <summary>Tracks one watcher-spawned reload task so shutdown can observe it; completed
-    /// entries are pruned as new tasks arrive to keep the list bounded (the body handles its own
-    /// failures, so a fault here is only observed, never rethrown).</summary>
-    private void TrackWatcherReload(Task reload)
-    {
-        lock (_gate)
-        {
-            _watcherReloads.RemoveAll(tracked =>
-            {
-                if (!tracked.IsCompleted) return false;
-                if (tracked.IsFaulted) _ = tracked.Exception;
-                return true;
-            });
-            _watcherReloads.Add(reload);
-        }
-    }
-
-    /// <summary>Detects project membership, registry input and worker host transitions
-    /// using only local manifests and lock metadata.</summary>
-    internal bool LocalPluginSetDiffers()
-    {
-        if (!_registryInputs.SequenceEqual(RegistryImports())) return true;
-        if (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock")))
-            return true;
-        var scannedRoots = ScanLocalPluginRoots(out var scannedWorkers, out var scannedProcessIsolated);
-        HashSet<string> current;
-        HashSet<string> previousProcessIsolated;
-        bool localWorkers;
-        lock (_gate)
-        {
-            localWorkers = _localScannedWorkers;
-            current = _localScannedRoots;
-            previousProcessIsolated = _localProcessIsolatedRoots;
-        }
-
-        // Comparing against the scanned local baseline keeps excluded roots (process isolation,
-        // dependency cycles, or import conflicts) from looping restarts; a previously
-        // process-isolated root that becomes in-process-loadable still triggers a restart.
-        return localWorkers != scannedWorkers ||
-               !current.SetEquals(scannedRoots) ||
-               previousProcessIsolated.Any(root => scannedRoots.Contains(root) && !scannedProcessIsolated.Contains(root));
-    }
-
-    /// <summary>Import-target directories outside the plugins root, warned about once per
-    /// manager lifetime. They are excluded from the plugin-set difference — the loaded
-    /// descriptor set is root-contained by definition, so counting them would make the
-    /// difference permanently true and escalate every watched change (pure content edits
-    /// included) into a generation restart that re-detects itself.</summary>
-    private readonly HashSet<string> _warnedOutOfRootImportTargets = new(StringComparer.Ordinal);
-
-    /// <summary>Scans the local plugin set without touching the Deno toolchain: the root
-    /// project plus every local file-import target whose directory carries a loadable
-    /// maieutics.json. Roots are normalized full paths; targets resolving outside the
-    /// plugins root are skipped with a one-time warning — the watcher cannot see them and
-    /// the loaded set never contains them, so they are inert for set management.</summary>
-    private HashSet<string> ScanLocalPluginRoots(
-        out bool workers,
-        out HashSet<string> processIsolatedRoots)
-    {
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        var comparer = StringComparer.FromComparison(comparison);
-        var roots = new HashSet<string>(comparer);
-        processIsolatedRoots = new HashSet<string>(comparer);
-        workers = false;
-        if (PluginManifest.TryLoad(pluginsRoot, manifestVariables, out var project, out _))
-        {
-            var normalizedRoot = NormalizeRoot(pluginsRoot);
-            roots.Add(normalizedRoot);
-            workers = project.Workers.Count > 0;
-            if (RequiresProcessIsolation(project)) processIsolatedRoots.Add(normalizedRoot);
-        }
-
-        foreach (var importTarget in PluginManifest.ReadLocalImportTargets(pluginsRoot))
-        {
-            var packageDirectory = Path.GetDirectoryName(importTarget);
-            if (packageDirectory is null ||
-                !Directory.Exists(packageDirectory) ||
-                !PluginManifest.TryLoad(packageDirectory, manifestVariables, out var package, out _))
-                continue;
-
-            var normalized = NormalizeRoot(packageDirectory);
-            if (!IsWithin(normalized, pluginsRoot, comparison))
-            {
-                WarnOutOfRootImportTargetOnce(normalized);
-                continue;
-            }
-
-            workers |= package.Workers.Count > 0;
-            roots.Add(normalized);
-            if (RequiresProcessIsolation(package)) processIsolatedRoots.Add(normalized);
-        }
-
-        return roots;
-    }
-
-    private void WarnOutOfRootImportTargetOnce(string normalizedDirectory)
-    {
-        lock (_gate)
-        {
-            if (!_warnedOutOfRootImportTargets.Add(normalizedDirectory)) return;
-        }
-
-        _logger.LogWarning(
-            "The local import target '{Directory}' resolves outside the plugins root '{PluginsRoot}'; " +
-            "it is excluded from the plugin set (its changes cannot trigger reloads or restarts). " +
-            "Move the dependency at/under the plugins root to manage it as a plugin.",
-            normalizedDirectory,
-            pluginsRoot);
-    }
-
-    private static string NormalizeRoot(string directory)
-    {
-        return Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-    }
-
-    /// <summary>Restarts the whole plugin host so discovery recomputes the plugin set: a fresh
-    /// scan rebuilds the dependency graph (removed plugins and their dependents become typed
-    /// exclusions), the process import map, and the worker set. Storage pools reopen from disk
-    /// (WAL recovery — crash-equivalent for SQLite); REPL children are separate processes and
-    /// their broker registrations release through the host-detach path. Concurrent requests
-    /// coalesce onto the running restart; a change arriving after the new watcher is armed
-    /// fires a fresh event and re-evaluates.</summary>
-    private Task RestartForPluginSetChangeAsync()
-    {
-        lock (_lifecycleGate)
-        {
-            if (_stopping is not null) return Task.CompletedTask;
-            return _restart ??= RestartCoreAsync();
-        }
-    }
-
-    private async Task RestartCoreAsync()
-    {
-        await Task.Yield();
-        try
-        {
-            Task stop;
-            lock (_lifecycleGate)
-            {
-                stop = EnsureStoppedAsync();
-            }
-
-            await stop.ConfigureAwait(false);
-            Task startupTask;
-            lock (_lifecycleGate)
-            {
-                // A dispose that raced the restart wins: if a stop was requested while this
-                // task tore the old generation down, stay stopped instead of resetting the
-                // lifecycle and resurrecting a manager the caller just disposed.
-                if (_externallyStopped)
-                {
-                    _restart = null;
-                    return;
-                }
-
-                // Reset the terminal lifecycle state StopCoreAsync left behind so the manager
-                // can start a fresh host generation: new lifetime, readiness, and registry
-                // channel; per-generation state (descriptors, grants, registrations) is
-                // repopulated by Start(plan). The new startup task is assigned under the same
-                // lock, so GetStatus never observes the NotStarted blip between reset and
-                // start.
-                _process = null;
-                _configPath = null;
-                _starting = null;
-                _stopping = null;
-                _restart = null;
-                _readiness = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                _lifetime = new CancellationTokenSource();
-                RegistryChanges = Channel.CreateBounded<PluginRegistration[]>(
-                    new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
-                var startupToken = _lifetime.Token;
-                _logger.LogInformation("Starting a fresh plugin host generation with the recomputed plugin set.");
-                // Bound the new generation's discovery to its own lifetime: a dispose racing
-                // the restart cancels the scan instead of letting it complete against a stopped
-                // manager. StartCoreAsync yields immediately, so assigning under the lock is
-                // safe and closes the NotStarted observation window.
-                startupTask = StartCoreAsync(startupToken);
-                _starting = startupTask;
-            }
-
-            // Reported after the swap, under the state gate so a reader's per-read swap cannot
-            // strand the fresh source: a waiter parked on the superseded channel's frames
-            // re-captures the live one (RegistryChangesReplaced).
-            lock (_gate)
-            {
-                _registryChangesReplaced.TrySetResult();
-            }
-
-            // Wait for the new generation to be ready before the re-check below: descriptors
-            // are only populated by Start(plan), so an earlier diff would see an empty set and
-            // loop restarts forever.
-            await startupTask.ConfigureAwait(false);
-
-            // Watcher events fired between the old watcher's disposal and the new one arming
-            // are lost (FileSystemWatcher has no replay). One post-start re-check closes the
-            // gap: if the set differs again — from a change in that window — the coalesced
-            // restart machinery runs another generation. The diff is deterministic, so this
-            // converges instead of looping.
-            if (LocalPluginSetDiffers())
-            {
-                _logger.LogWarning(
-                    "The local plugin set changed while the host was restarting; starting another generation.");
-                _ = RestartForPluginSetChangeAsync();
-            }
-        }
-        catch (Exception exception)
-        {
-            // A failed restart leaves the manager stopped: StartCoreAsync has already faulted
-            // readiness and cleaned up. The next watched change re-evaluates and retries.
-            _logger.LogError(exception, "The plugin host restart did not complete.");
-            lock (_lifecycleGate)
-            {
-                _restart = null;
-            }
-        }
-    }
-
-    /// <summary>Locates the plugin owning a changed path and ships its fresh config to the host
+    /// <summary>Ships the updated plugin config to the host
     /// via <c>plugin.reload</c>, so the host rebuilds that worker (and its dependents) with the
     /// latest permissions. Config/dependency changes re-resolve the descriptor; pure source edits
     /// reload with the same config so new module text is picked up. A re-read whose declaration
     /// fingerprint no longer matches the persisted approval instead stops the plugin's workers
     /// and clears its declarations — the change-revokes rule of ADR 0037.</summary>
-    private async Task ReloadChangedPluginAsync(string changedPath)
+    private async Task ReloadChangedPluginAsync(string changedPath, PluginDescriptor owner, CancellationToken generation)
     {
-        // Find the most specific owning plugin: the longest root directory that
-        // contains the changed path, with a path-segment boundary so a plugin
-        // named "foo" never claims "foo-bar/...". Without the longest-match
-        // rule the plugins-root descriptor (whose RootDirectory equals the
-        // plugins root itself) would swallow every nested-plugin event.
-        PluginDescriptor? owner = null;
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        lock (_gate)
-        {
-            foreach (var descriptor in _descriptors)
-            {
-                if (!IsWithin(changedPath, descriptor.RootDirectory, comparison)) continue;
-                if (owner is null ||
-                    descriptor.RootDirectory.Length > owner.RootDirectory.Length)
-                {
-                    owner = descriptor;
-                }
-            }
-        }
-
-        if (owner is null) return;
         _logger.LogDebug(
             "Watched change at '{Path}' reloads plugin '{PluginId}'.",
             changedPath,
             owner.Id);
-        EnsureApprovalStoreLoaded();
+        _approvals.EnsureApprovalStoreLoaded();
 
         // Re-resolve the descriptor from disk so manifest, permission, and mcp.json
         // changes apply. A failed re-read keeps the previous snapshot active — the same
@@ -1818,7 +1079,7 @@ internal sealed partial class PluginHostManager(
         // and must degrade visibly, not silently.
         PluginHostConfigPlugin? replacement = null;
         var shipOwnerReload = true;
-        if (PluginManifest.TryLoad(owner.RootDirectory, manifestVariables, out var reloaded, out var loadFailure))
+        if (PluginManifest.TryLoad(owner.RootDirectory, _manifestVariables, out var reloaded, out var loadFailure))
         {
             if (!PluginImportMerger.SameMapping(owner.Imports, reloaded.Imports))
             {
@@ -1836,22 +1097,22 @@ internal sealed partial class PluginHostManager(
             // the still-stored record and reactivates through the upsert path. The
             // whole pass runs under the reconcile serialization so a concurrent
             // approve/revoke cannot interleave its frames with these.
-            await _reconcile.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            await _reconcile.WaitAsync(generation).ConfigureAwait(false);
             _logger.LogDebug(
                 "Plugin '{PluginId}' reload holds the reconcile pass; approval blocked: {Blocked}.",
                 owner.Id,
-                IsApprovalBlocked(reloaded.Id));
+                _approvals.IsApprovalBlocked(reloaded.Id));
             try
             {
                 HashSet<string> previouslyBlocked;
                 lock (_gate)
                 {
-                    previouslyBlocked = BlockedIdsLock();
+                    previouslyBlocked = _approvals.BlockedIdsLock();
                     ReplaceDescriptorLock(reloaded);
-                    RecomputeApprovalStatesLock(_descriptors);
+                    _approvals.RecomputeApprovalStatesLock();
                 }
 
-                if (IsApprovalBlocked(reloaded.Id))
+                if (_approvals.IsApprovalBlocked(reloaded.Id))
                 {
                     if (!previouslyBlocked.Contains(reloaded.Id))
                         _logger.LogWarning(
@@ -1884,7 +1145,7 @@ internal sealed partial class PluginHostManager(
                     // upsert reload ships from inside it.
                     lock (_gate)
                     {
-                        _contributions?.MarkReloadForce(reloaded.Id);
+                        _contributions.MarkReloadForce(reloaded.Id);
                     }
 
                     // Declarations and capability grants follow the re-read manifest
@@ -1926,7 +1187,7 @@ internal sealed partial class PluginHostManager(
             // still restarts the owner with its previous config so new module text is
             // picked up — but never against the approval gate: a concurrent revoke must
             // not let this resurrect old grants.
-            if (!IsApprovalBlocked(owner.Id))
+            if (!_approvals.IsApprovalBlocked(owner.Id))
             {
                 // The replacement worker's module text may change what its exports
                 // return over unchanged registration records; the mark defers the
@@ -1934,19 +1195,13 @@ internal sealed partial class PluginHostManager(
                 // worker was replaced), exactly like the ordinary reload path above.
                 lock (_gate)
                 {
-                    _contributions?.MarkReloadForce(owner.Id);
+                    _contributions.MarkReloadForce(owner.Id);
                 }
 
                 foreach (var worker in owner.Workers)
                     await SendReloadAsync(owner.Id, worker.ExportName, replacement).ConfigureAwait(false);
             }
         }
-    }
-
-    private static bool IsWithin(string path, string root, StringComparison comparison)
-    {
-        if (path.Equals(root, comparison)) return true;
-        return path.StartsWith(root + Path.DirectorySeparatorChar, comparison);
     }
 
     private Task<bool> SendReloadAsync(string pluginId, string exportName, PluginHostConfigPlugin? replacement)
@@ -1972,7 +1227,7 @@ internal sealed partial class PluginHostManager(
         CancellationToken lifetimeToken;
         lock (_gate)
         {
-            socket = Socket;
+            socket = _connection.Socket;
             lifetimeToken = _lifetime.Token;
         }
 
@@ -1988,7 +1243,7 @@ internal sealed partial class PluginHostManager(
 
         try
         {
-            var delivered = await PushAsync(
+            var delivered = await _connection.PushAsync(
                 socket,
                 new ReplEnvelope(
                     EnvelopeVersion,
@@ -2063,7 +1318,7 @@ internal sealed partial class PluginHostManager(
         // Approval gate (ADR 0037): a stopped-but-registered worker would otherwise be
         // woken on demand (ADR 0035), so refusal happens here — the kernel authority —
         // before any frame reaches the host.
-        if (IsApprovalBlocked(pluginId))
+        if (_approvals.IsApprovalBlocked(pluginId))
             return ExtensionCallOutcome.Error(
                 "plugin_pending_approval",
                 $"Plugin '{pluginId}' declarations are not approved ({extensionPoint}).");
@@ -2072,97 +1327,8 @@ internal sealed partial class PluginHostManager(
                 "plugin_disabled",
                 $"Plugin '{pluginId}' is disabled ({extensionPoint}).");
 
-        var correlationId = Guid.NewGuid().ToString("N");
-        var tcs = new TaskCompletionSource<ExtensionCallOutcome>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingInvokes[correlationId] = tcs;
-        try
-        {
-            // Built inside the guard: a stop that disposed the generation's lifetime source
-            // between the call's entry and this line is a host that is gone, reported as the
-            // typed unavailable outcome below instead of an ObjectDisposedException escaping
-            // the invoke path (AGENTS.md invariant 18).
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-            // The caller's budget is the handler's, so the wait adds the startup allowance on
-            // top: a short declaration must not time out because the worker was cold.
-            budget.CancelAfter(CallWaitBudget(timeout));
-            await using var registration = budget.Token.Register(
-                static state => (state as TaskCompletionSource<ExtensionCallOutcome>)?.TrySetCanceled(),
-                tcs);
-            var payload = new HostInvokePayload(pluginId, exportName, extensionPoint, request);
-            var delivered = await PushAsync(
-                Socket ?? throw new InvalidOperationException("The plugin host is not connected."),
-                new ReplEnvelope(
-                    EnvelopeVersion,
-                    ReplMessageType.HostInvoke,
-                    correlationId,
-                    JsonSerializer.SerializeToElement(payload, ReplControlJsonContext.Default.HostInvokePayload)),
-                budget.Token).ConfigureAwait(false);
-            if (!delivered)
-                return ExtensionCallOutcome.Error(
-                    "plugin_unavailable",
-                    $"The plugin host connection is not available ({extensionPoint}).");
-            return await tcs.Task.WaitAsync(budget.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
-        {
-            if (cancellableCallId is not null)
-                await RequestCallCancellationAsync(pluginId, exportName, cancellableCallId).ConfigureAwait(false);
-            return ExtensionCallOutcome.Error(
-                "plugin_unavailable",
-                "The plugin host stopped before the call completed.");
-        }
-        catch (ObjectDisposedException)
-        {
-            // The generation's lifetime source was disposed by StopCoreAsync while this call
-            // was in flight: the host is gone, and the failure stays recoverable within the
-            // turn (AGENTS.md invariant 18) instead of surfacing as a raw exception.
-            return ExtensionCallOutcome.Error(
-                "plugin_unavailable",
-                "The plugin host stopped before the call completed.");
-        }
-        catch (OperationCanceledException) when (cancellableCallId is not null)
-        {
-            // Either the caller cancelled (turn cancellation) or the per-call budget
-            // expired. The worker still holds the handler, so propagate the abort before
-            // surfacing the outcome.
-            await RequestCallCancellationAsync(pluginId, exportName, cancellableCallId).ConfigureAwait(false);
-            throw;
-        }
-        finally
-        {
-            _pendingInvokes.TryRemove(KeyValuePair.Create(correlationId, tcs));
-        }
-    }
-
-    /// <summary>Posts one best-effort cancel instruction for a call the kernel stopped waiting
-    /// on. Bounded by its own short budget so shutdown can never be extended by a stalled
-    /// host, and failures are logged: the caller's outcome is already decided.</summary>
-    private async Task RequestCallCancellationAsync(string pluginId, string exportName, string callId)
-    {
-        try
-        {
-            if (Socket is not { State: WebSocketState.Open } socket) return;
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-            budget.CancelAfter(CallCancellationBudget);
-            var payload = new HostInvokeCancelPayload(pluginId, exportName, callId);
-            await PushAsync(
-                socket,
-                new ReplEnvelope(
-                    EnvelopeVersion,
-                    ReplMessageType.HostInvokeCancel,
-                    Guid.NewGuid().ToString("N"),
-                    JsonSerializer.SerializeToElement(payload, ReplControlJsonContext.Default.HostInvokeCancelPayload)),
-                budget.Token).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is OperationCanceledException or ObjectDisposedException)
-        {
-            _logger.LogDebug(exception, "The cancel instruction for tool call '{CallId}' was not delivered.", callId);
-        }
-        catch (Exception exception)
-        {
-            _logger.LogWarning(exception, "Propagating cancellation for tool call '{CallId}' failed.", callId);
-        }
+        return await _connection.InvokeExtensionPointAsync(pluginId, exportName, extensionPoint,
+            request, cancellationToken, _lifetime, timeout, cancellableCallId).ConfigureAwait(false);
     }
 
     /// <summary>The current plugin tool declarations as provider-visible functions. An
@@ -2191,7 +1357,7 @@ internal sealed partial class PluginHostManager(
         lock (_gate)
         {
             if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
-            return _descriptors.Where(item => IsPluginActiveLock(item.Id))
+            return _contributions.ActiveDescriptors.Where(item => IsPluginActiveLock(item.Id))
                 .SelectMany(item => item.Extensions)
                 .Where(item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
                 .Select(item => SandboxProfileContributionKind.Parse(item.Data)).ToArray();
@@ -2206,10 +1372,9 @@ internal sealed partial class PluginHostManager(
         {
             if (_contributionsEnabled == enabled) return;
             _contributionsEnabled = enabled;
-            if (enabled) PublishContributionsLock();
-            else _contributions?.PublishExports([], []);
+            _contributions.RefreshEnablementLock(ActiveDescriptorsLock());
         }
-        skillCatalog?.SetPluginContributionsEnabled(enabled);
+        _skillCatalog?.SetPluginContributionsEnabled(enabled);
         _logger.LogInformation(
             "Plugin contributions are {State}.", enabled ? "enabled" : "disabled");
     }
@@ -2228,25 +1393,9 @@ internal sealed partial class PluginHostManager(
     internal void RefreshPluginEnablement()
     {
         if (!_contributionsEnabled) return;
-        ContributionFrameInput? frame = null;
-        lock (_gate)
-        {
-            if (_contributions is not { } engine) return;
-            var before = engine.ActiveDescriptors.Select(static descriptor => descriptor.Id)
-                .ToHashSet(StringComparer.Ordinal);
-            PublishContributionsLock();
-            var after = engine.ActiveDescriptors.Select(static descriptor => descriptor.Id)
-                .ToHashSet(StringComparer.Ordinal);
-            var changed = before.Except(after).Concat(after.Except(before))
-                .Distinct(StringComparer.Ordinal).ToArray();
-            if (changed.Length == 0) return;
-            frame = new ContributionFrameInput(
-                _registrations.ToArray(),
-                changed.Where(after.Contains).ToHashSet(StringComparer.Ordinal),
-                changed);
-        }
-
-        if (frame is not null) _contributions?.OnRegistryFrame(frame);
+        ContributionFrameInput? frame;
+        lock (_gate) frame = _contributions.RefreshEnablementLock(ActiveDescriptorsLock());
+        if (frame is not null) _contributions.OnRegistryFrame(frame);
     }
 
     private bool IsPluginDisabledLock(string pluginId)
@@ -2271,7 +1420,7 @@ internal sealed partial class PluginHostManager(
     internal Task PluginToolsIdle => _toolCoordinator?.FlightIdle ?? Task.CompletedTask;
 
     /// <summary>Completes after registry-triggered contribution passes have drained.</summary>
-    internal Task ContributionsIdle => _contributions?.FlightIdle ?? Task.CompletedTask;
+    internal Task ContributionsIdle => _contributions.FlightIdle;
 
     /// <summary>Acquires leases for plugin-discovered MCP servers that are ready.</summary>
     public async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
@@ -2300,7 +1449,7 @@ internal sealed partial class PluginHostManager(
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
         if (Volatile.Read(ref _dynamicMcpCoordinator) is not { } coordinator) return false;
         PluginRegistration[] registrations;
-        lock (_gate) registrations = _registrations.ToArray();
+        lock (_gate) registrations = _contributions.Registrations.ToArray();
         return await coordinator.RefreshAsync(registrations).WaitAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -2330,67 +1479,8 @@ internal sealed partial class PluginHostManager(
     /// </summary>
     public Task<ReplDeriveOutcome> RequestReplDeriveAsync(
         HostReplDerivePayload derive,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(derive);
-        ArgumentException.ThrowIfNullOrWhiteSpace(derive.SessionId);
-        ArgumentOutOfRangeException.ThrowIfNegative(derive.Generation);
-
-        var key = DeriveKey(derive.SessionId, derive.Generation);
-        var tcs = new TaskCompletionSource<ReplDeriveOutcome>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_pendingDerives.TryAdd(key, tcs))
-            throw new InvalidOperationException(
-                $"A REPL derive is already in flight for session '{derive.SessionId}' generation {derive.Generation}.");
-
-        return SendDeriveAsync(derive, tcs, key, cancellationToken);
-    }
-
-    private async Task<ReplDeriveOutcome> SendDeriveAsync(
-        HostReplDerivePayload derive,
-        TaskCompletionSource<ReplDeriveOutcome> tcs,
-        string key,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            // Built inside the guard: a stop that disposed the generation's lifetime source
-            // between the call's entry and this line is a host that is gone, reported as the
-            // typed failed outcome below instead of an ObjectDisposedException escaping the
-            // derive path (AGENTS.md invariant 18).
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-            timeout.CancelAfter(ReplDeriveTimeout);
-            await using var registration = timeout.Token.Register(
-                static state => (state as TaskCompletionSource<ReplDeriveOutcome>)?.TrySetCanceled(),
-                tcs);
-            await PushAsync(
-                Socket ?? throw new InvalidOperationException("The plugin host is not connected."),
-                new ReplEnvelope(
-                    EnvelopeVersion,
-                    ReplMessageType.HostReplDerive,
-                    Guid.NewGuid().ToString("N"),
-                    JsonSerializer.SerializeToElement(derive, ReplControlJsonContext.Default.HostReplDerivePayload)),
-                timeout.Token).ConfigureAwait(false);
-            return await tcs.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
-        }
-        catch (ObjectDisposedException)
-        {
-            // The generation's lifetime source was disposed by StopCoreAsync while this derive
-            // was in flight: the host is gone, and the failure stays recoverable — the session
-            // factory falls back to a kernel-derived REPL — instead of surfacing as a raw
-            // exception (AGENTS.md invariant 18).
-            return ReplDeriveOutcome.DeriveFailed("The plugin host stopped before the derive completed.");
-        }
-        finally
-        {
-            _pendingDerives.TryRemove(KeyValuePair.Create(key, tcs));
-        }
-    }
-
-    private static string DeriveKey(string sessionId, int generation)
-    {
-        return $"{sessionId}\u0000{generation.ToString(CultureInfo.InvariantCulture)}";
-    }
+        CancellationToken cancellationToken) =>
+        _connection.RequestReplDeriveAsync(derive, _lifetime, cancellationToken);
 
     /// <summary>Runs the receiving loop for a plugin host WebSocket attached by the control host.
     /// One host connection is live at a time: a second attach while one is live is refused with a
@@ -2404,179 +1494,10 @@ internal sealed partial class PluginHostManager(
         {
             generation = _stopping is null ? _lifetime.Token : new CancellationToken(canceled: true);
         }
-        if (generation.IsCancellationRequested)
-        {
-            socket.Abort();
-            return;
-        }
-        using var receive = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation);
-        bool refused;
-        lock (_gate)
-        {
-            refused = Socket is not null || generation.IsCancellationRequested;
-            if (!refused)
-            {
-                // The accept completes the attach signal and swaps a fresh source in the same
-                // locked section that installs the socket, so one await observes one accept.
-                _hostConnectionAttached.TrySetResult();
-                _hostConnectionAttached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                // A fresh release signal per accepted connection: tests capture it before
-                // detaching and await it instead of polling re-attach attempts.
-                _hostConnectionReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                Socket = socket;
-                // A WebSocket permits one outstanding send: every C#→host frame is
-                // serialized through this bounded channel instead of concurrent direct
-                // sends, which would fault with "already one outstanding send" the
-                // moment a capability reply raced a hook request.
-                _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(OutboundCapacity)
-                {
-                    SingleReader = true,
-                    SingleWriter = false,
-                    FullMode = BoundedChannelFullMode.Wait,
-                });
-                _outboundWriter = WriteOutboundAsync(socket, _outbound, cancellationToken);
-            }
-        }
-
-        if (refused)
-        {
-            _logger.LogWarning("Refused a second plugin host attach while one is already live.");
-            await RejectSecondAttachAsync(socket).ConfigureAwait(false);
-            return;
-        }
-
-        try
-        {
-            // Generation fence: this loop serves the process generation that was live at
-            // attach. A plugin-set restart stops this generation and starts a new one; the
-            // old loop can still hold a frame read just before the kill, and handling it
-            // after the restart's Start(plan) re-seeded the registry would merge the stale
-            // plugin set into the new generation until the new host's own registry frame
-            // arrives. Frames from a superseded generation are dropped instead.
-            var generationProcess = Volatile.Read(ref _process);
-            while (socket.State == WebSocketState.Open)
-            {
-                var text = await ReplControlMessageReader
-                    .ReadAsync(socket, receive.Token)
-                    .ConfigureAwait(false);
-                if (text is null) break;
-                if (!ReferenceEquals(Volatile.Read(ref _process), generationProcess)) break;
-
-                HandleHostMessage(text);
-            }
-        }
-        catch (OperationCanceledException) when (generation.IsCancellationRequested)
-        {
-            // A retired generation can have an idle socket even after its process exits.
-        }
-        catch (ObjectDisposedException) when (generation.IsCancellationRequested)
-        {
-            // A frame read right before stop can race coordinator disposal.
-        }
-        finally
-        {
-            Task? writer;
-            lock (_gate)
-            {
-                // Guarded by the same identity check as Socket: when a successor owns the
-                // connection, the old detach must not complete the successor's channel, clear
-                // its writer, or await it.
-                if (!ReferenceEquals(socket, Socket))
-                {
-                    writer = null;
-                }
-                else
-                {
-                    Socket = null;
-                    _outbound?.Writer.TryComplete();
-                    _outbound = null;
-                    writer = _outboundWriter;
-                    _outboundWriter = null;
-                    // Signaled after the slot is cleared, under the same lock, so an awaiter is
-                    // guaranteed to observe the released slot.
-                    _hostConnectionReleased.TrySetResult();
-                    // A fresh attach signal per detached connection: awaits captured after the
-                    // detach wait for the next accept instead of observing the retired one.
-                    _hostConnectionAttached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                }
-            }
-
-            // Fail dependents BEFORE draining the pump: a stuck send must not delay
-            // the typed host_disconnected outcomes by even one send budget.
-            FailPending("The plugin host connection closed.");
-
-            if (writer is not null)
-            {
-                try
-                {
-                    await writer.ConfigureAwait(false);
-                }
-                catch (Exception exception) when (
-                    exception is OperationCanceledException or WebSocketException or InvalidOperationException)
-                {
-                    // The writer ends with the socket; a mid-frame failure is the
-                    // disconnect itself and is surfaced through FailPending above.
-                }
-            }
-
-            // A crashed or killed host leaves its derived REPL children registered; release their
-            // session identities and broker policies here (the host's own exited reports never
-            // arrive). Idempotent with the exited-report path.
-            ReleaseHostReplRegistrations();
-        }
-    }
-
-    /// <summary>Closes a refused second host attach with a policy-violation status so the
-    /// connecting side learns why it was rejected (mirrors the REPL session hosts).</summary>
-    private static async Task RejectSecondAttachAsync(WebSocket socket)
-    {
-        try
-        {
-            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
-                await socket.CloseOutputAsync(
-                    WebSocketCloseStatus.PolicyViolation,
-                    "A plugin host connection is already attached.",
-                    CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (
-            exception is WebSocketException or ObjectDisposedException or InvalidOperationException)
-        {
-            // The rejected socket was already gone; the refusal needs no further delivery.
-        }
-    }
-
-    /// <summary>Drains the outbound queue: one writer, one outstanding WebSocket send.
-    /// Per-frame send budget bounds a host that stops reading; a send failure ends the
-    /// loop and the disconnect path takes over.</summary>
-    private async Task WriteOutboundAsync(
-        WebSocket socket,
-        Channel<byte[]> channel,
-        CancellationToken cancellationToken)
-    {
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _lifetime.Token);
-        try
-        {
-            await foreach (var payload in channel.Reader.ReadAllAsync(linked.Token).ConfigureAwait(false))
-            {
-                using var sendBudget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                await socket
-                    .SendAsync(payload, WebSocketMessageType.Text, true, sendBudget.Token)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (Exception exception) when (
-            exception is OperationCanceledException or WebSocketException or InvalidOperationException)
-        {
-            // Socket died, host stopped, or a frame overran its send budget.
-        }
-        finally
-        {
-            // Completing the channel makes any late enqueue fail fast with
-            // ChannelClosedException instead of blocking on a dead connection.
-            channel.Writer.TryComplete();
-        }
+        var process = Volatile.Read(ref _process);
+        await _connection.AttachAsync(socket, cancellationToken, generation,
+            () => ReferenceEquals(Volatile.Read(ref _process), process),
+            HandleHostMessage, ReleaseHostReplRegistrations).ConfigureAwait(false);
     }
 
     private Task EnsureStoppedAsync()
@@ -2590,34 +1511,12 @@ internal sealed partial class PluginHostManager(
     private async Task StopCoreAsync()
     {
         await Task.Yield();
+        using var shutdownBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30), _timeProvider);
         _readiness.TrySetCanceled();
         await _lifetime.CancelAsync().ConfigureAwait(false);
-        FailPending("The plugin host is stopping.");
-        Task[] draining;
-        lock (_gate)
-        {
-            draining = [.. _capabilityCalls];
-            _capabilityCalls.Clear();
-        }
-
-        if (draining.Length > 0)
-        {
-            // One total budget for every in-flight capability call; reply writes ride
-            // the bounded queue, so nothing here extends past the budget observably.
-            using var drainBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            try
-            {
-                await Task.WhenAll(draining).WaitAsync(drainBudget.Token).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (
-                exception is OperationCanceledException or AggregateException)
-            {
-                _logger.LogDebug(
-                    exception,
-                    "{Count} capability call(s) were still running at host stop.",
-                    draining.Length);
-            }
-        }
+        _connection.FailPending("The plugin host is stopping.");
+        await _watcher.StopAsync(shutdownBudget.Token).ConfigureAwait(false);
+        await _capabilities.DrainAsync(shutdownBudget.Token).ConfigureAwait(false);
 
         PluginMcpCoordinator? coordinator;
         PluginToolCoordinator? tools;
@@ -2633,34 +1532,6 @@ internal sealed partial class PluginHostManager(
         if (tools is not null) await tools.DisposeAsync().ConfigureAwait(false);
         ClearSkillContributions();
         RegistryChanges.Writer.TryComplete();
-        StopPluginWatcher();
-
-        Task[] reloading;
-        lock (_gate)
-        {
-            reloading = [.. _watcherReloads];
-            _watcherReloads.Clear();
-        }
-
-        if (reloading.Length > 0)
-        {
-            // The watcher is stopped; one total budget observes the in-flight debounced reloads
-            // so their completion is never an unobserved task exception after stop.
-            using var reloadBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            try
-            {
-                await Task.WhenAll(reloading).WaitAsync(reloadBudget.Token).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (
-                exception is OperationCanceledException or AggregateException)
-            {
-                _logger.LogDebug(
-                    exception,
-                    "{Count} plugin watcher reload(s) were still running at host stop.",
-                    reloading.Length);
-            }
-        }
-
         if (_process is not null)
         {
             await _process.StopAsync().ConfigureAwait(false);
@@ -2676,24 +1547,13 @@ internal sealed partial class PluginHostManager(
                 // Best-effort temp cleanup must not mask shutdown.
             }
 
+        // The successor cannot attach while the old receiver still owns its slot.
+        await _connection.WaitForDetachAsync(shutdownBudget.Token).ConfigureAwait(false);
         _lifetime.Dispose();
     }
 
-    /// <summary>Waits for the in-flight plugin-set restart to unwind, so an external stop
-    /// (dispose or hosted-service stop) never returns while a restart could still reset the
-    /// lifecycle state or start a fresh host generation behind it. Past the restart's
-    /// generation swap the restart field is already cleared and the in-flight work is the
-    /// successor generation's <c>starting</c> startup, which the stop cancels but never
-    /// awaits — its completion is what would move the reported state after the stop
-    /// returns — so both captured tasks are observed here. The restart observes the
-    /// externally-stopped flag at its reset and aborts, so it settles as soon as the stop
-    /// does; the joined startup settles canceled or faulted against this stop (its
-    /// disposal-check failure reports through readiness) and its unwind awaits this very
-    /// stop as its own teardown, which is why the observation happens in the external
-    /// stop's caller and never inside <see cref="StopCoreAsync"/> — awaiting either task
-    /// there would wait on a task that is itself waiting for this stop. Bounded by the
-    /// same 30 s budget the stop uses for its own drains, so a wedged restart cannot hold
-    /// the host stop open.</summary>
+    /// <summary>Joins startup and restart from the external stop caller. Both may
+    /// await teardown themselves, so joining either in StopCoreAsync would deadlock.</summary>
     private async Task ObserveInFlightRestartAsync(Task? inFlightRestart, Task? inFlightStartup)
     {
         if (inFlightRestart is null && inFlightStartup is null) return;
@@ -2750,7 +1610,7 @@ internal sealed partial class PluginHostManager(
     private PluginImportEntry[] _registryInputs = [];
     private DateTime _registryLock;
 
-    private PluginImportEntry[] RegistryImports() => PluginManifest.ReadImports(pluginsRoot)
+    private PluginImportEntry[] RegistryImports() => PluginManifest.ReadImports(_pluginsRoot)
         .Where(entry => entry.Value.StartsWith("jsr:", StringComparison.Ordinal) ||
                         entry.Value.StartsWith("npm:", StringComparison.Ordinal))
         .ToArray();
@@ -2778,15 +1638,15 @@ internal sealed partial class PluginHostManager(
             }
         }
 
-        foreach (var descriptor in ScanProject(pluginsRoot))
+        foreach (var descriptor in ScanProject(_pluginsRoot))
         {
             AddDescriptor(descriptor);
         }
 
-        _registryLock = File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock"));
+        _registryLock = File.GetLastWriteTimeUtc(Path.Combine(_pluginsRoot, "deno.lock"));
         var inputs = RegistryImports();
         var resolved = await _registryResolver.ResolveAsync(inputs, _denoOptions.Executable,
-            pluginsRoot, cancellationToken).ConfigureAwait(false);
+            _pluginsRoot, cancellationToken).ConfigureAwait(false);
         _registryInputs = inputs;
         foreach (var entry in resolved)
         {
@@ -2851,7 +1711,7 @@ internal sealed partial class PluginHostManager(
     /// visibly instead of silently disappearing from the plugin set.</summary>
     private void AddScannedDescriptor(List<PluginDescriptor> result, string directory)
     {
-        if (!PluginManifest.TryLoad(directory, manifestVariables, out var descriptor, out var error))
+        if (!PluginManifest.TryLoad(directory, _manifestVariables, out var descriptor, out var error))
         {
             if (File.Exists(Path.Combine(directory, "maieutics.json")) ||
                 File.Exists(Path.Combine(directory, "mcp.json")))
@@ -2865,50 +1725,14 @@ internal sealed partial class PluginHostManager(
         if (!RequiresProcessIsolation(descriptor)) result.Add(descriptor);
     }
 
-    private static bool RequiresProcessIsolation(PluginDescriptor descriptor)
+    internal static bool RequiresProcessIsolation(PluginDescriptor descriptor)
     {
         return string.Equals(descriptor.Isolation, "process", StringComparison.OrdinalIgnoreCase) ||
                descriptor.Permissions.Run.AllowAll || descriptor.Permissions.Run.Values.Count > 0 ||
                descriptor.Permissions.Ffi.AllowAll || descriptor.Permissions.Ffi.Values.Count > 0;
     }
 
-    // —— Plugin declaration approval (ADR 0037) ——
-
-    /// <summary>Loads the approval store once, lazily (constructors stay side-effect
-    /// free). An unusable file leaves the empty fail-closed store. A failed rewrite of
-    /// a readable legacy file keeps the redacted approvals and reports a warning.</summary>
-    private void EnsureApprovalStoreLoaded()
-    {
-        if (_approvalStoreLoaded) return;
-        lock (_gate)
-        {
-            if (_approvalStoreLoaded) return;
-            _approvalStore = PluginApprovalStore.Load(_approvalsPath, out var error);
-            if (error is { } rewriteError && _approvalStore.IsUsable)
-                _logger.LogWarning("Plugin approvals loaded with a scrub warning: {Error}", rewriteError);
-            else if (error is { } loadError)
-                _logger.LogError("Plugin approvals are unavailable: {Error}.", loadError);
-            _approvalStoreLoaded = true;
-        }
-    }
-
-    /// <summary>Whether the plugin's declarations are currently blocked from taking
-    /// effect (pending approval, or blocked by a pending transitive dependency).</summary>
-    private bool IsApprovalBlocked(string pluginId)
-    {
-        lock (_gate)
-        {
-            return IsApprovalBlockedLock(pluginId);
-        }
-    }
-
-    /// <summary>Called under <see cref="_gate" />. Internal for the contribution
-    /// adapters, which commit their slots under the same gate.</summary>
-    internal bool IsApprovalBlockedLock(string pluginId)
-    {
-        return _approvalStates.GetValueOrDefault(pluginId) is
-            PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency;
-    }
+    internal bool IsApprovalBlockedLock(string pluginId) => _approvals.IsApprovalBlockedLock(pluginId);
 
     /// <summary>The manager's state gate, shared with the contribution adapters of this
     /// assembly: they take the same lock the contribution dictionaries took before the
@@ -2937,7 +1761,7 @@ internal sealed partial class PluginHostManager(
                 entries = descriptor.Extensions
                     .Where(entry => entry.Kind == skillsKindName)
                     .ToArray();
-                generatorExports = _registrations
+                generatorExports = _contributions.Registrations
                     .Where(registration => registration.PluginId == pluginId &&
                                            registration.ExtensionPoint == skillsExtensionPointName)
                     .Select(static registration => registration.ExportName)
@@ -2960,20 +1784,17 @@ internal sealed partial class PluginHostManager(
         }
     }
 
-    private void PublishContributionsLock(IReadOnlyDictionary<string, int>? epochs = null)
-    {
-        _contributions?.PublishExports(_hostRegistrations,
-            _descriptors.Where(item => IsPluginActiveLock(item.Id)), epochs);
-    }
+    private IEnumerable<PluginDescriptor> ActiveDescriptorsLock() =>
+        _contributionsEnabled ? _descriptors.Where(item => IsPluginActiveLock(item.Id)) : [];
 
-    /// <summary>Creates the contribution engine and its deliveries (once per
-    /// manager; restarts only reset the per-generation state). Called at the top of
-    /// <see cref="Start"/> so every event point can reach the engine.</summary>
+    private void ReconcileDescriptorsLock() =>
+        _contributions.ReconcileDescriptorsLock(_descriptors.Where(item => !IsApprovalBlockedLock(item.Id)),
+            id => _contributionsEnabled && IsPluginActiveLock(id));
+
     private void EnsureContributionEngine()
     {
-        if (_contributions is not null) return;
+        if (_skillsDelivery is not null) return;
         var table = new ContributionSlotTable(SkillsContributionKind.ExtensionKind);
-        var engine = new ContributionCoordinator(_logger);
         _mcpDelivery = new McpContributionDelivery(
             McpDiscoverContributionKind.ExtensionKind,
             ReplExtensionPointName.McpDiscover,
@@ -2984,13 +1805,12 @@ internal sealed partial class PluginHostManager(
             SkillsContributionKind.ExtensionKind,
             ReplExtensionPointName.Skills,
             table,
-            engine,
-            skillCatalog,
-            manifestVariables,
-            workspaceRootAccessor,
+            _contributions,
+            _skillCatalog,
+            _manifestVariables,
+            _workspaceRootAccessor,
             _logger);
-        engine.Attach([_mcpDelivery, _skillsDelivery, new ToolContributionDelivery(() => _toolCoordinator)]);
-        _contributions = engine;
+        _contributions.Attach([_mcpDelivery, _skillsDelivery, new ToolContributionDelivery(() => _toolCoordinator)]);
     }
 
     /// <summary>Creates the plugin tool coordinator once per manager. It invokes through the
@@ -3007,72 +1827,6 @@ internal sealed partial class PluginHostManager(
                 lock (_gate) return _reservedToolNames;
             },
             _logger);
-    }
-
-    /// <summary>The snapshot of blocked plugin ids, for transition detection. Called under
-    /// <see cref="_gate" />.</summary>
-    private HashSet<string> BlockedIdsLock()
-    {
-        var blocked = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (pluginId, state) in _approvalStates)
-        {
-            if (state is PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency)
-                blocked.Add(pluginId);
-        }
-
-        return blocked;
-    }
-
-    /// <summary>Recomputes fingerprints and approval classifications for the current
-    /// descriptor set: exempt declarations pass, matching persisted fingerprints are
-    /// approved, everything else is pending, and pending cascades to transitive dependents
-    /// (their own code cannot honor its declarations without the dependency). Called under
-    /// <see cref="_gate" /> after the descriptors or the approval store changed.</summary>
-    private void RecomputeApprovalStatesLock(IReadOnlyList<PluginDescriptor> current)
-    {
-        // Every approval-bearing transition recomputes classifications under the gate, so
-        // completing the signal here covers start, watched reloads, approvals, and revokes.
-        // A completed source is handed back once and a fresh one installed: a waiter that
-        // races the transition observes that edge instead of waiting for the next one.
-        var changed = _approvalsChanged;
-        _approvalsChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        changed.TrySetResult();
-
-        _declarationFingerprints.Clear();
-        _approvalStates.Clear();
-        foreach (var descriptor in current)
-        {
-            var fingerprint = PluginDeclarationFingerprint.Compute(descriptor);
-            _declarationFingerprints[descriptor.Id] = fingerprint;
-            if (descriptor.IsBuiltIn)
-                _approvalStates[descriptor.Id] = PluginApprovalState.BuiltIn;
-            else if (PluginDeclarationFingerprint.IsApprovalExempt(descriptor))
-                _approvalStates[descriptor.Id] = PluginApprovalState.Exempt;
-            else if (_approvalStore.TryGet(descriptor.Id, out var record) && record is { } approved &&
-                     string.Equals(approved.Fingerprint, fingerprint, StringComparison.Ordinal))
-                _approvalStates[descriptor.Id] = PluginApprovalState.Approved;
-            else
-                _approvalStates[descriptor.Id] = PluginApprovalState.PendingApproval;
-        }
-
-        var grew = true;
-        while (grew)
-        {
-            grew = false;
-            foreach (var descriptor in current)
-            {
-                if (_approvalStates.GetValueOrDefault(descriptor.Id) is not
-                    (PluginApprovalState.Approved or PluginApprovalState.BuiltIn)) continue;
-                if (descriptor.Dependencies.Any(dependency =>
-                        _approvalStates.GetValueOrDefault(dependency) is
-                            PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency))
-                {
-                    _approvalStates[descriptor.Id] = PluginApprovalState.BlockedByDependency;
-                    grew = true;
-                }
-            }
-        }
-        InvalidatePluginViewsLock();
     }
 
     /// <summary>Replaces one plugin's descriptor in the loaded set (a reload re-read it
@@ -3111,22 +1865,14 @@ internal sealed partial class PluginHostManager(
         lock (_gate)
         {
             _capabilityGrants.Clear();
-            _descriptorExtensions.Clear();
-            _recordedDeclarations.Clear();
             foreach (var descriptor in _descriptors)
             {
                 if (IsApprovalBlockedLock(descriptor.Id)) continue;
-                RecordDescriptorDeclarationsLock(descriptor);
                 _capabilityGrants[descriptor.Id] = descriptor.Capabilities;
             }
 
-            _registrations.Clear();
-            _registrations.AddRange(_hostRegistrations
-                .Where(registration => !IsApprovalBlockedLock(registration.PluginId)));
-            _registrations.AddRange(DeclarativeRegistrationsLock());
-
-            PublishContributionsLock();
-            var blocked = BlockedIdsLock();
+            ReconcileDescriptorsLock();
+            var blocked = _approvals.BlockedIdsLock();
             transitioningPlugins = new HashSet<string>(StringComparer.Ordinal);
             // Differential skill reconcile (the former whole-set pass): only plugins
             // whose approval classification actually transitioned reconcile. The face
@@ -3181,24 +1927,13 @@ internal sealed partial class PluginHostManager(
             // kinds republish frame-level, unconditionally — a revoked plugin's
             // registration leaves the snapshot and its coordinator-side contributions
             // drop with it); the skills targets stay face-filtered PerPlugin passes.
-            registrySnapshot = _registrations.ToArray();
+            registrySnapshot = _contributions.Registrations.ToArray();
         }
 
-        if (_contributions is { } engine)
-        {
-            engine.PublishRegistryWide(new ContributionFrameInput(
-                registrySnapshot,
-                transitioningPlugins,
-                []));
-        }
-
+        _contributions.PublishRegistryWide(new ContributionFrameInput(registrySnapshot, transitioningPlugins, []));
         UpdateAdjustmentSnapshot();
-        if (_contributions is { } reconciliationEngine && _skillsDelivery is not null)
-        {
-            reconciliationEngine.ReconcilePlugins(
-                _skillsDelivery.KindName,
-                transitioningSkillPlugins);
-        }
+        if (_skillsDelivery is not null)
+            _contributions.ReconcilePlugins(_skillsDelivery.KindName, transitioningSkillPlugins);
 
         var allDelivered = true;
         foreach (var (pluginId, config, exports) in activations)
@@ -3217,186 +1952,20 @@ internal sealed partial class PluginHostManager(
         {
             _logger.LogInformation(
                 "A plugin approval transition could not ship to the host connection; restarting the plugin host generation.");
-            _ = RestartForPluginSetChangeAsync();
+            _watcher.RequestRestart();
         }
     }
 
-    /// <summary>Persists an approval for one discovered plugin's current declarations and
-    /// activates it — plus any dependents the approval unblocks — without restarting the
-    /// host process: each activation ships the plugin's full config as an upsert
-    /// <c>plugin.reload</c>. The whole decision runs under <see cref="_reconcile" />, so a
-    /// concurrent watcher reload cannot interleave (a descriptor replaced mid-approve is
-    /// re-read and the message reflects the resulting state, never a stranded record
-    /// reported as active).</summary>
-    /// <exception cref="InvalidOperationException">No discovered plugin matches the id, or
-    /// the plugin cannot run in the in-process host.</exception>
-    /// <exception cref="IOException">The approval could not be persisted.</exception>
-    public async Task<string> ApproveAsync(string pluginId, CancellationToken cancellationToken,
-        string? reviewedFingerprint = null)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
-        cancellationToken.ThrowIfCancellationRequested();
-        EnsureApprovalStoreLoaded();
-        PluginDescriptor descriptor;
-        PluginApprovalState finalState;
-        await _reconcile.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            lock (_gate)
-            {
-                descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)
-                             ?? throw new InvalidOperationException($"No discovered plugin matches '{pluginId}'.");
-                if (descriptor.IsBuiltIn)
-                    return $"Plugin '{descriptor.Name}' is built in and always active.";
-                if (reviewedFingerprint is not null && !string.Equals(
-                        _declarationFingerprints.GetValueOrDefault(pluginId), reviewedFingerprint, StringComparison.Ordinal))
-                    throw new PluginDeclarationChangedException();
-                if (_approvalStates.GetValueOrDefault(pluginId) == PluginApprovalState.Approved)
-                    return $"Plugin '{descriptor.Name}' declarations are already approved.";
-            }
-            if (PluginDeclarationFingerprint.IsApprovalExempt(descriptor))
-                return $"Plugin '{descriptor.Name}' declares nothing that requires approval.";
-            if (RequiresProcessIsolation(descriptor))
-                throw new InvalidOperationException(
-                    $"Plugin '{pluginId}' requires process isolation (run/ffi grants or isolation=process); " +
-                    "the in-process plugin host cannot run it.");
+    public Task<string> ApproveAsync(string pluginId, CancellationToken cancellationToken,
+        string? reviewedFingerprint = null) =>
+        _approvals.ApproveAsync(pluginId, cancellationToken, reviewedFingerprint);
 
-            var fingerprint = PluginDeclarationFingerprint.Compute(descriptor);
-            _approvalStore.Set(
-                pluginId,
-                new PluginApprovalRecord(
-                    fingerprint,
-                    descriptor.Name,
-                    _timeProvider.GetUtcNow(),
-                    descriptor.Permissions,
-                    PluginDeclarationFingerprint.Describe(descriptor)));
+    public Task<string> RevokeAsync(string pluginId, CancellationToken cancellationToken) =>
+        _approvals.RevokeAsync(pluginId, cancellationToken);
 
-            HashSet<string> previouslyBlocked;
-            lock (_gate)
-            {
-                previouslyBlocked = BlockedIdsLock();
-                RecomputeApprovalStatesLock(_descriptors);
-                finalState = _approvalStates.GetValueOrDefault(pluginId);
-            }
+    public IReadOnlyList<PluginApprovalInfo> ListPluginApprovals() => _approvals.ListPluginApprovals();
 
-            await ApplyApprovalSnapshotAsync(previouslyBlocked).ConfigureAwait(false);
-            _logger.LogInformation(
-                "Plugin '{PluginId}' declarations approved (fingerprint {FingerprintPrefix}).",
-                LogText.Escape(pluginId),
-                fingerprint[..8]);
-        }
-        finally
-        {
-            _reconcile.Release();
-        }
-
-        return finalState switch
-        {
-            PluginApprovalState.Approved =>
-                $"Approved '{descriptor.Name}' — {descriptor.Workers.Count} worker(s) active.",
-            PluginApprovalState.BlockedByDependency =>
-                $"Approved '{descriptor.Name}' — its declarations match, but a dependency is still pending approval.",
-            _ => throw new PluginDeclarationChangedException(),
-        };
-    }
-
-    /// <summary>Removes one plugin's persisted approval and stops its workers — plus the
-    /// dependents the stop cascade closes — in-process; the plugin returns to pending
-    /// until re-approved.</summary>
-    /// <exception cref="InvalidOperationException">No discovered plugin matches the id.</exception>
-    /// <exception cref="IOException">The approval removal could not be persisted.</exception>
-    public async Task<string> RevokeAsync(string pluginId, CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
-        cancellationToken.ThrowIfCancellationRequested();
-        EnsureApprovalStoreLoaded();
-        PluginDescriptor descriptor;
-        lock (_gate)
-        {
-            descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)
-                         ?? throw new InvalidOperationException($"No discovered plugin matches '{pluginId}'.");
-            if (descriptor.IsBuiltIn)
-                return $"Plugin '{descriptor.Name}' is built in; disable it through configuration instead.";
-            if (!_approvalStore.TryGet(pluginId, out _))
-            {
-                return IsApprovalBlockedLock(pluginId)
-                    ? $"Plugin '{descriptor.Name}' is already unapproved (pending)."
-                    : $"Plugin '{descriptor.Name}' has no approval to revoke.";
-            }
-        }
-
-        await _reconcile.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            HashSet<string> previouslyBlocked;
-            lock (_gate)
-            {
-                previouslyBlocked = BlockedIdsLock();
-            }
-
-            _approvalStore.Remove(pluginId);
-            lock (_gate)
-            {
-                RecomputeApprovalStatesLock(_descriptors);
-            }
-
-            await ApplyApprovalSnapshotAsync(previouslyBlocked).ConfigureAwait(false);
-        }
-        finally
-        {
-            _reconcile.Release();
-        }
-
-        _logger.LogInformation("Plugin '{PluginId}' approval revoked; workers stopped.", LogText.Escape(pluginId));
-        return $"Revoked '{descriptor.Name}' — workers stopped pending re-approval.";
-    }
-
-    /// <summary>The approval view of every discovered plugin (classification, requested
-    /// versus approved fingerprints, grant summaries), for <c>%plugin list</c> and status
-    /// rendering.</summary>
-    public IReadOnlyList<PluginApprovalInfo> ListPluginApprovals()
-    {
-        EnsureApprovalStoreLoaded();
-        lock (_gate)
-        {
-            var result = new List<PluginApprovalInfo>(_descriptors.Count);
-            foreach (var descriptor in _descriptors)
-            {
-                var state = _approvalStates.GetValueOrDefault(descriptor.Id);
-                _declarationFingerprints.TryGetValue(descriptor.Id, out var requested);
-                _approvalStore.TryGet(descriptor.Id, out var record);
-                result.Add(new PluginApprovalInfo(
-                    descriptor.Id,
-                    descriptor.Name,
-                    state,
-                    requested ?? string.Empty,
-                    record?.Fingerprint,
-                    PluginDeclarationFingerprint.RedactAddressGrants(descriptor.Permissions),
-                    record?.Grants,
-                    descriptor.Workers.Count,
-                    descriptor.IsBuiltIn));
-            }
-
-            return result;
-        }
-    }
-
-    internal PluginDeclarationReview? ReviewDeclaration(string pluginId)
-    {
-        EnsureApprovalStoreLoaded();
-        lock (_gate)
-        {
-            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
-            if (descriptor is null || !_declarationFingerprints.TryGetValue(pluginId, out var fingerprint))
-                return null;
-            _approvalStore.TryGet(pluginId, out var approval);
-            var proposed = PluginDeclarationFingerprint.Describe(descriptor);
-            var approved = approval is null ? null : approval.Fingerprint == fingerprint
-                ? proposed : approval.Declaration ?? PluginDeclarationFingerprint.DescribeGrants(approval.Grants);
-            return new(pluginId, descriptor.Name, _approvalStates.GetValueOrDefault(pluginId),
-                fingerprint, approval?.Fingerprint, proposed, approved);
-        }
-    }
+    internal PluginDeclarationReview? ReviewDeclaration(string pluginId) => _approvals.ReviewDeclaration(pluginId);
 
     private string WriteConfigFile(IReadOnlyList<PluginDescriptor> plugins)
     {
@@ -3417,14 +1986,14 @@ internal sealed partial class PluginHostManager(
         // group starts WITHOUT storage (typed runtime errors) instead of
         // failing the resident host over a manifest name.
         var storage = PluginStoragePaths.Assign(
-            pluginDataRoot,
+            _pluginDataRoot,
             plugins.Select(descriptor =>
                 string.IsNullOrWhiteSpace(descriptor.Name) ? descriptor.Id : descriptor.Name));
         // Storage assignment sees the full input set (collision detection), but the
         // approval gate filters which plugins actually join the host worker set — a
         // pending plugin ships no workers and no triggers (ADR 0037).
         var configured = plugins
-            .Where(descriptor => !IsApprovalBlocked(descriptor.Id))
+            .Where(descriptor => !_approvals.IsApprovalBlocked(descriptor.Id))
             .Select(descriptor =>
             {
                 var identity = string.IsNullOrWhiteSpace(descriptor.Name) ? descriptor.Id : descriptor.Name;
@@ -3452,7 +2021,7 @@ internal sealed partial class PluginHostManager(
                     TriggerConfigs(descriptor));
             })
             .ToArray();
-        return new PluginHostConfigFile(configured, pluginDataRoot, ReadIdleGraceMs());
+        return new PluginHostConfigFile(configured, _pluginDataRoot, ReadIdleGraceMs());
     }
 
     /// <summary>Wire form of a plugin's triggers (ADR 0036): watch paths already
@@ -3498,27 +2067,14 @@ internal sealed partial class PluginHostManager(
             : JsonSerializer.SerializeToElement([.. grant.Values], PluginHostJsonContext.Default.StringArray);
     }
 
-    internal void HandleHostMessage(string text)
-    {
-        ReplEnvelope envelope;
-        try
-        {
-            envelope = JsonSerializer.Deserialize(text, ReplControlJsonContext.Default.ReplEnvelope)
-                       ?? throw new JsonException("The envelope is null.");
-        }
-        catch (JsonException)
-        {
-            return;
-        }
+    internal void HandleHostMessage(string text) => _connection.HandleMessage(text, DispatchHostMessage);
 
+    private void DispatchHostMessage(ReplEnvelope envelope)
+    {
         switch (envelope.Type)
         {
             case ReplMessageType.CapabilityInvoke:
-                TrackCapabilityCall(HandleCapabilityInvokeAsync(envelope));
-                break;
-            case ReplMessageType.HostInvokeResult:
-            case ReplMessageType.HostInvokeError:
-                CompletePending(envelope);
+                _capabilities.Dispatch(envelope, _lifetime.Token);
                 break;
             case ReplMessageType.ExtensionRegistry:
                 UpdateRegistry(ParsePayload<ExtensionRegistryPayload>(envelope));
@@ -3531,9 +2087,6 @@ internal sealed partial class PluginHostManager(
                 break;
             case ReplMessageType.HostReplExited:
                 UnregisterHostRepl(ParsePayload<HostReplExitedPayload>(envelope));
-                break;
-            case ReplMessageType.HostReplDeriveFailed:
-                CompleteDeriveFailed(ParsePayload<HostReplDeriveFailedPayload>(envelope));
                 break;
         }
     }
@@ -3588,39 +2141,7 @@ internal sealed partial class PluginHostManager(
             payload.SessionId,
             payload.Generation,
             payload.Pid);
-        CompleteDeriveSpawned(payload);
-    }
-
-    /// <summary>Signals the pending <c>host.repl.derive</c> completion that the host's spawned
-    /// report for this session/generation has been fully processed (identity + broker policy
-    /// registered). The report carries no correlation id (B5a), so the match is by session and
-    /// generation.</summary>
-    private void CompleteDeriveSpawned(HostReplSpawnedPayload payload)
-    {
-        if (_pendingDerives.TryRemove(DeriveKey(payload.SessionId, payload.Generation), out var completion))
-            completion.TrySetResult(ReplDeriveOutcome.Spawned(payload.Pid));
-    }
-
-    /// <summary>Signals the pending <c>host.repl.derive</c> completion that the host rejected the
-    /// instruction before any pid existed. The report carries no correlation id (B5a), so the
-    /// match is by session and generation; a stale failure (no pending derive) is ignored.</summary>
-    private void CompleteDeriveFailed(HostReplDeriveFailedPayload? payload)
-    {
-        if (payload is null ||
-            string.IsNullOrWhiteSpace(payload.SessionId) ||
-            string.IsNullOrWhiteSpace(payload.Message))
-        {
-            _logger.LogWarning("Ignored a malformed host REPL deriveFailed report.");
-            return;
-        }
-
-        _logger.LogWarning(
-            "The plugin host could not derive a REPL for session '{SessionId}' generation {Generation}: {Message}",
-            payload.SessionId,
-            payload.Generation,
-            payload.Message);
-        if (_pendingDerives.TryRemove(DeriveKey(payload.SessionId, payload.Generation), out var completion))
-            completion.TrySetResult(ReplDeriveOutcome.DeriveFailed(payload.Message));
+        _connection.CompleteDeriveSpawned(payload);
     }
 
     /// <summary>Releases the pid-scoped identity and broker policy of a host-derived REPL that
@@ -3674,437 +2195,6 @@ internal sealed partial class PluginHostManager(
         }
     }
 
-    /// <summary>Tracks one capability call so shutdown can observe it; completed entries
-    /// are pruned as new calls arrive to keep the list bounded. HandleCapabilityInvokeAsync
-    /// handles its own failures, so a faulted call here means the reply path failed — the
-    /// continuation observes it instead of leaving an unobserved task exception.</summary>
-    private void TrackCapabilityCall(Task call)
-    {
-        lock (_gate)
-        {
-            _capabilityCalls.RemoveAll(static tracked =>
-            {
-                if (!tracked.IsCompleted) return false;
-                if (tracked.IsFaulted)
-                {
-                    _ = tracked.Exception;
-                }
-
-                return true;
-            });
-            _capabilityCalls.Add(call);
-        }
-    }
-
-    /// <summary>Serves one <c>capability.invoke</c> from the plugin host: the catalog gate
-    /// (core-predefined capabilities only), the per-plugin grant gate (manifest-declared,
-    /// deny-by-default), then the bound kernel executor. Replies echo the envelope's
-    /// correlationId on the host connection.</summary>
-    private async Task HandleCapabilityInvokeAsync(ReplEnvelope envelope)
-    {
-        WebSocket? socket;
-        lock (_gate)
-        {
-            socket = Socket;
-        }
-
-        if (socket is null || envelope.CorrelationId is null) return;
-
-        // One budget per call: it bounds the kernel executor; expiry is reported as a
-        // typed timeout instead of leaving the host's pending call hanging.
-        using var budget = new CancellationTokenSource(CapabilityCallTimeout);
-        try
-        {
-            var request = ParsePayload<CapabilityInvokePayload>(envelope);
-            if (request?.Capability == ReplCapabilityName.ModelComplete)
-                budget.CancelAfter(ModelCompleteCapabilityCallTimeout);
-            if (request is null ||
-                string.IsNullOrWhiteSpace(request.PluginId) ||
-                string.IsNullOrWhiteSpace(request.Capability))
-            {
-                await PushCapabilityErrorAsync(
-                    socket,
-                    envelope.CorrelationId,
-                    "invalid_capability_invoke",
-                    "The capability.invoke payload requires a pluginId, a capability, and a payload.",
-                    budget.Token).ConfigureAwait(false);
-                return;
-            }
-
-            if (!PluginCapabilityCatalog.Contains(request.Capability))
-            {
-                await PushCapabilityErrorAsync(
-                    socket,
-                    envelope.CorrelationId,
-                    "capability_unknown",
-                    $"Capability '{request.Capability}' is not in the kernel capability catalog.",
-                    budget.Token).ConfigureAwait(false);
-                return;
-            }
-
-            if (!IsCapabilityGranted(request.PluginId, request.Capability))
-            {
-                await PushCapabilityErrorAsync(
-                    socket,
-                    envelope.CorrelationId,
-                    "capability_denied",
-                    $"Plugin '{request.PluginId}' has not declared capability '{request.Capability}'.",
-                    budget.Token).ConfigureAwait(false);
-                return;
-            }
-
-            if (request.Payload is not { } payload)
-            {
-                await PushCapabilityErrorAsync(
-                    socket,
-                    envelope.CorrelationId,
-                    "invalid_capability_invoke",
-                    "The capability.invoke payload requires a capability payload object.",
-                    budget.Token).ConfigureAwait(false);
-                return;
-            }
-
-            if (request.Capability == ReplCapabilityName.WorkspaceRead)
-            {
-                if (_workspaceCapabilities is not { } workspaceCapabilities)
-                {
-                    await PushCapabilityErrorAsync(
-                        socket,
-                        envelope.CorrelationId,
-                        "capability_unavailable",
-                        "The kernel workspace capability is not available.",
-                        budget.Token).ConfigureAwait(false);
-                    return;
-                }
-
-                try
-                {
-                    var workspaceResult = await workspaceCapabilities
-                        .ExecuteAsync(request.PluginId, payload, budget.Token).ConfigureAwait(false);
-                    await PushCapabilityReplyAsync(
-                        socket,
-                        new ReplEnvelope(
-                            envelope.Version,
-                            ReplMessageType.CapabilityResult,
-                            envelope.CorrelationId,
-                            JsonSerializer.SerializeToElement(
-                                new CapabilityResultPayload(workspaceResult),
-                                ReplControlJsonContext.Default.CapabilityResultPayload)),
-                        budget.Token).ConfigureAwait(false);
-                }
-                catch (PluginCapabilityException exception)
-                {
-                    await PushCapabilityErrorAsync(
-                        socket,
-                        envelope.CorrelationId,
-                        exception.Code,
-                        exception.Message,
-                        budget.Token).ConfigureAwait(false);
-                }
-
-                return;
-            }
-
-            if (request.Capability is ReplCapabilityName.ModelComplete
-                or ReplCapabilityName.SessionRead
-                or ReplCapabilityName.MemoryRead
-                or ReplCapabilityName.MemoryWrite)
-            {
-                try
-                {
-                    var capabilityResult = request.Capability switch
-                    {
-                        ReplCapabilityName.ModelComplete when _modelCapabilities is { } model =>
-                            await model.ExecuteAsync(request.PluginId, payload, budget.Token).ConfigureAwait(false),
-                        ReplCapabilityName.SessionRead when _sessionCapabilities is { } session =>
-                            session.Execute(request.PluginId, payload),
-                        ReplCapabilityName.MemoryRead when _memoryCapabilities is { } memory =>
-                            memory.Execute(request.PluginId, write: false, payload),
-                        ReplCapabilityName.MemoryWrite when _memoryCapabilities is { } memory =>
-                            memory.Execute(request.PluginId, write: true, payload),
-                        _ => throw new PluginCapabilityException(
-                            "capability_unavailable", "The kernel companion capability is not available.")
-                    };
-                    await PushCapabilityReplyAsync(
-                        socket,
-                        new ReplEnvelope(
-                            envelope.Version,
-                            ReplMessageType.CapabilityResult,
-                            envelope.CorrelationId,
-                            JsonSerializer.SerializeToElement(
-                                new CapabilityResultPayload(capabilityResult),
-                                ReplControlJsonContext.Default.CapabilityResultPayload)),
-                        budget.Token).ConfigureAwait(false);
-                }
-                catch (PluginCapabilityException exception)
-                {
-                    await PushCapabilityErrorAsync(
-                        socket, envelope.CorrelationId, exception.Code, exception.Message, budget.Token)
-                        .ConfigureAwait(false);
-                }
-
-                return;
-            }
-
-            if (request.Capability == ReplCapabilityName.UiModels)
-            {
-                // Plugin-owned UI models (ADR 0038 stage 3): the frame routes to the
-                // composition-root sink (the comm plane lives in Frontend, which Plugins
-                // must not reference). Invalid frames answer before the sink runs.
-                var frame = JsonSerializer.Deserialize(
-                    payload.GetRawText(),
-                    ReplControlJsonContext.Default.PluginUiFramePayload);
-                if (frame is null ||
-                    string.IsNullOrWhiteSpace(frame.CommId) ||
-                    (frame.Kind != "open" && frame.Kind != "message" && frame.Kind != "close") ||
-                    (frame.Kind == "open" && frame.TargetName != "maieutics.form"))
-                {
-                    await PushCapabilityErrorAsync(
-                        socket,
-                        envelope.CorrelationId,
-                        "invalid_capability_invoke",
-                        "The ui.models payload requires a kind (open|message|close), a commId, and targetName maieutics.form on open.",
-                        budget.Token).ConfigureAwait(false);
-                    return;
-                }
-
-                var uiSink = UiFrameSink;
-                if (uiSink is null)
-                {
-                    await PushCapabilityErrorAsync(
-                        socket,
-                        envelope.CorrelationId,
-                        "capability_unavailable",
-                        "The kernel UI frame sink is not available.",
-                        budget.Token).ConfigureAwait(false);
-                    return;
-                }
-
-                try
-                {
-                    await uiSink(request.PluginId, frame, budget.Token).ConfigureAwait(false);
-                }
-                catch (InvalidOperationException exception)
-                {
-                    // Typed producer failures (no active session, unknown family, …).
-                    await PushCapabilityErrorAsync(
-                        socket,
-                        envelope.CorrelationId,
-                        "ui_frame_rejected",
-                        exception.Message,
-                        budget.Token).ConfigureAwait(false);
-                    return;
-                }
-
-                await PushCapabilityReplyAsync(
-                    socket,
-                    new ReplEnvelope(
-                        envelope.Version,
-                        ReplMessageType.CapabilityResult,
-                        envelope.CorrelationId,
-                        JsonSerializer.SerializeToElement(
-                            new CapabilityResultPayload(
-                                JsonDocument.Parse("{\"status\":\"ok\"}").RootElement.Clone()),
-                            ReplControlJsonContext.Default.CapabilityResultPayload)),
-                    budget.Token).ConfigureAwait(false);
-                return;
-            }
-
-            if (ContributionKindCatalog.ByPublishCapability(request.Capability) is { KindName: SkillsContributionKind.ExtensionKind })
-            {
-                // Plugin skill publication (ADR 0039 stage 3): the payload is the
-                // replacement set for the plugin's published part — the same entry shape
-                // and bounds a generator returns; an empty array clears it. The publish
-                // capability routes through the kind contract; a future publish-capable
-                // kind joins by declaring its own capability name.
-                if (SkillsContributionDelivery.ParseGeneratedSkills(
-                        payload, SkillSource.PluginPublished) is not { } published)
-                {
-                    await PushCapabilityErrorAsync(
-                        socket,
-                        envelope.CorrelationId,
-                        "invalid_capability_invoke",
-                        "The skills.publish payload must be an array of {name, description, body?} entries.",
-                        budget.Token).ConfigureAwait(false);
-                    return;
-                }
-
-                var publishedCount = _skillsDelivery is { } delivery
-                    ? delivery.Publish(request.PluginId, published)
-                    : null;
-                if (publishedCount is null)
-                {
-                    await PushCapabilityErrorAsync(
-                        socket,
-                        envelope.CorrelationId,
-                        "capability_unavailable",
-                        "The kernel skill catalog is not available.",
-                        budget.Token).ConfigureAwait(false);
-                    return;
-                }
-
-                await PushCapabilityReplyAsync(
-                    socket,
-                    new ReplEnvelope(
-                        envelope.Version,
-                        ReplMessageType.CapabilityResult,
-                        envelope.CorrelationId,
-                        JsonSerializer.SerializeToElement(
-                            new CapabilityResultPayload(
-                                JsonDocument.Parse($"{{\"status\":\"ok\",\"published\":{publishedCount}}}")
-                                    .RootElement.Clone()),
-                            ReplControlJsonContext.Default.CapabilityResultPayload)),
-                    budget.Token).ConfigureAwait(false);
-                return;
-            }
-
-            var executor = CapabilityExecutor;
-            if (executor is null)
-            {
-                await PushCapabilityErrorAsync(
-                    socket,
-                    envelope.CorrelationId,
-                    "capability_unavailable",
-                    "The kernel capability executor is not available.",
-                    budget.Token).ConfigureAwait(false);
-                return;
-            }
-
-            // ide.query (ADR 0042 stage D): the payload is a tools.invoke shape
-            // narrowed to the read-only IDE tools — writes are unreachable through
-            // this capability by construction.
-            if (request.Capability == ReplCapabilityName.IdeQuery)
-            {
-                var query = JsonSerializer.Deserialize(
-                    payload.GetRawText(),
-                    ReplControlJsonContext.Default.ToolInvokePayload);
-                if (query is null ||
-                    string.IsNullOrWhiteSpace(query.Tool) ||
-                    query.Arguments.ValueKind != JsonValueKind.Object ||
-                    !IdeQueryToolNames.Contains(query.Tool))
-                {
-                    await PushCapabilityErrorAsync(
-                        socket,
-                        envelope.CorrelationId,
-                        "invalid_capability_invoke",
-                        "The ide.query payload requires one of the read-only IDE tools: " +
-                        string.Join(", ", IdeQueryToolNames) + " — with object arguments.",
-                        budget.Token).ConfigureAwait(false);
-                    return;
-                }
-
-                var queryResult = await executor(query.Tool, query.Arguments, budget.Token).ConfigureAwait(false);
-                await PushCapabilityReplyAsync(
-                    socket,
-                    new ReplEnvelope(
-                        envelope.Version,
-                        ReplMessageType.CapabilityResult,
-                        envelope.CorrelationId,
-                        JsonSerializer.SerializeToElement(
-                            new CapabilityResultPayload(queryResult),
-                            ReplControlJsonContext.Default.CapabilityResultPayload)),
-                    budget.Token).ConfigureAwait(false);
-                return;
-            }
-
-            // Only the catalogued shape is accepted; today that is tools.invoke.
-            var invoke = JsonSerializer.Deserialize(
-                payload.GetRawText(),
-                ReplControlJsonContext.Default.ToolInvokePayload);
-            if (invoke is null ||
-                string.IsNullOrWhiteSpace(invoke.Tool) ||
-                invoke.Arguments.ValueKind != JsonValueKind.Object)
-            {
-                await PushCapabilityErrorAsync(
-                    socket,
-                    envelope.CorrelationId,
-                    "invalid_capability_invoke",
-                    "The tools.invoke payload requires a tool name and object arguments.",
-                    budget.Token).ConfigureAwait(false);
-                return;
-            }
-
-            var result = await executor(invoke.Tool, invoke.Arguments, budget.Token).ConfigureAwait(false);
-            await PushCapabilityReplyAsync(
-                socket,
-                new ReplEnvelope(
-                    envelope.Version,
-                    ReplMessageType.CapabilityResult,
-                    envelope.CorrelationId,
-                    JsonSerializer.SerializeToElement(
-                        new CapabilityResultPayload(result),
-                        ReplControlJsonContext.Default.CapabilityResultPayload)),
-                budget.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (budget.IsCancellationRequested)
-        {
-            _logger.LogWarning("Capability invoke '{CorrelationId}' exceeded its budget.", envelope.CorrelationId);
-            // The budget is spent, so the timeout reply rides the host lifetime only (still
-            // bounded: StopCoreAsync drains tracked calls under one total budget).
-            await PushCapabilityErrorAsync(
-                socket,
-                envelope.CorrelationId,
-                "capability_timeout",
-                "The capability call did not settle within its budget.",
-                _lifetime.Token).ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            _logger.LogWarning(
-                exception,
-                "Capability invoke '{CorrelationId}' failed.", envelope.CorrelationId);
-            await PushCapabilityErrorAsync(
-                socket,
-                envelope.CorrelationId,
-                "capability_failed",
-                "The capability call failed.",
-                budget.Token).ConfigureAwait(false);
-        }
-    }
-
-    private Task PushCapabilityErrorAsync(
-        WebSocket socket,
-        string correlationId,
-        string code,
-        string message,
-        CancellationToken cancellationToken)
-    {
-        return PushCapabilityReplyAsync(
-            socket,
-            new ReplEnvelope(
-                EnvelopeVersion,
-                ReplMessageType.CapabilityError,
-                correlationId,
-                JsonSerializer.SerializeToElement(
-                    new BusErrorPayload(code, message),
-                    ReplControlJsonContext.Default.BusErrorPayload)),
-            cancellationToken);
-    }
-
-    /// <summary>Sends one capability reply. Delivery rides the bounded outbound queue under
-    /// the caller's budget linked with the host generation's lifetime, so a full queue can
-    /// never block past the budget (or past host stop); a reply whose generation is already
-    /// retired is dropped (the tracked call ends with the socket).</summary>
-    private async Task PushCapabilityReplyAsync(
-        WebSocket socket,
-        ReplEnvelope envelope,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-            // The enqueue rides the linked budget; the bounded writer owns the write.
-            await PushAsync(socket, envelope, linked.Token).ConfigureAwait(false);
-        }
-        catch (ObjectDisposedException)
-        {
-            // StopCoreAsync disposes the generation's lifetime source at the end of a stop; a
-            // reply racing that window has no destination (the tracked call ends with the
-            // socket), and the drain awaiting this call must not surface the disposal as a
-            // stop failure.
-        }
-    }
-
     /// <summary>Replaces one plugin's capability grants (the kernel-parsed manifest
     /// snapshot is the authority; this seam also lets tests drive the gate without a
     /// real manifest scan).</summary>
@@ -4131,127 +2221,22 @@ internal sealed partial class PluginHostManager(
         }
     }
 
-    private void CompletePending(ReplEnvelope envelope)
-    {
-        if (envelope.CorrelationId is not { } correlationId ||
-            !_pendingInvokes.TryRemove(correlationId, out var completion))
-            return;
-
-        if (envelope.Type == ReplMessageType.HostInvokeResult)
-        {
-            var payload = ParsePayload<HostInvokeResultPayload>(envelope);
-            completion.TrySetResult(ExtensionCallOutcome.Result(payload?.Value));
-            return;
-        }
-
-        var error = ParsePayload<HostInvokeErrorPayload>(envelope);
-        completion.TrySetResult(
-            ExtensionCallOutcome.Error(error?.Code ?? "host_invoke_failed", error?.Message ?? "the extension failed"));
-    }
-
     private void UpdateRegistry(ExtensionRegistryPayload? payload)
     {
         if (payload is null) return;
 
-        // ADR 0038 stage 4: the host's HTTP gateway entrance rides every registry
-        // snapshot; a frame without it clears any previous descriptor (the host
-        // restarted without the gateway).
+        ContributionFrameInput frame;
         lock (_gate)
         {
             _httpGateway = payload.HttpGateway;
+            frame = _contributions.ApplyRegistryLock(payload, ActiveDescriptorsLock(), IsApprovalBlockedLock);
         }
 
-        PluginRegistration[] registrySnapshot;
-        List<string> changedSkillPlugins;
-        List<string> forcedByReload;
-        lock (_gate)
-        {
-            // The differential skill-reconcile input: the Skills exports each plugin
-            // held before the rebuild. Only plugins whose export set actually changed
-            // (joined, left, or re-registered differently) reconcile; an unchanged
-            // frame takes zero action and re-invokes no generator — unless the frame
-            // completes a requested reload (the epoch mark) or retries a plugin whose
-            // last reconcile left a failed generator.
-            var skillsPoint = _skillsDelivery?.ExtensionPointName ?? ReplExtensionPointName.Skills;
-            var skillsBefore = ContributionCoordinator.ExportSets(_hostRegistrations, skillsPoint);
-            _hostRegistrations.Clear();
-            foreach (var plugin in payload.Plugins)
-            {
-                // The approval gate must hold here too (ADR 0037): a host payload can
-                // still carry a worker the kernel just revoked or stopped — routing its
-                // hooks would fail every dispatch with plugin_pending_approval until the
-                // host's post-stop registry frame lands.
-                if (IsApprovalBlockedLock(plugin.PluginId)) continue;
-                foreach (var extensionPoint in plugin.ExtensionPoints)
-                {
-                    // The kernel dispatches only catalogued names; unknown names are
-                    // registered inertly, and the warning makes the mismatch visible
-                    // instead of leaving a plugin wondering why nothing invokes it.
-                    // Known names canonicalize so any accepted spelling records the
-                    // constant every consumer compares against.
-                    var canonical = ReplExtensionPointName.Canonicalize(extensionPoint);
-                    if (canonical is null)
-                    {
-                        _logger.LogWarning(
-                            "Plugin '{PluginId}' export '{ExportName}' registered unknown extension point '{Name}'; " +
-                            "this kernel version never dispatches it.",
-                            plugin.PluginId,
-                            plugin.ExportName,
-                            extensionPoint);
-                        continue;
-                    }
-
-                    _hostRegistrations.Add(new PluginRegistration(plugin.PluginId, plugin.ExportName, canonical));
-                }
-            }
-
-            _registrations.Clear();
-            _registrations.AddRange(_hostRegistrations);
-
-            // Manifest-declared entries join the same registry: they are discovery
-            // results the kernel computed from the manifest snapshot, so they ride the
-            // same revision/generation pipeline without a worker.
-            foreach (var registration in DeclarativeRegistrationsLock())
-                _registrations.Add(registration);
-
-            _logger.LogInformation(
-                "Plugin host registered {Count} extension point(s) across {PluginCount} plugin(s).",
-                _registrations.Count,
-                payload.Plugins.Count);
-
-            registrySnapshot = _registrations.ToArray();
-            PublishContributionsLock(payload.ReloadEpochs);
-            changedSkillPlugins = ContributionCoordinator.DiffExportSets(
-                skillsBefore,
-                ContributionCoordinator.ExportSets(_hostRegistrations, skillsPoint));
-            forcedByReload = _contributions?.DrainReloadForces(payload.ReloadEpochs) ?? [];
-            // A drained reload force schedules the plugin's skill reconcile even though
-            // its export set is unchanged (the reloaded module text may return
-            // different output); a plugin whose last reconcile left a failed generator
-            // retries on the next frame (the MCP coordinator's "never-succeeded stays
-            // new" discipline).
-            var retryPending = _skillsDelivery is not null && _contributions is not null
-                ? _contributions.RetrySnapshot(_skillsDelivery.KindName)
-                : [];
-            foreach (var pluginId in forcedByReload.Concat(retryPending))
-                if (!changedSkillPlugins.Contains(pluginId))
-                    changedSkillPlugins.Add(pluginId);
-        }
-
-        RegistryChanges.Writer.TryWrite(registrySnapshot);
-        if (_contributions is { } engine)
-        {
-            // The frame the host sends after completing a requested reload carries an
-            // unchanged export set, so the plugins whose marks this frame drained re-run
-            // their discovery in the forced form — the plain differential alone would
-            // keep their pre-reload contributions forever. The RegistryWide kind
-            // receives the full snapshot every frame (its registration-level diff stays
-            // inside the consumer engine); the PerPlugin targets schedule their passes.
-            engine.OnRegistryFrame(new ContributionFrameInput(
-                registrySnapshot,
-                new HashSet<string>(forcedByReload, StringComparer.Ordinal),
-                changedSkillPlugins));
-        }
+        _logger.LogInformation(
+            "Plugin host registered {Count} extension point(s) across {PluginCount} plugin(s).",
+            frame.Registrations.Count, payload.Plugins.Count);
+        RegistryChanges.Writer.TryWrite(frame.Registrations.ToArray());
+        _contributions.OnRegistryFrame(frame);
 
         ModelProvidersChanged?.Invoke();
     }
@@ -4263,7 +2248,7 @@ internal sealed partial class PluginHostManager(
     private bool HasSkillFaceLock(string pluginId)
     {
         if (_skillsDelivery is { } skills && skills.HoldsFace(pluginId)) return true;
-        if (_registrations.Any(registration =>
+        if (_contributions.Registrations.Any(registration =>
                 registration.PluginId == pluginId &&
                 registration.ExtensionPoint == ReplExtensionPointName.Skills))
             return true;
@@ -4280,7 +2265,7 @@ internal sealed partial class PluginHostManager(
     private void HandlePluginTrigger(PluginTriggerPayload? payload)
     {
         if (payload is null || string.IsNullOrWhiteSpace(payload.PluginId)) return;
-        if (McpRegistrationsSnapshot().Length == 0 && skillCatalog is null) return;
+        if (McpRegistrationsSnapshot().Length == 0 && _skillCatalog is null) return;
         _logger.LogInformation(
             "Plugin '{PluginId}' trigger '{Trigger}' fired; re-running its MCP discovery.",
             payload.PluginId,
@@ -4294,7 +2279,7 @@ internal sealed partial class PluginHostManager(
     {
         lock (_gate)
         {
-            return _registrations
+            return _contributions.Registrations
                 .Where(static registration => registration.ExtensionPoint == ReplExtensionPointName.McpDiscover)
                 .ToArray();
         }
@@ -4307,26 +2292,9 @@ internal sealed partial class PluginHostManager(
     /// change".</summary>
     private void ForceRediscoverPlugin(string pluginId)
     {
-        PluginRegistration[] snapshot;
-        bool hasRegistryExports;
-        lock (_gate)
-        {
-            snapshot = _registrations.ToArray();
-            hasRegistryExports = snapshot.Any(registration =>
-                registration.PluginId == pluginId &&
-                registration.ExtensionPoint is ReplExtensionPointName.McpDiscover or ReplExtensionPointName.Tool);
-        }
-
-        if (hasRegistryExports && _contributions is { } engine)
-        {
-            engine.PublishRegistryWide(new ContributionFrameInput(
-                snapshot,
-                new HashSet<string>([pluginId], StringComparer.Ordinal),
-                []));
-        }
-
-        if (_contributions is { } reconciliation && _skillsDelivery is not null)
-            reconciliation.ReconcilePlugins(_skillsDelivery.KindName, [pluginId]);
+        IReadOnlyList<PluginRegistration> snapshot;
+        lock (_gate) snapshot = _contributions.Registrations;
+        _contributions.ForceRediscovery(pluginId, snapshot);
     }
 
     /// <summary>Clears every plugin contribution (manager disposal). The last catalog
@@ -4334,61 +2302,12 @@ internal sealed partial class PluginHostManager(
     /// and declarative roots are re-contributed by the next generation's start.</summary>
     private void ClearSkillContributions()
     {
-        if (skillCatalog is null || _skillsDelivery is not { } skills) return;
+        if (_skillCatalog is null || _skillsDelivery is not { } skills) return;
         lock (_gate)
         {
             foreach (var pluginId in skills.ClearAll())
-                skillCatalog.RemovePluginContribution(pluginId);
+                _skillCatalog.RemovePluginContribution(pluginId);
         }
-    }
-
-    /// <summary>The synthetic registrations for manifest-declared entries (the
-    /// <c>McpDiscover</c> extensions section or an <c>mcp.json</c> data file, ADR 0033):
-    /// produced contract-driven — every catalogued kind that declares a declarative
-    /// registration form contributes its face check against the recorded snapshots.
-    /// Called under <see cref="_gate" />.</summary>
-    private IEnumerable<PluginRegistration> DeclarativeRegistrationsLock()
-    {
-        var candidates = _descriptorExtensions.Keys
-            .Concat(_recordedDeclarations.Keys.Select(static key => key.PluginId))
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        foreach (var contract in ContributionKindCatalog.Contracts)
-        {
-            if (!contract.HasDeclarativeRegistrations) continue;
-            if (contract.ExtensionPointName is not { } extensionPoint)
-                throw new InvalidOperationException(
-                    $"The contribution kind '{contract.KindName}' declares synthetic registrations without a wire extension point.");
-            foreach (var pluginId in candidates)
-            {
-                _descriptorExtensions.TryGetValue(pluginId, out var entries);
-                _recordedDeclarations.TryGetValue((contract.KindName, pluginId), out var recorded);
-                if (contract.HasDeclarativeRegistrationFace(entries, recorded))
-                    yield return new PluginRegistration(pluginId, ManifestExportName, extensionPoint);
-            }
-        }
-    }
-
-    /// <summary>Updates one plugin's declarative snapshots (the grammar's extensions
-    /// record and each kind's recorded interpretation) on load and reload: an empty
-    /// face removes the entry, so section or file removals take effect.</summary>
-    private void RecordDescriptorDeclarationsLock(PluginDescriptor descriptor)
-    {
-        if (descriptor.Extensions.Count > 0) _descriptorExtensions[descriptor.Id] = descriptor.Extensions;
-        else _descriptorExtensions.Remove(descriptor.Id);
-
-        foreach (var contract in ContributionKindCatalog.Contracts)
-        {
-            if (!contract.HasDeclarativeRegistrations) continue;
-            var recorded = contract.DeclarationsFromDescriptor(descriptor);
-            if (recorded.Descriptors.Count > 0 || recorded.PluginLevelError is not null)
-                _recordedDeclarations[(contract.KindName, descriptor.Id)] = recorded;
-            else
-                _recordedDeclarations.Remove((contract.KindName, descriptor.Id));
-        }
-
-        foreach (var diagnostic in descriptor.ExtensionDiagnostics)
-            _logger.LogWarning("Plugin '{PluginId}': {Diagnostic}.", LogText.Escape(descriptor.Id), LogText.Escape(diagnostic));
     }
 
     /// <summary>The effective policy of one plugin's process-launch scope: the plugin's
@@ -4421,7 +2340,7 @@ internal sealed partial class PluginHostManager(
                     Allow = env.Values
                 }
             },
-            manifestVariables ?? new VariableTable(new EmptyPluginScopeVariableSource()));
+            _manifestVariables ?? new VariableTable(new EmptyPluginScopeVariableSource()));
     }
 
     /// <summary>Run grant values as the launch gate compares them. Deno resolves a
@@ -4511,7 +2430,7 @@ internal sealed partial class PluginHostManager(
             if (!McpDiscoverContributionKind.TryToDefinition(
                     registration.PluginId,
                     item,
-                    manifestVariables,
+                    _manifestVariables,
                     out var definition))
                 return PluginMcpDiscoveryResult.Failed("invalid_server_definition");
 
@@ -4540,11 +2459,8 @@ internal sealed partial class PluginHostManager(
         EffectivePolicy? scopePolicy;
         lock (_gate)
         {
-            var hasEntries = _descriptorExtensions.TryGetValue(registration.PluginId, out var recorded);
-            var hasDeclaration = _recordedDeclarations.TryGetValue(
-                (McpDiscoverContributionKind.ExtensionKind, registration.PluginId),
-                out var declaration);
-            if (!hasEntries && !hasDeclaration)
+            if (!_contributions.TryGetDeclarationLock(McpDiscoverContributionKind.ExtensionKind, registration.PluginId,
+                    out var recorded, out var declaration))
                 return PluginMcpDiscoveryResult.Failed("unknown_manifest_plugin");
             if (declaration is { PluginLevelError: not null })
                 return PluginMcpDiscoveryResult.Failed("invalid_data_file");
@@ -4565,7 +2481,7 @@ internal sealed partial class PluginHostManager(
             if (!McpDiscoverContributionKind.TryToDefinition(
                     registration.PluginId,
                     entry.Data,
-                    manifestVariables,
+                    _manifestVariables,
                     out var definition))
                 return PluginMcpDiscoveryResult.Failed("invalid_server_definition");
 
@@ -4622,114 +2538,10 @@ internal sealed partial class PluginHostManager(
             cancellationToken,
             null,
             reservedNames,
-            workspaceRootsSource,
-            elicitationPresenter,
+            _workspaceRootsSource,
+            _elicitationPresenter,
             _adjustmentChain,
             policy: scopePolicy);
     }
 
-    private void FailPending(string message)
-    {
-        foreach (var completion in _pendingInvokes.Values)
-            completion.TrySetResult(ExtensionCallOutcome.Error("host_disconnected", message));
-
-        _pendingInvokes.Clear();
-
-        foreach (var completion in _pendingDerives.Values)
-            completion.TrySetResult(ReplDeriveOutcome.DeriveFailed(message));
-
-        _pendingDerives.Clear();
-    }
-
-    /// <summary>Ordinal comparison for the recorded-declaration key (kind name, plugin
-    /// id) — the tuple's default string equality is ordinal already; this makes the
-    /// intent explicit.</summary>
-    private sealed class DeclarationRecordKeyComparer
-        : IEqualityComparer<(string KindName, string PluginId)>
-    {
-        public static readonly DeclarationRecordKeyComparer Ordinal = new();
-
-        public bool Equals((string KindName, string PluginId) left, (string KindName, string PluginId) right) =>
-            string.Equals(left.KindName, right.KindName, StringComparison.Ordinal) &&
-            string.Equals(left.PluginId, right.PluginId, StringComparison.Ordinal);
-
-        public int GetHashCode((string KindName, string PluginId) key) =>
-            HashCode.Combine(
-                key.KindName.GetHashCode(StringComparison.Ordinal),
-                key.PluginId.GetHashCode(StringComparison.Ordinal));
-    }
-
-    private static T? ParsePayload<T>(ReplEnvelope envelope)
-        where T : class
-    {
-        if (envelope.Payload is not { } payload) return null;
-
-        return (T?)JsonSerializer.Deserialize(payload.GetRawText(), JsonTypeInfoFor<T>());
-    }
-
-    private static JsonTypeInfo JsonTypeInfoFor<T>()
-    {
-        return typeof(T) switch
-        {
-            _ when typeof(T) == typeof(CapabilityInvokePayload) =>
-                ReplControlJsonContext.Default.CapabilityInvokePayload,
-            _ when typeof(T) == typeof(CapabilityResultPayload) =>
-                ReplControlJsonContext.Default.CapabilityResultPayload,
-            _ when typeof(T) == typeof(HostInvokeResultPayload) =>
-                ReplControlJsonContext.Default.HostInvokeResultPayload,
-            _ when typeof(T) == typeof(HostInvokeErrorPayload) =>
-                ReplControlJsonContext.Default.HostInvokeErrorPayload,
-            _ when typeof(T) == typeof(ExtensionRegistryPayload) =>
-                ReplControlJsonContext.Default.ExtensionRegistryPayload,
-            _ when typeof(T) == typeof(HostReplSpawnedPayload) =>
-                ReplControlJsonContext.Default.HostReplSpawnedPayload,
-            _ when typeof(T) == typeof(HostReplExitedPayload) =>
-                ReplControlJsonContext.Default.HostReplExitedPayload,
-            _ when typeof(T) == typeof(HostReplDeriveFailedPayload) =>
-                ReplControlJsonContext.Default.HostReplDeriveFailedPayload,
-            _ when typeof(T) == typeof(PluginTriggerPayload) =>
-                ReplControlJsonContext.Default.PluginTriggerPayload,
-            _ => throw new InvalidOperationException($"Unsupported extension payload type '{typeof(T).Name}'.")
-        };
-    }
-
-    /// <summary>Enqueues one frame on the bounded outbound queue of the connection the frame
-    /// was captured for. Returns whether the frame was accepted; a retired connection, a
-    /// detached host, or a completed queue drops it, and callers that report delivery must
-    /// branch on the result. The socket parameter is the generation fence: a call belongs to
-    /// the connection generation that was live when its socket was captured, and a restart
-    /// replaces both the socket and its queue — so a frame belonging to a retired generation
-    /// is refused here instead of being written into the replacement host's queue.</summary>
-    private async Task<bool> PushAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken cancellationToken)
-    {
-        var json = JsonSerializer.Serialize(envelope, ReplControlJsonContext.Default.ReplEnvelope);
-        ChannelWriter<byte[]>? writer;
-        lock (_gate)
-        {
-            // Same lock as the capture: the frame is enqueued only while the connection it
-            // belongs to still owns the outbound slot. The replacement host must never receive
-            // a frame that a call issued against the retired connection.
-            writer = ReferenceEquals(socket, Socket) ? _outbound?.Writer : null;
-        }
-
-        if (writer is null)
-        {
-            // No attached host writer for this generation (detached, never attached, or
-            // replaced by a successor): nothing to send to.
-            return false;
-        }
-
-        try
-        {
-            // Bounded with backpressure: a host that stops reading applies pressure to the
-            // enqueueing callers instead of growing the queue without bound.
-            await writer.WriteAsync(Encoding.UTF8.GetBytes(json), cancellationToken).ConfigureAwait(false);
-            return true;
-        }
-        catch (ChannelClosedException)
-        {
-            // The writer loop ended (disconnect or stop): the frame has no destination.
-            return false;
-        }
-    }
 }

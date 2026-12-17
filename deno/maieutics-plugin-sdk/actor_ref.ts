@@ -39,18 +39,18 @@ import {
   CODEC_PLACEHOLDER_KEY,
   connectChannel,
   type ControlFrame,
+  createRpcProxy,
   type DecodeContext,
   type EncodeContext,
   getActiveRegistry,
   getActiveTransport,
+  makeRpcHandler,
   openChannel,
   registerControlHandler,
   registerRelease,
   setMainAcquire,
   triggerAcquire,
 } from "./actor-runtime/codec.ts";
-import { makeRpcHandler } from "./actor-runtime/codec.ts";
-import { RemoteError } from "./actor-runtime/mod.ts";
 
 export const ACTOR_CODEC_TAG = "maieutics/actor";
 export const ACTOR_BRAND = Symbol.for("maieutics/actor/v1/surface");
@@ -365,63 +365,48 @@ function serveRefOwner(
   });
 }
 
+export function releaseRefChannel(
+  channel: Channel,
+  reason: unknown = new Error("Actor reference disposed"),
+): void {
+  if (channel.closed) return;
+  try {
+    channel.send({ type: "released" } satisfies RefFrame);
+  } catch {
+    // A disconnected transport cannot deliver the best-effort release frame.
+  } finally {
+    channel.close(reason);
+  }
+}
+
+/** Reference channels use call/result frames while the Actor runtime owns correlation and codecs. */
+export function createRefRpc(channel: Channel, registry: DecodeContext["registry"]) {
+  const rpc = createRpcProxy(registry, {
+    send: (request, transfer) => channel.send({ type: "call", ...request }, transfer),
+    isDead: () => channel.closed,
+    deadReason: () => new Error("Actor reference is disposed"),
+  });
+  channel.onClose(rpc.rejectAll);
+  channel.onMessage((message) => {
+    const frame = message as RefFrame;
+    if (frame.type === "result") rpc.deliver(frame);
+    else if (frame.type === "released") {
+      channel.close(new Error("Actor reference released by its owner"));
+    }
+  });
+  return {
+    call: rpc.call,
+    dispose(): void {
+      releaseRefChannel(channel);
+    },
+  };
+}
+
 function createRefProxy(
   channel: Channel,
   registry: DecodeContext["registry"],
-  _refId: string,
 ): RemoteActor<object> {
-  const pending = new Map<
-    number,
-    { resolve: (value: unknown) => void; reject: (reason: unknown) => void }
-  >();
-  let nextCallId = 1;
-  let closed = false;
-  let unregisterRelease: () => void = () => {};
-
-  const fail = (reason: unknown): void => {
-    if (closed) return;
-    closed = true;
-    for (const call of pending.values()) call.reject(reason);
-    pending.clear();
-    channel.close();
-  };
-
-  channel.onMessage((message) => {
-    const frame = message as RefFrame;
-    if (frame.type === "result") {
-      const call = pending.get(frame.id);
-      if (!call) return;
-      pending.delete(frame.id);
-      if (frame.ok) call.resolve(registry.decode(frame.value));
-      else call.reject(new RemoteError(frame.error));
-    } else if (frame.type === "released") {
-      fail(new Error("Actor reference released by its owner"));
-    }
-  });
-
-  const call = (method: string, args: unknown[]): Promise<unknown> => {
-    if (closed) return Promise.reject(new Error("Actor reference is disposed"));
-    return new Promise((resolve, reject) => {
-      const id = nextCallId++;
-      pending.set(id, { resolve, reject });
-      const transfer: Transferable[] = [];
-      channel.send(
-        { type: "call", id, method, args: registry.encode(args, transfer) as unknown[] },
-        transfer,
-      );
-    });
-  };
-
-  const dispose = (): void => {
-    if (closed) return;
-    closed = true;
-    channel.send({ type: "released" } satisfies RefFrame);
-    channel.close();
-    for (const call of pending.values()) call.reject(new Error("Actor reference disposed"));
-    pending.clear();
-    unregisterRelease();
-  };
-
+  const { call, dispose } = createRefRpc(channel, registry);
   const proxy = new Proxy({} as RemoteActor<object>, {
     get(_target, prop) {
       if (prop === REF_PROXY_BRAND) return true;
@@ -434,11 +419,8 @@ function createRefProxy(
     },
   });
 
-  unregisterRelease = registerRelease(proxy, () => {
-    channel.send({ type: "released" } satisfies RefFrame);
-    fail(new Error("Actor reference garbage-collected"));
-  });
-
+  const unregisterRelease = registerRelease(proxy, dispose);
+  channel.onClose(unregisterRelease);
   return proxy;
 }
 
@@ -477,7 +459,7 @@ let specifierAcquire:
   | ((specifier: string, refId: string, name?: string) => void)
   | undefined;
 
-/** Installed by mod.ts: routes specifier-addressed acquires through the host. */
+/** Installed by worker_init.ts: routes specifier-addressed acquires through the host. */
 export function setSpecifierAcquire(
   fn: ((specifier: string, refId: string, name?: string) => void) | undefined,
 ): void {
@@ -551,7 +533,7 @@ function materialize(entry: PendingEntry, port: MessagePort): void {
   const registry = entry.registry;
   const channel = connectChannel(port);
   registry.registerChannel(channel);
-  const real = createRefProxy(channel, registry, entry.refId);
+  const real = createRefProxy(channel, registry);
   entry.real = real;
   pendingByRefId.delete(entry.refId);
   const calls = entry.calls;
@@ -619,7 +601,7 @@ export const actorRefCodec: Codec<RemoteActor<object>> = {
     }
     const channel = connectChannel(port);
     ctx.registry.registerChannel(channel);
-    const proxy = createRefProxy(channel, ctx.registry, refId);
+    const proxy = createRefProxy(channel, ctx.registry);
     pendingByRefId.set(refId, {
       proxy,
       calls: [],

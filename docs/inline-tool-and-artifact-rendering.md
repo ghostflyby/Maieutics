@@ -20,8 +20,9 @@ This document defines the inline rich-presentation plane for Maieutics: allowing
 ### Security Invariants
 
 - **Zero host-DOM or credential access**: Interactive presenters never execute inside the main webview/browser JS realm. They run exclusively inside the existing sandboxed `component-worker.js` with Shadow DOM style/DOM isolation, zero network access, zero direct access to bearer tokens, and zero direct DOM escape.
-- **Kernel-gated actions only**: Any button or user gesture inside an inline presenter emits an uplink event over `FrontendCommRouter` (or triggers a declared capability-gated action) validated by the kernel against the plugin's active approval state and `ToolApproval` policy — **inline presenters never bypass `AgentToolPreInvoke` or `ApproveAsync`**.
-- **Bounded rendering resources**: All presentation payloads, SSR HTML outputs, worker memory, and concurrent renders are strictly bounded (payload ≤ 128 KB, SSR render timeout ≤ 2s, per-turn presenter invocations capped) so a heavy tool output can never stall streaming or blow up conversation memory.
+- **Unified content-access authorization**: Presenting a plugin's **own** tool output is implicit. Any **external `ToolPresenter`** targeting other tools (built-in, MCP, or other plugins' tools, including wildcard matchers) requires explicit `inspections.contentReadAll: true`, and any **`ArtifactPresenter`** reading raw assistant reply source requires explicit `inspections.assistantOutputRead: true` (or `inspections.contentReadAll: true`), per the unified permission matrix in [Agent Hooks, User Submission Plane, and Loop Governance](agent-hooks-and-loop-governance.md). Both grants enter `PluginDeclarationFingerprint` and `%plugin review`.
+- **Dedicated kernel-owned interactive action entrypoint (never `tools.invoke`)**: Interactive actions emitted from inline presenters **must not** reuse the ordinary `tools.invoke` capability callback (`ReplControlHost.cs`, which sets `InsideCapabilityCall = true` to skip `ToolPreInvoke`/`ToolPostInvoke` and bypasses `AgentSession` approval). Instead, all interactive presenter actions route through a dedicated kernel-owned `FrontendPluginActionDispatcher` (see §2.2) that owns session binding, plugin identity, approval gating, `AgentToolPreInvoke` / `AgentToolPostInvoke`, cancellation, and audit logging — including when clicked **after** the original `AgentRun` has already settled.
+- **Bounded rendering resources**: All presentation payloads, SSR HTML outputs, worker memory, and concurrent renders are strictly bounded (payload ≤ 128 KB, SSR render timeout ≤ 2s, content-addressed deduplication and per-session render quotas) so a heavy tool output can never stall streaming or blow up conversation memory.
 - **Single-origin & offline-first**: All assets are bundled or served via authenticated kernel routes; inline presenters never load remote scripts, fonts, or images from external origins.
 
 ---
@@ -61,7 +62,7 @@ A plugin tool can attach an optional bounded `presentation` envelope to its retu
 - **Separation of model data and UI presentation**:
   - `ToolResponse` returned by a plugin worker keeps `value` (the concise structured JSON sent back to the model) strictly separate from `presentation` (forwarded **only** to the frontend presentation stream, never billed as model input tokens!).
   - When a tool executes in an `AgentOutputTarget.Unattended` or subagent run, the kernel strips `presentation` automatically so zero UI overhead leaks into non-interactive runs.
-  - For built-in or MCP tools, a separate plugin may register an external `ToolPresenter` extension point (`extensions.ToolPresenter: [{ "provider": "main", "tools": ["my_mcp_*"] }]`) that transforms `(toolName, arguments, result)` into a `ToolInlinePresentation` on the presentation path without touching the model's tool result.
+  - For built-in or MCP tools (or another plugin's tools), a plugin may register an external `ToolPresenter` extension point (`extensions.ToolPresenter: [{ "provider": "main", "tools": ["my_mcp_*"] }]`) that transforms `(toolName, arguments, result)` into a `ToolInlinePresentation` on the presentation path without touching the model's tool result. **Authorization**: because external `ToolPresenter`s read other tools' `arguments` and `result`, they require `inspections.contentReadAll: true` in `maieutics.json`; without that approved grant, the external presenter is rejected at load/reconciliation time with a diagnostic and never receives `arguments` or `result`.
 
 ### 2.2 Tier 2 — Sandboxed Interactive Component Presenters
 
@@ -94,7 +95,14 @@ For tools requiring live client-side interactivity (sortable tables, collapsible
   - The compiled bundle enters `PluginDeclarationFingerprint` via source hashing so changing UI component source invalidates prior approval.
 - **Runtime lifecycle & interaction**:
   - **Live run**: `FrontendConversationView` attaches the validated `FrontendViewToolPresentation` to the `FrontendViewTool` entry (`tool.finished` or progressive `tool.progress`). `OutputBlockHost.vue` mounts the component inside the shared `component-worker.js` sandbox + Shadow DOM container with bounded `maxHeightPx` and theme CSS variables inherited from the host (`conversationTheme.css`).
-  - **User actions**: Interactive actions emit typed `comm.msg` frames through `FrontendCommRouter` → `PluginHostManager` → plugin `UiEvent` handler (with `sessionId`, `callId`, `action`, `payload`). If the plugin triggers a tool call in response, it routes through the full governed tool path (including `AgentToolPreInvoke` and `ApproveAsync`).
+  - **Dedicated kernel-owned interactive action execution (`FrontendPluginActionDispatcher`)**:
+    - Interactive gestures emit typed uplink actions over `FrontendCommRouter` (or a dedicated authenticated `POST /v1/sessions/{sessionId}/plugin-actions` endpoint) addressed by `(sessionId, pluginId, presenterName, commId, transcriptCallId, actionName, payload)`.
+    - Actions are dispatched exclusively by a new kernel-owned `FrontendPluginActionDispatcher` — **never** by forwarding into `ReplControlHost.InvokeScriptToolAsync` / `tools.invoke` (which skips hooks and agent approval).
+    - Because a user may click a tool card **after** the original `AgentRun` has already completed, `FrontendPluginActionDispatcher` does not depend on any completed run's ephemeral state:
+      1. Verifies the plugin is currently active/approved and the action is declared on the presenter's manifest/definition.
+      2. Resolves the session's **current** tool registry, `AgentToolApprovalOptions` (`FrontendToolApprovalPresenter` + session `AgentToolApprovalMemory`), and current `CaptureToolPreInvokeHook()` / `CaptureAgentHooks()`.
+      3. For actions that invoke a kernel or plugin tool, runs the full governance chain (`AgentToolPreInvoke` → `ApproveAsync` under `FrontendToolApprovalPresenter` → bounded tool execution with action-scoped cancellation → `AgentToolPostInvoke` → structured audit log recording `sessionId`, `pluginId`, `presenterName`, `actionName`, `toolName`, and decision outcome).
+      4. Returns a typed action result / updated presenter state snapshot over the comm channel (or rejects with `plugin_action_revoked` / `tool_denied` / `session_not_found`).
   - **History replay & degraded mode**: When replaying a stored session where the live comm channel is closed (or the plugin is revoked/disabled), `OutputBlockHost.vue` renders the embedded Tier 1 `blocks` / `display` / `summary` static snapshot read-only, with a subtle indicator that live actions are inactive.
 
 ---
@@ -123,10 +131,14 @@ Extends `maieutics-output-renderer` so plugins can provide rich inline rendering
 - **Rendering modes**:
   - `mode: "ssr"` (default, safest): Plugin worker receives `{ mimeType | fenceLanguage, source, theme, maxBytes }` and returns a bounded `{ html | svg | markdown | blocks, plainTextFallback }`. The kernel/renderer sanitizes returned HTML/SVG through the strict sanitizer (no `<script>`, no inline event handlers, no external `href`/`src` URLs) before passing it into the output renderer's Shadow DOM slot.
   - `mode: "component"`: Routes the parsed artifact payload to a compiled Tier 2 component presenter inside `component-worker.js`.
-- **Conflict resolution and bounds**:
+- **Authorization, conflict resolution, and deduplicated render budgeting**:
+  - **Content-access authorization**: Declaring an `ArtifactPresenter` requires `inspections.assistantOutputRead: true` (or `inspections.contentReadAll: true`) in `maieutics.json`, because the presenter receives raw assistant reply source blocks. Without this approved grant, the presenter is not registered and surfaces a clear diagnostic.
   - Built-in renderers (`mermaid`, math/KaTeX, Shiki code highlighting, `application/vnd.maieutics.form+json`) always take precedence unless explicitly overridden in `maieutics.json`.
   - Duplicate plugin fence/MIME claims resolve deterministically (config override > ordinal plugin ID) with diagnostics.
-  - Per-block SSR timeout = `2s`, max input size = `64 KB`, max rendered output = `256 KB`; timeout, error, or disabled plugin degrades seamlessly to a standard syntax-highlighted code block.
+  - **Attribution, caching, and quotas (addressing stateless `FrontendRenderMarkdown`)**: Because `FrontendRenderMarkdown` (`FrontendWireModels.cs`) is a stateless render endpoint without an active `AgentRun` identity (called across live streaming redraws, component remounts, and history replay), the renderer enforces:
+    1. Optional attribution metadata (`sessionId`, `interactionId`, `messageId`) on render requests for diagnostics and per-session rate limiting.
+    2. A bounded **content-addressed render cache** keyed by `(pluginId, presenterName, pluginGenerationEpoch, theme, sha256(source))`, ensuring streaming redraws, tab remounts, and historical replays reuse cached sanitized output without re-invoking the plugin worker.
+    3. Hard per-block bounds (`2s` SSR timeout, `64 KB` max input, `256 KB` max rendered output) plus per-session sliding-window invocation and concurrency caps (independent of whether a run is active). Timeout, quota exhaustion, error, or disabled plugin degrades seamlessly to a standard syntax-highlighted code block.
 
 ---
 
@@ -148,8 +160,10 @@ Extends `maieutics-output-renderer` so plugins can provide rich inline rendering
 - Extend `FrontendConversationView.cs`:
   - On `tool.finished` (and optional `tool.presentation` progress frame), validate and attach `FrontendViewToolPresentation` to the corresponding `tool` row, enforcing the 128 KB serialized ceiling and stripping invalid/unapproved component refs.
   - Never allow a tool presentation frame to mutate other rows, spoof assistant messages, or exceed the conversation view's bounded row budget.
-- Extend transcript persistence / `FrontendTranscriptMapper.cs`:
-  - Persist only the bounded **static** presentation summary/blocks (capped at 16 KB per tool call in SQLite or stored as an `object://` reference for larger snapshots) so history replay stays fast and bounded while preserving rich visual cards across session restarts.
+- **Atomic static snapshot persistence, stable correlation keys, and object-store GC (`SqliteTranscriptStore` / `FrontendTranscriptMapper`)**:
+  - **Stable correlation key**: Live frames carry the ephemeral `AgentToolCallId` (`FrontendEventFrame.CallId`), while persisted turns store `FunctionCallContent.CallId` (`TranscriptCallId`, already mapped on `FrontendConversationView` rows). Every persisted static tool presentation is keyed by `(SessionId, RunId, TranscriptCallId)` — and live `tool.finished` / `tool.presentation` frames carry both `CallId` and `TranscriptCallId` so live view rows, resumed sessions, forked lineages, and offline exports correlate unambiguously.
+  - **Atomic commit with turn**: Static presentation snapshots (`Summary`, `Badge`, `Blocks`, `DisplayBundle`, `PluginId`) are persisted in a `turn_tool_presentations` table (with lineage-aware reads respecting fork cutoffs and `ON DELETE CASCADE`, parallel to `turn_child_reports`) inside the **same SQLite transaction** as `SqliteTranscriptStore.AppendTurn`. A failed turn commit leaves zero orphaned presentation rows.
+  - **Inline threshold & object-store reference lifecycle**: Snapshots ≤ 16 KB serialize inline in `turn_tool_presentations`; larger bounded snapshots (up to 128 KB) spill to the workspace `ObjectStore` as an `object://` reference whose ID is included in `AgentTranscriptCodec.CollectObjectReferences` / `SqliteTranscriptStore.AppendTurn` `objectReferences`. Session pruning, fork lineage retention, and object GC therefore preserve every referenced snapshot automatically and reclaim unreferenced snapshots when turns/sessions are deleted.
 
 ### 4.2 Shared UI & Host Frontends (`deno/maieutics-ui/`, `maieutics-web`, `maieutics-vscode`)
 
@@ -187,14 +201,15 @@ Add NativeAOT-safe presentation bounds under `Maieutics:Plugins:Rendering`:
 
 ## 6. Phased Implementation Plan
 
-1. **Tier 1 Declarative Tool Presentation (Zero JS)**
-   - Separate `value` vs. `presentation` in `PluginToolProtocol` / `@maieutics/plugin-sdk` `defineTool`, validate and bound `ToolInlinePresentation` in C#, project through `FrontendConversationView`, and render `summary`, `badge`, and `blocks` in `maieutics-ui` with a raw-JSON toggle.
-2. **External `ToolPresenter` Extension Point & Replay Persistence**
-   - Add `ToolPresenterContributionKind` to `ContributionKindCatalog` so plugins can also present built-in/MCP tools without modifying tool results, and persist bounded static snapshots for transcript replay.
-3. **Assistant `ArtifactPresenter` (SSR Mode)**
-   - Add `ArtifactPresenterContributionKind`, wire sanitized plugin SSR handlers into `maieutics-output-renderer` for custom fenced blocks and MIME bundles with 2s timeout and code-block fallback.
-4. **Tier 2 Sandboxed Interactive Component Presenters**
-   - Add `entrypoints.components` compilation + `DenoModuleCache` caching, mount inside `component-worker.js` + Shadow DOM via `OutputBlockHost.vue`, and wire gated uplink actions through `FrontendCommRouter` / `UiEvent` (preserving approval/hook governance).
+Aligned with the cross-document implementation sequence (steps 6–7):
+
+1. **Tier 1 Declarative Presenters, Atomic Static Snapshot Persistence, and `ArtifactPresenter` SSR**
+   - Separate `value` vs. `presentation` in `PluginToolProtocol` / `@maieutics/plugin-sdk` `defineTool`, enforce `inspections.contentReadAll` for external `ToolPresenter`, project through `FrontendConversationView`, and render `summary`, `badge`, and `blocks` in `maieutics-ui` with a raw-JSON toggle.
+   - Persist bounded static snapshots atomically in `SqliteTranscriptStore` keyed by `(SessionId, RunId, TranscriptCallId)` with `objectReferences` GC integration for snapshots > 16 KB.
+   - Add `ArtifactPresenterContributionKind` (requiring `inspections.assistantOutputRead` / `contentReadAll`), content-addressed render caching, per-session rate quotas, HTML/SVG sanitization, and 2s-timeout code-block fallback in `maieutics-output-renderer`.
+2. **Dedicated Kernel Interactive Action Dispatcher and Tier 2 Sandboxed Component Presenters**
+   - Implement `FrontendPluginActionDispatcher` (session-scoped, works post-run, executes full `AgentToolPreInvoke` → `FrontendToolApprovalPresenter` → execution → `AgentToolPostInvoke` → audit trail without using `tools.invoke`).
+   - Add `entrypoints.components` compilation + `DenoModuleCache` caching, mount inside `component-worker.js` + Shadow DOM via `OutputBlockHost.vue`, and wire gated uplink actions to `FrontendPluginActionDispatcher`.
 
 ---
 
@@ -203,8 +218,11 @@ Add NativeAOT-safe presentation bounds under `Maieutics:Plugins:Rendering`:
 - **NativeAOT, Formatting, and Docs Gates**: All new wire models use source-generated `FrontendJsonContext` / `PluginToolJsonContext`; `dotnet build Maieutics.slnx -warnaserror`, `deno fmt --check`, `deno lint`, `deno task test`, and `npm run build --prefix docs` pass.
 - **Security and Isolation**:
   - `ToolPresenter` and `ArtifactPresenter` declarations enter `PluginDeclarationFingerprint` and require explicit approval before activation.
+  - Negative authorization tests prove plugins without `inspections.contentReadAll` cannot register external `ToolPresenter`s or inspect other tools' `arguments`/`result`, and plugins without `inspections.assistantOutputRead`/`contentReadAll` cannot register `ArtifactPresenter`s or read assistant reply sources.
   - Model token isolation test proves `presentation` payloads never enter the `ChatMessage` / `FunctionResultContent` sent to the model provider.
   - Sanitization tests prove `<script>`, `onerror`, `javascript:` URLs, and external resource URLs are stripped from SSR HTML/SVG outputs.
-  - Component presenter tests prove interactive bundles run inside `component-worker.js` + Shadow DOM, cannot access host `window`/`document`/bearer tokens, and route uplink tool actions through `AgentToolPreInvoke` + `ApproveAsync`.
-- **Browser & VS Code E2E Conformance**:
+  - Interactive action tests prove `FrontendPluginActionDispatcher` works **after** the original `AgentRun` completes, runs `AgentToolPreInvoke` + `FrontendToolApprovalPresenter` + `AgentToolPostInvoke` (never bypassing hooks via `InsideCapabilityCall`), enforces active approval/revocation, and prevents host DOM/token access inside `component-worker.js` + Shadow DOM.
+- **Persistence, Caching, and E2E Conformance**:
+  - SQLite tests prove atomic commit of `turn_tool_presentations` with turns, exact `CallId` ↔ `TranscriptCallId` correlation across live/resume/fork/export, and object-store GC retention/reclamation for spilled snapshots.
+  - Renderer tests prove `ArtifactPresenter` cache hits prevent duplicate worker calls across streaming redraws, remounts, and history replay, and enforce per-session quotas.
   - Real browser tests (`deno/maieutics-ui/test/`) verify Tier 1 declarative cards, raw-JSON toggle, Tier 2 interactive component mounting, degraded read-only replay after plugin disablement, and `ArtifactPresenter` fallback on timeout across Web and VS Code harnesses.

@@ -21,38 +21,32 @@ This document defines the refactoring plan for the Actor runtime, plugin SDK, VS
 - **`spawnProcess` carries `env` and `pid`**: `actor-runtime/spawn_process.ts` accepts a complete child `env` and exposes the spawned child `pid` on the actor handle. `deno/maieutics-plugin-host/repl_manager.ts` builds each child environment per spawn and reports the spawn pid, so the legacy `worker-actor 0.4.0` workaround is gone (no global `Deno.env` mutation and no double PID handshake in `process_rpc.ts`).
 - **Clean up legacy aliases**: The workspace import map (`deno/deno.json`) no longer defines `@ghostflyby/worker-actor*`; internal code imports `@maieutics/plugin-sdk/actor*`. The published SDK package and the plugin-host materialized config keep the legacy aliases only as a compatibility surface for existing plugins. Consider adopting `actor-runtime/pool.ts` inside `deno/maieutics-plugin-host/storage_pool.ts` to remove duplicate worker-pool plumbing.
 
-## 3. Unify the VS Code Extension Host ↔ Webview Bridge on `actor-runtime`
+## 3. Unify the VS Code Extension Host ↔ Webview Bridge on `actor-runtime` (Completed)
 
-One trusted `postMessage` Actor connection now crosses the Extension Host ↔ Webview boundary:
-- Typed `session` and `management` surfaces replace the hand-rolled `ViewRequests` / `ViewEvent` protocol, its abort frames, pending tracking, timeouts, and manual `ViewAddress` generation checks. Session results travel as explicit envelopes so frontend error codes and statuses survive the Actor boundary.
-- Forms, rendering messages, and host-to-Webview frame/draft/state callbacks use the same connection. `OutputRenderingBridge` keeps its per-document rendering coalescing state machine but no longer owns a transport correlation layer.
-- Attachment bytes use the dedicated one-use upload gateway.
+The VS Code Extension Host ↔ Webview boundary now runs over one trusted `postMessage` `createActorConnection` (`messageTransport` with in-band `__mux` multiplexing):
+- Strongly typed Extension Host actors (`session`, `management`, `rendering`, `forms`) and typed Webview callbacks (`frames`, `drafts`, `live state`) replaced the hand-rolled `ViewRequests` / `ViewEvent` protocol, manual correlation tables, and the `OutputRenderingBridge` transport layer. Session results travel as explicit envelopes so frontend error codes and statuses survive the Actor boundary.
+- Each `ActorConnection` lifetime (`AbortSignal`) is bound to the active view/session generation, starts its handshake when the Webview loads, cancels in-flight calls on disposal or session switch, and releases per-call cancellation exports upon settlement.
+- Form lifecycle calls (`mount`, `unmount`, `event`) travel over the `postMessage` Actor connection into `UiBridgeViews`; `FormActorHost`, `FormActorClient`, `FormActorProtocol`, `actorForms.ts`, and the `/actor/<id>` WebSocket upgrade path are removed, and `binary_graph.ts` no longer reaches browser or Webview bundles.
+- Attachment bytes stream through `AttachmentUploadGateway` (dedicated one-use loopback HTTP gateway with bounds and revocation, keeping binary bytes off Base64-in-JSON `postMessage`).
 
-Live state (`profile`, `context`, `usage`, `plan`, `draft`) currently uses typed view callbacks. A `ReactiveRef<T>` stream can replace those callbacks later without changing the connection.
-
-**Refactoring steps**:
-1. Establish a single bidirectional `createActorConnection` over `messageTransport` wrapping VS Code `webview.postMessage`. Because `createActorConnection` multiplexes channels in-band (`__mux`) over structured-clone / JSON messages, it works natively over VS Code `postMessage` without requiring `MessagePort` transfer or a loopback WebSocket.
-2. Expose strongly typed Extension Host actors (`session`, `management`, `rendering`, `forms`) and typed Webview callbacks for frames, drafts, and live state, replacing the untyped `ViewRequests` / `ViewEvent` protocol and the `OutputRenderingBridge` transport layer.
-3. Bind each `ActorConnection` lifetime (`AbortSignal`) to the active view/session generation, tag every envelope with that generation, start the handshake only when the Webview loads, and cancel in-flight calls on disposal or session switches. Per-call cancellation exports are released when the call settles so long-lived view signals do not pin Actor channels.
-4. Form lifecycle calls (`mount`, `unmount`, `event`) travel over the `postMessage` Actor connection into `UiBridgeViews`; `FormActorHost`, `FormActorClient`, `FormActorProtocol`, and `actorForms.ts` are deleted, the WebSocket `/actor/<id>` upgrade path is gone, and `binary_graph.ts` no longer reaches browser or Webview bundles.
-5. The former `FormActorGateway` is now `AttachmentUploadGateway`: a dedicated one-use loopback HTTP gateway that streams attachment bytes with bounds and revocation — or it can be replaced entirely with Kestrel-proxied scoped binary uploads once plugin/upload proxy routes are unified — so attachment bytes always stay on a native binary streaming channel rather than being Base64-encoded over `postMessage`.
+Live state (`profile`, `context`, `usage`, `plan`, `draft`) currently uses typed view callbacks; replacing those callbacks with `ReactiveRef<T>` streams remains an optional future refinement over the same connection.
 
 ## 4. Consolidate Duplicate SDK & IPC Primitives
 
 1. **Split `deno/maieutics-plugin-sdk/mod.ts` (1,888 LOC)**:
    - Separate into cohesive modules: `extension_points.ts`, `capabilities.ts`, `dependency_stubs.ts`, `worker_init.ts`, and `service_proxies.ts`.
    - Replace the bespoke `createRefProxyForStub` (`mod.ts:1578-1651`) with `actor-runtime/core/rpc.ts`'s `createRpcProxy`, removing duplicated RPC proxy logic across `mod.ts`, `actor_ref.ts`, and `core/rpc.ts`.
-2. **Unify the three `SharedArrayBuffer` mailboxes**:
-   - `deno/maieutics-plugin-sdk/admission.ts` (218 LOC), `deno/maieutics-runtime/storage_channel.ts` (406 LOC), and `deno/maieutics-deno-repl/input_mailbox.ts` (187 LOC) each re-implement an `Int32Array` + `Atomics.wait`/`Atomics.notify` + UTF-8 length-prefixed payload state machine.
-   - Extract one shared, tested `SyncMailbox` primitive under `deno/shared/` and rebase all three callers onto it.
+2. **Unify the three `SharedArrayBuffer` mailboxes (preserving SDK self-containment)**:
+   - `deno/maieutics-plugin-sdk/admission.ts`, `deno/maieutics-runtime/storage_channel.ts`, and `deno/maieutics-deno-repl/input_mailbox.ts` each re-implement an `Int32Array` + `Atomics.wait`/`Atomics.notify` + UTF-8 length-prefixed payload state machine.
+   - Because `@maieutics/plugin-sdk` must remain self-contained for standalone JSR publishing (`deno/AGENTS.md` forbids SDK imports from `deno/shared/`), place the shared, tested `SyncMailbox` primitive inside `deno/maieutics-plugin-sdk/` as an independent low-level module (exported on a dedicated subpath or internal runtime entry) so `maieutics-runtime` and `maieutics-deno-repl` consume it without breaking standalone SDK publish checks (`deno publish --dry-run`).
 
-## 5. Decompose `PluginHostManager.cs` (4,270 LOC)
+## 5. Decompose `PluginHostManager.cs`
 
 `Maieutics/Plugins/PluginHostManager.cs` currently aggregates process supervision, discovery, approval, file watching, WebSocket bus I/O, extension invocation, capability dispatch, REPL delegation, HTTP gateway snapshots, and dynamic MCP orchestration in one monolithic class.
 
 **Target decomposition**:
 - `PluginHostConnection` — control-bus WebSocket framing, outbound queue, invoke correlation, and cancellation.
 - `PluginWatcherReloadCoordinator` — file-system watching, debouncing, and safe generation swap.
-- `PluginCapabilityDispatcher` — kernel-side capability execution (`tools.invoke`, `ui.models`, `skills.publish`, `ide.query`, and future capabilities) with authoritative `pluginId` enforcement.
+- `PluginCapabilityDispatcher` — kernel-side capability execution (`tools.invoke`, `ui.models`, `skills.publish`, `ide.query`, `workspace.read`, `model.complete`, `session.read`, `memory.read`, `memory.write`, and future capabilities) with authoritative `pluginId` enforcement.
 - `PluginApprovalCoordinator` — declaration fingerprinting, approval store synchronization, and pending-approval state transitions.
-- **Unified `ContributionCoordinator`** — bring `SystemPrompt`, `Tool`, `Ui`, `Skills`, `McpDiscover`, and upcoming contributions (`Command`, `ContextProvider`, `ResourceProvider`, `ModelProvider`) under one consistent coordinator lifecycle.
+- **Unified `ContributionCoordinator`** — `ContributionKindCatalog` already catalogs all 14 current contribution kinds (`McpDiscover`, `Skills`, `SystemPrompt`, `CompactionPrompt`, `SessionTitle`, `Ui`, `InstructionSurface`, `ModelProvider`, `SubagentProfile`, `Command`, `Tool`, `ContextProvider`, `ResourceProvider`, `SandboxProfile`); the remaining decomposition brings their runtime reconciliation and invocation lifecycle under one consistent coordinator surface rather than separate partial-class state machines.

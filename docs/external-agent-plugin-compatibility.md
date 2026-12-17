@@ -25,9 +25,10 @@ Every imported capability, MCP server, subagent preset, prompt template, or hook
 ### Non-Negotiable Security Invariants
 
 - **Zero silent code execution**: Discovering an external plugin or cloning a repository containing `.claude/` or `.agents/` hooks **never** executes shell commands, scripts, or MCP servers automatically. Every executable surface enters `PendingApproval` and stays inert until explicitly approved by the user.
-- **No sandbox bypass for foreign shell hooks**: External shell hooks (`command` hooks in Claude Code `hooks.json`) execute strictly through Maieutics's `ProcessSandbox` with explicit environment allowlists (no provider keys, OAuth tokens, or frontend bearer tokens), bounded timeouts, and bounded output sizes.
+- **Strict sandbox-only enforcement for foreign shell hooks**: External shell hooks (`command` hooks in Claude Code `hooks.json`) **only** accept a `ProcessLaunchPlan` with `Sandboxed == true`. They never accept `ProcessSandboxMode.Off`, never invoke `Prefer` bypass approval paths, and never run with `outsideSandbox`. On platforms without a native sandbox launcher (currently Windows in `PolicyProcessSandboxPolicy`), `ExternalHookCommand` fails closed with a typed diagnostic until native isolation is implemented.
+- **Unified content-access authorization**: Foreign hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`) obey the exact `inspections` content-access matrix defined in [Agent Hooks, User Submission Plane, and Loop Governance](agent-hooks-and-loop-governance.md): no raw tool arguments/results without `contentReadAll`, no raw user input without `userInputRead`/`contentReadAll`, and no assistant reply text without `assistantOutputRead`/`contentReadAll`.
 - **Instruction-surface protection**: Foreign instruction directories (`.claude/rules/`, `.claude/commands/`, `.claude/agents/`, `CLAUDE.md`) automatically join `InstructionSurface` protection so the model cannot silently edit them without explicit user permission.
-- **Deterministic provenance and diagnostics**: Every adapted contribution records its origin format and source file path in diagnostics; unsupported foreign fields or events fail closed with clear, actionable diagnostics rather than being silently ignored or misapplied.
+- **Deterministic provenance and fail-closed diagnostics**: Every adapted contribution records its origin format and source file path in diagnostics; unsupported foreign fields, unmappable denylist/matcher entries, or unsupported hook events fail closed with clear, actionable diagnostics rather than being silently dropped or weakening constraints.
 
 ---
 
@@ -85,18 +86,22 @@ To lower authoring friction for both native Maieutics users and cross-agent team
     2. Else if `.claude-plugin/plugin.json` exists → load via `ClaudePluginAdapter` and compile into a `PluginDescriptor` tagged with `CompatibilityFormat = "claude-plugin"`.
     3. Else if the directory contains recognized standalone Markdown asset folders (`commands/`, `agents/`, `skills/`, `.mcp.json`) under an explicitly configured external plugin root → load via `DeclarativeAssetAdapter`.
   - Workspace-level compatibility discovery (`.claude/commands`, `.claude/agents`, `.claude/skills`, `.claude/rules`, `CLAUDE.md`) is controlled by a `maieutics.json` toggle (`Compatibility.ClaudeWorkspace: true | false`, default `false` for executable hooks and opt-in or read-only for prompt/agent/skill discovery so existing workspaces never experience unexpected behavior changes).
-- **Tool Name Alias Map (`ToolAliasCatalog`)**:
-  - Foreign `SubagentProfile` `tools`/`disallowedTools` and hook `matcher` expressions frequently reference Claude Code tool names (`Read`, `Edit`, `Write`, `Glob`, `Grep`, `Bash`, `WebFetch`, `Task`/`Agent`).
-  - Provide a deterministic, kernel-owned alias table mapping foreign names onto Maieutics built-in tool names:
+- **Tool Name Alias Map (`ToolAliasCatalog`) & Unified Local + Hosted Tool Narrowing**:
+  - Foreign `SubagentProfile` `tools`/`disallowedTools` and hook `matcher` expressions frequently reference Claude Code tool names (`Read`, `Edit`, `Write`, `Glob`, `Grep`, `Bash`, `WebFetch`, `WebSearch`, `Task`/`Agent`).
+  - Provide a deterministic, kernel-owned alias table mapping foreign names onto both local `AIFunction` tools and provider-hosted `AITool` capabilities (`AgentSubagentHost` must apply `SubagentProfile` narrowing to **both** local `Tools` and `HostedTools`, closing the current gap where `AgentSubagents.cs` inherits `profile.HostedTools` unfiltered):
     - `Read` → `read_text`, `read_image`
     - `Glob` → `list_directory`
     - `Grep` → `search_text`
     - `Write` → `write_text`
     - `Edit` / `MultiEdit` → `edit_text`, `apply_patch`
     - `Bash` → `terminal_run`
-    - `WebFetch` → `web_fetch`
+    - `WebFetch` → `web_fetch` + hosted `WebFetch` capability
+    - `WebSearch` → hosted `WebSearch` capability
     - `Agent` / `Task` → `agent_spawn`
-  - Unmapped foreign tool names are dropped with a diagnostic rather than silently widening tool access (for allowlists) or ignored silently without warning (for denylists/matchers).
+  - **Strict narrowing & fail-closed rules**:
+    - **Omitted `tools` (`null`) vs. explicit empty `tools: []`**: Omitting `tools` inherits the parent's local and hosted tools minus `excludeTools`; declaring `tools: []` grants **zero** local tools and **zero** hosted tools.
+    - **Allowlists (`tools`)**: A subagent profile with a non-null `tools` allowlist admits **only** the mapped local tools and mapped hosted tools that intersect the parent's admitted set (for example, `tools: ["Read"]` admits `read_text`/`read_image` and strips hosted `WebSearch`, `WebFetch`, and `CodeExecution`). Unmapped allowlist entries emit a diagnostic and grant nothing.
+    - **Denylists (`disallowedTools` / `excludeTools`) and hook `matcher`s fail closed**: If a foreign profile's denylist or a hook's matcher names an unknown or unmappable tool that cannot be reliably mapped to Maieutics tool identities, the kernel **invalidates that profile or hook declaration with an explicit diagnostic** rather than silently dropping the restriction and running with weaker constraints.
 
 ---
 
@@ -108,9 +113,13 @@ External shell hooks are the highest-risk compatibility surface. They must never
 - **Manifest fingerprint & review visibility**:
   - Every adapted shell hook records its target hook event, tool matcher pattern, exact command string / argv, working directory policy, and timeout into `PluginDeclarationFingerprint`.
   - `%plugin review` displays the exact command line, matcher, and sandbox mode before the user approves it.
-- **Runtime execution**:
-  - Executes through `IProcessSandboxPolicy` (`ProcessSandbox`), using the workspace sandbox profile and a minimal sanitized environment allowlist (`MAIEUTICS_WORKSPACE_ROOT`, `MAIEUTICS_HOOK_EVENT`, `PATH`, etc. — **never** provider API keys, OAuth tokens, or frontend bearer tokens).
-  - Receives bounded JSON event payload on `stdin` (≤ 64 KB; omits tool arguments/results unless `inspections.contentReadAll` is approved).
+- **Runtime execution (strict `Sandboxed == true` enforcement)**:
+  - Requests a launch plan from `IProcessSandboxPolicy` (`ProcessSandbox`) with a mandatory-sandbox contract (`outsideSandbox: false`) and **rejects any plan where `plan.Sandboxed != true`**. Specifically:
+    - If `ProcessSandbox.Mode == Off`, `ExternalHookCommand` refuses execution with a clear diagnostic rather than launching unwrapped.
+    - If `ProcessSandbox.Mode == Prefer` and no sandbox launcher is available, `ExternalHookCommand` refuses execution rather than entering `RequestBypass`.
+    - On Windows (where `PolicyProcessSandboxPolicy` currently has no native sandbox launcher), `ExternalHookCommand` fails closed with a typed `sandbox_unavailable` diagnostic until a native Windows isolation launcher exists.
+  - Uses the workspace sandbox profile and a minimal sanitized environment allowlist (`MAIEUTICS_WORKSPACE_ROOT`, `MAIEUTICS_HOOK_EVENT`, `PATH`, etc. — **never** provider API keys, OAuth tokens, or frontend bearer tokens).
+  - Receives bounded JSON event payload on `stdin` (≤ 64 KB), strictly filtered by the unified content-access permission matrix (`contentReadAll`, `userInputRead`, `assistantOutputRead`).
   - Hard ceilings: 5-second timeout (10s for `TurnStop`), 32 KB stdout/stderr cap, process-tree termination on timeout/cancellation via the existing process supervisor.
   - **Exit-code & JSON stdout translation**:
     - Exit `0` + empty/allow JSON → `allow` / `accept`.
@@ -163,13 +172,13 @@ Add a NativeAOT-safe `Compatibility` section under `MaieuticsOptions` (`maieutic
 
 ## 7. Phased Implementation Plan
 
-1. **Native Markdown Asset Compilers (`.agents/commands`, `.agents/agents`, `.agents/rules`)**
-   - Implement bounded YAML frontmatter parser (shared with `SkillCatalog`) compiling Markdown files into `PromptTemplate`, `SubagentProfile`, and scoped `SystemPrompt` entries with `InstructionSurface` auto-protection.
-2. **Read-Only Foreign Package Adapter (`ClaudePluginAdapter` + `ToolAliasCatalog`)**
-   - Detect `.claude-plugin/plugin.json`, compile `skills/`, `commands/`, `agents/`, `.mcp.json`, and `rules/` into standard `PluginDescriptor`s, add `ToolAliasCatalog`, and surface format provenance and diagnostics in `%plugin list` / `%plugin review`.
-3. **Sandboxed Foreign Hook Execution (`ExternalHookCommand` + Prompt Hooks)**
-   - Implement `ExternalHookCommand` contribution kind, fingerprint integration, `ProcessSandbox`-isolated execution with stdin/stdout translation, and `model.complete`-backed prompt hooks (explicitly rejecting `autoAllow` / `PermissionRequest`).
-4. **Plugin Distribution, Lockfile, and Workspace Recommendations**
+Aligned with the cross-document implementation sequence (steps 4–5):
+
+1. **Markdown Asset Compilers, Read-Only Foreign Adapters, and Unified Tool Narrowing**
+   - Extend `AgentSubagentHost` to enforce `SubagentProfile` allowlists/denylists across **both** local `Tools` and `HostedTools`, distinguishing `tools: []` from `tools: null`.
+   - Implement bounded YAML frontmatter compilers (`.agents/commands`, `.agents/agents`, `.agents/rules`) and `ClaudePluginAdapter` + `ToolAliasCatalog` (fail-closed on unmappable denylists/matchers, `InstructionSurface` auto-protection, provenance diagnostics).
+2. **Strict-Sandbox Foreign Hooks, Distribution, Lockfile, and Workspace Recommendations**
+   - Implement `ExternalHookCommand` enforcing `plan.Sandboxed == true` only (safe fail-closed refusal + diagnostic on `Off`, missing launcher, or Windows) and `model.complete`-backed prompt hooks (rejecting `PermissionRequest` / `autoAllow`).
    - Add `plugin install / update / remove`, `plugins.lock.json` content pinning, fingerprint-diff review on upgrade, and `.agents/plugins.json` recommendation surfacing.
 
 ---
@@ -178,9 +187,11 @@ Add a NativeAOT-safe `Compatibility` section under `MaieuticsOptions` (`maieutic
 
 - **Zero Security Bypass**:
   - Foreign packages declaring `.mcp.json`, `SubagentProfile`, `PromptTemplate`, or `ExternalHookCommand` are never approval-exempt, alter `PluginDeclarationFingerprint`, and remain completely inert in `PendingApproval` until approved.
-  - `ExternalHookCommand` tests prove no secret environment variables leak, timeouts kill child process trees, `PermissionRequest` / `autoAllow` cannot bypass kernel approvals, and `ProcessSandbox` enforcement applies.
+  - `ExternalHookCommand` tests prove `Sandboxed == false` plans (`Off`, `Prefer` bypass, or missing launcher) are always refused, no secret environment variables leak, timeouts kill child process trees, `PermissionRequest` / `autoAllow` cannot bypass kernel approvals, and unapproved foreign hooks never receive raw tool/user/assistant content.
+  - Subagent narrowing tests prove `tools: ["Read"]` strips parent `HostedTools` (`WebSearch`, `WebFetch`, `CodeExecution`), `tools: []` yields zero local and zero hosted tools, and unmappable `disallowedTools` fail closed by invalidating the profile with a diagnostic.
 - **Adapter Fidelity & Determinism**:
   - Golden fixture tests verify compiling a realistic Claude Code plugin package (containing `plugin.json`, `skills/`, `commands/`, `agents/`, `.mcp.json`, and `hooks/hooks.json`) produces deterministic `PluginDescriptor`s, byte-stable fingerprints, accurate tool alias mapping, and clear diagnostics for unsupported hook types.
   - Duplicate names across native and foreign sources resolve deterministically with conflict diagnostics.
 - **Cross-Platform Parity**:
-  - Markdown asset loading, foreign adapter compilation, and sandboxed hook execution pass across Linux, macOS, and Windows CI.
+  - Markdown asset loading, read-only foreign adapter compilation, unified local+hosted tool narrowing, and prompt-based hooks pass across Linux, macOS, and Windows CI.
+  - `ExternalHookCommand` sandboxed execution passes on Linux (bubblewrap) and macOS (seatbelt); Windows CI explicitly verifies safe fail-closed refusal and diagnostics until a native Windows sandbox launcher is available.

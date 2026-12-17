@@ -16,6 +16,7 @@
  * deserialization, exactly like the message-channel path.
  */
 
+import { positiveLimit } from "./lifetime.ts";
 import { deserialize, serialize } from "node:v8";
 
 /** v8 serialize/deserialize, re-exported for message-kind transports (each message is one v8 value). */
@@ -52,7 +53,7 @@ export function encodeFrame(
   options: FrameOptions = {},
 ): Uint8Array {
   const payload = serialize(value);
-  const max = options.maxFrame ?? DEFAULT_MAX_FRAME;
+  const max = positiveLimit(options.maxFrame, DEFAULT_MAX_FRAME);
   if (payload.length > max) {
     throw new RangeError(
       `frame payload ${payload.length} bytes exceeds maxFrame ${max}`,
@@ -106,7 +107,7 @@ export function createDecoder(options: FrameOptions = {}): TransformStream<
   Uint8Array,
   unknown
 > {
-  const max = options.maxFrame ?? DEFAULT_MAX_FRAME;
+  const max = positiveLimit(options.maxFrame, DEFAULT_MAX_FRAME);
   let stage: "header" | "payload" = "header";
   const headerBuf = new Uint8Array(HEADER);
   let headerFilled = 0;

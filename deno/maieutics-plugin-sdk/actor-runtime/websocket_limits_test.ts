@@ -78,3 +78,32 @@ for (const mode of ["receive", "send", "buffered", "decode", "malformed"] as con
     assertEquals(socket.closes, 1);
   });
 }
+
+Deno.test("restricted sockets enforce the smaller UTF-8 limit before decoding", async () => {
+  for (
+    const [maxMessageBytes, maxFrameBytes, data] of [[4, 8, "ééé"], [8, 4, "ééé"], [
+      8,
+      4,
+      "12345",
+    ]] as const
+  ) {
+    const socket = new Socket();
+    let decoded = false;
+    const transport = webSocketTransport(socket as unknown as WebSocket, {
+      maxMessageBytes,
+      peerLimits: { maxFrameBytes },
+      codec: {
+        encode: String,
+        decode() {
+          decoded = true;
+          return null;
+        },
+      },
+    });
+    socket.dispatchEvent(new MessageEvent("message", { data }));
+    assertEquals(decoded, false);
+    assertInstanceOf(transport.reason, ActorTransportError);
+    assertEquals(transport.reason.code, "capacity");
+    await transport.completion;
+  }
+});

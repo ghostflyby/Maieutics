@@ -175,15 +175,27 @@ export async function runBrowserConformance(
       maxConcurrentCalls: 2,
       maxFrameBytes: 1024,
     };
-    const api = { read: (signal: AbortSignal) => signal.aborted };
+    const api = {
+      read: (signal: AbortSignal) => signal.aborted,
+      fail() {
+        throw new Error("expected failure");
+      },
+    };
     const server = createActorConnection(fromMessagePort(limited.port1, { peerLimits }), {
       actors: { api },
     });
     const client = createActorConnection<{ api: typeof api }>(
-      fromMessagePort(limited.port2, { peerLimits: { ...peerLimits, maxChannels: 2 } }),
+      fromMessagePort(limited.port2, {
+        peerLimits: { ...peerLimits, maxChannels: 2, maxFrameBytes: 65536 },
+      }),
     );
     try {
       await client.ready;
+      const failure = await client.actor("api").fail().catch((error: unknown) => error);
+      assert(
+        failure instanceof Error && failure.message.includes("expected failure"),
+        "Restricted RPC error delivery",
+      );
       const pending = client.actor("api").read(new AbortController().signal).catch(() => {});
       const reason = await server.closed;
       assert(

@@ -20,9 +20,9 @@ export interface WebSocketTransportOptions
   maxBufferedBytes?: number;
 }
 const utf8 = new TextEncoder();
-function byteLength(value: string | Uint8Array | ArrayBuffer | Blob): number {
+function byteLength(value: string | Uint8Array | ArrayBuffer | Blob, limit: number): number {
   return typeof value === "string"
-    ? utf8.encode(value).byteLength
+    ? value.length > limit ? value.length : utf8.encode(value).byteLength
     : value instanceof Blob
     ? value.size
     : value.byteLength;
@@ -41,11 +41,18 @@ export function webSocketTransport(
   const transport = messageTransport({
     ...options,
     maxPendingBytes: options.maxPendingBytes ?? maxBuffered,
-    messageSize: (message) => byteLength(message as string | Uint8Array | ArrayBuffer | Blob),
+    messageSize(message): number {
+      const limit = Math.min(maxMessage, transport.peerLimits?.maxFrameBytes ?? Infinity);
+      const size = byteLength(message as string | Uint8Array | ArrayBuffer | Blob, limit);
+      if (size > limit) {
+        throw new ActorTransportError("capacity", "Actor WebSocket receive budget exceeded");
+      }
+      return size;
+    },
     send(value) {
       try {
         const encoded = options.codec.encode(value);
-        const size = byteLength(encoded);
+        const size = byteLength(encoded, maxMessage);
         if (size > maxMessage || socket.bufferedAmount + size > maxBuffered) {
           throw new ActorTransportError("capacity", "Actor WebSocket send budget exceeded");
         }
@@ -80,11 +87,7 @@ export function webSocketTransport(
       transport.close(new ActorTransportError("protocol", "Unsupported Actor WebSocket message"));
       return;
     }
-    if (byteLength(value) > maxMessage) {
-      transport.close(
-        new ActorTransportError("capacity", "Actor WebSocket receive budget exceeded"),
-      );
-    } else transport.deliver(event.data);
+    transport.deliver(value);
   };
   const onClose = () =>
     transport.close(new ActorTransportError("closed", "Actor WebSocket peer disconnected"));

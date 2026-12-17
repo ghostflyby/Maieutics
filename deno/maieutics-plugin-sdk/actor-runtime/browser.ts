@@ -24,4 +24,4 @@ export type { RuntimeHandle } from "./worker_runtime.ts";
 export type { Remote } from "./spawn_worker.ts";
 export * from "./codecs.ts";
 
-export type { ActorPeerLimits } from "./core/peer_limits.ts";
+export { type ActorPeerLimits, DEFAULT_PEER_LIMITS } from "./core/peer_limits.ts";

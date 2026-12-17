@@ -59,4 +59,4 @@ export type { WebSocketTransportOptions, WireCodec } from "./core/websocket.ts";
 export { BINARY_GRAPH_CODEC, createBinaryGraphCodec } from "./core/binary_graph.ts";
 export type { BinaryGraphCodec, BinaryGraphOptions } from "./core/binary_graph.ts";
 
-export type { ActorPeerLimits } from "./core/peer_limits.ts";
+export { type ActorPeerLimits, DEFAULT_PEER_LIMITS } from "./core/peer_limits.ts";

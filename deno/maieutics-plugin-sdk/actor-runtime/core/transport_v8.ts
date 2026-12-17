@@ -23,7 +23,6 @@ export function framedTransport(
   options: TransportOptions = {},
 ): Transport {
   const encoder = createEncoder();
-  const decoder = createDecoder({ maxFrame: options.peerLimits?.maxFrameBytes });
   const writer = encoder.writable.getWriter();
   const controller = new AbortController();
   const writes = new Set<Promise<void>>();
@@ -37,6 +36,7 @@ export function framedTransport(
     }).finally(() => writes.delete(task));
     writes.add(task);
   }, options);
+  const decoder = createDecoder({ maxFrame: mux.peerLimits?.maxFrameBytes });
   mux.onClose((reason) => controller.abort(reason));
   const fail = (error: unknown) => {
     if (!mux.closed) mux.close(error);

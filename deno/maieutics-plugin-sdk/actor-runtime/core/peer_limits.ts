@@ -1,3 +1,5 @@
+import { NATIVE_ERROR_CONSTRUCTORS } from "./protocol.ts";
+import { isSerializedError } from "./validation.ts";
 import { ActorTransportError, positiveLimit } from "./lifetime.ts";
 import { CODEC_PLACEHOLDER_KEY } from "./codec.ts";
 
@@ -13,18 +15,34 @@ export interface ActorPeerLimits {
   readonly maxConcurrentCalls: number;
 }
 
+/** Frozen defaults applied to omitted fields when peerLimits is enabled. */
+export const DEFAULT_PEER_LIMITS: ActorPeerLimits = Object.freeze({
+  maxChannels: 64,
+  maxFrameBytes: 512 * 1024,
+  maxMessagesPerSecond: 128,
+  maxConcurrentCalls: 8,
+});
+
+const errorKeys = new Set<PropertyKey>(["name", "message", "stack", "cause"]);
+
 /** Counts decoded protocol values without reserializing binary data or invoking toJSON. */
 export class PeerGuard {
   readonly limits: ActorPeerLimits;
   #start = performance.now();
   #messages = 0;
 
-  constructor(limits: ActorPeerLimits) {
+  constructor(limits: Partial<ActorPeerLimits>) {
     this.limits = Object.freeze({
-      maxChannels: positiveLimit(limits.maxChannels, 64),
-      maxFrameBytes: positiveLimit(limits.maxFrameBytes, 512 * 1024),
-      maxMessagesPerSecond: positiveLimit(limits.maxMessagesPerSecond, 128),
-      maxConcurrentCalls: positiveLimit(limits.maxConcurrentCalls, 8),
+      maxChannels: positiveLimit(limits.maxChannels, DEFAULT_PEER_LIMITS.maxChannels),
+      maxFrameBytes: positiveLimit(limits.maxFrameBytes, DEFAULT_PEER_LIMITS.maxFrameBytes),
+      maxMessagesPerSecond: positiveLimit(
+        limits.maxMessagesPerSecond,
+        DEFAULT_PEER_LIMITS.maxMessagesPerSecond,
+      ),
+      maxConcurrentCalls: positiveLimit(
+        limits.maxConcurrentCalls,
+        DEFAULT_PEER_LIMITS.maxConcurrentCalls,
+      ),
     });
   }
 
@@ -78,6 +96,20 @@ export class PeerGuard {
         text(value.message);
         return;
       }
+      if (value instanceof Error) {
+        if (
+          Reflect.ownKeys(value).some((key) => !errorKeys.has(key)) ||
+          !NATIVE_ERROR_CONSTRUCTORS.has(value.constructor as ErrorConstructor) ||
+          !isSerializedError(value)
+        ) {
+          throw new ActorTransportError("protocol", "Invalid restricted Actor error");
+        }
+        text(value.name);
+        text(value.message);
+        if (value.stack !== undefined) text(value.stack);
+        if (Object.hasOwn(value, "cause")) visit(value.cause, depth + 1);
+        return;
+      }
       if (Array.isArray(value)) {
         if (value.length > remaining) {
           throw new ActorTransportError("capacity", "Actor array budget exceeded");
@@ -108,8 +140,8 @@ export class PeerGuard {
       if (codecPort && (native ? !(object.port instanceof MessagePort) : !("token" in object))) {
         throw new ActorTransportError("protocol", "Invalid Actor codec channel");
       }
-      if (tag === "error" && "props" in object) {
-        throw new ActorTransportError("protocol", "Custom error properties are disabled");
+      if (tag === "error" && (!isSerializedError(object) || "props" in object)) {
+        throw new ActorTransportError("protocol", "Invalid restricted Actor error placeholder");
       }
       const permitsPort = native && (codecPort || (depth === 0 && object.type === "__open-actor"));
       for (const key of Object.keys(object)) {

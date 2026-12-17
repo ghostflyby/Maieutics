@@ -1,9 +1,12 @@
-import { assert, assertEquals, assertInstanceOf, assertThrows } from "@std/assert";
+import { createDecoder } from "./core/frame.ts";
+import { framedTransport } from "./core/transport_v8.ts";
+import { assert, assertEquals, assertInstanceOf, assertRejects, assertThrows } from "@std/assert";
 import {
   type ActorPeerLimits,
   ActorTransportError,
   createActorConnection,
   createMux,
+  DEFAULT_PEER_LIMITS,
   fromMessagePort,
   messageTransport,
   type Transport,
@@ -18,13 +21,23 @@ const limits: ActorPeerLimits = {
   maxConcurrentCalls: 1,
 };
 
-function pair(native: boolean, peerLimits: ActorPeerLimits): [Transport, Transport] {
+function pair(
+  native: boolean,
+  peerLimits: ActorPeerLimits,
+  clientLimits = limits,
+): [Transport, Transport] {
   if (native) {
     const { port1, port2 } = new MessageChannel();
-    return [fromMessagePort(port1, { peerLimits }), fromMessagePort(port2, { peerLimits: limits })];
+    return [
+      fromMessagePort(port1, { peerLimits }),
+      fromMessagePort(port2, { peerLimits: clientLimits }),
+    ];
   }
   const a = messageTransport({ peerLimits, send: (frame) => b.deliver(frame) });
-  const b = messageTransport({ peerLimits: limits, send: (frame) => a.deliver(frame) });
+  const b = messageTransport({
+    peerLimits: clientLimits,
+    send: (frame) => a.deliver(frame),
+  });
   return [a, b];
 }
 
@@ -77,6 +90,55 @@ async function exercise(
 
 for (const native of [true, false]) {
   const kind = native ? "MessagePort" : "mux";
+  Deno.test(kind + " preserves RPC failures and abort reasons without disconnecting", async () => {
+    const [a, b] = pair(native, DEFAULT_PEER_LIMITS, DEFAULT_PEER_LIMITS);
+    const api = {
+      fail() {
+        throw new TypeError("bad argument");
+      },
+      async *items() {
+        yield 1;
+        throw new RangeError("stream failed");
+      },
+      async reason(signal: AbortSignal) {
+        if (!signal.aborted) {
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true })
+          );
+        }
+        return signal.reason.message;
+      },
+      ping() {
+        return "pong";
+      },
+    };
+    const server = createActorConnection(a, { actors: { api } });
+    const client = createActorConnection<{ api: typeof api & { missing(): void } }>(b);
+    const deadline = AbortSignal.timeout(5000);
+    try {
+      await waitWithSignal(Promise.all([server.ready, client.ready]), deadline);
+      const remote = client.actor("api");
+      await assertRejects(() => waitWithSignal(remote.fail(), deadline), Error, "bad argument");
+      await assertRejects(
+        () => waitWithSignal(remote.missing(), deadline),
+        Error,
+        "No such RPC method",
+      );
+      const items = await waitWithSignal(remote.items(), deadline);
+      const iterator = items[Symbol.asyncIterator]();
+      assertEquals((await waitWithSignal(iterator.next(), deadline)).value, 1);
+      await assertRejects(() => waitWithSignal(iterator.next(), deadline), Error, "stream failed");
+      const controller = new AbortController();
+      const reason = remote.reason(controller.signal);
+      controller.abort(new Error("cancelled"));
+      assertEquals(await waitWithSignal(reason, deadline), "cancelled");
+      assertEquals(await waitWithSignal(remote.ping(), deadline), "pong");
+    } finally {
+      client.close();
+      server.close();
+      await Promise.all([server.completion, client.completion]);
+    }
+  });
   Deno.test(kind + " shares the actor channel budget with AbortSignal channels", async () => {
     await exercise(native, { maxChannels: 2 }, async ({ actor, closed, calls }) => {
       const first = new AbortController();
@@ -188,4 +250,133 @@ Deno.test("unclaimed native transfers terminate the restricted transport", async
     main.port2.close();
     side.port2.close();
   }
+});
+
+Deno.test("restricted errors charge native fields and reject invalid wire shapes", () => {
+  const mux = createMux(() => {}, { peerLimits: {} });
+  for (
+    const ctor of [Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError]
+  ) {
+    mux.deliver(new ctor("failure", { cause: new Error("nested") }));
+    assert(!mux.closed);
+  }
+  mux.deliver({ __wCodec: "error", name: "CustomError", message: "message" });
+  assert(!mux.closed);
+  mux.close();
+  let deep: unknown = null;
+  for (let i = 0; i < 65; i++) deep = [deep];
+  for (
+    const value of [
+      deep,
+      Array(2),
+      new Date(),
+      new Map(),
+      new Set(),
+      new SharedArrayBuffer(1),
+      Object.assign(new Error(), { extra: 1 }),
+      new Error("large", { cause: new Uint8Array(DEFAULT_PEER_LIMITS.maxFrameBytes) }),
+      { __wCodec: "error", name: 1, message: "x" },
+      { __wCodec: "error", name: "Error", message: {} },
+      { __wCodec: "error", name: "Error", message: "x", stack: 42 },
+      { __wCodec: "error", name: "Error", message: "x", props: {} },
+    ]
+  ) {
+    const peer = createMux(() => {}, { peerLimits: {} });
+    peer.deliver(value);
+    assertInstanceOf(peer.reason, ActorTransportError);
+  }
+});
+
+Deno.test("framed peers reject oversized prefixes before receiving a body", async () => {
+  for (const peerLimits of [{}, { maxChannels: 8 }, { maxFrameBytes: 128 }]) {
+    const maximum = peerLimits.maxFrameBytes ?? DEFAULT_PEER_LIMITS.maxFrameBytes;
+    const header = new Uint8Array(4);
+    new DataView(header.buffer).setUint32(0, maximum + 1, true);
+    const transport = framedTransport(
+      new ReadableStream({
+        start(c) {
+          c.enqueue(header);
+        },
+      }),
+      new WritableStream(),
+      { peerLimits },
+    );
+    const done = Promise.withResolvers<unknown>();
+    transport.onClose(done.resolve);
+    try {
+      const reason = await waitWithSignal(done.promise, AbortSignal.timeout(5000));
+      assertInstanceOf(reason, Error);
+      assert(reason.message.includes("exceeds maxFrame " + maximum));
+    } finally {
+      transport.close();
+      await transport.completion;
+    }
+  }
+  for (const maxFrame of [NaN, 0, -1]) {
+    assertThrows(() => createDecoder({ maxFrame }), RangeError);
+    assertThrows(
+      () =>
+        framedTransport(new ReadableStream(), new WritableStream(), {
+          peerLimits: { maxFrameBytes: maxFrame },
+        }),
+      RangeError,
+    );
+  }
+});
+
+Deno.test("restricted native mailboxes reserve offers and replay each exactly once", () => {
+  for (const mode of ["claim", "overflow", "extra", "unclaimed"]) {
+    const endpoint: import("./core/transport.ts").MessageEndpoint = {
+      onmessage: null,
+      onmessageerror: null,
+      postMessage() {},
+    };
+    const transport = fromMessagePort(endpoint, { peerLimits: { maxChannels: 1 } });
+    const side = new MessageChannel();
+    try {
+      endpoint.onmessage?.(
+        new MessageEvent("message", {
+          data: mode === "extra" ? {} : { type: "__open-actor", port: side.port1 },
+          ports: [side.port1],
+        }),
+      );
+      if (mode === "extra") {
+        assertInstanceOf(transport.reason, ActorTransportError);
+        assertEquals(transport.reason.code, "protocol");
+        continue;
+      }
+      assert(!transport.closed);
+      if (mode === "overflow") {
+        assertThrows(() => transport.openChannel(), ActorTransportError);
+        continue;
+      }
+      let claimed = false;
+      transport.onMessage(({ ports }) => {
+        if (mode === "claim") claimed = !!transport.acceptPort?.(ports[0]);
+      });
+      assertEquals(claimed, mode === "claim");
+      assertEquals(transport.closed, mode === "unclaimed");
+    } finally {
+      transport.close();
+      side.port2.close();
+    }
+  }
+});
+
+Deno.test("unbound mux channels share a byte budget and release it on drain and close", () => {
+  const mux = createMux(() => {}, { peerLimits: {} });
+  const value = new Uint8Array(500 * 1024);
+  for (const ch of [1, 2, 3]) mux.deliver({ __mux: "open", ch });
+  const fill = (ch: number) => {
+    for (let i = 0; i < 8; i++) mux.deliver({ __mux: "data", ch, value });
+    assert(!mux.closed);
+  };
+  fill(1);
+  mux.claimOrphan(1)?.onMessage(() => {});
+  fill(2);
+  mux.deliver({ __mux: "close", ch: 2 });
+  fill(3);
+  mux.deliver(value);
+  assertInstanceOf(mux.reason, ActorTransportError);
+  assertEquals(mux.reason.code, "capacity");
 });

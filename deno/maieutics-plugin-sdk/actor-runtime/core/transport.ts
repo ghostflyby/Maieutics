@@ -31,7 +31,7 @@ export interface Transport extends Lifetime {
 }
 export interface TransportOptions {
   /** Enforce connection-wide admission before dispatching untrusted Actor frames. */
-  peerLimits?: ActorPeerLimits;
+  peerLimits?: Partial<ActorPeerLimits>;
   onClosed?: (reason: unknown) => void;
   maxChannels?: number;
   maxBufferedMessages?: number;
@@ -49,11 +49,16 @@ export interface MessageEndpoint {
   start?(): void;
 }
 
+const defaultPendingBytes = 4 * 1024 * 1024;
+
 /** Native structured-clone transport; the owning host supplies peer-death detection. */
 export function fromMessagePort(port: MessageEndpoint, options: TransportOptions = {}): Transport {
   const life = createLifetime();
   const channels = new Set<Channel>();
-  const buffered: TransportMessage[] = [];
+  const buffered: Array<{ message: TransportMessage; offered?: Set<MessagePort>; bytes: number }> =
+    [];
+  let reserved = 0;
+  let bufferedBytes = 0;
   const guard = options.peerLimits && new PeerGuard(options.peerLimits);
   const maxChannels = Math.min(
     positiveLimit(options.maxChannels, 1024),
@@ -63,7 +68,7 @@ export function fromMessagePort(port: MessageEndpoint, options: TransportOptions
   let handler: ((ev: TransportMessage) => void) | undefined;
   let channelHandler: ((channel: Channel) => void) | undefined;
   const track = (channel: Channel): Channel => {
-    if (channels.size >= maxChannels) {
+    if (channels.size + reserved >= maxChannels) {
       channel.close();
       const error = new ActorTransportError("capacity", "Actor channel budget exceeded");
       life.close(error);
@@ -82,7 +87,9 @@ export function fromMessagePort(port: MessageEndpoint, options: TransportOptions
       const close of [
         () => port.close?.(),
         ...[...channels].map((channel) => () => channel.close(reason)),
-        ...buffered.flatMap((frame) => frame.ports.map((peer) => () => peer.close())),
+        ...buffered.flatMap((frame) =>
+          [...frame.offered ?? frame.message.ports].map((peer) => () => peer.close())
+        ),
       ]
     ) {
       try {
@@ -97,27 +104,52 @@ export function fromMessagePort(port: MessageEndpoint, options: TransportOptions
   });
   if (options.onClosed) life.onClose(options.onClosed);
   let available: Set<MessagePort> | undefined;
-  const receive = (ev: MessageEvent<unknown>, dispatch: () => void) => {
+  const dispatchOffered = (offered: Set<MessagePort> | undefined, dispatch: () => void) => {
+    const previous = available;
+    available = offered;
+    try {
+      dispatch();
+      if (offered?.size) throw new ActorTransportError("protocol", "Unclaimed Actor port");
+    } finally {
+      available = previous;
+      if (offered) { for (const peer of offered) peer.close(); }
+    }
+  };
+  const receive = (ev: MessageEvent<unknown>, dispatch?: () => void) => {
     if (life.closed) return;
     try {
-      if (guard) {
-        guard.admit();
-        available = guard.validate(ev.data, true).ports;
-        if (channels.size + available.size > maxChannels) {
+      guard?.admit();
+      const checked = guard?.validate(ev.data, true);
+      const offered = checked?.ports;
+      if (offered) {
+        if (channels.size + reserved + offered.size > maxChannels) {
           throw new ActorTransportError("capacity", "Actor channel budget exceeded");
         }
-        if (ev.ports.some((port) => !available?.has(port))) {
+        if (ev.ports.some((port) => !offered.has(port))) {
           throw new ActorTransportError("protocol", "Unexpected Actor port transfer");
         }
       }
-      dispatch();
-      if (available?.size) throw new ActorTransportError("protocol", "Unclaimed Actor port");
+      if (dispatch) return dispatchOffered(offered, dispatch);
+      if (!guard && ev.data == null && ev.ports.length === 1) {
+        channelHandler?.(track(wrapPort(ev.ports[0])));
+        return;
+      }
+      const message = { data: ev.data, ports: ev.ports };
+      const current = handler;
+      if (current) return dispatchOffered(offered, () => current(message));
+      const bytes = checked?.bytes ?? 0;
+      if (
+        buffered.length >= maxBuffered ||
+        bufferedBytes + bytes > Math.max(defaultPendingBytes, guard?.limits.maxFrameBytes ?? 0)
+      ) {
+        throw new ActorTransportError("capacity", "Actor inbound mailbox exceeded");
+      }
+      reserved += offered?.size ?? 0;
+      bufferedBytes += bytes;
+      buffered.push({ message, offered, bytes });
     } catch (error) {
       if (guard) { for (const peer of ev.ports) peer.close(); }
       life.close(protocolFailure(error));
-    } finally {
-      if (available) { for (const peer of available) peer.close(); }
-      available = undefined;
     }
   };
   const acceptPort = (peer: MessagePort, options?: ChannelOptions) => {
@@ -128,18 +160,7 @@ export function fromMessagePort(port: MessageEndpoint, options: TransportOptions
     }
     return track(wrapPort(peer, options, receive));
   };
-  port.onmessage = (ev: MessageEvent<unknown>) =>
-    receive(ev, () => {
-      if (!guard && ev.data == null && ev.ports.length === 1) {
-        channelHandler?.(track(wrapPort(ev.ports[0])));
-      } else if (handler) handler({ data: ev.data, ports: ev.ports });
-      else {
-        if (buffered.length >= maxBuffered) {
-          throw new ActorTransportError("capacity", "Actor inbound mailbox exceeded");
-        }
-        buffered.push({ data: ev.data, ports: ev.ports });
-      }
-    });
+  port.onmessage = (ev) => receive(ev);
   port.onmessageerror = () =>
     life.close(new ActorTransportError("decode", "Actor MessagePort decoding failed"));
   port.start?.();
@@ -174,7 +195,9 @@ export function fromMessagePort(port: MessageEndpoint, options: TransportOptions
         const next = buffered.shift();
         if (next) {
           try {
-            h(next);
+            reserved -= next.offered?.size ?? 0;
+            bufferedBytes -= next.bytes;
+            dispatchOffered(next.offered, () => h(next.message));
           } catch (error) {
             life.close(protocolFailure(error));
           }
@@ -186,7 +209,7 @@ export function fromMessagePort(port: MessageEndpoint, options: TransportOptions
     },
     openChannel(channelOptions) {
       if (life.closed) throw life.reason;
-      if (channels.size >= maxChannels) {
+      if (channels.size + reserved >= maxChannels) {
         const error = new ActorTransportError("capacity", "Actor channel budget exceeded");
         life.close(error);
         throw error;
@@ -202,7 +225,7 @@ export function fromMessagePort(port: MessageEndpoint, options: TransportOptions
 
 interface MuxChannel extends Channel {
   readonly _ch: number;
-  deliver(value: unknown): void;
+  deliver(value: unknown, bytes: number): void;
 }
 export interface Mux extends Lifetime {
   /** Local inbound limits shared by control, actor and codec traffic, if restricted. */
@@ -231,8 +254,17 @@ function buildMux(
   const channels = new Map<number, MuxChannel>();
   const pending = new Set<number>();
   const orphaned = new Set<number>();
-  const buffered: TransportMessage[] = [];
+  const buffered: Array<{ message: TransportMessage; bytes: number }> = [];
   let bufferedCount = 0;
+  let bufferedBytes = 0;
+  const byteLimit = Math.max(defaultPendingBytes, guard?.limits.maxFrameBytes ?? 0);
+  const reserve = (bytes: number) => {
+    if (bufferedCount >= maxBuffered || bufferedBytes + bytes > byteLimit) {
+      throw new ActorTransportError("capacity", "Actor inbound mailbox exceeded");
+    }
+    bufferedCount++;
+    bufferedBytes += bytes;
+  };
 
   const maxChannels = Math.min(
     positiveLimit(options.maxChannels, 1024),
@@ -259,13 +291,14 @@ function buildMux(
       throw new ActorTransportError("capacity", "Actor channel budget exceeded");
     }
     const channelLife = createLifetime();
-    const messages: unknown[] = [];
+    const messages: Array<{ value: unknown; bytes: number }> = [];
     let inbound: ((value: unknown) => void) | undefined;
     channelLife.onClose(() => {
       channels.delete(ch);
       pending.delete(ch);
       orphaned.delete(ch);
       bufferedCount -= messages.length;
+      for (const message of messages) bufferedBytes -= message.bytes;
       messages.length = 0;
       if (!life.closed) send({ __mux: "close", ch } satisfies MuxFrame);
     });
@@ -293,23 +326,23 @@ function buildMux(
       onMessage(h) {
         inbound = h;
         while (messages.length && !channelLife.closed) {
+          const next = messages.shift();
+          if (!next) break;
           bufferedCount--;
+          bufferedBytes -= next.bytes;
           try {
-            h(messages.shift());
+            h(next.value);
           } catch (error) {
             life.close(protocolFailure(error));
           }
         }
       },
-      deliver(value) {
+      deliver(value, bytes) {
         if (channelLife.closed) return;
         if (inbound) inbound(value);
         else {
-          if (bufferedCount >= maxBuffered) {
-            throw new ActorTransportError("capacity", "Actor inbound mailbox exceeded");
-          }
-          messages.push(value);
-          bufferedCount++;
+          reserve(bytes);
+          messages.push({ value, bytes });
         }
       },
     };
@@ -330,7 +363,7 @@ function buildMux(
     pending.clear();
     orphaned.clear();
     buffered.length = 0;
-    bufferedCount = 0;
+    bufferedCount = bufferedBytes = 0;
     if (errors.length) throw aggregateFailures(errors, "Actor Mux cleanup failed");
   });
   if (options.onClosed) life.onClose(options.onClosed);
@@ -338,7 +371,7 @@ function buildMux(
     if (life.closed) return;
     try {
       if (!queued) guard?.admit();
-      guard?.validate(frame);
+      const bytes = guard?.validate(frame).bytes ?? 0;
       if (typeof frame === "object" && frame !== null && "__mux" in frame) {
         const f = frame as MuxFrame;
         if (!Number.isSafeInteger(f.ch) || f.ch < 0) {
@@ -361,18 +394,15 @@ function buildMux(
         }
         if (f.__mux === "data") {
           // The peer may reply before its open acknowledgement is delivered.
-          channels.get(f.ch)?.deliver(f.value);
+          channels.get(f.ch)?.deliver(f.value, bytes);
           return;
         }
         throw new ActorTransportError("protocol", "Unknown Actor channel control");
       }
       if (handler) handler({ data: frame, ports: [] });
       else {
-        if (bufferedCount >= maxBuffered) {
-          throw new ActorTransportError("capacity", "Actor inbound mailbox exceeded");
-        }
-        buffered.push({ data: frame, ports: [] });
-        bufferedCount++;
+        reserve(bytes);
+        buffered.push({ message: { data: frame, ports: [] }, bytes });
       }
     } catch (error) {
       life.close(protocolFailure(error));
@@ -401,7 +431,8 @@ function buildMux(
         if (next) {
           bufferedCount--;
           try {
-            h(next);
+            bufferedBytes -= next.bytes;
+            h(next.message);
           } catch (error) {
             life.close(protocolFailure(error));
           }
@@ -447,7 +478,7 @@ export function messageTransport(options: MessageTransportOptions): MessageTrans
   const guard = options.peerLimits && new PeerGuard(options.peerLimits);
   const mux = buildMux(options.send, options, guard, true);
   const maxPending = positiveLimit(options.maxPendingMessages, 128);
-  const maxBytes = positiveLimit(options.maxPendingBytes, 4 * 1024 * 1024);
+  const maxBytes = positiveLimit(options.maxPendingBytes, defaultPendingBytes);
   const queue: Array<{ value: unknown; size: number }> = [];
   let pendingBytes = 0;
   let processing = false;

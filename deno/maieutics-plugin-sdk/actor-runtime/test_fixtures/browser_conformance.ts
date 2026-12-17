@@ -168,6 +168,48 @@ export async function runBrowserConformance(
       await Promise.all([localClient.completion, localServer.completion]);
     }
     passed.push("native MessageChannel transport");
+    const limited = new MessageChannel();
+    const peerLimits = {
+      maxChannels: 1,
+      maxMessagesPerSecond: 32,
+      maxConcurrentCalls: 2,
+      maxFrameBytes: 1024,
+    };
+    const api = {
+      read: (signal: AbortSignal) => signal.aborted,
+      fail() {
+        throw new Error("expected failure");
+      },
+    };
+    const server = createActorConnection(fromMessagePort(limited.port1, { peerLimits }), {
+      actors: { api },
+    });
+    const client = createActorConnection<{ api: typeof api }>(
+      fromMessagePort(limited.port2, {
+        peerLimits: { ...peerLimits, maxChannels: 2, maxFrameBytes: 65536 },
+      }),
+    );
+    try {
+      await client.ready;
+      const failure = await client.actor("api").fail().catch((error: unknown) => error);
+      assert(
+        failure instanceof Error && failure.message.includes("expected failure"),
+        "Restricted RPC error delivery",
+      );
+      const pending = client.actor("api").read(new AbortController().signal).catch(() => {});
+      const reason = await server.closed;
+      assert(
+        reason instanceof Error && reason.message.includes("channel budget"),
+        "Native codec port must count against the Actor budget",
+      );
+      client.close();
+      await pending;
+    } finally {
+      client.close();
+      server.close();
+      await Promise.all([client.completion, server.completion]);
+    }
+    passed.push("restricted native Actor codec channels");
     const worker = new Worker(workerUrl, { type: "module" });
     const workerActor = await spawn<typeof WorkerModule.rpc>(worker);
     try {

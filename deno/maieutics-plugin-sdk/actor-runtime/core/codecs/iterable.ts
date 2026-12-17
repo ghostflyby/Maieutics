@@ -122,10 +122,12 @@ function decode(
   placeholder: { port?: MessagePort; token?: unknown },
   ctx: DecodeContext,
 ): AsyncIterable<unknown> {
-  const channel = placeholder.port !== undefined ? connectChannel(placeholder.port) : connectToken(
-    ctx.transport,
-    placeholder.token as { __mux: "open"; ch: number },
-  );
+  const channel = placeholder.port !== undefined
+    ? (ctx.transport.acceptPort ?? connectChannel)(placeholder.port)
+    : connectToken(
+      ctx.transport,
+      placeholder.token as { __mux: "open"; ch: number },
+    );
   ctx.registry.registerChannel(channel, ctx.transport);
   const state = getState(ctx);
   let failFn: () => void = () => {};

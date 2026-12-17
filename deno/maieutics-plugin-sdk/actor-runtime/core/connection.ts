@@ -39,9 +39,19 @@ export function createActorConnection<T extends { [K in keyof T]: RpcApi }>(
   transport: Transport,
   options: ActorConnectionOptions = {},
 ): ActorConnection<T> {
+  const limits = transport.peerLimits;
+  if (limits && options.codecs?.length) {
+    const error = new ActorTransportError(
+      "protocol",
+      "Restricted Actor connections forbid custom codecs",
+    );
+    transport.close(error);
+    throw error;
+  }
   const registry = new PayloadCodecRegistry();
   for (const codec of options.codecs ?? []) registry.register(codec);
   for (const codec of [iterableCodec, errorCodec, abortSignalCodec, callbackCodec]) {
+    if (limits && codec === callbackCodec) continue;
     if (!registry.has(codec.tag)) registry.register(codec);
   }
   const maxPending = positiveLimit(options.maxPendingCalls, 1024);
@@ -129,10 +139,12 @@ export function createActorConnection<T extends { [K in keyof T]: RpcApi }>(
         return;
       }
       if (frame.type !== "request") return; // future control frames are tolerated
-      if (!isRequest(frame) || dispatches.size >= maxPending) {
-        close(
-          new ActorTransportError("protocol", "Invalid Actor request or dispatch budget exceeded"),
-        );
+      if (!isRequest(frame)) {
+        close(new ActorTransportError("protocol", "Invalid Actor request"));
+        return;
+      }
+      if (dispatches.size >= Math.min(maxPending, limits?.maxConcurrentCalls ?? Infinity)) {
+        close(new ActorTransportError("capacity", "Actor dispatch budget exceeded"));
         return;
       }
       observe(
@@ -180,10 +192,12 @@ export function createActorConnection<T extends { [K in keyof T]: RpcApi }>(
         if (!ready || typeof data.name !== "string") {
           throw new ActorTransportError("protocol", "Actor opened before handshake");
         }
-        const channel = data.port instanceof MessagePort ? connectChannel(data.port) : connectToken(
-          transport,
-          data.token as { __mux: "open"; ch: number },
-        );
+        const channel = data.port instanceof MessagePort
+          ? (transport.acceptPort ?? connectChannel)(data.port)
+          : connectToken(
+            transport,
+            data.token as { __mux: "open"; ch: number },
+          );
         serve(data.name, channel);
       }
     } catch (error) {

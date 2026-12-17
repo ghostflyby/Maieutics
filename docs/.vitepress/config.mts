@@ -20,6 +20,7 @@ export default defineConfig({
           { text: "Workspace resources", link: "/guides/workspace" },
           { text: "Management commands", link: "/guides/commands" },
           { text: "Plugin authoring", link: "/guides/plugin-authoring" },
+          { text: "Plugin API reference", link: "/guides/plugin-api" },
         ],
       },
     ],

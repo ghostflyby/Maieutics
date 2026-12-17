@@ -15,6 +15,7 @@ test("The deployed index addresses the original Markdown for each public route",
   );
   assert.ok(pages.includes("index.html"));
   assert.equal(existsSync(new URL("actor-and-host-follow-ups.html", output)), false);
+  assert.equal(existsSync(new URL("deferred-js-actor-boundaries.html", output)), false);
   for (const page of pages) {
     assert.ok(page === "index.html" || page.startsWith("guides/"), `Unexpected published page: ${page}`);
     const mirror = page.replace(/\.html$/, ".md");

@@ -1,6 +1,6 @@
 # Actor Runtime & Host Deferred Follow-Ups
 
-This short note tracks the optional refinements intentionally deferred from the completed [Actor Runtime & Host Refactoring](archive/actor-and-host-refactoring.md). Untrusted and Kestrel-relayed JS Actor boundaries remain tracked separately in [Future JS Actor Boundaries](future-js-actor-boundaries.md).
+This short note tracks the optional refinements intentionally deferred from the completed [Actor Runtime & Host Refactoring](archive/actor-and-host-refactoring.md). Untrusted and Kestrel-relayed JS Actor adoption boundaries remain tracked separately in [Deferred JS Actor Boundaries](deferred-js-actor-boundaries.md).
 
 ## 1. VS Code Webview Live State via `ReactiveRef<T>`
 

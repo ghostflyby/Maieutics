@@ -21,7 +21,7 @@ Evolving architecture plans and historical design records stay in the repository
 
 Other active architecture notes:
 
-- [Actor Runtime & Host Refactoring](https://github.com/ghostflyby/Maieutics/blob/main/docs/actor-and-host-refactoring.md) — active refactoring plan for trusted JS bidirectional Actor boundaries (Deno host/workers and VS Code Extension Host ↔ Webview), plugin SDK, and `PluginHostManager`.
+- [Actor Runtime & Host Deferred Follow-Ups](https://github.com/ghostflyby/Maieutics/blob/main/docs/actor-and-host-follow-ups.md) — optional refinements deferred from the completed Actor and plugin host refactoring (`ReactiveRef<T>` Webview live state, Kestrel binary attachment proxy, storage pool affinity, and final `PluginHostManager` read-path cleanup).
 - [Future JS Actor Boundaries](https://github.com/ghostflyby/Maieutics/blob/main/docs/future-js-actor-boundaries.md) — reserved architecture notes and untrusted-peer prerequisites for deferred JS Actor boundaries (component worker, sandboxed plugin page `iframe`, and Kestrel-relayed plugin worker ↔ frontend channels).
 - [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md) — completed GUI Agent design documents, migration plans, and Architecture Decision Records (ADRs 0001–0059).
 

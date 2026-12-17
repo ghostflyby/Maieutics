@@ -323,10 +323,7 @@ internal sealed partial class PluginHostManager
     {
         try
         {
-            Task connected;
-            lock (_gate)
-                connected = Socket is { State: System.Net.WebSockets.WebSocketState.Open }
-                    ? Task.CompletedTask : _hostConnectionAttached.Task;
+            var connected = _connection.WhenConnected;
             // Provider declarations are the authority: do not lose the first run's prompt
             // because a cold worker has not published its registry frame yet.
             await connected.WaitAsync(budget).ConfigureAwait(false);

@@ -1,9 +1,7 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 using System.Net.WebSockets;
-using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
+using static Maieutics.Plugins.PluginHostConnection;
 using System.Threading.Channels;
 using Maieutics.Control;
 using Maieutics.DenoExecution;
@@ -170,35 +168,6 @@ internal sealed partial class PluginHostManager(
         "ide_diagnostics", "ide_hover", "ide_navigate", "ide_document_symbols", "ide_workspace_symbols", "ide_request"
     };
 
-    private const int EnvelopeVersion = 1;
-
-    // 30s: the extension-point channel also covers on-demand worker starts
-    // (ADR 0035) — a cold spawn's handshake rides the same budget.
-    private static readonly TimeSpan InvokeTimeout = TimeSpan.FromSeconds(30);
-
-    /// <summary>The allowance added to a *declared* per-call budget so the caller's wait covers
-    /// an on-demand worker start (ADR 0035) rather than charging that startup to the call. A
-    /// tool declaration's timeout is the handler's budget — the worker enforces it from the
-    /// moment the handler begins — so the kernel needs a bound that cannot fire first.
-    ///
-    /// It applies only when a caller supplied its own budget. Every other extension-point call
-    /// (discovery, skills, triggers, hooks) has no declared handler budget to protect, and its
-    /// existing ceiling already includes a cold spawn by design; adding the allowance there
-    /// would silently double how long a wedged call blocks.</summary>
-    private static readonly TimeSpan WorkerStartAllowance = TimeSpan.FromSeconds(30);
-
-    /// <summary>The longest wait the kernel applies to one extension-point call.</summary>
-    private static TimeSpan CallWaitBudget(TimeSpan? timeout)
-    {
-        // No caller budget: the default already covers a cold start, so it is the ceiling.
-        if (timeout is not { } handlerBudget) return InvokeTimeout;
-        return handlerBudget + WorkerStartAllowance;
-    }
-
-    /// <summary>The best-effort budget for delivering one cancel instruction. It must never
-    /// extend the caller's own deadline or host shutdown, so it is deliberately short.</summary>
-    private static readonly TimeSpan CallCancellationBudget = TimeSpan.FromSeconds(2);
-
     /// <summary>Idle grace before an unreferenced worker is reclaimed
     /// (ADR 0035); MAIEUTICS_PLUGIN_IDLE_GRACE_MS overrides (milliseconds).</summary>
     private static int ReadIdleGraceMs()
@@ -235,11 +204,6 @@ internal sealed partial class PluginHostManager(
     /// Internal so tests advancing a fake time provider step past exactly this window.</summary>
     internal static readonly TimeSpan PluginReloadDebounce = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>How long a <c>host.repl.derive</c> instruction waits for the host's spawned /
-    /// deriveFailed report before the derive is treated as failed (bounded by the session
-    /// factory's startup timeout, which is the overall start budget).</summary>
-    private static readonly TimeSpan ReplDeriveTimeout = TimeSpan.FromSeconds(15);
-
     private readonly DenoReplOptions _denoOptions = denoOptions ?? throw new ArgumentNullException(nameof(denoOptions));
     private readonly PluginWorkspaceCapabilities? _workspaceCapabilities = workspaceCapabilities;
     private readonly PluginModelCapabilities? _modelCapabilities = modelCapabilities;
@@ -270,17 +234,7 @@ internal sealed partial class PluginHostManager(
     /// EnsureStoppedAsync call must not set this — that would make every restart abort.)</summary>
     private bool _externallyStopped;
 
-    /// <summary>Internal test observability: completed by the detach finally of the live host
-    /// connection, in the same locked section that clears the attach slot. Replaced with a fresh
-    /// source when a connection is accepted, so the property always reflects the current
-    /// connection (see <see cref="HostConnectionReleased"/>).</summary>
-    private TaskCompletionSource _hostConnectionReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    /// <summary>Internal test observability: completed when a host connection is accepted, in
-    /// the same locked section that installs the socket. Swapped for a fresh source at the
-    /// accept and again when the live connection detaches, so the property always reflects the
-    /// next accept (see <see cref="HostConnectionAttached"/>).</summary>
-    private TaskCompletionSource _hostConnectionAttached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly PluginHostConnection _connection = new(logger);
 
     private readonly ILogger<PluginHostManager> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -289,10 +243,6 @@ internal sealed partial class PluginHostManager(
 
     private readonly PluginHostModule _modules = modules ?? throw new ArgumentNullException(nameof(modules));
 
-    /// <summary>Completions for in-flight <c>host.invoke</c> extension point calls, keyed by
-    /// correlation id. A <c>host.invokeResult</c> / <c>host.invokeError</c> response for the same
-    /// correlation id completes the matching call (the retired <c>extension.invoke</c> protocol
-    /// used the same pending/complete shape; only the message family changed).</summary>
     /// <summary>Resolves whether one loaded plugin declared content observation in its
     /// inspections section (ADR 0032): a post-invoke hook on a plugin without the declaration
     /// fires without the result payload. Unknown plugin ids report false.</summary>
@@ -306,22 +256,6 @@ internal sealed partial class PluginHostManager(
         }
     }
 
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<ExtensionCallOutcome>> _pendingInvokes =
-        new(StringComparer.Ordinal);
-
-    /// <summary>Completions for in-flight <c>host.repl.derive</c> instructions, keyed by
-    /// <c>sessionId\0generation</c>. A <c>host.repl.spawned</c> report for the same session and
-    /// generation completes the <see cref="ReplDeriveOutcome.Spawned"/> branch (the host has
-    /// registered the pid + broker policy and may have exited already); a
-    /// <c>host.repl.deriveFailed</c> report completes it with the failure so the session factory
-    /// can surface or downgrade. The host reports no correlation id (B5a), so matching is by
-    /// session and generation — a report for a session/generation no derivation is waiting on is
-    /// ignored (a spontaneous host-derived REPL still registers its pid through
-    /// <see cref="RegisterHostRepl"/>).</summary>
-    private const int OutboundCapacity = 512;
-
-    private Channel<byte[]>? _outbound;
-    private Task? _outboundWriter;
     private readonly List<Task> _capabilityCalls = [];
 
     private readonly Dictionary<string, IReadOnlyList<string>> _capabilityGrants =
@@ -416,9 +350,6 @@ internal sealed partial class PluginHostManager(
         }
     }
 
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<ReplDeriveOutcome>> _pendingDerives =
-        new(StringComparer.Ordinal);
-
     private readonly List<PluginRegistration> _registrations = [];
     private readonly List<PluginRegistration> _hostRegistrations = [];
 
@@ -490,36 +421,8 @@ internal sealed partial class PluginHostManager(
         }
     }
 
-    /// <summary>Internal test observability: completes when the live host connection's receive
-    /// loop releases the attach slot — the same locked transition that clears the slot, so an
-    /// awaited task guarantees a subsequent attach is accepted. A fresh source is installed when
-    /// a connection is accepted, so the property always reflects the current connection: capture
-    /// the task before detaching and await it after, instead of racing re-attach attempts against
-    /// the asynchronous unwind (until the old loop's finally runs, refusals complete instantly and
-    /// an attempt-count retry loop spins without ever waiting). Await it under the caller's
-    /// deadline.</summary>
-    internal Task HostConnectionReleased
-    {
-        get
-        {
-            lock (_gate) return _hostConnectionReleased.Task;
-        }
-    }
-
-    /// <summary>Internal test observability: completes when a live host connection is accepted —
-    /// the same locked transition that installs the socket — so an awaited task proves the
-    /// attach (and with it the connected status) without polling <c>GetStatus()</c>. The
-    /// completed source is replaced in the same lock section, and a fresh source is installed
-    /// again when the current connection detaches, so the property always reflects the next
-    /// accept: capture the task before triggering the attach and await it under the caller's
-    /// deadline.</summary>
-    internal Task HostConnectionAttached
-    {
-        get
-        {
-            lock (_gate) return _hostConnectionAttached.Task;
-        }
-    }
+    internal Task HostConnectionReleased => _connection.HostConnectionReleased;
+    internal Task HostConnectionAttached => _connection.HostConnectionAttached;
 
     /// <summary>
     ///     Publishes the latest registry snapshot produced by the plugin host so tests can wait for a
@@ -596,8 +499,6 @@ internal sealed partial class PluginHostManager(
     private IReadOnlySet<string> _reservedToolNames = new HashSet<string>(StringComparer.Ordinal);
     private Task? _starting;
     private Task? _stopping;
-    private WebSocket? Socket { get; set; }
-
     private string HostId { get; } = $"host-{Guid.NewGuid():N}"[..12];
 
     public async ValueTask DisposeAsync()
@@ -828,7 +729,7 @@ internal sealed partial class PluginHostManager(
         {
             pluginCount = _descriptors.Count;
             registrationCount = _registrations.Count;
-            controlConnected = Socket?.State == WebSocketState.Open;
+            controlConnected = _connection.Socket?.State == WebSocketState.Open;
             pendingApprovals = _approvalStates.Values.Count(static state =>
                 state is PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency);
         }
@@ -1074,7 +975,7 @@ internal sealed partial class PluginHostManager(
         EnsureContributionEngine();
         EnsureToolCoordinator();
 
-        // Publication stays under one lock: a concurrent GetStatus/PushAsync reader must
+        // Publication stays under one lock: a concurrent GetStatus/_connection.PushAsync reader must
         // never observe a half-replaced registry.
         lock (_gate)
         {
@@ -1972,7 +1873,7 @@ internal sealed partial class PluginHostManager(
         CancellationToken lifetimeToken;
         lock (_gate)
         {
-            socket = Socket;
+            socket = _connection.Socket;
             lifetimeToken = _lifetime.Token;
         }
 
@@ -1988,7 +1889,7 @@ internal sealed partial class PluginHostManager(
 
         try
         {
-            var delivered = await PushAsync(
+            var delivered = await _connection.PushAsync(
                 socket,
                 new ReplEnvelope(
                     EnvelopeVersion,
@@ -2072,97 +1973,8 @@ internal sealed partial class PluginHostManager(
                 "plugin_disabled",
                 $"Plugin '{pluginId}' is disabled ({extensionPoint}).");
 
-        var correlationId = Guid.NewGuid().ToString("N");
-        var tcs = new TaskCompletionSource<ExtensionCallOutcome>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingInvokes[correlationId] = tcs;
-        try
-        {
-            // Built inside the guard: a stop that disposed the generation's lifetime source
-            // between the call's entry and this line is a host that is gone, reported as the
-            // typed unavailable outcome below instead of an ObjectDisposedException escaping
-            // the invoke path (AGENTS.md invariant 18).
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-            // The caller's budget is the handler's, so the wait adds the startup allowance on
-            // top: a short declaration must not time out because the worker was cold.
-            budget.CancelAfter(CallWaitBudget(timeout));
-            await using var registration = budget.Token.Register(
-                static state => (state as TaskCompletionSource<ExtensionCallOutcome>)?.TrySetCanceled(),
-                tcs);
-            var payload = new HostInvokePayload(pluginId, exportName, extensionPoint, request);
-            var delivered = await PushAsync(
-                Socket ?? throw new InvalidOperationException("The plugin host is not connected."),
-                new ReplEnvelope(
-                    EnvelopeVersion,
-                    ReplMessageType.HostInvoke,
-                    correlationId,
-                    JsonSerializer.SerializeToElement(payload, ReplControlJsonContext.Default.HostInvokePayload)),
-                budget.Token).ConfigureAwait(false);
-            if (!delivered)
-                return ExtensionCallOutcome.Error(
-                    "plugin_unavailable",
-                    $"The plugin host connection is not available ({extensionPoint}).");
-            return await tcs.Task.WaitAsync(budget.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
-        {
-            if (cancellableCallId is not null)
-                await RequestCallCancellationAsync(pluginId, exportName, cancellableCallId).ConfigureAwait(false);
-            return ExtensionCallOutcome.Error(
-                "plugin_unavailable",
-                "The plugin host stopped before the call completed.");
-        }
-        catch (ObjectDisposedException)
-        {
-            // The generation's lifetime source was disposed by StopCoreAsync while this call
-            // was in flight: the host is gone, and the failure stays recoverable within the
-            // turn (AGENTS.md invariant 18) instead of surfacing as a raw exception.
-            return ExtensionCallOutcome.Error(
-                "plugin_unavailable",
-                "The plugin host stopped before the call completed.");
-        }
-        catch (OperationCanceledException) when (cancellableCallId is not null)
-        {
-            // Either the caller cancelled (turn cancellation) or the per-call budget
-            // expired. The worker still holds the handler, so propagate the abort before
-            // surfacing the outcome.
-            await RequestCallCancellationAsync(pluginId, exportName, cancellableCallId).ConfigureAwait(false);
-            throw;
-        }
-        finally
-        {
-            _pendingInvokes.TryRemove(KeyValuePair.Create(correlationId, tcs));
-        }
-    }
-
-    /// <summary>Posts one best-effort cancel instruction for a call the kernel stopped waiting
-    /// on. Bounded by its own short budget so shutdown can never be extended by a stalled
-    /// host, and failures are logged: the caller's outcome is already decided.</summary>
-    private async Task RequestCallCancellationAsync(string pluginId, string exportName, string callId)
-    {
-        try
-        {
-            if (Socket is not { State: WebSocketState.Open } socket) return;
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-            budget.CancelAfter(CallCancellationBudget);
-            var payload = new HostInvokeCancelPayload(pluginId, exportName, callId);
-            await PushAsync(
-                socket,
-                new ReplEnvelope(
-                    EnvelopeVersion,
-                    ReplMessageType.HostInvokeCancel,
-                    Guid.NewGuid().ToString("N"),
-                    JsonSerializer.SerializeToElement(payload, ReplControlJsonContext.Default.HostInvokeCancelPayload)),
-                budget.Token).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is OperationCanceledException or ObjectDisposedException)
-        {
-            _logger.LogDebug(exception, "The cancel instruction for tool call '{CallId}' was not delivered.", callId);
-        }
-        catch (Exception exception)
-        {
-            _logger.LogWarning(exception, "Propagating cancellation for tool call '{CallId}' failed.", callId);
-        }
+        return await _connection.InvokeExtensionPointAsync(pluginId, exportName, extensionPoint,
+            request, cancellationToken, _lifetime, timeout, cancellableCallId).ConfigureAwait(false);
     }
 
     /// <summary>The current plugin tool declarations as provider-visible functions. An
@@ -2330,67 +2142,8 @@ internal sealed partial class PluginHostManager(
     /// </summary>
     public Task<ReplDeriveOutcome> RequestReplDeriveAsync(
         HostReplDerivePayload derive,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(derive);
-        ArgumentException.ThrowIfNullOrWhiteSpace(derive.SessionId);
-        ArgumentOutOfRangeException.ThrowIfNegative(derive.Generation);
-
-        var key = DeriveKey(derive.SessionId, derive.Generation);
-        var tcs = new TaskCompletionSource<ReplDeriveOutcome>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_pendingDerives.TryAdd(key, tcs))
-            throw new InvalidOperationException(
-                $"A REPL derive is already in flight for session '{derive.SessionId}' generation {derive.Generation}.");
-
-        return SendDeriveAsync(derive, tcs, key, cancellationToken);
-    }
-
-    private async Task<ReplDeriveOutcome> SendDeriveAsync(
-        HostReplDerivePayload derive,
-        TaskCompletionSource<ReplDeriveOutcome> tcs,
-        string key,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            // Built inside the guard: a stop that disposed the generation's lifetime source
-            // between the call's entry and this line is a host that is gone, reported as the
-            // typed failed outcome below instead of an ObjectDisposedException escaping the
-            // derive path (AGENTS.md invariant 18).
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-            timeout.CancelAfter(ReplDeriveTimeout);
-            await using var registration = timeout.Token.Register(
-                static state => (state as TaskCompletionSource<ReplDeriveOutcome>)?.TrySetCanceled(),
-                tcs);
-            await PushAsync(
-                Socket ?? throw new InvalidOperationException("The plugin host is not connected."),
-                new ReplEnvelope(
-                    EnvelopeVersion,
-                    ReplMessageType.HostReplDerive,
-                    Guid.NewGuid().ToString("N"),
-                    JsonSerializer.SerializeToElement(derive, ReplControlJsonContext.Default.HostReplDerivePayload)),
-                timeout.Token).ConfigureAwait(false);
-            return await tcs.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
-        }
-        catch (ObjectDisposedException)
-        {
-            // The generation's lifetime source was disposed by StopCoreAsync while this derive
-            // was in flight: the host is gone, and the failure stays recoverable — the session
-            // factory falls back to a kernel-derived REPL — instead of surfacing as a raw
-            // exception (AGENTS.md invariant 18).
-            return ReplDeriveOutcome.DeriveFailed("The plugin host stopped before the derive completed.");
-        }
-        finally
-        {
-            _pendingDerives.TryRemove(KeyValuePair.Create(key, tcs));
-        }
-    }
-
-    private static string DeriveKey(string sessionId, int generation)
-    {
-        return $"{sessionId}\u0000{generation.ToString(CultureInfo.InvariantCulture)}";
-    }
+        CancellationToken cancellationToken) =>
+        _connection.RequestReplDeriveAsync(derive, _lifetime, cancellationToken);
 
     /// <summary>Runs the receiving loop for a plugin host WebSocket attached by the control host.
     /// One host connection is live at a time: a second attach while one is live is refused with a
@@ -2404,179 +2157,10 @@ internal sealed partial class PluginHostManager(
         {
             generation = _stopping is null ? _lifetime.Token : new CancellationToken(canceled: true);
         }
-        if (generation.IsCancellationRequested)
-        {
-            socket.Abort();
-            return;
-        }
-        using var receive = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation);
-        bool refused;
-        lock (_gate)
-        {
-            refused = Socket is not null || generation.IsCancellationRequested;
-            if (!refused)
-            {
-                // The accept completes the attach signal and swaps a fresh source in the same
-                // locked section that installs the socket, so one await observes one accept.
-                _hostConnectionAttached.TrySetResult();
-                _hostConnectionAttached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                // A fresh release signal per accepted connection: tests capture it before
-                // detaching and await it instead of polling re-attach attempts.
-                _hostConnectionReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                Socket = socket;
-                // A WebSocket permits one outstanding send: every C#→host frame is
-                // serialized through this bounded channel instead of concurrent direct
-                // sends, which would fault with "already one outstanding send" the
-                // moment a capability reply raced a hook request.
-                _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(OutboundCapacity)
-                {
-                    SingleReader = true,
-                    SingleWriter = false,
-                    FullMode = BoundedChannelFullMode.Wait,
-                });
-                _outboundWriter = WriteOutboundAsync(socket, _outbound, cancellationToken);
-            }
-        }
-
-        if (refused)
-        {
-            _logger.LogWarning("Refused a second plugin host attach while one is already live.");
-            await RejectSecondAttachAsync(socket).ConfigureAwait(false);
-            return;
-        }
-
-        try
-        {
-            // Generation fence: this loop serves the process generation that was live at
-            // attach. A plugin-set restart stops this generation and starts a new one; the
-            // old loop can still hold a frame read just before the kill, and handling it
-            // after the restart's Start(plan) re-seeded the registry would merge the stale
-            // plugin set into the new generation until the new host's own registry frame
-            // arrives. Frames from a superseded generation are dropped instead.
-            var generationProcess = Volatile.Read(ref _process);
-            while (socket.State == WebSocketState.Open)
-            {
-                var text = await ReplControlMessageReader
-                    .ReadAsync(socket, receive.Token)
-                    .ConfigureAwait(false);
-                if (text is null) break;
-                if (!ReferenceEquals(Volatile.Read(ref _process), generationProcess)) break;
-
-                HandleHostMessage(text);
-            }
-        }
-        catch (OperationCanceledException) when (generation.IsCancellationRequested)
-        {
-            // A retired generation can have an idle socket even after its process exits.
-        }
-        catch (ObjectDisposedException) when (generation.IsCancellationRequested)
-        {
-            // A frame read right before stop can race coordinator disposal.
-        }
-        finally
-        {
-            Task? writer;
-            lock (_gate)
-            {
-                // Guarded by the same identity check as Socket: when a successor owns the
-                // connection, the old detach must not complete the successor's channel, clear
-                // its writer, or await it.
-                if (!ReferenceEquals(socket, Socket))
-                {
-                    writer = null;
-                }
-                else
-                {
-                    Socket = null;
-                    _outbound?.Writer.TryComplete();
-                    _outbound = null;
-                    writer = _outboundWriter;
-                    _outboundWriter = null;
-                    // Signaled after the slot is cleared, under the same lock, so an awaiter is
-                    // guaranteed to observe the released slot.
-                    _hostConnectionReleased.TrySetResult();
-                    // A fresh attach signal per detached connection: awaits captured after the
-                    // detach wait for the next accept instead of observing the retired one.
-                    _hostConnectionAttached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                }
-            }
-
-            // Fail dependents BEFORE draining the pump: a stuck send must not delay
-            // the typed host_disconnected outcomes by even one send budget.
-            FailPending("The plugin host connection closed.");
-
-            if (writer is not null)
-            {
-                try
-                {
-                    await writer.ConfigureAwait(false);
-                }
-                catch (Exception exception) when (
-                    exception is OperationCanceledException or WebSocketException or InvalidOperationException)
-                {
-                    // The writer ends with the socket; a mid-frame failure is the
-                    // disconnect itself and is surfaced through FailPending above.
-                }
-            }
-
-            // A crashed or killed host leaves its derived REPL children registered; release their
-            // session identities and broker policies here (the host's own exited reports never
-            // arrive). Idempotent with the exited-report path.
-            ReleaseHostReplRegistrations();
-        }
-    }
-
-    /// <summary>Closes a refused second host attach with a policy-violation status so the
-    /// connecting side learns why it was rejected (mirrors the REPL session hosts).</summary>
-    private static async Task RejectSecondAttachAsync(WebSocket socket)
-    {
-        try
-        {
-            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
-                await socket.CloseOutputAsync(
-                    WebSocketCloseStatus.PolicyViolation,
-                    "A plugin host connection is already attached.",
-                    CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (
-            exception is WebSocketException or ObjectDisposedException or InvalidOperationException)
-        {
-            // The rejected socket was already gone; the refusal needs no further delivery.
-        }
-    }
-
-    /// <summary>Drains the outbound queue: one writer, one outstanding WebSocket send.
-    /// Per-frame send budget bounds a host that stops reading; a send failure ends the
-    /// loop and the disconnect path takes over.</summary>
-    private async Task WriteOutboundAsync(
-        WebSocket socket,
-        Channel<byte[]> channel,
-        CancellationToken cancellationToken)
-    {
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _lifetime.Token);
-        try
-        {
-            await foreach (var payload in channel.Reader.ReadAllAsync(linked.Token).ConfigureAwait(false))
-            {
-                using var sendBudget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                await socket
-                    .SendAsync(payload, WebSocketMessageType.Text, true, sendBudget.Token)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (Exception exception) when (
-            exception is OperationCanceledException or WebSocketException or InvalidOperationException)
-        {
-            // Socket died, host stopped, or a frame overran its send budget.
-        }
-        finally
-        {
-            // Completing the channel makes any late enqueue fail fast with
-            // ChannelClosedException instead of blocking on a dead connection.
-            channel.Writer.TryComplete();
-        }
+        var process = Volatile.Read(ref _process);
+        await _connection.AttachAsync(socket, cancellationToken, generation,
+            () => ReferenceEquals(Volatile.Read(ref _process), process),
+            HandleHostMessage, ReleaseHostReplRegistrations).ConfigureAwait(false);
     }
 
     private Task EnsureStoppedAsync()
@@ -2592,7 +2176,7 @@ internal sealed partial class PluginHostManager(
         await Task.Yield();
         _readiness.TrySetCanceled();
         await _lifetime.CancelAsync().ConfigureAwait(false);
-        FailPending("The plugin host is stopping.");
+        _connection.FailPending("The plugin host is stopping.");
         Task[] draining;
         lock (_gate)
         {
@@ -3498,27 +3082,14 @@ internal sealed partial class PluginHostManager(
             : JsonSerializer.SerializeToElement([.. grant.Values], PluginHostJsonContext.Default.StringArray);
     }
 
-    internal void HandleHostMessage(string text)
-    {
-        ReplEnvelope envelope;
-        try
-        {
-            envelope = JsonSerializer.Deserialize(text, ReplControlJsonContext.Default.ReplEnvelope)
-                       ?? throw new JsonException("The envelope is null.");
-        }
-        catch (JsonException)
-        {
-            return;
-        }
+    internal void HandleHostMessage(string text) => _connection.HandleMessage(text, DispatchHostMessage);
 
+    private void DispatchHostMessage(ReplEnvelope envelope)
+    {
         switch (envelope.Type)
         {
             case ReplMessageType.CapabilityInvoke:
                 TrackCapabilityCall(HandleCapabilityInvokeAsync(envelope));
-                break;
-            case ReplMessageType.HostInvokeResult:
-            case ReplMessageType.HostInvokeError:
-                CompletePending(envelope);
                 break;
             case ReplMessageType.ExtensionRegistry:
                 UpdateRegistry(ParsePayload<ExtensionRegistryPayload>(envelope));
@@ -3531,9 +3102,6 @@ internal sealed partial class PluginHostManager(
                 break;
             case ReplMessageType.HostReplExited:
                 UnregisterHostRepl(ParsePayload<HostReplExitedPayload>(envelope));
-                break;
-            case ReplMessageType.HostReplDeriveFailed:
-                CompleteDeriveFailed(ParsePayload<HostReplDeriveFailedPayload>(envelope));
                 break;
         }
     }
@@ -3588,39 +3156,7 @@ internal sealed partial class PluginHostManager(
             payload.SessionId,
             payload.Generation,
             payload.Pid);
-        CompleteDeriveSpawned(payload);
-    }
-
-    /// <summary>Signals the pending <c>host.repl.derive</c> completion that the host's spawned
-    /// report for this session/generation has been fully processed (identity + broker policy
-    /// registered). The report carries no correlation id (B5a), so the match is by session and
-    /// generation.</summary>
-    private void CompleteDeriveSpawned(HostReplSpawnedPayload payload)
-    {
-        if (_pendingDerives.TryRemove(DeriveKey(payload.SessionId, payload.Generation), out var completion))
-            completion.TrySetResult(ReplDeriveOutcome.Spawned(payload.Pid));
-    }
-
-    /// <summary>Signals the pending <c>host.repl.derive</c> completion that the host rejected the
-    /// instruction before any pid existed. The report carries no correlation id (B5a), so the
-    /// match is by session and generation; a stale failure (no pending derive) is ignored.</summary>
-    private void CompleteDeriveFailed(HostReplDeriveFailedPayload? payload)
-    {
-        if (payload is null ||
-            string.IsNullOrWhiteSpace(payload.SessionId) ||
-            string.IsNullOrWhiteSpace(payload.Message))
-        {
-            _logger.LogWarning("Ignored a malformed host REPL deriveFailed report.");
-            return;
-        }
-
-        _logger.LogWarning(
-            "The plugin host could not derive a REPL for session '{SessionId}' generation {Generation}: {Message}",
-            payload.SessionId,
-            payload.Generation,
-            payload.Message);
-        if (_pendingDerives.TryRemove(DeriveKey(payload.SessionId, payload.Generation), out var completion))
-            completion.TrySetResult(ReplDeriveOutcome.DeriveFailed(payload.Message));
+        _connection.CompleteDeriveSpawned(payload);
     }
 
     /// <summary>Releases the pid-scoped identity and broker policy of a host-derived REPL that
@@ -3705,7 +3241,7 @@ internal sealed partial class PluginHostManager(
         WebSocket? socket;
         lock (_gate)
         {
-            socket = Socket;
+            socket = _connection.Socket;
         }
 
         if (socket is null || envelope.CorrelationId is null) return;
@@ -4094,7 +3630,7 @@ internal sealed partial class PluginHostManager(
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
             // The enqueue rides the linked budget; the bounded writer owns the write.
-            await PushAsync(socket, envelope, linked.Token).ConfigureAwait(false);
+            await _connection.PushAsync(socket, envelope, linked.Token).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
@@ -4129,24 +3665,6 @@ internal sealed partial class PluginHostManager(
                    _capabilityGrants.TryGetValue(pluginId, out var grants) &&
                    grants.Contains(capability);
         }
-    }
-
-    private void CompletePending(ReplEnvelope envelope)
-    {
-        if (envelope.CorrelationId is not { } correlationId ||
-            !_pendingInvokes.TryRemove(correlationId, out var completion))
-            return;
-
-        if (envelope.Type == ReplMessageType.HostInvokeResult)
-        {
-            var payload = ParsePayload<HostInvokeResultPayload>(envelope);
-            completion.TrySetResult(ExtensionCallOutcome.Result(payload?.Value));
-            return;
-        }
-
-        var error = ParsePayload<HostInvokeErrorPayload>(envelope);
-        completion.TrySetResult(
-            ExtensionCallOutcome.Error(error?.Code ?? "host_invoke_failed", error?.Message ?? "the extension failed"));
     }
 
     private void UpdateRegistry(ExtensionRegistryPayload? payload)
@@ -4628,19 +4146,6 @@ internal sealed partial class PluginHostManager(
             policy: scopePolicy);
     }
 
-    private void FailPending(string message)
-    {
-        foreach (var completion in _pendingInvokes.Values)
-            completion.TrySetResult(ExtensionCallOutcome.Error("host_disconnected", message));
-
-        _pendingInvokes.Clear();
-
-        foreach (var completion in _pendingDerives.Values)
-            completion.TrySetResult(ReplDeriveOutcome.DeriveFailed(message));
-
-        _pendingDerives.Clear();
-    }
-
     /// <summary>Ordinal comparison for the recorded-declaration key (kind name, plugin
     /// id) — the tuple's default string equality is ordinal already; this makes the
     /// intent explicit.</summary>
@@ -4659,77 +4164,4 @@ internal sealed partial class PluginHostManager(
                 key.PluginId.GetHashCode(StringComparison.Ordinal));
     }
 
-    private static T? ParsePayload<T>(ReplEnvelope envelope)
-        where T : class
-    {
-        if (envelope.Payload is not { } payload) return null;
-
-        return (T?)JsonSerializer.Deserialize(payload.GetRawText(), JsonTypeInfoFor<T>());
-    }
-
-    private static JsonTypeInfo JsonTypeInfoFor<T>()
-    {
-        return typeof(T) switch
-        {
-            _ when typeof(T) == typeof(CapabilityInvokePayload) =>
-                ReplControlJsonContext.Default.CapabilityInvokePayload,
-            _ when typeof(T) == typeof(CapabilityResultPayload) =>
-                ReplControlJsonContext.Default.CapabilityResultPayload,
-            _ when typeof(T) == typeof(HostInvokeResultPayload) =>
-                ReplControlJsonContext.Default.HostInvokeResultPayload,
-            _ when typeof(T) == typeof(HostInvokeErrorPayload) =>
-                ReplControlJsonContext.Default.HostInvokeErrorPayload,
-            _ when typeof(T) == typeof(ExtensionRegistryPayload) =>
-                ReplControlJsonContext.Default.ExtensionRegistryPayload,
-            _ when typeof(T) == typeof(HostReplSpawnedPayload) =>
-                ReplControlJsonContext.Default.HostReplSpawnedPayload,
-            _ when typeof(T) == typeof(HostReplExitedPayload) =>
-                ReplControlJsonContext.Default.HostReplExitedPayload,
-            _ when typeof(T) == typeof(HostReplDeriveFailedPayload) =>
-                ReplControlJsonContext.Default.HostReplDeriveFailedPayload,
-            _ when typeof(T) == typeof(PluginTriggerPayload) =>
-                ReplControlJsonContext.Default.PluginTriggerPayload,
-            _ => throw new InvalidOperationException($"Unsupported extension payload type '{typeof(T).Name}'.")
-        };
-    }
-
-    /// <summary>Enqueues one frame on the bounded outbound queue of the connection the frame
-    /// was captured for. Returns whether the frame was accepted; a retired connection, a
-    /// detached host, or a completed queue drops it, and callers that report delivery must
-    /// branch on the result. The socket parameter is the generation fence: a call belongs to
-    /// the connection generation that was live when its socket was captured, and a restart
-    /// replaces both the socket and its queue — so a frame belonging to a retired generation
-    /// is refused here instead of being written into the replacement host's queue.</summary>
-    private async Task<bool> PushAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken cancellationToken)
-    {
-        var json = JsonSerializer.Serialize(envelope, ReplControlJsonContext.Default.ReplEnvelope);
-        ChannelWriter<byte[]>? writer;
-        lock (_gate)
-        {
-            // Same lock as the capture: the frame is enqueued only while the connection it
-            // belongs to still owns the outbound slot. The replacement host must never receive
-            // a frame that a call issued against the retired connection.
-            writer = ReferenceEquals(socket, Socket) ? _outbound?.Writer : null;
-        }
-
-        if (writer is null)
-        {
-            // No attached host writer for this generation (detached, never attached, or
-            // replaced by a successor): nothing to send to.
-            return false;
-        }
-
-        try
-        {
-            // Bounded with backpressure: a host that stops reading applies pressure to the
-            // enqueueing callers instead of growing the queue without bound.
-            await writer.WriteAsync(Encoding.UTF8.GetBytes(json), cancellationToken).ConfigureAwait(false);
-            return true;
-        }
-        catch (ChannelClosedException)
-        {
-            // The writer loop ended (disconnect or stop): the frame has no destination.
-            return false;
-        }
-    }
 }

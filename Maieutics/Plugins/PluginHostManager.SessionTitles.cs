@@ -82,10 +82,7 @@ internal sealed partial class PluginHostManager
         var timedOut = false;
         try
         {
-            Task connected;
-            lock (_gate)
-                connected = Socket is { State: System.Net.WebSockets.WebSocketState.Open }
-                    ? Task.CompletedTask : _hostConnectionAttached.Task;
+            var connected = _connection.WhenConnected;
             await connected.WaitAsync(budget.Token).ConfigureAwait(false);
             lock (_gate)
                 if (!IsPluginActiveLock(descriptor.Id) ||

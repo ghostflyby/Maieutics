@@ -46,7 +46,7 @@ internal sealed partial class PluginHostManager
         }
         lock (_gate)
         {
-            descriptors = (_contributions?.ActiveDescriptors ?? [])
+            descriptors = _contributions.ActiveDescriptors
                 .Where(descriptor => IsPluginActiveLock(descriptor.Id))
                 .OrderBy(static descriptor => descriptor.Id, StringComparer.Ordinal)
                 .ToArray();
@@ -208,8 +208,7 @@ internal sealed partial class PluginHostManager
             if (generation.IsCancellationRequested || _externallyStopped || _stopping is not null) return [];
             lock (_gate)
                 return results.Where(source =>
-                        IsPluginActiveLock(source.Descriptor.Id) &&
-                        _descriptors.Any(current => ReferenceEquals(current, source.Descriptor)))
+                        _invocations.IsCurrent(source.Descriptor))
                     .SelectMany(source => source.Entries).ToArray();
         }
     }
@@ -226,19 +225,10 @@ internal sealed partial class PluginHostManager
     {
         try
         {
-            var connected = _connection.WhenConnected;
-            await connected.WaitAsync(budget).ConfigureAwait(false);
-            lock (_gate)
-                if (!IsPluginActiveLock(descriptor.Id) ||
-                    !_descriptors.Any(current => ReferenceEquals(current, descriptor)))
-                    return null;
-            var outcome = await InvokeExtensionPointAsync(
-                registration.PluginId,
-                registration.ExportName,
-                ReplExtensionPointName.CompactionPrompt,
-                request,
-                budget,
-                CompactionPromptContributionKind.CollectionWaitBudget).ConfigureAwait(false);
+            if (await _invocations.InvokeDeclaredAsync(descriptor, registration, request, budget,
+                    CompactionPromptContributionKind.CollectionWaitBudget).ConfigureAwait(false) is not { } outcome)
+                return null;
+
             if (!outcome.IsError && outcome.Value is not null) return outcome;
             if (!outcome.IsError)
             {

@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text.Json;
-using static Maieutics.Plugins.PluginHostConnection;
 using System.Threading.Channels;
 using Maieutics.Control;
 using Maieutics.DenoExecution;
@@ -16,6 +15,7 @@ using Maieutics.Skills;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using static Maieutics.Plugins.PluginHostConnection;
 
 namespace Maieutics.Plugins;
 
@@ -178,7 +178,11 @@ internal sealed partial class PluginHostManager
         _sessionRegistry = sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
         _broker = broker;
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _connection = new(logger);
+        _connection = new PluginHostConnection(_logger);
+        _contributions = new ContributionCoordinator(_logger);
+        _invocations = new ContributionCoordinator.Invocations(_contributions, _gate,
+            id => _contributionsEnabled && !_lifetime.IsCancellationRequested && IsPluginActiveLock(id),
+            () => _connection.WhenConnected, InvokeExtensionPointAsync);
         _approvals = new PluginApprovalCoordinator(_gate, _reconcile, _descriptors, pluginDataRoot,
             pluginApprovalsPath, _timeProvider, _logger, InvalidatePluginViewsLock,
             blocked => ApplyApprovalSnapshotAsync(blocked));
@@ -262,28 +266,11 @@ internal sealed partial class PluginHostManager
     private readonly Dictionary<string, IReadOnlyList<string>> _capabilityGrants =
         new(StringComparer.Ordinal);
 
-    private readonly Dictionary<string, IReadOnlyList<PluginExtensionEntry>> _descriptorExtensions =
-        new(StringComparer.Ordinal);
-
-    /// <summary>Per-(kind, plugin) recorded declaration interpretations (the kind
-    /// contract's <c>ParseDeclared</c> products, re-derived from the loaded descriptor):
-    /// a non-empty result is the kind's declarative registration face, refreshed with
-    /// the descriptor at start and reload. Pure kernel-side data — the host process
-    /// never sees it.</summary>
-    private readonly Dictionary<(string KindName, string PluginId), ContributionDeclarationResult> _recordedDeclarations =
-        new(DeclarationRecordKeyComparer.Ordinal);
-
     /// <summary>Dependency-topological plugin id order from the last discovery
     /// (ADR 0034): the chain order for MCP adjusters.</summary>
     private IReadOnlyList<string> _pluginOrder = [];
-
-    // —— Plugin contribution coordination (plugin-contribution framework A 期) ——
-
-    /// <summary>The shared event differential engine (plugin-contribution framework
-    /// §4.1): per-kind delivery endpoints, the per-plugin single-flight drain, the
-    /// kernel retry set, and the reload-epoch forced set. Created at start; per-host-
-    /// generation state clears through <see cref="Contributions.ContributionCoordinator.Reset"/>.</summary>
-    private ContributionCoordinator? _contributions;
+    private readonly ContributionCoordinator _contributions;
+    private readonly ContributionCoordinator.Invocations _invocations;
 
     /// <summary>The MCP kind's RegistryWide delivery: it filters the frame snapshot to
     /// McpDiscover and republishes through <see cref="_dynamicMcpCoordinator"/>.</summary>
@@ -310,9 +297,6 @@ internal sealed partial class PluginHostManager
     private readonly SemaphoreSlim _reconcile = new(1, 1);
 
     internal Task ApprovalsChanged => _approvals.ApprovalsChanged;
-
-    private readonly List<PluginRegistration> _registrations = [];
-    private readonly List<PluginRegistration> _hostRegistrations = [];
 
     /// <summary>Pids of the REPL processes the attached plugin host derived, keyed by pid to the
     /// session id the host reported. Used to release the pid-scoped registrations (session identity
@@ -493,10 +477,9 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             if (!_contributionsEnabled) return null;
-            return _contributions?.ActiveExports.Select(item => item.Registration)
+            return _contributions.ExportsFor(ReplExtensionPointName.UiEvent).Select(item => item.Registration)
                 .FirstOrDefault(registration =>
-                    registration.PluginId == pluginId &&
-                    registration.ExtensionPoint == ReplExtensionPointName.UiEvent)
+                    registration.PluginId == pluginId)
                 ?.ExportName;
         }
     }
@@ -629,7 +612,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             pluginCount = _descriptors.Count;
-            registrationCount = _registrations.Count;
+            registrationCount = _contributions.Registrations.Count;
             controlConnected = _connection.Socket?.State == WebSocketState.Open;
             pendingApprovals = _approvals.BlockedCountLock;
         }
@@ -771,7 +754,7 @@ internal sealed partial class PluginHostManager
     {
         lock (_gate)
         {
-            return _registrations
+            return _contributions.Registrations
                 .Where(registration => registration.ExtensionPoint == extensionPoint &&
                                        IsPluginActiveLock(registration.PluginId))
                 .ToArray();
@@ -802,7 +785,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             return PluginModelProviderDeclaration.Read(_contributionsEnabled
-                ? _contributions?.ActiveDescriptors ?? [] : []);
+                ? _contributions.ActiveDescriptors : []);
         }
     }
 
@@ -884,8 +867,6 @@ internal sealed partial class PluginHostManager
             _descriptors.AddRange(plan.Enabled);
             _approvals.RecomputeApprovalStatesLock();
             _capabilityGrants.Clear();
-            _descriptorExtensions.Clear();
-            _recordedDeclarations.Clear();
             foreach (var descriptor in _descriptors)
             {
                 // Approval gate (ADR 0037): an unapproved plugin stays discovered but
@@ -899,20 +880,11 @@ internal sealed partial class PluginHostManager
                     continue;
                 }
 
-                RecordDescriptorDeclarationsLock(descriptor);
                 _capabilityGrants[descriptor.Id] = descriptor.Capabilities;
             }
 
-            // Manifest-declared entries seed the registry before any host payload:
-            // a declarative-only plugin contributes without ever spawning a worker.
-            _hostRegistrations.Clear();
-            _registrations.Clear();
-            _registrations.AddRange(DeclarativeRegistrationsLock());
-            // The reload-epoch bookkeeping belongs to one host generation: a fresh
-            // process restarts its epochs at zero, and its start seed reconciles
-            // everything anyway, so no deferred force may survive the swap.
-            _contributions?.Reset();
-            PublishContributionsLock();
+            _contributions.Reset();
+            ReconcileDescriptorsLock();
         }
 
         // Outside the gate: Reset cancels any describe pass still awaiting the previous
@@ -958,7 +930,7 @@ internal sealed partial class PluginHostManager
         string[] seedPlugins;
         lock (_gate)
         {
-            initialSnapshot = _registrations.ToArray();
+            initialSnapshot = _contributions.Registrations.ToArray();
             seedPlugins = _descriptors
                 .Where(descriptor => IsPluginActiveLock(descriptor.Id) &&
                                      descriptor.Extensions.Any(static entry => SkillsContributionKind.Instance.OwnsExtensionKind(entry.Kind)))
@@ -966,7 +938,7 @@ internal sealed partial class PluginHostManager
                 .ToArray();
         }
 
-        _contributions?.Seed(new ContributionFrameInput(
+        _contributions.Seed(new ContributionFrameInput(
             initialSnapshot,
             ContributionFrameInput.NoForcedPlugins,
             seedPlugins));
@@ -1045,7 +1017,7 @@ internal sealed partial class PluginHostManager
             var dependencies = _descriptors.ToDictionary(
                 static descriptor => descriptor.Id,
                 static descriptor => descriptor.Dependencies);
-            var adjusters = _registrations
+            var adjusters = _contributions.Registrations
                 .Where(registration => registration.ExtensionPoint == ReplExtensionPointName.McpAdjust)
                 .Select(registration => new McpAdjusterRegistration(registration.PluginId, registration.ExportName))
                 .Distinct()
@@ -1087,7 +1059,7 @@ internal sealed partial class PluginHostManager
         return _starting;
     }
 
-    /// <summary>Ships the changed plugin’s fresh config to the host
+    /// <summary>Ships the updated plugin config to the host
     /// via <c>plugin.reload</c>, so the host rebuilds that worker (and its dependents) with the
     /// latest permissions. Config/dependency changes re-resolve the descriptor; pure source edits
     /// reload with the same config so new module text is picked up. A re-read whose declaration
@@ -1173,7 +1145,7 @@ internal sealed partial class PluginHostManager
                     // upsert reload ships from inside it.
                     lock (_gate)
                     {
-                        _contributions?.MarkReloadForce(reloaded.Id);
+                        _contributions.MarkReloadForce(reloaded.Id);
                     }
 
                     // Declarations and capability grants follow the re-read manifest
@@ -1223,7 +1195,7 @@ internal sealed partial class PluginHostManager
                 // worker was replaced), exactly like the ordinary reload path above.
                 lock (_gate)
                 {
-                    _contributions?.MarkReloadForce(owner.Id);
+                    _contributions.MarkReloadForce(owner.Id);
                 }
 
                 foreach (var worker in owner.Workers)
@@ -1385,7 +1357,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
-            return _descriptors.Where(item => IsPluginActiveLock(item.Id))
+            return _contributions.ActiveDescriptors.Where(item => IsPluginActiveLock(item.Id))
                 .SelectMany(item => item.Extensions)
                 .Where(item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
                 .Select(item => SandboxProfileContributionKind.Parse(item.Data)).ToArray();
@@ -1400,8 +1372,7 @@ internal sealed partial class PluginHostManager
         {
             if (_contributionsEnabled == enabled) return;
             _contributionsEnabled = enabled;
-            if (enabled) PublishContributionsLock();
-            else _contributions?.PublishExports([], []);
+            _contributions.RefreshEnablementLock(ActiveDescriptorsLock());
         }
         _skillCatalog?.SetPluginContributionsEnabled(enabled);
         _logger.LogInformation(
@@ -1422,25 +1393,9 @@ internal sealed partial class PluginHostManager
     internal void RefreshPluginEnablement()
     {
         if (!_contributionsEnabled) return;
-        ContributionFrameInput? frame = null;
-        lock (_gate)
-        {
-            if (_contributions is not { } engine) return;
-            var before = engine.ActiveDescriptors.Select(static descriptor => descriptor.Id)
-                .ToHashSet(StringComparer.Ordinal);
-            PublishContributionsLock();
-            var after = engine.ActiveDescriptors.Select(static descriptor => descriptor.Id)
-                .ToHashSet(StringComparer.Ordinal);
-            var changed = before.Except(after).Concat(after.Except(before))
-                .Distinct(StringComparer.Ordinal).ToArray();
-            if (changed.Length == 0) return;
-            frame = new ContributionFrameInput(
-                _registrations.ToArray(),
-                changed.Where(after.Contains).ToHashSet(StringComparer.Ordinal),
-                changed);
-        }
-
-        if (frame is not null) _contributions?.OnRegistryFrame(frame);
+        ContributionFrameInput? frame;
+        lock (_gate) frame = _contributions.RefreshEnablementLock(ActiveDescriptorsLock());
+        if (frame is not null) _contributions.OnRegistryFrame(frame);
     }
 
     private bool IsPluginDisabledLock(string pluginId)
@@ -1465,7 +1420,7 @@ internal sealed partial class PluginHostManager
     internal Task PluginToolsIdle => _toolCoordinator?.FlightIdle ?? Task.CompletedTask;
 
     /// <summary>Completes after registry-triggered contribution passes have drained.</summary>
-    internal Task ContributionsIdle => _contributions?.FlightIdle ?? Task.CompletedTask;
+    internal Task ContributionsIdle => _contributions.FlightIdle;
 
     /// <summary>Acquires leases for plugin-discovered MCP servers that are ready.</summary>
     public async Task<IReadOnlyList<McpServerGeneration.McpServerLease>> AcquireDynamicMcpLeasesAsync(
@@ -1494,7 +1449,7 @@ internal sealed partial class PluginHostManager
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
         if (Volatile.Read(ref _dynamicMcpCoordinator) is not { } coordinator) return false;
         PluginRegistration[] registrations;
-        lock (_gate) registrations = _registrations.ToArray();
+        lock (_gate) registrations = _contributions.Registrations.ToArray();
         return await coordinator.RefreshAsync(registrations).WaitAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -1594,21 +1549,8 @@ internal sealed partial class PluginHostManager
         _lifetime.Dispose();
     }
 
-    /// <summary>Waits for the in-flight plugin-set restart to unwind, so an external stop
-    /// (dispose or hosted-service stop) never returns while a restart could still reset the
-    /// lifecycle state or start a fresh host generation behind it. Past the restart's
-    /// generation swap the restart field is already cleared and the in-flight work is the
-    /// successor generation's <c>starting</c> startup, which the stop cancels but never
-    /// awaits — its completion is what would move the reported state after the stop
-    /// returns — so both captured tasks are observed here. The restart observes the
-    /// externally-stopped flag at its reset and aborts, so it settles as soon as the stop
-    /// does; the joined startup settles canceled or faulted against this stop (its
-    /// disposal-check failure reports through readiness) and its unwind awaits this very
-    /// stop as its own teardown, which is why the observation happens in the external
-    /// stop's caller and never inside <see cref="StopCoreAsync"/> — awaiting either task
-    /// there would wait on a task that is itself waiting for this stop. Bounded by the
-    /// same 30 s budget the stop uses for its own drains, so a wedged restart cannot hold
-    /// the host stop open.</summary>
+    /// <summary>Joins startup and restart from the external stop caller. Both may
+    /// await teardown themselves, so joining either in StopCoreAsync would deadlock.</summary>
     private async Task ObserveInFlightRestartAsync(Task? inFlightRestart, Task? inFlightStartup)
     {
         if (inFlightRestart is null && inFlightStartup is null) return;
@@ -1816,7 +1758,7 @@ internal sealed partial class PluginHostManager
                 entries = descriptor.Extensions
                     .Where(entry => entry.Kind == skillsKindName)
                     .ToArray();
-                generatorExports = _registrations
+                generatorExports = _contributions.Registrations
                     .Where(registration => registration.PluginId == pluginId &&
                                            registration.ExtensionPoint == skillsExtensionPointName)
                     .Select(static registration => registration.ExportName)
@@ -1839,20 +1781,17 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    private void PublishContributionsLock(IReadOnlyDictionary<string, int>? epochs = null)
-    {
-        _contributions?.PublishExports(_hostRegistrations,
-            _descriptors.Where(item => IsPluginActiveLock(item.Id)), epochs);
-    }
+    private IEnumerable<PluginDescriptor> ActiveDescriptorsLock() =>
+        _contributionsEnabled ? _descriptors.Where(item => IsPluginActiveLock(item.Id)) : [];
 
-    /// <summary>Creates the contribution engine and its deliveries (once per
-    /// manager; restarts only reset the per-generation state). Called at the top of
-    /// <see cref="Start"/> so every event point can reach the engine.</summary>
+    private void ReconcileDescriptorsLock() =>
+        _contributions.ReconcileDescriptorsLock(_descriptors.Where(item => !IsApprovalBlockedLock(item.Id)),
+            id => _contributionsEnabled && IsPluginActiveLock(id));
+
     private void EnsureContributionEngine()
     {
-        if (_contributions is not null) return;
+        if (_skillsDelivery is not null) return;
         var table = new ContributionSlotTable(SkillsContributionKind.ExtensionKind);
-        var engine = new ContributionCoordinator(_logger);
         _mcpDelivery = new McpContributionDelivery(
             McpDiscoverContributionKind.ExtensionKind,
             ReplExtensionPointName.McpDiscover,
@@ -1863,13 +1802,12 @@ internal sealed partial class PluginHostManager
             SkillsContributionKind.ExtensionKind,
             ReplExtensionPointName.Skills,
             table,
-            engine,
+            _contributions,
             _skillCatalog,
             _manifestVariables,
             _workspaceRootAccessor,
             _logger);
-        engine.Attach([_mcpDelivery, _skillsDelivery, new ToolContributionDelivery(() => _toolCoordinator)]);
-        _contributions = engine;
+        _contributions.Attach([_mcpDelivery, _skillsDelivery, new ToolContributionDelivery(() => _toolCoordinator)]);
     }
 
     /// <summary>Creates the plugin tool coordinator once per manager. It invokes through the
@@ -1924,21 +1862,13 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             _capabilityGrants.Clear();
-            _descriptorExtensions.Clear();
-            _recordedDeclarations.Clear();
             foreach (var descriptor in _descriptors)
             {
                 if (IsApprovalBlockedLock(descriptor.Id)) continue;
-                RecordDescriptorDeclarationsLock(descriptor);
                 _capabilityGrants[descriptor.Id] = descriptor.Capabilities;
             }
 
-            _registrations.Clear();
-            _registrations.AddRange(_hostRegistrations
-                .Where(registration => !IsApprovalBlockedLock(registration.PluginId)));
-            _registrations.AddRange(DeclarativeRegistrationsLock());
-
-            PublishContributionsLock();
+            ReconcileDescriptorsLock();
             var blocked = _approvals.BlockedIdsLock();
             transitioningPlugins = new HashSet<string>(StringComparer.Ordinal);
             // Differential skill reconcile (the former whole-set pass): only plugins
@@ -1994,24 +1924,13 @@ internal sealed partial class PluginHostManager
             // kinds republish frame-level, unconditionally — a revoked plugin's
             // registration leaves the snapshot and its coordinator-side contributions
             // drop with it); the skills targets stay face-filtered PerPlugin passes.
-            registrySnapshot = _registrations.ToArray();
+            registrySnapshot = _contributions.Registrations.ToArray();
         }
 
-        if (_contributions is { } engine)
-        {
-            engine.PublishRegistryWide(new ContributionFrameInput(
-                registrySnapshot,
-                transitioningPlugins,
-                []));
-        }
-
+        _contributions.PublishRegistryWide(new ContributionFrameInput(registrySnapshot, transitioningPlugins, []));
         UpdateAdjustmentSnapshot();
-        if (_contributions is { } reconciliationEngine && _skillsDelivery is not null)
-        {
-            reconciliationEngine.ReconcilePlugins(
-                _skillsDelivery.KindName,
-                transitioningSkillPlugins);
-        }
+        if (_skillsDelivery is not null)
+            _contributions.ReconcilePlugins(_skillsDelivery.KindName, transitioningSkillPlugins);
 
         var allDelivered = true;
         foreach (var (pluginId, config, exports) in activations)
@@ -2303,105 +2222,18 @@ internal sealed partial class PluginHostManager
     {
         if (payload is null) return;
 
-        // ADR 0038 stage 4: the host's HTTP gateway entrance rides every registry
-        // snapshot; a frame without it clears any previous descriptor (the host
-        // restarted without the gateway).
+        ContributionFrameInput frame;
         lock (_gate)
         {
             _httpGateway = payload.HttpGateway;
+            frame = _contributions.ApplyRegistryLock(payload, ActiveDescriptorsLock(), IsApprovalBlockedLock);
         }
 
-        PluginRegistration[] registrySnapshot;
-        List<string> changedSkillPlugins;
-        List<string> forcedByReload;
-        lock (_gate)
-        {
-            // The differential skill-reconcile input: the Skills exports each plugin
-            // held before the rebuild. Only plugins whose export set actually changed
-            // (joined, left, or re-registered differently) reconcile; an unchanged
-            // frame takes zero action and re-invokes no generator — unless the frame
-            // completes a requested reload (the epoch mark) or retries a plugin whose
-            // last reconcile left a failed generator.
-            var skillsPoint = _skillsDelivery?.ExtensionPointName ?? ReplExtensionPointName.Skills;
-            var skillsBefore = ContributionCoordinator.ExportSets(_hostRegistrations, skillsPoint);
-            _hostRegistrations.Clear();
-            foreach (var plugin in payload.Plugins)
-            {
-                // The approval gate must hold here too (ADR 0037): a host payload can
-                // still carry a worker the kernel just revoked or stopped — routing its
-                // hooks would fail every dispatch with plugin_pending_approval until the
-                // host's post-stop registry frame lands.
-                if (IsApprovalBlockedLock(plugin.PluginId)) continue;
-                foreach (var extensionPoint in plugin.ExtensionPoints)
-                {
-                    // The kernel dispatches only catalogued names; unknown names are
-                    // registered inertly, and the warning makes the mismatch visible
-                    // instead of leaving a plugin wondering why nothing invokes it.
-                    // Known names canonicalize so any accepted spelling records the
-                    // constant every consumer compares against.
-                    var canonical = ReplExtensionPointName.Canonicalize(extensionPoint);
-                    if (canonical is null)
-                    {
-                        _logger.LogWarning(
-                            "Plugin '{PluginId}' export '{ExportName}' registered unknown extension point '{Name}'; " +
-                            "this kernel version never dispatches it.",
-                            plugin.PluginId,
-                            plugin.ExportName,
-                            extensionPoint);
-                        continue;
-                    }
-
-                    _hostRegistrations.Add(new PluginRegistration(plugin.PluginId, plugin.ExportName, canonical));
-                }
-            }
-
-            _registrations.Clear();
-            _registrations.AddRange(_hostRegistrations);
-
-            // Manifest-declared entries join the same registry: they are discovery
-            // results the kernel computed from the manifest snapshot, so they ride the
-            // same revision/generation pipeline without a worker.
-            foreach (var registration in DeclarativeRegistrationsLock())
-                _registrations.Add(registration);
-
-            _logger.LogInformation(
-                "Plugin host registered {Count} extension point(s) across {PluginCount} plugin(s).",
-                _registrations.Count,
-                payload.Plugins.Count);
-
-            registrySnapshot = _registrations.ToArray();
-            PublishContributionsLock(payload.ReloadEpochs);
-            changedSkillPlugins = ContributionCoordinator.DiffExportSets(
-                skillsBefore,
-                ContributionCoordinator.ExportSets(_hostRegistrations, skillsPoint));
-            forcedByReload = _contributions?.DrainReloadForces(payload.ReloadEpochs) ?? [];
-            // A drained reload force schedules the plugin's skill reconcile even though
-            // its export set is unchanged (the reloaded module text may return
-            // different output); a plugin whose last reconcile left a failed generator
-            // retries on the next frame (the MCP coordinator's "never-succeeded stays
-            // new" discipline).
-            var retryPending = _skillsDelivery is not null && _contributions is not null
-                ? _contributions.RetrySnapshot(_skillsDelivery.KindName)
-                : [];
-            foreach (var pluginId in forcedByReload.Concat(retryPending))
-                if (!changedSkillPlugins.Contains(pluginId))
-                    changedSkillPlugins.Add(pluginId);
-        }
-
-        RegistryChanges.Writer.TryWrite(registrySnapshot);
-        if (_contributions is { } engine)
-        {
-            // The frame the host sends after completing a requested reload carries an
-            // unchanged export set, so the plugins whose marks this frame drained re-run
-            // their discovery in the forced form — the plain differential alone would
-            // keep their pre-reload contributions forever. The RegistryWide kind
-            // receives the full snapshot every frame (its registration-level diff stays
-            // inside the consumer engine); the PerPlugin targets schedule their passes.
-            engine.OnRegistryFrame(new ContributionFrameInput(
-                registrySnapshot,
-                new HashSet<string>(forcedByReload, StringComparer.Ordinal),
-                changedSkillPlugins));
-        }
+        _logger.LogInformation(
+            "Plugin host registered {Count} extension point(s) across {PluginCount} plugin(s).",
+            frame.Registrations.Count, payload.Plugins.Count);
+        RegistryChanges.Writer.TryWrite(frame.Registrations.ToArray());
+        _contributions.OnRegistryFrame(frame);
 
         ModelProvidersChanged?.Invoke();
     }
@@ -2413,7 +2245,7 @@ internal sealed partial class PluginHostManager
     private bool HasSkillFaceLock(string pluginId)
     {
         if (_skillsDelivery is { } skills && skills.HoldsFace(pluginId)) return true;
-        if (_registrations.Any(registration =>
+        if (_contributions.Registrations.Any(registration =>
                 registration.PluginId == pluginId &&
                 registration.ExtensionPoint == ReplExtensionPointName.Skills))
             return true;
@@ -2444,7 +2276,7 @@ internal sealed partial class PluginHostManager
     {
         lock (_gate)
         {
-            return _registrations
+            return _contributions.Registrations
                 .Where(static registration => registration.ExtensionPoint == ReplExtensionPointName.McpDiscover)
                 .ToArray();
         }
@@ -2457,26 +2289,9 @@ internal sealed partial class PluginHostManager
     /// change".</summary>
     private void ForceRediscoverPlugin(string pluginId)
     {
-        PluginRegistration[] snapshot;
-        bool hasRegistryExports;
-        lock (_gate)
-        {
-            snapshot = _registrations.ToArray();
-            hasRegistryExports = snapshot.Any(registration =>
-                registration.PluginId == pluginId &&
-                registration.ExtensionPoint is ReplExtensionPointName.McpDiscover or ReplExtensionPointName.Tool);
-        }
-
-        if (hasRegistryExports && _contributions is { } engine)
-        {
-            engine.PublishRegistryWide(new ContributionFrameInput(
-                snapshot,
-                new HashSet<string>([pluginId], StringComparer.Ordinal),
-                []));
-        }
-
-        if (_contributions is { } reconciliation && _skillsDelivery is not null)
-            reconciliation.ReconcilePlugins(_skillsDelivery.KindName, [pluginId]);
+        IReadOnlyList<PluginRegistration> snapshot;
+        lock (_gate) snapshot = _contributions.Registrations;
+        _contributions.ForceRediscovery(pluginId, snapshot);
     }
 
     /// <summary>Clears every plugin contribution (manager disposal). The last catalog
@@ -2490,55 +2305,6 @@ internal sealed partial class PluginHostManager
             foreach (var pluginId in skills.ClearAll())
                 _skillCatalog.RemovePluginContribution(pluginId);
         }
-    }
-
-    /// <summary>The synthetic registrations for manifest-declared entries (the
-    /// <c>McpDiscover</c> extensions section or an <c>mcp.json</c> data file, ADR 0033):
-    /// produced contract-driven — every catalogued kind that declares a declarative
-    /// registration form contributes its face check against the recorded snapshots.
-    /// Called under <see cref="_gate" />.</summary>
-    private IEnumerable<PluginRegistration> DeclarativeRegistrationsLock()
-    {
-        var candidates = _descriptorExtensions.Keys
-            .Concat(_recordedDeclarations.Keys.Select(static key => key.PluginId))
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        foreach (var contract in ContributionKindCatalog.Contracts)
-        {
-            if (!contract.HasDeclarativeRegistrations) continue;
-            if (contract.ExtensionPointName is not { } extensionPoint)
-                throw new InvalidOperationException(
-                    $"The contribution kind '{contract.KindName}' declares synthetic registrations without a wire extension point.");
-            foreach (var pluginId in candidates)
-            {
-                _descriptorExtensions.TryGetValue(pluginId, out var entries);
-                _recordedDeclarations.TryGetValue((contract.KindName, pluginId), out var recorded);
-                if (contract.HasDeclarativeRegistrationFace(entries, recorded))
-                    yield return new PluginRegistration(pluginId, ManifestExportName, extensionPoint);
-            }
-        }
-    }
-
-    /// <summary>Updates one plugin's declarative snapshots (the grammar's extensions
-    /// record and each kind's recorded interpretation) on load and reload: an empty
-    /// face removes the entry, so section or file removals take effect.</summary>
-    private void RecordDescriptorDeclarationsLock(PluginDescriptor descriptor)
-    {
-        if (descriptor.Extensions.Count > 0) _descriptorExtensions[descriptor.Id] = descriptor.Extensions;
-        else _descriptorExtensions.Remove(descriptor.Id);
-
-        foreach (var contract in ContributionKindCatalog.Contracts)
-        {
-            if (!contract.HasDeclarativeRegistrations) continue;
-            var recorded = contract.DeclarationsFromDescriptor(descriptor);
-            if (recorded.Descriptors.Count > 0 || recorded.PluginLevelError is not null)
-                _recordedDeclarations[(contract.KindName, descriptor.Id)] = recorded;
-            else
-                _recordedDeclarations.Remove((contract.KindName, descriptor.Id));
-        }
-
-        foreach (var diagnostic in descriptor.ExtensionDiagnostics)
-            _logger.LogWarning("Plugin '{PluginId}': {Diagnostic}.", LogText.Escape(descriptor.Id), LogText.Escape(diagnostic));
     }
 
     /// <summary>The effective policy of one plugin's process-launch scope: the plugin's
@@ -2690,11 +2456,8 @@ internal sealed partial class PluginHostManager
         EffectivePolicy? scopePolicy;
         lock (_gate)
         {
-            var hasEntries = _descriptorExtensions.TryGetValue(registration.PluginId, out var recorded);
-            var hasDeclaration = _recordedDeclarations.TryGetValue(
-                (McpDiscoverContributionKind.ExtensionKind, registration.PluginId),
-                out var declaration);
-            if (!hasEntries && !hasDeclaration)
+            if (!_contributions.TryGetDeclarationLock(McpDiscoverContributionKind.ExtensionKind, registration.PluginId,
+                    out var recorded, out var declaration))
                 return PluginMcpDiscoveryResult.Failed("unknown_manifest_plugin");
             if (declaration is { PluginLevelError: not null })
                 return PluginMcpDiscoveryResult.Failed("invalid_data_file");
@@ -2776,24 +2539,6 @@ internal sealed partial class PluginHostManager
             _elicitationPresenter,
             _adjustmentChain,
             policy: scopePolicy);
-    }
-
-    /// <summary>Ordinal comparison for the recorded-declaration key (kind name, plugin
-    /// id) — the tuple's default string equality is ordinal already; this makes the
-    /// intent explicit.</summary>
-    private sealed class DeclarationRecordKeyComparer
-        : IEqualityComparer<(string KindName, string PluginId)>
-    {
-        public static readonly DeclarationRecordKeyComparer Ordinal = new();
-
-        public bool Equals((string KindName, string PluginId) left, (string KindName, string PluginId) right) =>
-            string.Equals(left.KindName, right.KindName, StringComparison.Ordinal) &&
-            string.Equals(left.PluginId, right.PluginId, StringComparison.Ordinal);
-
-        public int GetHashCode((string KindName, string PluginId) key) =>
-            HashCode.Combine(
-                key.KindName.GetHashCode(StringComparison.Ordinal),
-                key.PluginId.GetHashCode(StringComparison.Ordinal));
     }
 
 }

@@ -30,13 +30,13 @@ internal sealed partial class PluginHostManager
     {
         lock (_gate)
         {
-            if (!_contributionsEnabled || _contributions is null || _lifetime.IsCancellationRequested) return [];
+            if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
             var resources = point == ReplExtensionPointName.ResourceProvider;
             var candidates = new Dictionary<string, Provider?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var owner in _contributions.ActiveExports)
+            foreach (var owner in _contributions.ExportsFor(point))
             {
                 var registration = owner.Registration;
-                if (registration.ExtensionPoint != point || !IsPluginActiveLock(registration.PluginId)) continue;
+                if (!IsPluginActiveLock(registration.PluginId)) continue;
                 foreach (var entry in owner.Descriptor.Extensions.Where(item => item.Kind == point).Take(32))
                 {
                     if (ProviderField(entry.Data, "provider", 256) != registration.ExportName ||
@@ -93,10 +93,10 @@ internal sealed partial class PluginHostManager
         {
             var callId = Guid.NewGuid().ToString("N");
             var payload = JsonSerializer.SerializeToElement(request with { CallId = callId }, PluginContributionRequestJsonContext.Default.PluginProviderRequest);
-            var result = await InvokeExtensionPointAsync(registration.PluginId, registration.ExportName,
-                registration.ExtensionPoint, payload, budget.Token, cancellableCallId: callId).ConfigureAwait(false);
+            var response = await _invocations.InvokeExportAsync(provider.Owner, payload, budget.Token, callId)
+                .ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            return !budget.IsCancellationRequested && !result.IsError && Current() &&
+            return !budget.IsCancellationRequested && response is { IsError: false } result && Current() &&
                 result.Value is { ValueKind: JsonValueKind.Object } value ? value : null;
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)

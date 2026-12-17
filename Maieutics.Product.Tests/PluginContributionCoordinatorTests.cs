@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Maieutics.Control;
 using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Skills;
@@ -13,6 +15,65 @@ namespace Maieutics.Product.Tests;
 /// PluginSkillsContributionTests / PluginDeclarativeExtensionsTests.</summary>
 public sealed class PluginContributionCoordinatorTests
 {
+    [Theory(Timeout = 30_000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InFlightContributionsDiscardResultsAfterOwnerReplacement(bool declared)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var coordinator = new ContributionCoordinator(NullLogger<ContributionCoordinator>.Instance);
+        var none = PluginPermissionGrant.None;
+        var descriptor = new PluginDescriptor("plugin", "Plugin", ".",
+            [new PluginWorkerDescriptor("main", "main.ts")],
+            new PluginPermissionGrants(none, none, none, none, none, none, none, none),
+            null, [], [], [], [], [], [], [], [], false);
+        var registration = new PluginRegistration(descriptor.Id, "main", ReplExtensionPointName.SystemPrompt);
+        coordinator.PublishExports([registration], [descriptor]);
+        var export = Assert.Single(coordinator.ExportsFor(registration.ExtensionPoint));
+        var reply = new TaskCompletionSource<ExtensionCallOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new ContributionCoordinator.Invocations(coordinator, new Lock(), _ => true,
+            () => Task.CompletedTask, (_, _, _, _, token, _, _) =>
+            {
+                entered.TrySetResult();
+                return reply.Task.WaitAsync(token);
+            });
+
+        var request = JsonSerializer.SerializeToElement(new { });
+        var pending = declared
+            ? calls.InvokeDeclaredAsync(descriptor, registration, request, deadline.Token, TimeSpan.FromSeconds(5))
+            : calls.InvokeExportAsync(export, request, deadline.Token);
+        await entered.Task.WaitAsync(deadline.Token);
+        if (declared)
+            coordinator.ReconcileDescriptorsLock([], _ => true);
+        else
+            coordinator.PublishExports([registration], [descriptor], new Dictionary<string, int> { [descriptor.Id] = 1 });
+        reply.SetResult(ExtensionCallOutcome.Result(request));
+        Assert.Null(await pending.WaitAsync(deadline.Token));
+    }
+
+    [Fact]
+    public void RegistryDiffIgnoresBlockedExportsAndRetiresThePreviousSnapshotOnReset()
+    {
+        var coordinator = new ContributionCoordinator(NullLogger<ContributionCoordinator>.Instance);
+        coordinator.Attach([new FakeDelivery(ReplExtensionPointName.Skills, ContributionDeliveryShape.PerPlugin)]);
+        var payload = new ExtensionRegistryPayload([
+            new ExtensionRegistryPlugin("allowed", "main", [ReplExtensionPointName.Skills]),
+            new ExtensionRegistryPlugin("blocked", "main", [ReplExtensionPointName.Skills])
+        ]);
+        var first = coordinator.ApplyRegistryLock(payload, [], id => id == "blocked");
+        Assert.Equal("allowed", Assert.Single(first.PerPluginTargets));
+        Assert.Equal("allowed", Assert.Single(first.Registrations).PluginId);
+        var unchanged = coordinator.ApplyRegistryLock(payload, [], id => id == "blocked");
+        Assert.Empty(unchanged.PerPluginTargets);
+
+        coordinator.Reset();
+        Assert.Empty(coordinator.Registrations);
+        Assert.Single(first.Registrations);
+        Assert.Single(coordinator.ApplyRegistryLock(payload, [], id => id == "blocked").PerPluginTargets);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task AnUnchangedFrameRepublishesRegistryWideButSchedulesNothing()
     {

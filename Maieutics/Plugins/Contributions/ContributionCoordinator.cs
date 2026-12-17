@@ -14,11 +14,9 @@ internal enum ContributionDeliveryShape
     PerPlugin
 }
 
-/// <summary>One registry-frame-sized input, assembled by the host under its own gate
-/// and handed over as values: the full registration snapshot (both shapes), the forced
-/// plugin set (reload-epoch drains ∪ the trigger), and the PerPlugin targets (export-set
-/// diff ∪ forced ∪ kernel retry set, deduplicated). The coordinator never reads host
-/// state and holds no callbacks — every value it consumes is in this record.</summary>
+/// <summary>An immutable registration snapshot and its reconciliation targets.
+/// Registry-wide deliveries see every registration. Per-plugin deliveries receive
+/// changed, forced and retrying plugin ids.</summary>
 internal sealed record ContributionFrameInput(
     IReadOnlyList<PluginRegistration> Registrations,
     IReadOnlySet<string> ForcedPlugins,
@@ -29,9 +27,7 @@ internal sealed record ContributionFrameInput(
         new HashSet<string>(StringComparer.Ordinal);
 }
 
-/// <summary>One contribution kind's delivery endpoint: what the coordinator dispatches
-/// to. A 期 the two adapters (MCP RegistryWide, Skills PerPlugin) implement this; the
-/// B 期 kind contract absorbs the members that today sit directly on the adapter.</summary>
+/// <summary>Publishes a contribution snapshot or reconciles individual plugins.</summary>
 internal interface IContributionDelivery
 {
     /// <summary>The canonical kind name — the kernel's manifest kind constant today
@@ -67,28 +63,17 @@ internal interface IContributionDelivery
     Task ReconcileAsync(string pluginId, CancellationToken cancellationToken);
 }
 
-/// <summary>The kernel-side event differential engine shared by every contribution
-/// kind (plugin-contribution framework §4.1). One instance per host manager; it owns
-/// the per-plugin single-flight drain (the former skills reconcile flights, now keyed
-/// by kind and plugin), the kernel retry set (never-succeeded-stays-new, for kinds
-/// that use it), the reload-epoch forced set, and the export-set diff — each a 1:1
-/// move of the former skills-side machinery, generalized across kinds.
-/// <para>Lock boundaries are the host's, unchanged: state-mutating members
-/// (<see cref="MarkReloadForce"/>, <see cref="DrainReloadForces"/>, <see cref="Reset"/>,
-/// <see cref="SetRetryPending"/>, <see cref="RetrySnapshot"/>) and the export-set
-/// helpers are called under the host manager's gate; the dispatch members
-/// (<see cref="OnRegistryFrame"/>, <see cref="Seed"/>, <see cref="PublishRegistryWide"/>,
-/// <see cref="ReconcilePlugins"/>) run outside it exactly where their predecessor
-/// statements ran. The flight gate is never held across an await.</para></summary>
-internal sealed class ContributionCoordinator
+/// <summary>Owns the manifest and worker registry, export lifetimes, reload epochs
+/// and per-plugin reconciliation. Callers update snapshots under the host gate
+/// and dispatch the resulting frames after releasing it. A separate gate protects
+/// in-flight deliveries.</summary>
+internal sealed partial class ContributionCoordinator
 {
     internal sealed record Export(PluginRegistration Registration, PluginDescriptor Descriptor, int Epoch);
 
     private Dictionary<PluginRegistration, Export> _active = [];
 
     internal IReadOnlyList<PluginDescriptor> ActiveDescriptors { get; private set; } = [];
-
-    internal IEnumerable<Export> ActiveExports => _active.Values;
 
     internal bool IsCurrent(Export export) =>
         _active.TryGetValue(export.Registration, out var current) && ReferenceEquals(export, current);
@@ -267,6 +252,10 @@ internal sealed class ContributionCoordinator
     /// former field clears (in-flight passes die with their generation token).</summary>
     public void Reset()
     {
+        _hostRegistrations.Clear();
+        _descriptorExtensions.Clear();
+        _recordedDeclarations.Clear();
+        Registrations = [];
         _active.Clear();
         ActiveDescriptors = [];
         _hostReloadEpochs.Clear();

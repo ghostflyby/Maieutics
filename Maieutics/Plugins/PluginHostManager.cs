@@ -179,7 +179,9 @@ internal sealed partial class PluginHostManager
         _broker = broker;
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _connection = new(logger);
-        _approvalsPath = pluginApprovalsPath ?? DeriveApprovalsPath(pluginDataRoot);
+        _approvals = new PluginApprovalCoordinator(_gate, _reconcile, _descriptors, pluginDataRoot,
+            pluginApprovalsPath, _timeProvider, _logger, InvalidatePluginViewsLock,
+            blocked => ApplyApprovalSnapshotAsync(blocked));
         _pluginsRoot = pluginsRoot;
         _pluginDataRoot = pluginDataRoot;
         _socketPath = socketPath;
@@ -200,15 +202,6 @@ internal sealed partial class PluginHostManager
     {
         var raw = Environment.GetEnvironmentVariable("MAIEUTICS_PLUGIN_IDLE_GRACE_MS");
         return int.TryParse(raw, out var parsed) && parsed > 0 ? parsed : 30_000;
-    }
-
-    /// <summary>Default approvals-file location: beside the plugin data root (the data
-    /// root's parent), so a test that relocates only the data root stays isolated.</summary>
-    private static string DeriveApprovalsPath(string dataRoot)
-    {
-        var trimmed = dataRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var parent = Path.GetDirectoryName(trimmed);
-        return Path.Combine(string.IsNullOrEmpty(parent) ? trimmed : parent, "plugin-approvals.json");
     }
 
     /// <summary>The synthetic export name given to manifest-declared extension entries.
@@ -306,14 +299,7 @@ internal sealed partial class PluginHostManager
     /// generation (describe passes die with the host they address).</summary>
     private PluginToolCoordinator? _toolCoordinator;
 
-    // —— Plugin declaration approval (ADR 0037) ——
-
-    /// <summary>The persisted approval registry, loaded once from
-    /// <c>pluginApprovalsPath</c> (derived from the data root when null) on first use.</summary>
-    private readonly string _approvalsPath;
-
-    private PluginApprovalStore _approvalStore = PluginApprovalStore.Empty();
-    private volatile bool _approvalStoreLoaded;
+    private readonly PluginApprovalCoordinator _approvals;
     private volatile bool _contributionsEnabled = true;
     private Func<string, bool>? _pluginEnabledResolver;
 
@@ -324,39 +310,7 @@ internal sealed partial class PluginHostManager
     /// mutated only while this is held.</summary>
     private readonly SemaphoreSlim _reconcile = new(1, 1);
 
-    /// <summary>Current declaration fingerprint per plugin id, recomputed with the
-    /// descriptor set at start and reload.</summary>
-    private readonly Dictionary<string, string> _declarationFingerprints =
-        new(StringComparer.Ordinal);
-
-    /// <summary>Current approval classification per plugin id. Pending and blocked entries
-    /// are excluded from the host config, declaration recording, and extension invokes.</summary>
-    private readonly Dictionary<string, PluginApprovalState> _approvalStates =
-        new(StringComparer.Ordinal);
-
-    /// <summary>Internal test observability: completes when approval classifications were
-    /// recomputed (start, watched reload, approve, revoke). A completed source is handed
-    /// back once and a fresh one installed in the same gate section, so a reader that races
-    /// the transition still observes that edge.</summary>
-    private TaskCompletionSource _approvalsChanged =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    /// <summary>Completes on the next approval-classification recomputation. Capture it
-    /// before the triggering action and await it under the caller's deadline.</summary>
-    internal Task ApprovalsChanged
-    {
-        get
-        {
-            lock (_gate)
-            {
-                var changed = _approvalsChanged.Task;
-                if (changed.IsCompleted)
-                    _approvalsChanged = new TaskCompletionSource(
-                        TaskCreationOptions.RunContinuationsAsynchronously);
-                return changed;
-            }
-        }
-    }
+    internal Task ApprovalsChanged => _approvals.ApprovalsChanged;
 
     private readonly List<PluginRegistration> _registrations = [];
     private readonly List<PluginRegistration> _hostRegistrations = [];
@@ -638,7 +592,7 @@ internal sealed partial class PluginHostManager
         {
             snapshot = [.. _descriptors];
             surfaceStates = snapshot.Select(descriptor =>
-                _approvalStates.GetValueOrDefault(descriptor.Id, PluginApprovalState.PendingApproval)).ToArray();
+                _approvals.StateLock(descriptor.Id)).ToArray();
         }
 
         var surfaces = new List<PluginSurfaceInfo>(snapshot.Length);
@@ -742,8 +696,7 @@ internal sealed partial class PluginHostManager
             pluginCount = _descriptors.Count;
             registrationCount = _registrations.Count;
             controlConnected = _connection.Socket?.State == WebSocketState.Open;
-            pendingApprovals = _approvalStates.Values.Count(static state =>
-                state is PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency);
+            pendingApprovals = _approvals.BlockedCountLock;
         }
 
         var hostProcessRequired = hostProcess is not null;
@@ -777,7 +730,7 @@ internal sealed partial class PluginHostManager
 
             // The approval registry is a tiny local read; loading it before discovery keeps
             // every later gate decision off the filesystem.
-            EnsureApprovalStoreLoaded();
+            _approvals.EnsureApprovalStoreLoaded();
 
             // Discovery waits on child processes and touches no gated state, so it runs
             // before the lifecycle gate. Holding that gate across it blocked GetStatus for
@@ -996,7 +949,7 @@ internal sealed partial class PluginHostManager
             _localScannedWorkers = plan.LocalWorkers;
             _descriptors.Clear();
             _descriptors.AddRange(plan.Enabled);
-            RecomputeApprovalStatesLock(_descriptors);
+            _approvals.RecomputeApprovalStatesLock();
             _capabilityGrants.Clear();
             _descriptorExtensions.Clear();
             _recordedDeclarations.Clear();
@@ -1200,9 +1153,9 @@ internal sealed partial class PluginHostManager
     /// recomputed; an identical rewrite produces no approval transitions.</summary>
     private void StartApprovalWatcher()
     {
-        var directory = Path.GetDirectoryName(_approvalsPath);
+        var directory = Path.GetDirectoryName(_approvals.ApprovalsPath);
         if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return;
-        var watcher = new FileSystemWatcher(directory, Path.GetFileName(_approvalsPath))
+        var watcher = new FileSystemWatcher(directory, Path.GetFileName(_approvals.ApprovalsPath))
         {
             NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
         };
@@ -1212,7 +1165,7 @@ internal sealed partial class PluginHostManager
         watcher.Renamed += OnApprovalFileChanged;
         watcher.EnableRaisingEvents = true;
         _approvalWatcher = watcher;
-        _logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", _approvalsPath);
+        _logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", _approvals.ApprovalsPath);
     }
 
     /// <summary>Debounces one external approval-file edit and applies it. The reload is
@@ -1258,7 +1211,7 @@ internal sealed partial class PluginHostManager
                 }
 
                 if (generation.IsCancellationRequested) return;
-                await ReloadApprovalFileAsync(generation.Token).ConfigureAwait(false);
+                await _approvals.ReloadApprovalFileAsync(generation.Token).ConfigureAwait(false);
                 lock (_gate)
                 {
                     _reloadApplied.TrySetResult();
@@ -1273,40 +1226,9 @@ internal sealed partial class PluginHostManager
                 _logger.LogWarning(
                     exception,
                     "The externally edited plugin approvals file '{ApprovalsPath}' was not applied.",
-                    _approvalsPath);
+                    _approvals.ApprovalsPath);
             }
         }));
-    }
-
-    private async Task ReloadApprovalFileAsync(CancellationToken cancellationToken)
-    {
-        // Load outside the gate: the reload's file I/O must not stall unrelated manager state.
-        var reloaded = PluginApprovalStore.Load(_approvalsPath, out var error);
-        if (error is { } loadError)
-            _logger.LogError("Plugin approvals are unavailable after an external edit: {Error}.", loadError);
-
-        await _reconcile.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            HashSet<string> previouslyBlocked;
-            lock (_gate)
-            {
-                if (cancellationToken.IsCancellationRequested) return;
-                previouslyBlocked = BlockedIdsLock();
-                _approvalStore = reloaded;
-                _approvalStoreLoaded = true;
-                RecomputeApprovalStatesLock(_descriptors);
-            }
-
-            await ApplyApprovalSnapshotAsync(previouslyBlocked).ConfigureAwait(false);
-            _logger.LogInformation(
-                "Applied the externally edited plugin approvals file '{ApprovalsPath}'.",
-                _approvalsPath);
-        }
-        finally
-        {
-            _reconcile.Release();
-        }
     }
 
     internal void StopPluginWatcher()
@@ -1723,7 +1645,7 @@ internal sealed partial class PluginHostManager
             "Watched change at '{Path}' reloads plugin '{PluginId}'.",
             changedPath,
             owner.Id);
-        EnsureApprovalStoreLoaded();
+        _approvals.EnsureApprovalStoreLoaded();
 
         // Re-resolve the descriptor from disk so manifest, permission, and mcp.json
         // changes apply. A failed re-read keeps the previous snapshot active — the same
@@ -1753,18 +1675,18 @@ internal sealed partial class PluginHostManager
             _logger.LogDebug(
                 "Plugin '{PluginId}' reload holds the reconcile pass; approval blocked: {Blocked}.",
                 owner.Id,
-                IsApprovalBlocked(reloaded.Id));
+                _approvals.IsApprovalBlocked(reloaded.Id));
             try
             {
                 HashSet<string> previouslyBlocked;
                 lock (_gate)
                 {
-                    previouslyBlocked = BlockedIdsLock();
+                    previouslyBlocked = _approvals.BlockedIdsLock();
                     ReplaceDescriptorLock(reloaded);
-                    RecomputeApprovalStatesLock(_descriptors);
+                    _approvals.RecomputeApprovalStatesLock();
                 }
 
-                if (IsApprovalBlocked(reloaded.Id))
+                if (_approvals.IsApprovalBlocked(reloaded.Id))
                 {
                     if (!previouslyBlocked.Contains(reloaded.Id))
                         _logger.LogWarning(
@@ -1839,7 +1761,7 @@ internal sealed partial class PluginHostManager
             // still restarts the owner with its previous config so new module text is
             // picked up — but never against the approval gate: a concurrent revoke must
             // not let this resurrect old grants.
-            if (!IsApprovalBlocked(owner.Id))
+            if (!_approvals.IsApprovalBlocked(owner.Id))
             {
                 // The replacement worker's module text may change what its exports
                 // return over unchanged registration records; the mark defers the
@@ -1976,7 +1898,7 @@ internal sealed partial class PluginHostManager
         // Approval gate (ADR 0037): a stopped-but-registered worker would otherwise be
         // woken on demand (ADR 0035), so refusal happens here — the kernel authority —
         // before any frame reaches the host.
-        if (IsApprovalBlocked(pluginId))
+        if (_approvals.IsApprovalBlocked(pluginId))
             return ExtensionCallOutcome.Error(
                 "plugin_pending_approval",
                 $"Plugin '{pluginId}' declarations are not approved ({extensionPoint}).");
@@ -2437,50 +2359,14 @@ internal sealed partial class PluginHostManager
         if (!RequiresProcessIsolation(descriptor)) result.Add(descriptor);
     }
 
-    private static bool RequiresProcessIsolation(PluginDescriptor descriptor)
+    internal static bool RequiresProcessIsolation(PluginDescriptor descriptor)
     {
         return string.Equals(descriptor.Isolation, "process", StringComparison.OrdinalIgnoreCase) ||
                descriptor.Permissions.Run.AllowAll || descriptor.Permissions.Run.Values.Count > 0 ||
                descriptor.Permissions.Ffi.AllowAll || descriptor.Permissions.Ffi.Values.Count > 0;
     }
 
-    // —— Plugin declaration approval (ADR 0037) ——
-
-    /// <summary>Loads the approval store once, lazily (constructors stay side-effect
-    /// free). An unusable file leaves the empty fail-closed store. A failed rewrite of
-    /// a readable legacy file keeps the redacted approvals and reports a warning.</summary>
-    private void EnsureApprovalStoreLoaded()
-    {
-        if (_approvalStoreLoaded) return;
-        lock (_gate)
-        {
-            if (_approvalStoreLoaded) return;
-            _approvalStore = PluginApprovalStore.Load(_approvalsPath, out var error);
-            if (error is { } rewriteError && _approvalStore.IsUsable)
-                _logger.LogWarning("Plugin approvals loaded with a scrub warning: {Error}", rewriteError);
-            else if (error is { } loadError)
-                _logger.LogError("Plugin approvals are unavailable: {Error}.", loadError);
-            _approvalStoreLoaded = true;
-        }
-    }
-
-    /// <summary>Whether the plugin's declarations are currently blocked from taking
-    /// effect (pending approval, or blocked by a pending transitive dependency).</summary>
-    private bool IsApprovalBlocked(string pluginId)
-    {
-        lock (_gate)
-        {
-            return IsApprovalBlockedLock(pluginId);
-        }
-    }
-
-    /// <summary>Called under <see cref="_gate" />. Internal for the contribution
-    /// adapters, which commit their slots under the same gate.</summary>
-    internal bool IsApprovalBlockedLock(string pluginId)
-    {
-        return _approvalStates.GetValueOrDefault(pluginId) is
-            PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency;
-    }
+    internal bool IsApprovalBlockedLock(string pluginId) => _approvals.IsApprovalBlockedLock(pluginId);
 
     /// <summary>The manager's state gate, shared with the contribution adapters of this
     /// assembly: they take the same lock the contribution dictionaries took before the
@@ -2581,72 +2467,6 @@ internal sealed partial class PluginHostManager
             _logger);
     }
 
-    /// <summary>The snapshot of blocked plugin ids, for transition detection. Called under
-    /// <see cref="_gate" />.</summary>
-    private HashSet<string> BlockedIdsLock()
-    {
-        var blocked = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (pluginId, state) in _approvalStates)
-        {
-            if (state is PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency)
-                blocked.Add(pluginId);
-        }
-
-        return blocked;
-    }
-
-    /// <summary>Recomputes fingerprints and approval classifications for the current
-    /// descriptor set: exempt declarations pass, matching persisted fingerprints are
-    /// approved, everything else is pending, and pending cascades to transitive dependents
-    /// (their own code cannot honor its declarations without the dependency). Called under
-    /// <see cref="_gate" /> after the descriptors or the approval store changed.</summary>
-    private void RecomputeApprovalStatesLock(IReadOnlyList<PluginDescriptor> current)
-    {
-        // Every approval-bearing transition recomputes classifications under the gate, so
-        // completing the signal here covers start, watched reloads, approvals, and revokes.
-        // A completed source is handed back once and a fresh one installed: a waiter that
-        // races the transition observes that edge instead of waiting for the next one.
-        var changed = _approvalsChanged;
-        _approvalsChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        changed.TrySetResult();
-
-        _declarationFingerprints.Clear();
-        _approvalStates.Clear();
-        foreach (var descriptor in current)
-        {
-            var fingerprint = PluginDeclarationFingerprint.Compute(descriptor);
-            _declarationFingerprints[descriptor.Id] = fingerprint;
-            if (descriptor.IsBuiltIn)
-                _approvalStates[descriptor.Id] = PluginApprovalState.BuiltIn;
-            else if (PluginDeclarationFingerprint.IsApprovalExempt(descriptor))
-                _approvalStates[descriptor.Id] = PluginApprovalState.Exempt;
-            else if (_approvalStore.TryGet(descriptor.Id, out var record) && record is { } approved &&
-                     string.Equals(approved.Fingerprint, fingerprint, StringComparison.Ordinal))
-                _approvalStates[descriptor.Id] = PluginApprovalState.Approved;
-            else
-                _approvalStates[descriptor.Id] = PluginApprovalState.PendingApproval;
-        }
-
-        var grew = true;
-        while (grew)
-        {
-            grew = false;
-            foreach (var descriptor in current)
-            {
-                if (_approvalStates.GetValueOrDefault(descriptor.Id) is not
-                    (PluginApprovalState.Approved or PluginApprovalState.BuiltIn)) continue;
-                if (descriptor.Dependencies.Any(dependency =>
-                        _approvalStates.GetValueOrDefault(dependency) is
-                            PluginApprovalState.PendingApproval or PluginApprovalState.BlockedByDependency))
-                {
-                    _approvalStates[descriptor.Id] = PluginApprovalState.BlockedByDependency;
-                    grew = true;
-                }
-            }
-        }
-        InvalidatePluginViewsLock();
-    }
-
     /// <summary>Replaces one plugin's descriptor in the loaded set (a reload re-read it
     /// from disk). Keeps discovery order; an unseen id appends. Called under
     /// <see cref="_gate" />.</summary>
@@ -2698,7 +2518,7 @@ internal sealed partial class PluginHostManager
             _registrations.AddRange(DeclarativeRegistrationsLock());
 
             PublishContributionsLock();
-            var blocked = BlockedIdsLock();
+            var blocked = _approvals.BlockedIdsLock();
             transitioningPlugins = new HashSet<string>(StringComparer.Ordinal);
             // Differential skill reconcile (the former whole-set pass): only plugins
             // whose approval classification actually transitioned reconcile. The face
@@ -2793,182 +2613,16 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    /// <summary>Persists an approval for one discovered plugin's current declarations and
-    /// activates it — plus any dependents the approval unblocks — without restarting the
-    /// host process: each activation ships the plugin's full config as an upsert
-    /// <c>plugin.reload</c>. The whole decision runs under <see cref="_reconcile" />, so a
-    /// concurrent watcher reload cannot interleave (a descriptor replaced mid-approve is
-    /// re-read and the message reflects the resulting state, never a stranded record
-    /// reported as active).</summary>
-    /// <exception cref="InvalidOperationException">No discovered plugin matches the id, or
-    /// the plugin cannot run in the in-process host.</exception>
-    /// <exception cref="IOException">The approval could not be persisted.</exception>
-    public async Task<string> ApproveAsync(string pluginId, CancellationToken cancellationToken,
-        string? reviewedFingerprint = null)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
-        cancellationToken.ThrowIfCancellationRequested();
-        EnsureApprovalStoreLoaded();
-        PluginDescriptor descriptor;
-        PluginApprovalState finalState;
-        await _reconcile.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            lock (_gate)
-            {
-                descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)
-                             ?? throw new InvalidOperationException($"No discovered plugin matches '{pluginId}'.");
-                if (descriptor.IsBuiltIn)
-                    return $"Plugin '{descriptor.Name}' is built in and always active.";
-                if (reviewedFingerprint is not null && !string.Equals(
-                        _declarationFingerprints.GetValueOrDefault(pluginId), reviewedFingerprint, StringComparison.Ordinal))
-                    throw new PluginDeclarationChangedException();
-                if (_approvalStates.GetValueOrDefault(pluginId) == PluginApprovalState.Approved)
-                    return $"Plugin '{descriptor.Name}' declarations are already approved.";
-            }
-            if (PluginDeclarationFingerprint.IsApprovalExempt(descriptor))
-                return $"Plugin '{descriptor.Name}' declares nothing that requires approval.";
-            if (RequiresProcessIsolation(descriptor))
-                throw new InvalidOperationException(
-                    $"Plugin '{pluginId}' requires process isolation (run/ffi grants or isolation=process); " +
-                    "the in-process plugin host cannot run it.");
+    public Task<string> ApproveAsync(string pluginId, CancellationToken cancellationToken,
+        string? reviewedFingerprint = null) =>
+        _approvals.ApproveAsync(pluginId, cancellationToken, reviewedFingerprint);
 
-            var fingerprint = PluginDeclarationFingerprint.Compute(descriptor);
-            _approvalStore.Set(
-                pluginId,
-                new PluginApprovalRecord(
-                    fingerprint,
-                    descriptor.Name,
-                    _timeProvider.GetUtcNow(),
-                    descriptor.Permissions,
-                    PluginDeclarationFingerprint.Describe(descriptor)));
+    public Task<string> RevokeAsync(string pluginId, CancellationToken cancellationToken) =>
+        _approvals.RevokeAsync(pluginId, cancellationToken);
 
-            HashSet<string> previouslyBlocked;
-            lock (_gate)
-            {
-                previouslyBlocked = BlockedIdsLock();
-                RecomputeApprovalStatesLock(_descriptors);
-                finalState = _approvalStates.GetValueOrDefault(pluginId);
-            }
+    public IReadOnlyList<PluginApprovalInfo> ListPluginApprovals() => _approvals.ListPluginApprovals();
 
-            await ApplyApprovalSnapshotAsync(previouslyBlocked).ConfigureAwait(false);
-            _logger.LogInformation(
-                "Plugin '{PluginId}' declarations approved (fingerprint {FingerprintPrefix}).",
-                LogText.Escape(pluginId),
-                fingerprint[..8]);
-        }
-        finally
-        {
-            _reconcile.Release();
-        }
-
-        return finalState switch
-        {
-            PluginApprovalState.Approved =>
-                $"Approved '{descriptor.Name}' — {descriptor.Workers.Count} worker(s) active.",
-            PluginApprovalState.BlockedByDependency =>
-                $"Approved '{descriptor.Name}' — its declarations match, but a dependency is still pending approval.",
-            _ => throw new PluginDeclarationChangedException(),
-        };
-    }
-
-    /// <summary>Removes one plugin's persisted approval and stops its workers — plus the
-    /// dependents the stop cascade closes — in-process; the plugin returns to pending
-    /// until re-approved.</summary>
-    /// <exception cref="InvalidOperationException">No discovered plugin matches the id.</exception>
-    /// <exception cref="IOException">The approval removal could not be persisted.</exception>
-    public async Task<string> RevokeAsync(string pluginId, CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
-        cancellationToken.ThrowIfCancellationRequested();
-        EnsureApprovalStoreLoaded();
-        PluginDescriptor descriptor;
-        lock (_gate)
-        {
-            descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)
-                         ?? throw new InvalidOperationException($"No discovered plugin matches '{pluginId}'.");
-            if (descriptor.IsBuiltIn)
-                return $"Plugin '{descriptor.Name}' is built in; disable it through configuration instead.";
-            if (!_approvalStore.TryGet(pluginId, out _))
-            {
-                return IsApprovalBlockedLock(pluginId)
-                    ? $"Plugin '{descriptor.Name}' is already unapproved (pending)."
-                    : $"Plugin '{descriptor.Name}' has no approval to revoke.";
-            }
-        }
-
-        await _reconcile.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            HashSet<string> previouslyBlocked;
-            lock (_gate)
-            {
-                previouslyBlocked = BlockedIdsLock();
-            }
-
-            _approvalStore.Remove(pluginId);
-            lock (_gate)
-            {
-                RecomputeApprovalStatesLock(_descriptors);
-            }
-
-            await ApplyApprovalSnapshotAsync(previouslyBlocked).ConfigureAwait(false);
-        }
-        finally
-        {
-            _reconcile.Release();
-        }
-
-        _logger.LogInformation("Plugin '{PluginId}' approval revoked; workers stopped.", LogText.Escape(pluginId));
-        return $"Revoked '{descriptor.Name}' — workers stopped pending re-approval.";
-    }
-
-    /// <summary>The approval view of every discovered plugin (classification, requested
-    /// versus approved fingerprints, grant summaries), for <c>%plugin list</c> and status
-    /// rendering.</summary>
-    public IReadOnlyList<PluginApprovalInfo> ListPluginApprovals()
-    {
-        EnsureApprovalStoreLoaded();
-        lock (_gate)
-        {
-            var result = new List<PluginApprovalInfo>(_descriptors.Count);
-            foreach (var descriptor in _descriptors)
-            {
-                var state = _approvalStates.GetValueOrDefault(descriptor.Id);
-                _declarationFingerprints.TryGetValue(descriptor.Id, out var requested);
-                _approvalStore.TryGet(descriptor.Id, out var record);
-                result.Add(new PluginApprovalInfo(
-                    descriptor.Id,
-                    descriptor.Name,
-                    state,
-                    requested ?? string.Empty,
-                    record?.Fingerprint,
-                    PluginDeclarationFingerprint.RedactAddressGrants(descriptor.Permissions),
-                    record?.Grants,
-                    descriptor.Workers.Count,
-                    descriptor.IsBuiltIn));
-            }
-
-            return result;
-        }
-    }
-
-    internal PluginDeclarationReview? ReviewDeclaration(string pluginId)
-    {
-        EnsureApprovalStoreLoaded();
-        lock (_gate)
-        {
-            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
-            if (descriptor is null || !_declarationFingerprints.TryGetValue(pluginId, out var fingerprint))
-                return null;
-            _approvalStore.TryGet(pluginId, out var approval);
-            var proposed = PluginDeclarationFingerprint.Describe(descriptor);
-            var approved = approval is null ? null : approval.Fingerprint == fingerprint
-                ? proposed : approval.Declaration ?? PluginDeclarationFingerprint.DescribeGrants(approval.Grants);
-            return new(pluginId, descriptor.Name, _approvalStates.GetValueOrDefault(pluginId),
-                fingerprint, approval?.Fingerprint, proposed, approved);
-        }
-    }
+    internal PluginDeclarationReview? ReviewDeclaration(string pluginId) => _approvals.ReviewDeclaration(pluginId);
 
     private string WriteConfigFile(IReadOnlyList<PluginDescriptor> plugins)
     {
@@ -2996,7 +2650,7 @@ internal sealed partial class PluginHostManager
         // approval gate filters which plugins actually join the host worker set — a
         // pending plugin ships no workers and no triggers (ADR 0037).
         var configured = plugins
-            .Where(descriptor => !IsApprovalBlocked(descriptor.Id))
+            .Where(descriptor => !_approvals.IsApprovalBlocked(descriptor.Id))
             .Select(descriptor =>
             {
                 var identity = string.IsNullOrWhiteSpace(descriptor.Name) ? descriptor.Id : descriptor.Name;

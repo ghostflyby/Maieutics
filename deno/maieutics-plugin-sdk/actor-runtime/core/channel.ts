@@ -76,6 +76,12 @@ export function openChannel(
     transport.send(opened.token);
     return { channel: opened.channel, token: opened.token };
   }
+  if (transport.peerLimits) {
+    const opened = transport.openChannel(options);
+    const peerPort = opened.token as MessagePort;
+    ctx.transfer.push(peerPort);
+    return { channel: opened.channel, peerPort };
+  }
   const { port1, port2 } = new MessageChannel();
   ctx.transfer.push(port2);
   return { channel: wrapPort(port1, options), peerPort: port2 };
@@ -90,7 +96,11 @@ export function connectChannel(
 }
 
 /** Wrap a local/transferred MessagePort as a Channel (exported for transport adapters). */
-export function wrapPort(port: MessagePort, options: ChannelOptions = {}): Channel {
+export function wrapPort(
+  port: MessagePort,
+  options: ChannelOptions = {},
+  receive?: (event: MessageEvent<unknown>, dispatch: () => void) => void,
+): Channel {
   const life = createLifetime();
   let handler: ((message: unknown) => void) | undefined;
   life.onClose(() => {
@@ -109,7 +119,8 @@ export function wrapPort(port: MessagePort, options: ChannelOptions = {}): Chann
   port.onmessage = (ev: MessageEvent<unknown>) => {
     if (life.closed) return;
     try {
-      handler?.(ev.data);
+      if (receive) receive(ev, () => handler?.(ev.data));
+      else handler?.(ev.data);
     } catch (error) {
       life.close(protocolFailure(error));
     }
@@ -151,7 +162,7 @@ export function wrapPort(port: MessagePort, options: ChannelOptions = {}): Chann
 
 type TokenTransport = Pick<
   Transport,
-  "onChannel" | "claimOrphan" | "onClose" | "close" | "closed" | "reason"
+  "peerLimits" | "onChannel" | "claimOrphan" | "onClose" | "close" | "closed" | "reason"
 >;
 interface PendingToken {
   channel?: Channel;
@@ -167,6 +178,14 @@ export function connectToken(
 ): Channel {
   if (!token || token.__mux !== "open" || !Number.isSafeInteger(token.ch) || token.ch < 0) {
     throw new ActorTransportError("protocol", "Invalid Actor channel token");
+  }
+  if (transport.peerLimits) {
+    // Restricted transports require the ordered open frame before any reference.
+    const channel = transport.claimOrphan?.(token.ch);
+    if (channel) return channel;
+    const error = new ActorTransportError("protocol", "Unannounced Actor channel");
+    transport.close(error);
+    throw error;
   }
   let pending = dispatchers.get(transport);
   if (!pending) {

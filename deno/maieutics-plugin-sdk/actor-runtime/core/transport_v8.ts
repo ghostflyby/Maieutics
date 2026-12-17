@@ -23,7 +23,7 @@ export function framedTransport(
   options: TransportOptions = {},
 ): Transport {
   const encoder = createEncoder();
-  const decoder = createDecoder();
+  const decoder = createDecoder({ maxFrame: options.peerLimits?.maxFrameBytes });
   const writer = encoder.writable.getWriter();
   const controller = new AbortController();
   const writes = new Set<Promise<void>>();
@@ -83,6 +83,7 @@ export function framedTransport(
     onChannel: mux.onChannel,
     openChannel: mux.openChannel,
     claimOrphan: mux.claimOrphan,
+    peerLimits: mux.peerLimits,
   };
 }
 

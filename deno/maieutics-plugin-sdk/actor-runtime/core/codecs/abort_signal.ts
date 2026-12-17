@@ -166,7 +166,7 @@ function decode(
   const controller = new AbortController();
   const state = getState(ctx);
   const channel = placeholder.port !== undefined
-    ? connectChannel(placeholder.port, {
+    ? (ctx.transport.acceptPort ?? connectChannel)(placeholder.port, {
       onMessageError: () => teardown(true),
     })
     : connectToken(

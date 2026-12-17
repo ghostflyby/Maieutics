@@ -190,6 +190,9 @@ internal sealed partial class PluginHostManager
         _skillCatalog = skillCatalog;
         _manifestVariables = manifestVariables;
         _workspaceRootAccessor = workspaceRootAccessor;
+        _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, _pluginsRoot, _manifestVariables,
+            _timeProvider, _logger, _approvals, _descriptors, RegistryChanged, ReloadChangedPluginAsync,
+            () => _stopping is not null || _externallyStopped, EnsureStoppedAsync, StartNextGenerationLock);
         _capabilities = new PluginCapabilityDispatcher(_connection, _logger, IsCapabilityGranted,
             () => _skillsDelivery, workspaceCapabilities, modelCapabilities, sessionCapabilities, memoryCapabilities);
     }
@@ -209,9 +212,7 @@ internal sealed partial class PluginHostManager
     /// directly instead of performing a host invoke.</summary>
     internal const string ManifestExportName = "maieutics.json";
 
-    /// <summary>Debounce window a watched plugin-file change waits before its reload starts.
-    /// Internal so tests advancing a fake time provider step past exactly this window.</summary>
-    internal static readonly TimeSpan PluginReloadDebounce = TimeSpan.FromMilliseconds(500);
+    internal static TimeSpan PluginReloadDebounce => PluginWatcherReloadCoordinator.PluginReloadDebounce;
 
     private readonly DenoReplOptions _denoOptions;
     private readonly bool _includeBuiltInPlugins;
@@ -228,9 +229,7 @@ internal sealed partial class PluginHostManager
     private TaskCompletionSource _readiness =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    /// <summary>The in-flight plugin-set restart, coalescing watcher events that arrive while
-    /// one restart is already running. Null when the manager is in its normal running state.</summary>
-    private Task? _restart;
+    private readonly PluginWatcherReloadCoordinator _watcher;
 
     /// <summary>Set only by an EXTERNAL stop (DisposeAsync / StopAsync), never by the restart
     /// machinery's own teardown. A restart's lifecycle reset checks this under the same lock:
@@ -321,64 +320,8 @@ internal sealed partial class PluginHostManager
     /// crashed or killed host never drains its children's registrations; ADR 0020 follow-up).</summary>
     private readonly ConcurrentDictionary<int, string> _hostReplSessions = new();
 
-    private FileSystemWatcher? _pluginWatcher;
-    private FileSystemWatcher? _approvalWatcher;
-    private CancellationTokenSource? _approvalWatcherDebounce;
-    private CancellationTokenSource? _watcherDebounce;
-    private readonly Dictionary<string, string> _pendingPluginChanges = new(StringComparer.Ordinal);
-
-    private readonly List<Task> _watcherReloads = [];
-
-    /// <summary>Internal test observability: completes when a debounced watcher reload has been
-    /// applied — the same transition that finishes the reload task — so tests can await the
-    /// application deterministically instead of sleeping past the debounce. A completed task is
-    /// replaced on the next read, so the property is safe to await repeatedly (one await observes
-    /// one applied reload). Capture it before the watched change and await it after. Await it
-    /// under the caller's deadline.</summary>
-    private TaskCompletionSource _reloadApplied = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    internal Task ReloadApplied
-    {
-        get
-        {
-            lock (_gate)
-            {
-                if (_reloadApplied.Task.IsCompleted)
-                    _reloadApplied = new TaskCompletionSource(
-                        TaskCreationOptions.RunContinuationsAsynchronously);
-                return _reloadApplied.Task;
-            }
-        }
-    }
-
-    /// <summary>The per-event debounced wait, completed (under the gate) only after its
-    /// timer is registered with the injected time provider; the completion and the
-    /// property's per-read swap share the same gate, so a reader either observes the
-    /// completed task or hands the completer the fresh source. Internal test observability
-    /// for virtual time: advancing a fake clock past <see cref="PluginReloadDebounce"/> once
-    /// this completes is guaranteed to fire the wait, so tests never sleep out the debounce
-    /// in real time.</summary>
-    private TaskCompletionSource _watcherDebounceRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    /// <summary>Internal test observability: returns a task that completes when a watcher
-    /// event's debounced wait has been registered with the time provider (see the field
-    /// above). An already-completed registration is handed back once and a fresh source is
-    /// installed in the same locked section, so a read that races the watcher chain never
-    /// drops the observation: the caller sees the completed task and can advance the clock
-    /// instead of waiting for a second registration that a single change never produces.</summary>
-    internal Task WatcherDebounceRegistered
-    {
-        get
-        {
-            lock (_gate)
-            {
-                Task registered = _watcherDebounceRegistered.Task;
-                if (registered.IsCompleted)
-                    _watcherDebounceRegistered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                return registered;
-            }
-        }
-    }
+    internal Task ReloadApplied => _watcher.ReloadApplied;
+    internal Task WatcherDebounceRegistered => _watcher.WatcherDebounceRegistered;
 
     internal Task HostConnectionReleased => _connection.HostConnectionReleased;
     internal Task HostConnectionAttached => _connection.HostConnectionAttached;
@@ -448,9 +391,6 @@ internal sealed partial class PluginHostManager
     private readonly ConcurrentDictionary<string, EffectivePolicy> _mcpServerPolicies = new(StringComparer.Ordinal);
 
     private PluginMcpCoordinator? _dynamicMcpCoordinator;
-    private HashSet<string> _localScannedRoots = [];
-    private HashSet<string> _localProcessIsolatedRoots = [];
-    private bool _localScannedWorkers;
     private McpAdjustmentChain? _adjustmentChain;
     private PluginHostProcess? _process;
     private Task _processExitObservation = Task.CompletedTask;
@@ -467,10 +407,7 @@ internal sealed partial class PluginHostManager
         lock (_lifecycleGate)
         {
             _externallyStopped = true;
-            // A restart clears `restart` in the same locked transition that swaps in the
-            // successor generation's startup, so past that point the in-flight work is the
-            // startup task itself; capture both under one gate read.
-            inFlightRestart = _restart;
+            inFlightRestart = _watcher.Restart;
             inFlightStartup = _starting;
             stop = EnsureStoppedAsync();
         }
@@ -499,9 +436,7 @@ internal sealed partial class PluginHostManager
         lock (_lifecycleGate)
         {
             _externallyStopped = true;
-            // Same capture as DisposeAsync: the restart's swap moves the in-flight work from
-            // `restart` to the successor generation's `starting`, so both are read together.
-            inFlightRestart = _restart;
+            inFlightRestart = _watcher.Restart;
             inFlightStartup = _starting;
             stop = EnsureStoppedAsync();
         }
@@ -890,7 +825,7 @@ internal sealed partial class PluginHostManager
     private async Task<PluginStartupPlan> DiscoverPluginsAsync(CancellationToken cancellationToken)
     {
         EnsurePluginsRoot();
-        var localRoots = ScanLocalPluginRoots(out var localWorkers, out var localProcessIsolatedRoots);
+        var localRoots = _watcher.ScanLocalPluginRoots(out var localWorkers, out var localProcessIsolatedRoots);
         var builtIn = ScanBuiltInPlugins();
         var scanned = new List<PluginDescriptor>(builtIn);
         scanned.AddRange(await ScanPluginsAsync(cancellationToken).ConfigureAwait(false));
@@ -944,9 +879,7 @@ internal sealed partial class PluginHostManager
         // never observe a half-replaced registry.
         lock (_gate)
         {
-            _localScannedRoots = plan.LocalRoots;
-            _localProcessIsolatedRoots = plan.LocalProcessIsolatedRoots;
-            _localScannedWorkers = plan.LocalWorkers;
+            _watcher.SetSnapshotLock(plan.LocalRoots, plan.LocalProcessIsolatedRoots, plan.LocalWorkers);
             _descriptors.Clear();
             _descriptors.AddRange(plan.Enabled);
             _approvals.RecomputeApprovalStatesLock();
@@ -1013,7 +946,7 @@ internal sealed partial class PluginHostManager
             _processExitObservation = ObserveExitAsync(_process, _configPath);
         }
         StartDynamicMcpCoordinator();
-        StartPluginWatcher();
+        _watcher.Start(_lifetime.Token);
         // The MCP coordinator missed Start()'s seed (it starts later), so publish the
         // initial declarative snapshot now; the host's own registry payload will
         // union with it when it arrives. Progressive per-plugin seeding rides the same
@@ -1123,524 +1056,45 @@ internal sealed partial class PluginHostManager
         chain.UpdateSnapshot(snapshot);
     }
 
-    /// <summary>Watches the plugins root for manifest/permission/source changes and reloads the
-    /// owning plugin's worker in-process with its latest config (the config file is re-resolved
-    /// per reload, so a permission change applies without restarting the host process). Changes
-    /// are debounced into one batch that reloads every changed plugin.</summary>
-    private void StartPluginWatcher()
+    internal bool LocalPluginSetDiffers() => _watcher.LocalPluginSetDiffers();
+    internal void StopPluginWatcher() => _watcher.Stop();
+    internal void OnPluginFileChanged(object sender, FileSystemEventArgs args) => _watcher.OnPluginFileChanged(sender, args);
+    internal void OnApprovalFileChanged(object sender, FileSystemEventArgs args) => _watcher.OnApprovalFileChanged(sender, args);
+
+    private bool RegistryChanged() =>
+        !_registryInputs.SequenceEqual(RegistryImports()) ||
+        (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(_pluginsRoot, "deno.lock")));
+
+    private Task? StartNextGenerationLock()
     {
-        // The plugins root always exists (EnsurePluginsRoot ran in Start), so the
-        // watcher always runs; a plugin added later is picked up by a reload.
-        var watcher = new FileSystemWatcher(_pluginsRoot)
-        {
-            IncludeSubdirectories = true,
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName |
-                           NotifyFilters.DirectoryName | NotifyFilters.Size
-        };
-        watcher.Changed += OnPluginFileChanged;
-        watcher.Created += OnPluginFileChanged;
-        watcher.Deleted += OnPluginFileChanged;
-        watcher.Renamed += OnPluginFileChanged;
-        watcher.EnableRaisingEvents = true;
-        _pluginWatcher = watcher;
-        _logger.LogInformation("Watching '{PluginsRoot}' for plugin changes.", _pluginsRoot);
-        StartApprovalWatcher();
+        if (_externallyStopped) return null;
+        _process = null;
+        _configPath = null;
+        _starting = null;
+        _stopping = null;
+        _readiness = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _lifetime = new CancellationTokenSource();
+        RegistryChanges = Channel.CreateBounded<PluginRegistration[]>(
+            new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
+        var startupToken = _lifetime.Token;
+        _logger.LogInformation("Starting a fresh plugin host generation with the recomputed plugin set.");
+        // Bound the new generation's discovery to its own lifetime: a dispose racing
+        // the restart cancels the scan instead of letting it complete against a stopped
+        // manager. StartCoreAsync yields immediately, so assigning under the lock is
+        // safe and closes the NotStarted observation window.
+        _starting = StartCoreAsync(startupToken);
+        lock (_gate) _registryChangesReplaced.TrySetResult();
+        return _starting;
     }
 
-    /// <summary>Watches the persisted approval registry so an external edit (a user or tool
-    /// changing <c>plugin-approvals.json</c> while the process runs) applies without a restart.
-    /// The file is our own atomic-write target too, so an observed event is reloaded and
-    /// recomputed; an identical rewrite produces no approval transitions.</summary>
-    private void StartApprovalWatcher()
-    {
-        var directory = Path.GetDirectoryName(_approvals.ApprovalsPath);
-        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return;
-        var watcher = new FileSystemWatcher(directory, Path.GetFileName(_approvals.ApprovalsPath))
-        {
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
-        };
-        watcher.Changed += OnApprovalFileChanged;
-        watcher.Created += OnApprovalFileChanged;
-        watcher.Deleted += OnApprovalFileChanged;
-        watcher.Renamed += OnApprovalFileChanged;
-        watcher.EnableRaisingEvents = true;
-        _approvalWatcher = watcher;
-        _logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", _approvals.ApprovalsPath);
-    }
-
-    /// <summary>Debounces one external approval-file edit and applies it. The reload is
-    /// tracked with the plugin watcher reloads so stop observes it instead of leaving an
-    /// unobserved task behind.</summary>
-    internal void OnApprovalFileChanged(object sender, FileSystemEventArgs args)
-    {
-        CancellationTokenSource debounce;
-        CancellationTokenSource generation;
-        lock (_gate)
-        {
-            generation = _lifetime;
-            if (generation.IsCancellationRequested) return;
-            try
-            {
-                _approvalWatcherDebounce?.Cancel();
-                _approvalWatcherDebounce =
-                    debounce = CancellationTokenSource.CreateLinkedTokenSource(generation.Token);
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-        }
-
-        TrackWatcherReload(Task.Run(async () =>
-        {
-            try
-            {
-                Task debounceWait = Task.Delay(PluginReloadDebounce, _timeProvider, debounce.Token);
-                lock (_gate)
-                {
-                    _watcherDebounceRegistered.TrySetResult();
-                }
-
-                try
-                {
-                    await debounceWait.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-
-                if (generation.IsCancellationRequested) return;
-                await _approvals.ReloadApprovalFileAsync(generation.Token).ConfigureAwait(false);
-                lock (_gate)
-                {
-                    _reloadApplied.TrySetResult();
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // A superseding edit or shutdown owns the outcome.
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(
-                    exception,
-                    "The externally edited plugin approvals file '{ApprovalsPath}' was not applied.",
-                    _approvals.ApprovalsPath);
-            }
-        }));
-    }
-
-    internal void StopPluginWatcher()
-    {
-        lock (_gate)
-        {
-            _watcherDebounce?.Cancel();
-            _watcherDebounce?.Dispose();
-            _watcherDebounce = null;
-            _pendingPluginChanges.Clear();
-            _pluginWatcher?.Dispose();
-            _pluginWatcher = null;
-            _approvalWatcherDebounce?.Cancel();
-            _approvalWatcherDebounce?.Dispose();
-            _approvalWatcherDebounce = null;
-            _approvalWatcher?.Dispose();
-            _approvalWatcher = null;
-        }
-    }
-
-    internal void OnPluginFileChanged(object sender, FileSystemEventArgs args)
-    {
-        // Debounce: a burst of file writes (e.g. deno fmt, git checkout) collapses into one
-        // batch. Each owning plugin keeps one changed path across superseded waits. The
-        // generation's CTS is captured with the debounce so a handler that resumes after a
-        // restart replaced `lifetime` still dies with its own generation instead of linking
-        // against (or observing) the new one.
-        CancellationTokenSource debounce;
-        CancellationTokenSource generation;
-        lock (_gate)
-        {
-            generation = _lifetime;
-            if (generation.IsCancellationRequested) return;
-            foreach (var path in args is RenamedEventArgs renamed
-                         ? new[] { renamed.OldFullPath, renamed.FullPath }
-                         : new[] { args.FullPath })
-            {
-                var comparison = OperatingSystem.IsWindows()
-                    ? StringComparison.OrdinalIgnoreCase
-                    : StringComparison.Ordinal;
-                var owner = _descriptors
-                    .Where(descriptor => IsWithin(path, descriptor.RootDirectory, comparison))
-                    .MaxBy(static descriptor => descriptor.RootDirectory.Length);
-                if (owner is not null) _pendingPluginChanges[owner.Id] = path;
-            }
-            try
-            {
-                _watcherDebounce?.Cancel();
-                _watcherDebounce = debounce = CancellationTokenSource.CreateLinkedTokenSource(generation.Token);
-            }
-            catch (ObjectDisposedException)
-            {
-                // The generation's CTS was disposed between the check and the link (stop path
-                // runs outside this lock); the event belongs to a dead generation.
-                return;
-            }
-        }
-
-        // Tracked like the capability calls so stop can observe the reloads; the body catches
-        // every exception (the known transient cases and anything unexpected) so the
-        // fire-and-forget task never surfaces as an unobserved task exception.
-        TrackWatcherReload(Task.Run(async () =>
-        {
-            try
-            {
-                if (generation.IsCancellationRequested) return;
-
-                // The debounce rides the injected time provider (a fake clock in tests
-                // advances past it) with the same linked-CTS cancellation as before: the
-                // linked debounce token cancels the wait, an earlier event supersedes it,
-                // and generation shutdown cancels the linked source. The registration is
-                // reported (WatcherDebounceRegistered) only after Task.Delay returned, so
-                // the wait's timer provably exists in the provider by then.
-                Task debounceWait = Task.Delay(PluginReloadDebounce, _timeProvider, debounce.Token);
-                lock (_gate)
-                {
-                    _watcherDebounceRegistered.TrySetResult();
-                }
-
-                try
-                {
-                    await debounceWait.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-
-                // Set recompute first: a watched change that adds or removes a local plugin
-                // (a directory at/under the plugins root carrying a maieutics.json) cannot be
-                // applied in-process — the new module entries belong to the process import
-                // map, which is fixed at host start. The restart re-runs full discovery, so
-                // removals cascade through the dependency graph's exclusion rules. Pure
-                // content changes leave the set unchanged and fall through to the in-process
-                // worker reload below.
-                if (LocalPluginSetDiffers())
-                {
-                    _logger.LogInformation(
-                        "Watched change at '{Path}' changes the local plugin set; restarting the plugin host.",
-                        args.FullPath);
-                    // A set change settles the reload through the restart: the new host
-                    // re-runs full discovery, so the applied signal completes here — a
-                    // waiter watching this edit would otherwise park forever on a signal
-                    // the restart path never completed.
-                    lock (_gate)
-                    {
-                        _reloadApplied.TrySetResult();
-                    }
-
-                    _ = RestartForPluginSetChangeAsync();
-                    return;
-                }
-
-                string[] changedPaths;
-                lock (_gate)
-                {
-                    if (!ReferenceEquals(_watcherDebounce, debounce)) return;
-                    changedPaths = [.. _pendingPluginChanges.Values];
-                    _pendingPluginChanges.Clear();
-                }
-
-                foreach (var changedPath in changedPaths)
-                {
-                    try
-                    {
-                        await ReloadChangedPluginAsync(changedPath).ConfigureAwait(false);
-                    }
-                    catch (Exception exception)
-                    {
-                        _logger.LogWarning(exception, "Plugin reload for '{Path}' did not complete.", changedPath);
-                    }
-                }
-                _logger.LogDebug(
-                    "Watched change at '{Path}' applied.",
-                    args.FullPath);
-                lock (_gate)
-                {
-                    _reloadApplied.TrySetResult();
-                }
-            }
-            catch (Exception exception)
-            {
-                // A deleted plugin directory, an unreadable manifest, a host socket that closed
-                // mid-send, or a shutdown-during-reload must not crash the watcher; the next
-                // change (or the next startup) re-resolves. Unknown failures are observed here
-                // too instead of escaping as unobserved task exceptions.
-                _logger.LogDebug(
-                    exception,
-                    "Plugin reload for '{Path}' did not complete.",
-                    args.FullPath);
-            }
-            finally
-            {
-                lock (_gate)
-                {
-                    if (ReferenceEquals(_watcherDebounce, debounce)) _watcherDebounce = null;
-                }
-                debounce.Dispose();
-            }
-        }));
-    }
-
-    /// <summary>Tracks one watcher-spawned reload task so shutdown can observe it; completed
-    /// entries are pruned as new tasks arrive to keep the list bounded (the body handles its own
-    /// failures, so a fault here is only observed, never rethrown).</summary>
-    private void TrackWatcherReload(Task reload)
-    {
-        lock (_gate)
-        {
-            _watcherReloads.RemoveAll(tracked =>
-            {
-                if (!tracked.IsCompleted) return false;
-                if (tracked.IsFaulted) _ = tracked.Exception;
-                return true;
-            });
-            _watcherReloads.Add(reload);
-        }
-    }
-
-    /// <summary>Detects project membership, registry input and worker host transitions
-    /// using only local manifests and lock metadata.</summary>
-    internal bool LocalPluginSetDiffers()
-    {
-        if (!_registryInputs.SequenceEqual(RegistryImports())) return true;
-        if (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(_pluginsRoot, "deno.lock")))
-            return true;
-        var scannedRoots = ScanLocalPluginRoots(out var scannedWorkers, out var scannedProcessIsolated);
-        HashSet<string> current;
-        HashSet<string> previousProcessIsolated;
-        bool localWorkers;
-        lock (_gate)
-        {
-            localWorkers = _localScannedWorkers;
-            current = _localScannedRoots;
-            previousProcessIsolated = _localProcessIsolatedRoots;
-        }
-
-        // Comparing against the scanned local baseline keeps excluded roots (process isolation,
-        // dependency cycles, or import conflicts) from looping restarts; a previously
-        // process-isolated root that becomes in-process-loadable still triggers a restart.
-        return localWorkers != scannedWorkers ||
-               !current.SetEquals(scannedRoots) ||
-               previousProcessIsolated.Any(root => scannedRoots.Contains(root) && !scannedProcessIsolated.Contains(root));
-    }
-
-    /// <summary>Import-target directories outside the plugins root, warned about once per
-    /// manager lifetime. They are excluded from the plugin-set difference — the loaded
-    /// descriptor set is root-contained by definition, so counting them would make the
-    /// difference permanently true and escalate every watched change (pure content edits
-    /// included) into a generation restart that re-detects itself.</summary>
-    private readonly HashSet<string> _warnedOutOfRootImportTargets = new(StringComparer.Ordinal);
-
-    /// <summary>Scans the local plugin set without touching the Deno toolchain: the root
-    /// project plus every local file-import target whose directory carries a loadable
-    /// maieutics.json. Roots are normalized full paths; targets resolving outside the
-    /// plugins root are skipped with a one-time warning — the watcher cannot see them and
-    /// the loaded set never contains them, so they are inert for set management.</summary>
-    private HashSet<string> ScanLocalPluginRoots(
-        out bool workers,
-        out HashSet<string> processIsolatedRoots)
-    {
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        var comparer = StringComparer.FromComparison(comparison);
-        var roots = new HashSet<string>(comparer);
-        processIsolatedRoots = new HashSet<string>(comparer);
-        workers = false;
-        if (PluginManifest.TryLoad(_pluginsRoot, _manifestVariables, out var project, out _))
-        {
-            var normalizedRoot = NormalizeRoot(_pluginsRoot);
-            roots.Add(normalizedRoot);
-            workers = project.Workers.Count > 0;
-            if (RequiresProcessIsolation(project)) processIsolatedRoots.Add(normalizedRoot);
-        }
-
-        foreach (var importTarget in PluginManifest.ReadLocalImportTargets(_pluginsRoot))
-        {
-            var packageDirectory = Path.GetDirectoryName(importTarget);
-            if (packageDirectory is null ||
-                !Directory.Exists(packageDirectory) ||
-                !PluginManifest.TryLoad(packageDirectory, _manifestVariables, out var package, out _))
-                continue;
-
-            var normalized = NormalizeRoot(packageDirectory);
-            if (!IsWithin(normalized, _pluginsRoot, comparison))
-            {
-                WarnOutOfRootImportTargetOnce(normalized);
-                continue;
-            }
-
-            workers |= package.Workers.Count > 0;
-            roots.Add(normalized);
-            if (RequiresProcessIsolation(package)) processIsolatedRoots.Add(normalized);
-        }
-
-        return roots;
-    }
-
-    private void WarnOutOfRootImportTargetOnce(string normalizedDirectory)
-    {
-        lock (_gate)
-        {
-            if (!_warnedOutOfRootImportTargets.Add(normalizedDirectory)) return;
-        }
-
-        _logger.LogWarning(
-            "The local import target '{Directory}' resolves outside the plugins root '{PluginsRoot}'; " +
-            "it is excluded from the plugin set (its changes cannot trigger reloads or restarts). " +
-            "Move the dependency at/under the plugins root to manage it as a plugin.",
-            normalizedDirectory,
-            _pluginsRoot);
-    }
-
-    private static string NormalizeRoot(string directory)
-    {
-        return Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-    }
-
-    /// <summary>Restarts the whole plugin host so discovery recomputes the plugin set: a fresh
-    /// scan rebuilds the dependency graph (removed plugins and their dependents become typed
-    /// exclusions), the process import map, and the worker set. Storage pools reopen from disk
-    /// (WAL recovery — crash-equivalent for SQLite); REPL children are separate processes and
-    /// their broker registrations release through the host-detach path. Concurrent requests
-    /// coalesce onto the running restart; a change arriving after the new watcher is armed
-    /// fires a fresh event and re-evaluates.</summary>
-    private Task RestartForPluginSetChangeAsync()
-    {
-        lock (_lifecycleGate)
-        {
-            if (_stopping is not null) return Task.CompletedTask;
-            return _restart ??= RestartCoreAsync();
-        }
-    }
-
-    private async Task RestartCoreAsync()
-    {
-        await Task.Yield();
-        try
-        {
-            Task stop;
-            lock (_lifecycleGate)
-            {
-                stop = EnsureStoppedAsync();
-            }
-
-            await stop.ConfigureAwait(false);
-            Task startupTask;
-            lock (_lifecycleGate)
-            {
-                // A dispose that raced the restart wins: if a stop was requested while this
-                // task tore the old generation down, stay stopped instead of resetting the
-                // lifecycle and resurrecting a manager the caller just disposed.
-                if (_externallyStopped)
-                {
-                    _restart = null;
-                    return;
-                }
-
-                // Reset the terminal lifecycle state StopCoreAsync left behind so the manager
-                // can start a fresh host generation: new lifetime, readiness, and registry
-                // channel; per-generation state (descriptors, grants, registrations) is
-                // repopulated by Start(plan). The new startup task is assigned under the same
-                // lock, so GetStatus never observes the NotStarted blip between reset and
-                // start.
-                _process = null;
-                _configPath = null;
-                _starting = null;
-                _stopping = null;
-                _restart = null;
-                _readiness = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                _lifetime = new CancellationTokenSource();
-                RegistryChanges = Channel.CreateBounded<PluginRegistration[]>(
-                    new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
-                var startupToken = _lifetime.Token;
-                _logger.LogInformation("Starting a fresh plugin host generation with the recomputed plugin set.");
-                // Bound the new generation's discovery to its own lifetime: a dispose racing
-                // the restart cancels the scan instead of letting it complete against a stopped
-                // manager. StartCoreAsync yields immediately, so assigning under the lock is
-                // safe and closes the NotStarted observation window.
-                startupTask = StartCoreAsync(startupToken);
-                _starting = startupTask;
-            }
-
-            // Reported after the swap, under the state gate so a reader's per-read swap cannot
-            // strand the fresh source: a waiter parked on the superseded channel's frames
-            // re-captures the live one (RegistryChangesReplaced).
-            lock (_gate)
-            {
-                _registryChangesReplaced.TrySetResult();
-            }
-
-            // Wait for the new generation to be ready before the re-check below: descriptors
-            // are only populated by Start(plan), so an earlier diff would see an empty set and
-            // loop restarts forever.
-            await startupTask.ConfigureAwait(false);
-
-            // Watcher events fired between the old watcher's disposal and the new one arming
-            // are lost (FileSystemWatcher has no replay). One post-start re-check closes the
-            // gap: if the set differs again — from a change in that window — the coalesced
-            // restart machinery runs another generation. The diff is deterministic, so this
-            // converges instead of looping.
-            if (LocalPluginSetDiffers())
-            {
-                _logger.LogWarning(
-                    "The local plugin set changed while the host was restarting; starting another generation.");
-                _ = RestartForPluginSetChangeAsync();
-            }
-        }
-        catch (Exception exception)
-        {
-            // A failed restart leaves the manager stopped: StartCoreAsync has already faulted
-            // readiness and cleaned up. The next watched change re-evaluates and retries.
-            _logger.LogError(exception, "The plugin host restart did not complete.");
-            lock (_lifecycleGate)
-            {
-                _restart = null;
-            }
-        }
-    }
-
-    /// <summary>Locates the plugin owning a changed path and ships its fresh config to the host
+    /// <summary>Ships the changed plugin’s fresh config to the host
     /// via <c>plugin.reload</c>, so the host rebuilds that worker (and its dependents) with the
     /// latest permissions. Config/dependency changes re-resolve the descriptor; pure source edits
     /// reload with the same config so new module text is picked up. A re-read whose declaration
     /// fingerprint no longer matches the persisted approval instead stops the plugin's workers
     /// and clears its declarations — the change-revokes rule of ADR 0037.</summary>
-    private async Task ReloadChangedPluginAsync(string changedPath)
+    private async Task ReloadChangedPluginAsync(string changedPath, PluginDescriptor owner, CancellationToken generation)
     {
-        // Find the most specific owning plugin: the longest root directory that
-        // contains the changed path, with a path-segment boundary so a plugin
-        // named "foo" never claims "foo-bar/...". Without the longest-match
-        // rule the plugins-root descriptor (whose RootDirectory equals the
-        // plugins root itself) would swallow every nested-plugin event.
-        PluginDescriptor? owner = null;
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        lock (_gate)
-        {
-            foreach (var descriptor in _descriptors)
-            {
-                if (!IsWithin(changedPath, descriptor.RootDirectory, comparison)) continue;
-                if (owner is null ||
-                    descriptor.RootDirectory.Length > owner.RootDirectory.Length)
-                {
-                    owner = descriptor;
-                }
-            }
-        }
-
-        if (owner is null) return;
         _logger.LogDebug(
             "Watched change at '{Path}' reloads plugin '{PluginId}'.",
             changedPath,
@@ -1671,7 +1125,7 @@ internal sealed partial class PluginHostManager
             // the still-stored record and reactivates through the upsert path. The
             // whole pass runs under the reconcile serialization so a concurrent
             // approve/revoke cannot interleave its frames with these.
-            await _reconcile.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            await _reconcile.WaitAsync(generation).ConfigureAwait(false);
             _logger.LogDebug(
                 "Plugin '{PluginId}' reload holds the reconcile pass; approval blocked: {Blocked}.",
                 owner.Id,
@@ -1776,12 +1230,6 @@ internal sealed partial class PluginHostManager
                     await SendReloadAsync(owner.Id, worker.ExportName, replacement).ConfigureAwait(false);
             }
         }
-    }
-
-    private static bool IsWithin(string path, string root, StringComparison comparison)
-    {
-        if (path.Equals(root, comparison)) return true;
-        return path.StartsWith(root + Path.DirectorySeparatorChar, comparison);
     }
 
     private Task<bool> SendReloadAsync(string pluginId, string exportName, PluginHostConfigPlugin? replacement)
@@ -2111,6 +1559,7 @@ internal sealed partial class PluginHostManager
         _readiness.TrySetCanceled();
         await _lifetime.CancelAsync().ConfigureAwait(false);
         _connection.FailPending("The plugin host is stopping.");
+        await _watcher.StopAsync().ConfigureAwait(false);
         await _capabilities.DrainAsync().ConfigureAwait(false);
 
         PluginMcpCoordinator? coordinator;
@@ -2127,34 +1576,6 @@ internal sealed partial class PluginHostManager
         if (tools is not null) await tools.DisposeAsync().ConfigureAwait(false);
         ClearSkillContributions();
         RegistryChanges.Writer.TryComplete();
-        StopPluginWatcher();
-
-        Task[] reloading;
-        lock (_gate)
-        {
-            reloading = [.. _watcherReloads];
-            _watcherReloads.Clear();
-        }
-
-        if (reloading.Length > 0)
-        {
-            // The watcher is stopped; one total budget observes the in-flight debounced reloads
-            // so their completion is never an unobserved task exception after stop.
-            using var reloadBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            try
-            {
-                await Task.WhenAll(reloading).WaitAsync(reloadBudget.Token).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (
-                exception is OperationCanceledException or AggregateException)
-            {
-                _logger.LogDebug(
-                    exception,
-                    "{Count} plugin watcher reload(s) were still running at host stop.",
-                    reloading.Length);
-            }
-        }
-
         if (_process is not null)
         {
             await _process.StopAsync().ConfigureAwait(false);
@@ -2609,7 +2030,7 @@ internal sealed partial class PluginHostManager
         {
             _logger.LogInformation(
                 "A plugin approval transition could not ship to the host connection; restarting the plugin host generation.");
-            _ = RestartForPluginSetChangeAsync();
+            _watcher.RequestRestart();
         }
     }
 

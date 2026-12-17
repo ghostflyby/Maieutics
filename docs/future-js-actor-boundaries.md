@@ -8,8 +8,8 @@ This document reserves architectural space for additional JS-to-JS bidirectional
 - **Why it stays unchanged for now**: The protocol surface is small and flat, making strict host-side anti-DoS enforcement (128 messages per turn, 4096 nodes, 1 MB text, 512 KB command batch, 4 concurrent fetches, 8 MiB body limit, immediate `worker.terminate()` on any violation) straightforward to audit.
 - **Trigger to adopt `actor-runtime`**: Revisit only when components require richer bidirectional host capabilities beyond static `{ sessionId, theme }` context and `useFetch` (for example, live `ReactiveRef<T>` subscriptions or typed host/plugin action calls).
 - **Prerequisites before adoption**:
-  - Add untrusted-peer guardrails to the `actor-runtime` transport/connection layer: hard caps on open `__mux` sub-channels, inbound message rate, frame byte size, and concurrent inbound RPCs.
-  - Disable arbitrary `callbackCodec` registration from the untrusted peer (keep only `abortSignalCodec`, `iterableCodec`, and `errorCodec` as needed).
+  - Add untrusted-peer guardrails at the `actor-runtime` connection layer covering **both** transport channel mechanisms: hard caps on total open sub-channels across in-band `__mux` channels **and** native `MessageChannel`/`MessagePort` channels created by `fromMessagePort` (`actor-runtime/core/transport.ts`) and codecs (`abortSignalCodec`, `iterableCodec`, etc.), plus inbound message rate, frame byte size, and concurrent inbound RPC caps.
+  - Disable arbitrary `callbackCodec` registration from the untrusted peer (keep only bounded `abortSignalCodec`, `iterableCodec`, and `errorCodec` as needed, with codec-spawned sub-channels charged against the same connection quota).
   - Preserve the 1500 ms liveness watchdog and keep DOM mutations as batched tuple payloads rather than per-node actor references.
 
 ## 2. Sandboxed Plugin Page `iframe` (Host Page ↔ `/plugin-ui/{pluginId}/...`)
@@ -17,7 +17,7 @@ This document reserves architectural space for additional JS-to-JS bidirectional
 - **Current state**: Plugin UI pages render inside an opaque-origin `iframe` (`sandbox="allow-scripts"`, `Origin: null`) backed by signed read-only `/plugin-ui/...` routes with no typed host bridge.
 - **Reserved Actor design**: After the `iframe` loads, the host page injects a private `MessagePort` via `postMessage`, and both ends run `createActorConnection(fromMessagePort(port))`. The host exposes only a minimal, capability-scoped actor (such as theme/session `ReactiveRef<T>` and explicitly permitted actions).
 - **Security benefit**: Delivers strongly typed bidirectional capabilities to plugin pages without exposing bearer tokens, ambient cookies, or `Origin: null` write permissions.
-- **Prerequisites before adoption**: Apply the same untrusted-peer transport quotas as the component worker, and bind port teardown strictly to plugin unmount, reload, and approval revocation.
+- **Prerequisites before adoption**: Apply the same untrusted-peer connection quotas as the component worker — explicitly accounting for native `MessageChannel`/`MessagePort` sub-channels created by `fromMessagePort` and codecs alongside `__mux` sub-channels — and bind port teardown strictly to plugin unmount, reload, and approval revocation.
 
 ## 3. Relayed Plugin Worker ↔ Frontend Channel (via Kestrel Frame Relay)
 

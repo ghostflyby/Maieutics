@@ -101,7 +101,6 @@ internal sealed class PluginWatcherReloadCoordinator(
     /// are debounced into one batch that reloads every changed plugin.</summary>
     internal void Start(CancellationToken generation)
     {
-        _generation = generation;
         // The plugins root always exists (EnsurePluginsRoot ran in Start), so the
         // watcher always runs; a plugin added later is picked up by a reload.
         var watcher = new FileSystemWatcher(pluginsRoot)
@@ -114,20 +113,40 @@ internal sealed class PluginWatcherReloadCoordinator(
         watcher.Created += OnPluginFileChanged;
         watcher.Deleted += OnPluginFileChanged;
         watcher.Renamed += OnPluginFileChanged;
-        _pluginWatcher = watcher;
-        watcher.EnableRaisingEvents = true;
+        FileSystemWatcher? approvalWatcher = null;
+        try
+        {
+            approvalWatcher = CreateApprovalWatcher();
+            lock (gate)
+            {
+                generation.ThrowIfCancellationRequested();
+                _generation = generation;
+                _pluginWatcher = watcher;
+                _approvalWatcher = approvalWatcher;
+                watcher.EnableRaisingEvents = true;
+                if (approvalWatcher is not null) approvalWatcher.EnableRaisingEvents = true;
+            }
+        }
+        catch
+        {
+            lock (gate)
+            {
+                if (_pluginWatcher == watcher) _pluginWatcher = null;
+                if (_approvalWatcher == approvalWatcher) _approvalWatcher = null;
+            }
+            watcher.Dispose();
+            approvalWatcher?.Dispose();
+            throw;
+        }
         logger.LogInformation("Watching '{PluginsRoot}' for plugin changes.", pluginsRoot);
-        StartApprovalWatcher();
+        if (approvalWatcher is not null)
+            logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", approvals.ApprovalsPath);
     }
 
-    /// <summary>Watches the persisted approval registry so an external edit (a user or tool
-    /// changing <c>plugin-approvals.json</c> while the process runs) applies without a restart.
-    /// The file is our own atomic-write target too, so an observed event is reloaded and
-    /// recomputed; an identical rewrite produces no approval transitions.</summary>
-    private void StartApprovalWatcher()
+    private FileSystemWatcher? CreateApprovalWatcher()
     {
         var directory = Path.GetDirectoryName(approvals.ApprovalsPath);
-        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return;
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return null;
         var watcher = new FileSystemWatcher(directory, Path.GetFileName(approvals.ApprovalsPath))
         {
             NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
@@ -136,9 +155,7 @@ internal sealed class PluginWatcherReloadCoordinator(
         watcher.Created += OnApprovalFileChanged;
         watcher.Deleted += OnApprovalFileChanged;
         watcher.Renamed += OnApprovalFileChanged;
-        _approvalWatcher = watcher;
-        watcher.EnableRaisingEvents = true;
-        logger.LogInformation("Watching '{ApprovalsPath}' for plugin approval changes.", approvals.ApprovalsPath);
+        return watcher;
     }
 
     internal void OnApprovalFileChanged(object sender, FileSystemEventArgs args)
@@ -146,7 +163,8 @@ internal sealed class PluginWatcherReloadCoordinator(
         lock (gate)
         {
             if (sender is FileSystemWatcher && sender != _approvalWatcher) return;
-            ScheduleLock(ref _approvalWatcherDebounce, approvals.ReloadApprovalFileAsync, args.FullPath);
+            ScheduleLock(ref _approvalWatcherDebounce,
+                (generation, _) => approvals.ReloadApprovalFileAsync(generation), args.FullPath);
         }
     }
 
@@ -173,33 +191,37 @@ internal sealed class PluginWatcherReloadCoordinator(
             .MaxBy(static descriptor => descriptor.RootDirectory.Length);
     }
 
-    private void ScheduleLock(ref CancellationTokenSource? pending, Func<CancellationToken, Task> apply, string path)
+    private void ScheduleLock(ref CancellationTokenSource? pending,
+        Func<CancellationToken, CancellationToken, Task<bool>> apply, string path)
     {
-        if (_generation.IsCancellationRequested) return;
+        var generation = _generation;
+        if (generation.IsCancellationRequested) return;
         pending?.Cancel();
-        pending = CancellationTokenSource.CreateLinkedTokenSource(_generation);
+        var debounce = CancellationTokenSource.CreateLinkedTokenSource(generation);
+        pending = debounce;
         _watcherReloads.RemoveAll(static task => task.IsCompleted);
-        _watcherReloads.Add(ApplyAfterDebounceAsync(pending, apply, path, _generation));
+        _watcherReloads.Add(Task.Run(() => ApplyAfterDebounceAsync(debounce, apply, path, generation)));
     }
 
     private async Task ApplyAfterDebounceAsync(CancellationTokenSource debounce,
-        Func<CancellationToken, Task> apply, string path, CancellationToken generation)
+        Func<CancellationToken, CancellationToken, Task<bool>> apply, string path, CancellationToken generation)
     {
         try
         {
             var wait = Task.Delay(PluginReloadDebounce, timeProvider, debounce.Token);
-            _watcherDebounceRegistered.TrySetResult();
-            await wait.ConfigureAwait(false);
             lock (gate)
             {
-                if (debounce.IsCancellationRequested) return;
-                // Once admitted, a reload belongs to the generation. Later file events
-                // may replace the next debounce, but cannot interrupt this publication.
-                if (_watcherDebounce == debounce) _watcherDebounce = null;
-                if (_approvalWatcherDebounce == debounce) _approvalWatcherDebounce = null;
+                if (debounce.IsCancellationRequested || generation.IsCancellationRequested) return;
+                _watcherDebounceRegistered.TrySetResult();
             }
-            await apply(generation).ConfigureAwait(false);
-            lock (gate) _reloadApplied.TrySetResult();
+            await wait.ConfigureAwait(false);
+            debounce.Token.ThrowIfCancellationRequested();
+            if (!await apply(generation, debounce.Token).ConfigureAwait(false)) return;
+            lock (gate)
+            {
+                if (generation == _generation && !generation.IsCancellationRequested)
+                    _reloadApplied.TrySetResult();
+            }
         }
         catch (OperationCanceledException) when (debounce.IsCancellationRequested)
         {
@@ -219,22 +241,24 @@ internal sealed class PluginWatcherReloadCoordinator(
         }
     }
 
-    private async Task ReloadPluginsAsync(CancellationToken generation)
+    private async Task<bool> ReloadPluginsAsync(CancellationToken generation, CancellationToken debounce)
     {
-        if (LocalPluginSetDiffers())
-        {
-            RequestRestart();
-            return;
-        }
-
+        var changedSet = LocalPluginSetDiffers();
         string[] changedPaths;
         lock (gate)
         {
-            if (_watcherDebounce is not null || generation.IsCancellationRequested) return;
+            // A newer debounce owns the entire batch until this scan claims it.
+            if (debounce.IsCancellationRequested || generation.IsCancellationRequested) return false;
             changedPaths = [.. _pendingPluginChanges.Values];
             _pendingPluginChanges.Clear();
         }
+        if (changedSet)
+        {
+            RequestRestart(generation);
+            return false;
+        }
 
+        var applied = false;
         foreach (var path in changedPaths)
         {
             generation.ThrowIfCancellationRequested();
@@ -244,12 +268,14 @@ internal sealed class PluginWatcherReloadCoordinator(
             try
             {
                 await reloadPlugin(path, owner, generation).ConfigureAwait(false);
+                applied = true;
             }
             catch (Exception exception) when (!generation.IsCancellationRequested)
             {
                 logger.LogWarning(exception, "Plugin reload for '{Path}' did not complete.", path);
             }
         }
+        return applied;
     }
 
     internal void Stop()
@@ -270,7 +296,7 @@ internal sealed class PluginWatcherReloadCoordinator(
         approvalFile?.Dispose();
     }
 
-    internal async Task StopAsync()
+    internal async Task StopAsync(CancellationToken shutdownBudget)
     {
         Stop();
         Task[] reloading;
@@ -279,7 +305,14 @@ internal sealed class PluginWatcherReloadCoordinator(
             reloading = [.. _watcherReloads];
             _watcherReloads.Clear();
         }
-        await Task.WhenAll(reloading).ConfigureAwait(false);
+        try
+        {
+            await Task.WhenAll(reloading).WaitAsync(shutdownBudget).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (shutdownBudget.IsCancellationRequested)
+        {
+            logger.LogWarning("Plugin watcher reloads exceeded the host shutdown budget.");
+        }
     }
 
     /// <summary>Detects project membership, registry input and worker host transitions
@@ -387,12 +420,21 @@ internal sealed class PluginWatcherReloadCoordinator(
     }
 
     private bool _restartRequested;
+    private TaskCompletionSource? _restartApplied;
 
-    internal void RequestRestart()
+    internal void RequestRestart(CancellationToken? generation = null)
     {
         lock (lifecycleGate)
         {
             if (stopping()) return;
+            if (generation is { } source)
+            {
+                lock (gate)
+                {
+                    if (source != _generation || source.IsCancellationRequested) return;
+                    _restartApplied = _reloadApplied;
+                }
+            }
             if (Restart is null) Restart = RestartCoreAsync();
             else _restartRequested = true;
         }
@@ -414,6 +456,7 @@ internal sealed class PluginWatcherReloadCoordinator(
                     startup = startGeneration();
                     if (startup is null)
                     {
+                        _restartApplied = null;
                         Restart = null;
                         return;
                     }
@@ -426,6 +469,11 @@ internal sealed class PluginWatcherReloadCoordinator(
                 {
                     if (stopping() || (!changed && !_restartRequested))
                     {
+                        lock (gate)
+                        {
+                            if (!stopping() && !_generation.IsCancellationRequested) _restartApplied?.TrySetResult();
+                            _restartApplied = null;
+                        }
                         Restart = null;
                         return;
                     }
@@ -435,7 +483,11 @@ internal sealed class PluginWatcherReloadCoordinator(
         catch (Exception exception)
         {
             logger.LogError(exception, "The plugin host restart did not complete.");
-            lock (lifecycleGate) Restart = null;
+            lock (lifecycleGate)
+            {
+                _restartApplied = null;
+                Restart = null;
+            }
         }
     }
 }

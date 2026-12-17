@@ -1511,11 +1511,12 @@ internal sealed partial class PluginHostManager
     private async Task StopCoreAsync()
     {
         await Task.Yield();
+        using var shutdownBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30), _timeProvider);
         _readiness.TrySetCanceled();
         await _lifetime.CancelAsync().ConfigureAwait(false);
         _connection.FailPending("The plugin host is stopping.");
-        await _watcher.StopAsync().ConfigureAwait(false);
-        await _capabilities.DrainAsync().ConfigureAwait(false);
+        await _watcher.StopAsync(shutdownBudget.Token).ConfigureAwait(false);
+        await _capabilities.DrainAsync(shutdownBudget.Token).ConfigureAwait(false);
 
         PluginMcpCoordinator? coordinator;
         PluginToolCoordinator? tools;
@@ -1547,7 +1548,7 @@ internal sealed partial class PluginHostManager
             }
 
         // The successor cannot attach while the old receiver still owns its slot.
-        await _connection.WhenDetached.ConfigureAwait(false);
+        await _connection.WaitForDetachAsync(shutdownBudget.Token).ConfigureAwait(false);
         _lifetime.Dispose();
     }
 

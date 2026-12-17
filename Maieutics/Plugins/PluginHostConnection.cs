@@ -6,7 +6,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Threading.Channels;
 using Maieutics.Control;
-using Maieutics.DenoRepl;
 using Microsoft.Extensions.Logging;
 
 namespace Maieutics.Plugins;
@@ -20,9 +19,18 @@ internal sealed class PluginHostConnection(ILogger logger)
         get { lock (_gate) return _outbound is null ? null : _socket; }
     }
 
-    internal Task WhenDetached
+    internal async Task WaitForDetachAsync(CancellationToken shutdownBudget)
     {
-        get { lock (_gate) return _socket is null ? Task.CompletedTask : _hostConnectionReleased.Task; }
+        Task released;
+        lock (_gate) released = _socket is null ? Task.CompletedTask : _hostConnectionReleased.Task;
+        try
+        {
+            await released.WaitAsync(shutdownBudget).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (shutdownBudget.IsCancellationRequested)
+        {
+            logger.LogWarning("The plugin host connection did not detach within the shutdown budget.");
+        }
     }
 
     internal Task WhenConnected
@@ -281,11 +289,6 @@ internal sealed class PluginHostConnection(ILogger logger)
     internal async Task AttachAsync(WebSocket socket, CancellationToken cancellationToken,
         CancellationToken generation, Func<bool> isCurrent, Action<string> handle, Action release)
     {
-        if (generation.IsCancellationRequested)
-        {
-            socket.Abort();
-            return;
-        }
         using var receive = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation);
         bool refused;
         Task writer = Task.CompletedTask;
@@ -318,6 +321,11 @@ internal sealed class PluginHostConnection(ILogger logger)
 
         if (refused)
         {
+            if (generation.IsCancellationRequested)
+            {
+                AbortSocket(socket);
+                return;
+            }
             logger.LogWarning("Refused a second plugin host attach while one is already live.");
             await RejectSecondAttachAsync(socket).ConfigureAwait(false);
             return;
@@ -388,9 +396,21 @@ internal sealed class PluginHostConnection(ILogger logger)
                     CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception) when (
-            exception is WebSocketException or ObjectDisposedException or InvalidOperationException)
+            exception is WebSocketException or InvalidOperationException)
         {
             // The rejected socket was already gone; the refusal needs no further delivery.
+        }
+    }
+
+    private void AbortSocket(WebSocket socket)
+    {
+        try
+        {
+            socket.Abort();
+        }
+        catch (Exception exception) when (exception is WebSocketException or InvalidOperationException)
+        {
+            logger.LogDebug(exception, "The plugin host socket was already unavailable during abort.");
         }
     }
 
@@ -419,7 +439,7 @@ internal sealed class PluginHostConnection(ILogger logger)
             if (!cancellationToken.IsCancellationRequested)
             {
                 logger.LogDebug(exception, "The plugin host writer disconnected.");
-                socket.Abort();
+                AbortSocket(socket);
             }
         }
         finally

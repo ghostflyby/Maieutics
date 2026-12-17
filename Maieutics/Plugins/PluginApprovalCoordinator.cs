@@ -67,7 +67,7 @@ internal sealed class PluginApprovalCoordinator(
         }
     }
 
-    internal async Task ReloadApprovalFileAsync(CancellationToken cancellationToken)
+    internal async Task<bool> ReloadApprovalFileAsync(CancellationToken cancellationToken)
     {
         await reconcile.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -80,7 +80,7 @@ internal sealed class PluginApprovalCoordinator(
             HashSet<string> previouslyBlocked;
             lock (gate)
             {
-                if (cancellationToken.IsCancellationRequested) return;
+                if (cancellationToken.IsCancellationRequested) return false;
                 previouslyBlocked = BlockedIdsLock();
                 _approvalStore = reloaded;
                 _approvalStoreLoaded = true;
@@ -91,6 +91,7 @@ internal sealed class PluginApprovalCoordinator(
             logger.LogInformation(
                 "Applied the externally edited plugin approvals file '{ApprovalsPath}'.",
                 ApprovalsPath);
+            return true;
         }
         finally
         {

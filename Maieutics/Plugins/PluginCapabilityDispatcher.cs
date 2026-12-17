@@ -1,7 +1,6 @@
 using System.Net.WebSockets;
 using System.Text.Json;
 using Maieutics.Control;
-using Maieutics.DenoRepl;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Skills;
 using Microsoft.Extensions.Logging;
@@ -71,7 +70,7 @@ internal sealed class PluginCapabilityDispatcher(
         }
     }
 
-    internal async Task DrainAsync()
+    internal async Task DrainAsync(CancellationToken shutdownBudget)
     {
         Task[] draining;
         lock (_gate)
@@ -80,25 +79,14 @@ internal sealed class PluginCapabilityDispatcher(
             _capabilityCalls.Clear();
         }
 
-        if (draining.Length > 0)
+        try
         {
-            // One total budget for every in-flight capability call; reply writes ride
-            // the bounded queue, so nothing here extends past the budget observably.
-            using var drainBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            try
-            {
-                await Task.WhenAll(draining).WaitAsync(drainBudget.Token).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (
-                exception is OperationCanceledException or AggregateException)
-            {
-                logger.LogDebug(
-                    exception,
-                    "{Count} capability call(s) were still running at host stop.",
-                    draining.Length);
-            }
+            await Task.WhenAll(draining).WaitAsync(shutdownBudget).ConfigureAwait(false);
         }
-
+        catch (OperationCanceledException) when (shutdownBudget.IsCancellationRequested)
+        {
+            logger.LogWarning("Plugin capability calls exceeded the host shutdown budget.");
+        }
     }
 
     /// <summary>Serves one <c>capability.invoke</c> from the plugin host: the catalog gate

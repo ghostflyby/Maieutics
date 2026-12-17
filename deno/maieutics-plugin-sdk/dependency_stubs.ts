@@ -60,7 +60,16 @@ const acquiring = new Map<string, (port: MessagePort) => void>();
 registerControlHandler("__ref-acquired", ({ refId, port }) => {
   if (!port) return;
   const bind = acquiring.get(refId);
-  if (!bind) return;
+  if (!bind) {
+    // Disposal can win the race with the host transferring the port. Only
+    // retire our own acquires, since actor references share the control bus.
+    const late = /^dependency:[^:]*:\d+:(.+)$/u.exec(refId);
+    if (late) {
+      port.close();
+      notifyRefReleased(late[1]);
+    }
+    return;
+  }
   acquiring.delete(refId);
   bind(port);
 });
@@ -128,7 +137,8 @@ export function createDependencyStub(
   function acquire(): Promise<Reference> {
     if (pending) return pending.promise;
     const request = pending = Promise.withResolvers<Reference>();
-    refId = `${getWorkerId() ?? "w?"}:${specifier}:${++dependencyCallCount}`;
+    const worker = encodeURIComponent(getWorkerId() ?? "w?");
+    refId = `dependency:${worker}:${++dependencyCallCount}:${specifier}`;
     acquiring.set(refId, (port) => {
       const channel = connectChannel(port);
       try {
@@ -138,6 +148,7 @@ export function createDependencyStub(
         request.resolve(reference);
       } catch (error) {
         channel.close(error);
+        notifyRefReleased(specifier);
         request.reject(error);
       }
       pending = undefined;

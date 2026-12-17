@@ -252,6 +252,47 @@ Deno.test("unclaimed native transfers terminate the restricted transport", async
   }
 });
 
+Deno.test("restricted native errors accept bounded engine source locations", () => {
+  for (
+    const fields of [
+      { line: 12, column: 3, sourceURL: "app.js" },
+      { lineNumber: 12, columnNumber: 3, fileName: "app.js" },
+    ]
+  ) {
+    const mux = createMux(() => {}, { peerLimits: {} });
+    const error = new TypeError("failure");
+    for (const [key, value] of Object.entries(fields)) {
+      Object.defineProperty(error, key, { value });
+    }
+    mux.deliver(error);
+    assert(!mux.closed);
+    mux.close();
+  }
+  for (
+    const fields of [
+      { line: "12" },
+      { column: NaN },
+      { lineNumber: 0.5 },
+      { columnNumber: {} },
+      { sourceURL: 42 },
+      { fileName: [] },
+      { [Symbol("line")]: 12 },
+      { sourceURL: "é".repeat(limits.maxFrameBytes / 2) },
+      { fileName: "x".repeat(limits.maxFrameBytes) },
+    ]
+  ) {
+    const mux = createMux(() => {}, { peerLimits: limits });
+    mux.deliver(Object.assign(new Error("failure"), { stack: "" }, fields));
+    assertInstanceOf(mux.reason, ActorTransportError);
+    assertEquals(
+      mux.reason.code,
+      typeof fields.sourceURL === "string" || typeof fields.fileName === "string"
+        ? "capacity"
+        : "protocol",
+    );
+  }
+});
+
 Deno.test("restricted errors charge native fields and reject invalid wire shapes", () => {
   const mux = createMux(() => {}, { peerLimits: {} });
   for (

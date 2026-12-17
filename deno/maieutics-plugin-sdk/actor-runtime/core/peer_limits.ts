@@ -98,7 +98,6 @@ export class PeerGuard {
       }
       if (value instanceof Error) {
         if (
-          Reflect.ownKeys(value).some((key) => !errorKeys.has(key)) ||
           !NATIVE_ERROR_CONSTRUCTORS.has(value.constructor as ErrorConstructor) ||
           !isSerializedError(value)
         ) {
@@ -107,6 +106,20 @@ export class PeerGuard {
         text(value.name);
         text(value.message);
         if (value.stack !== undefined) text(value.stack);
+        for (const key of Reflect.ownKeys(value)) {
+          if (errorKeys.has(key)) continue;
+          const location: unknown = Object.getOwnPropertyDescriptor(value, key)?.value;
+          const valid = key === "sourceURL" || key === "fileName"
+            ? typeof location === "string"
+            : (key === "line" || key === "column" || key === "lineNumber" ||
+              key === "columnNumber") &&
+              Number.isSafeInteger(location);
+          if (!valid) {
+            throw new ActorTransportError("protocol", "Invalid restricted Actor error property");
+          }
+          text(String(key));
+          visit(location, depth + 1);
+        }
         if (Object.hasOwn(value, "cause")) visit(value.cause, depth + 1);
         return;
       }

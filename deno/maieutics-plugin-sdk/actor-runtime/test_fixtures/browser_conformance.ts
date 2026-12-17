@@ -168,6 +168,36 @@ export async function runBrowserConformance(
       await Promise.all([localClient.completion, localServer.completion]);
     }
     passed.push("native MessageChannel transport");
+    const limited = new MessageChannel();
+    const peerLimits = {
+      maxChannels: 1,
+      maxMessagesPerSecond: 32,
+      maxConcurrentCalls: 2,
+      maxFrameBytes: 1024,
+    };
+    const api = { read: (signal: AbortSignal) => signal.aborted };
+    const server = createActorConnection(fromMessagePort(limited.port1, { peerLimits }), {
+      actors: { api },
+    });
+    const client = createActorConnection<{ api: typeof api }>(
+      fromMessagePort(limited.port2, { peerLimits: { ...peerLimits, maxChannels: 2 } }),
+    );
+    try {
+      await client.ready;
+      const pending = client.actor("api").read(new AbortController().signal).catch(() => {});
+      const reason = await server.closed;
+      assert(
+        reason instanceof Error && reason.message.includes("channel budget"),
+        "Native codec port must count against the Actor budget",
+      );
+      client.close();
+      await pending;
+    } finally {
+      client.close();
+      server.close();
+      await Promise.all([client.completion, server.completion]);
+    }
+    passed.push("restricted native Actor codec channels");
     const worker = new Worker(workerUrl, { type: "module" });
     const workerActor = await spawn<typeof WorkerModule.rpc>(worker);
     try {

@@ -36,9 +36,9 @@ Live state (`profile`, `context`, `usage`, `plan`, `draft`) currently uses typed
 1. **Split `deno/maieutics-plugin-sdk/mod.ts` (1,888 LOC)**:
    - Separate into cohesive modules: `extension_points.ts`, `capabilities.ts`, `dependency_stubs.ts`, `worker_init.ts`, and `service_proxies.ts`.
    - Replace the bespoke `createRefProxyForStub` (`mod.ts:1578-1651`) with `actor-runtime/core/rpc.ts`'s `createRpcProxy`, removing duplicated RPC proxy logic across `mod.ts`, `actor_ref.ts`, and `core/rpc.ts`.
-2. **Unify the three `SharedArrayBuffer` mailboxes (preserving SDK self-containment)**:
-   - `deno/maieutics-plugin-sdk/admission.ts`, `deno/maieutics-runtime/storage_channel.ts`, and `deno/maieutics-deno-repl/input_mailbox.ts` each re-implement an `Int32Array` + `Atomics.wait`/`Atomics.notify` + UTF-8 length-prefixed payload state machine.
-   - Because `@maieutics/plugin-sdk` must remain self-contained for standalone JSR publishing (`deno/AGENTS.md` forbids SDK imports from `deno/shared/`), place the shared, tested `SyncMailbox` primitive inside `deno/maieutics-plugin-sdk/` as an independent low-level module (exported on a dedicated subpath or internal runtime entry) so `maieutics-runtime` and `maieutics-deno-repl` consume it without breaking standalone SDK publish checks (`deno publish --dry-run`).
+2. **Shared synchronous mailboxes**
+   - The internal [SyncMailbox](../deno/maieutics-plugin-sdk/sync_mailbox.ts) module owns the 12-byte header, bounded UTF-8 payload, synchronous wait and reply notification. It stays inside the SDK so the package can be published independently.
+   - Admission and REPL input use a fresh buffer per request and may truncate text at a UTF-8 character boundary. Storage requires complete JSON messages and reuses a buffer only after a reply. A timeout retires the storage mailbox because a late reply could overwrite a subsequent request.
 
 ## 5. Decompose `PluginHostManager.cs`
 

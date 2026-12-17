@@ -31,6 +31,7 @@
  * the next request; every later op fails loudly instead.
  */
 
+import { SyncMailbox } from "../maieutics-plugin-sdk/sync_mailbox.ts";
 import { onControlledWorkerCreated } from "./worker_patch.ts";
 
 /**
@@ -48,7 +49,7 @@ export const STORAGE_STATE_RESPONSE = 2;
  * request (op envelope + key + value, UTF-8 JSON) must fit it. */
 export const STORAGE_PAYLOAD_BYTES = 1_048_576;
 
-export const STORAGE_HEADER_BYTES = 12;
+export const STORAGE_HEADER_BYTES = SyncMailbox.headerBytes;
 export const STORAGE_MAILBOX_BYTES = STORAGE_HEADER_BYTES + STORAGE_PAYLOAD_BYTES;
 
 /** Bounded park for one op; a timeout fails loudly instead of wedging the
@@ -61,12 +62,13 @@ export const STORAGE_TIMEOUT_MS = 10_000;
 export const STORAGE_QUOTA_LENGTH = 5_242_880;
 
 /** The mailbox a client allocates for its realm and posts with every op. */
-export interface StorageMailbox {
-  readonly sab: SharedArrayBuffer;
-  readonly state: Int32Array; // byte 0
-  readonly requestLength: Int32Array; // byte 4
-  readonly responseLength: Int32Array; // byte 8
-  readonly payload: Uint8Array; // byte 12+
+export class StorageMailbox extends SyncMailbox {
+  readonly requestLength = this.first;
+  readonly responseLength = this.second;
+
+  constructor(sab?: SharedArrayBuffer) {
+    super(STORAGE_PAYLOAD_BYTES, sab);
+  }
 }
 
 export type StorageRequest =
@@ -91,29 +93,14 @@ export interface StorageRequestFrame {
   sab: SharedArrayBuffer;
 }
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
 export function createStorageMailbox(): StorageMailbox {
-  const sab = new SharedArrayBuffer(STORAGE_MAILBOX_BYTES);
-  return storageMailboxFor(sab);
+  return new StorageMailbox();
 }
 
 /** Wraps a raw SharedArrayBuffer as a mailbox. The host validates the byte
  * length before use (a short buffer is a protocol violation, not a crash). */
 export function storageMailboxFor(sab: SharedArrayBuffer): StorageMailbox {
-  if (sab.byteLength < STORAGE_MAILBOX_BYTES) {
-    throw new Error(
-      `Storage mailboxes must be at least ${STORAGE_MAILBOX_BYTES} bytes.`,
-    );
-  }
-  return {
-    sab,
-    state: new Int32Array(sab, 0, 1),
-    requestLength: new Int32Array(sab, 4, 1),
-    responseLength: new Int32Array(sab, 8, 1),
-    payload: new Uint8Array(sab, STORAGE_HEADER_BYTES),
-  };
+  return new StorageMailbox(sab);
 }
 
 /** The client-side op: encode, announce, hand the frame upward, park. Throws
@@ -126,25 +113,24 @@ export function performStorageOp(
   post: (frame: StorageRequestFrame) => void,
   timeoutMs: number = STORAGE_TIMEOUT_MS,
 ): StorageOkResponse {
-  const encoded = encoder.encode(JSON.stringify(request));
-  if (encoded.length > STORAGE_PAYLOAD_BYTES) {
+  const text = JSON.stringify(request);
+  const { read, written } = mailbox.writeText(text);
+  if (read !== text.length) {
     throw new DOMException(
       "The storage value exceeds the per-value transfer limit.",
       "QuotaExceededError",
     );
   }
-  mailbox.payload.set(encoded);
-  Atomics.store(mailbox.requestLength, 0, encoded.length);
+  Atomics.store(mailbox.requestLength, 0, written);
   Atomics.store(mailbox.state, 0, STORAGE_STATE_REQUEST);
   post({ type: STORAGE_FRAME_TYPE, sab: mailbox.sab });
-  const wake = Atomics.wait(mailbox.state, 0, STORAGE_STATE_REQUEST, timeoutMs);
-  if (wake === "timed-out") {
+  if (mailbox.wait(STORAGE_STATE_REQUEST, timeoutMs) !== STORAGE_STATE_RESPONSE) {
     throw new StorageTimeoutError(
       `The storage responder did not answer within ${timeoutMs} ms.`,
     );
   }
   const responseLength = Atomics.load(mailbox.responseLength, 0);
-  const raw = decoder.decode(mailbox.payload.subarray(0, responseLength));
+  const raw = mailbox.readText(responseLength);
   Atomics.store(mailbox.state, 0, STORAGE_STATE_IDLE);
   const response = JSON.parse(raw) as StorageResponse;
   if (!response.ok) {
@@ -164,9 +150,7 @@ export function readStorageRequest(mailbox: StorageMailbox): StorageRequest | nu
   if (Atomics.load(mailbox.state, 0) !== STORAGE_STATE_REQUEST) return null;
   const length = Atomics.load(mailbox.requestLength, 0);
   if (length < 0 || length > STORAGE_PAYLOAD_BYTES) return null;
-  return JSON.parse(
-    decoder.decode(mailbox.payload.subarray(0, length)),
-  ) as StorageRequest;
+  return JSON.parse(mailbox.readText(length)) as StorageRequest;
 }
 
 /** Host-side writer: encode the reply, announce it, wake the parked realm. A
@@ -177,20 +161,17 @@ export function writeStorageResponse(
   mailbox: StorageMailbox,
   response: StorageResponse,
 ): void {
-  let encoded = encoder.encode(JSON.stringify(response));
-  if (encoded.length > STORAGE_PAYLOAD_BYTES) {
-    encoded = encoder.encode(JSON.stringify(
-      {
-        ok: false,
-        name: "QuotaExceededError",
-        message: "The storage value exceeds the per-value transfer limit.",
-      } satisfies StorageResponse,
-    ));
-  }
-  mailbox.payload.set(encoded);
-  Atomics.store(mailbox.responseLength, 0, encoded.length);
-  Atomics.store(mailbox.state, 0, STORAGE_STATE_RESPONSE);
-  Atomics.notify(mailbox.state, 0, 1);
+  const text = JSON.stringify(response);
+  const encoded = mailbox.writeText(text);
+  const length = encoded.read === text.length ? encoded.written : mailbox.writeText(JSON.stringify(
+    {
+      ok: false,
+      name: "QuotaExceededError",
+      message: "The storage value exceeds the per-value transfer limit.",
+    } satisfies StorageResponse,
+  )).written;
+  Atomics.store(mailbox.responseLength, 0, length);
+  mailbox.publish(STORAGE_STATE_RESPONSE);
 }
 
 /** The Web Storage surface the client installs. Named-property access

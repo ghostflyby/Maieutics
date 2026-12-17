@@ -247,7 +247,7 @@ internal sealed partial class PluginHostManager
     {
         if (context is null)
             return new SystemPromptInvokePayload(
-                workspaceRootAccessor?.Invoke(),
+                _workspaceRootAccessor?.Invoke(),
                 "root",
                 null,
                 [],

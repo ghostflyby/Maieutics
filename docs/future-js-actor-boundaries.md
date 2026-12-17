@@ -1,6 +1,6 @@
 # Future JS Actor Boundaries
 
-This document reserves architectural space for additional JS-to-JS bidirectional `actor-runtime` boundaries that are intentionally deferred outside the trusted-runtime refactoring in [Actor Runtime & Host Refactoring](actor-and-host-refactoring.md). Across all reserved boundaries below, Base64-encoding binary byte streams inside JSON or text frames is forbidden—binary data must travel over native binary channels (structured-clone `ArrayBuffer`/`Uint8Array` or transferable `ReadableStream`, or binary WebSocket frames).
+This document reserves architectural space for additional JS-to-JS bidirectional `actor-runtime` boundaries that are intentionally deferred outside the trusted-runtime refactoring in [Actor Runtime & Host Refactoring](archive/actor-and-host-refactoring.md). Across all reserved boundaries below, Base64-encoding binary byte streams inside JSON or text frames is forbidden—binary data must travel over native binary channels (structured-clone `ArrayBuffer`/`Uint8Array` or transferable `ReadableStream`, or binary WebSocket frames).
 
 ## 1. Protected Component Worker (Host Page ↔ Untrusted Vue Worker)
 

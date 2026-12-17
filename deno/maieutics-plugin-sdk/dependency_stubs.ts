@@ -1,8 +1,9 @@
-import type { RemoteActor } from "./actor_ref.ts";
+import { createRefRpc, type RemoteActor } from "./actor_ref.ts";
 import {
   connectChannel,
-  type DecodeContext,
   getActiveRegistry,
+  getWorkerId,
+  PayloadCodecRegistry,
   registerControlHandler,
 } from "./actor-runtime/codec.ts";
 import { attachLazyIterator } from "./actor-runtime/mod.ts";
@@ -48,24 +49,33 @@ export function depActor<T>(
 /** The SDK entry URL, used by synthesized stubs to import the acquire machinery. */
 const SDK_ENTRY_URL = new URL("./mod.ts", import.meta.url).href;
 
-const stubBySpecifier = new Map<string, RemoteActor<Record<string, unknown>>>();
-/** Per-stub invalidation hooks: drop the dead instance so the next dependency
- * call re-acquires from the restarted provider (ADR 0035). */
-const stubInvalidators = new Map<string, () => void>();
+interface DependencyStub {
+  surface: RemoteActor<Record<string, unknown>>;
+  invalidate(reason: Error): void;
+}
 
-export function invalidateDependencyStubs(providerSpecifier: string): void {
-  for (const key of [...stubBySpecifier.keys()]) {
-    if (key === providerSpecifier || key.startsWith(`${providerSpecifier}\u0000`)) {
-      stubBySpecifier.delete(key);
+const stubs = new Map<string, DependencyStub>();
+const acquiring = new Map<string, (port: MessagePort) => void>();
+
+registerControlHandler("__ref-acquired", ({ refId, port }) => {
+  if (!port) return;
+  const bind = acquiring.get(refId);
+  if (!bind) return;
+  acquiring.delete(refId);
+  bind(port);
+});
+
+export function invalidateDependencyStubs(specifier: string): void {
+  for (const [key, stub] of stubs) {
+    if (key === specifier || key.startsWith(`${specifier}\u0000`)) {
+      stub.invalidate(new Error(`Dependency '${specifier}' is restarting; retry the call.`));
     }
   }
+}
 
-  for (const [key, invalidate] of [...stubInvalidators]) {
-    if (key === providerSpecifier || key.startsWith(`${providerSpecifier}\u0000`)) {
-      invalidate();
-      stubInvalidators.delete(key);
-    }
-  }
+export function clearDependencyStubs(): void {
+  for (const stub of stubs.values()) stub.invalidate(new Error("Plugin disposed"));
+  stubs.clear();
 }
 
 /**
@@ -98,37 +108,53 @@ export function createDependencyStub(
   surfaceName?: string,
 ): RemoteActor<Record<string, unknown>> {
   const cacheKey = surfaceName === undefined ? specifier : `${specifier}\u0000${surfaceName}`;
-  const existing = stubBySpecifier.get(cacheKey);
-  if (existing) return existing;
+  const existing = stubs.get(cacheKey);
+  if (existing) return existing.surface;
 
-  let workerIdPrefix = globalWorkerId();
+  type Reference = ReturnType<typeof createRefRpc>;
+  let reference: Reference | undefined;
+  let pending: PromiseWithResolvers<Reference> | undefined;
   let refId = "";
-  const queue: Array<{
-    method: string;
-    args: unknown[];
-    resolve: (value: unknown) => void;
-    reject: (reason: unknown) => void;
-  }> = [];
-  let materialized: RemoteActor<Record<string, unknown>> | undefined;
+  let disposed = false;
 
-  // One acquire per specifier; every member proxy routes through it.
-  const acquireAndCall = (
-    method: string,
-    args: unknown[],
-  ): Promise<unknown> => {
-    if (materialized) {
-      return (materialized as unknown as Record<
-        string,
-        (...a: unknown[]) => Promise<unknown>
-      >)[method](...args);
-    }
-    if (refId.length === 0) {
-      refId = `${workerIdPrefix}:${specifier}:${++dependencyCallCount}`;
-    }
-    postAcquireActor(specifier, refId, surfaceName);
-    return new Promise<unknown>((resolve, reject) => {
-      queue.push({ method, args, resolve, reject });
+  function invalidate(reason: Error): void {
+    acquiring.delete(refId);
+    pending?.reject(reason);
+    pending = undefined;
+    reference?.dispose();
+    reference = undefined;
+  }
+
+  function acquire(): Promise<Reference> {
+    if (pending) return pending.promise;
+    const request = pending = Promise.withResolvers<Reference>();
+    refId = `${getWorkerId() ?? "w?"}:${specifier}:${++dependencyCallCount}`;
+    acquiring.set(refId, (port) => {
+      const channel = connectChannel(port);
+      try {
+        const registry = getActiveRegistry() ?? new PayloadCodecRegistry();
+        registry.registerChannel(channel);
+        reference = createRefRpc(channel, registry);
+        request.resolve(reference);
+      } catch (error) {
+        channel.close(error);
+        request.reject(error);
+      }
+      pending = undefined;
     });
+    try {
+      postAcquireActor(specifier, refId, surfaceName);
+    } catch (error) {
+      acquiring.delete(refId);
+      pending = undefined;
+      request.reject(error);
+    }
+    return request.promise;
+  }
+
+  const acquireAndCall = async (method: string, args: unknown[]): Promise<unknown> => {
+    if (disposed) throw new Error("Dependency reference is disposed");
+    return (reference ?? await acquire()).call(method, args);
   };
 
   const surface = new Proxy({} as RemoteActor<Record<string, unknown>>, {
@@ -136,9 +162,12 @@ export function createDependencyStub(
       if (prop === "then") return undefined;
       if (prop === "dispose") {
         return () => {
-          stubBySpecifier.delete(cacheKey);
-          notifyRefReleased(specifier);
-          (materialized as { dispose?(): Promise<void> } | undefined)?.dispose?.();
+          if (!disposed) {
+            disposed = true;
+            stubs.delete(cacheKey);
+            if (reference) notifyRefReleased(specifier);
+            invalidate(new Error("Dependency reference disposed"));
+          }
           return Promise.resolve();
         };
       }
@@ -173,62 +202,8 @@ export function createDependencyStub(
       return undefined;
     },
   });
-  stubBySpecifier.set(cacheKey, surface);
-  stubInvalidators.set(cacheKey, () => {
-    // The dead provider's instance is gone: drop it and re-arm the acquire so
-    // the next dependency call starts the restarted provider fresh (ADR 0035).
-    materialized = undefined;
-    refId = "";
-    for (const pending of queue.splice(0)) {
-      pending.reject(
-        new Error(`Dependency '${specifier}' is restarting; retry the call.`),
-      );
-    }
-  });
-
-  // The worker id arrives via the standard worker-actor frame; the surface's
-  // first call before that would use the placeholder prefix, so re-route any
-  // already-built refId when the id lands.
-  registerControlHandler("__worker-id", (frame) => {
-    if (typeof frame.refId !== "string") return;
-    workerIdPrefix = frame.refId;
-    if (refId.length === 0) return;
-    const separator = refId.indexOf(":");
-    if (separator <= 0) return;
-    refId = `${workerIdPrefix}${refId.slice(separator)}`;
-  });
-
-  // Acquire completion: the main thread handed this worker the other end of
-  // the owner↔holder channel. Materialize the real proxy and flush queued calls.
-  registerControlHandler("__ref-acquired", (frame) => {
-    if (frame.port === undefined || frame.refId !== refId) {
-      return;
-    }
-    const channel = connectChannel(frame.port);
-    const registry = getActiveRegistry();
-    if (registry) registry.registerChannel(channel);
-    const real = createRefProxyForStub(channel, registry);
-    materialized = real;
-    // Defer the flush one microtask: the owner's __serve-ref handler binds its
-    // channel in the same message-dispatch turn; a same-turn send on the fresh
-    // port pair is still delivered (MessagePort queues), but this keeps the
-    // trace ordering deterministic.
-    const calls = queue.splice(0);
-    for (const call of calls) {
-      queueMicrotask(() => {
-        (real as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[
-          call.method
-        ](...call.args).then(call.resolve, call.reject);
-      });
-    }
-  });
-
+  stubs.set(cacheKey, { surface, invalidate });
   return surface;
-}
-
-function globalWorkerId(): string {
-  return (globalThis as unknown as { __maieuticsWorkerId?: string }).__maieuticsWorkerId ??
-    "w?";
 }
 
 /** Posts the Maieutics acquire request; the host's router answers with __serve-actor/__ref-acquired.
@@ -254,82 +229,6 @@ export function notifyRefReleased(specifier: string): void {
 }
 
 let dependencyCallCount = 0;
-
-/** The stub's received channels must join the worker's registry for failAll cleanup. */
-function createRefProxyForStub(
-  channel: ReturnType<typeof connectChannel>,
-  registry: DecodeContext["registry"] | undefined,
-): RemoteActor<Record<string, unknown>> {
-  const pending = new Map<number, {
-    resolve: (value: unknown) => void;
-    reject: (reason: unknown) => void;
-  }>();
-  let nextCallId = 1;
-  let closed = false;
-  channel.onMessage((message) => {
-    const frame = message as {
-      type?: string;
-      id?: number;
-      ok?: boolean;
-      value?: unknown;
-      error?: { name: string; message: string; stack?: string };
-    };
-    if (frame?.type !== "result") return;
-    const call = pending.get(frame.id ?? -1);
-    if (!call) return;
-    pending.delete(frame.id ?? -1);
-    if (frame.ok) {
-      // The value arrives encoded (an AsyncIterable return travels as an
-      // iterable-codec placeholder with a MessagePort); decode it through the
-      // worker-actor registry so the caller gets a real local stream, exactly
-      // like actor_ref's createRefProxy does.
-      call.resolve(registry ? registry.decode(frame.value) : frame.value);
-    } else {
-      call.reject(new Error(frame.error?.message ?? "Actor call failed"));
-    }
-  });
-  const proxy = new Proxy({} as RemoteActor<Record<string, unknown>>, {
-    get(_target, prop) {
-      if (prop === "then") return undefined;
-      if (prop === "dispose") {
-        return () => {
-          if (!closed) {
-            closed = true;
-            channel.close();
-            for (const call of pending.values()) call.reject(new Error("Actor reference disposed"));
-            pending.clear();
-          }
-          return Promise.resolve();
-        };
-      }
-      if (typeof prop === "string") {
-        return (...args: unknown[]) => {
-          if (closed) return Promise.reject(new Error("Actor reference is disposed"));
-          return new Promise<unknown>((resolve, reject) => {
-            const id = nextCallId++;
-            pending.set(id, { resolve, reject });
-            try {
-              const transfer: Transferable[] = [];
-              channel.send(
-                {
-                  type: "call",
-                  id,
-                  method: prop,
-                  args: registry ? registry.encode(args, transfer) as unknown[] : args,
-                },
-                transfer,
-              );
-            } catch (error) {
-              reject(error);
-            }
-          });
-        };
-      }
-      return undefined;
-    },
-  });
-  return proxy;
-}
 
 /**
  * Load hook: intercepts import edges inside the worker's module graph that

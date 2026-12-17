@@ -10,11 +10,12 @@ import {
   setNamespaceSurface,
   setSpecifierAcquire,
 } from "./actor_ref.ts";
-import { registerControlHandler } from "./actor-runtime/codec.ts";
+
 import { type LinkHandle, serveWorker } from "./actor-runtime/mod.ts";
 import { ExtensionPoint } from "./extension_points.ts";
 import { cancelCapabilities, handleCapabilityResponse } from "./capabilities.ts";
 import {
+  clearDependencyStubs,
   createDependencyStub,
   installDependencyLoadHook,
   invalidateDependencyStubs,
@@ -126,13 +127,6 @@ export async function initPluginWorker(): Promise<void> {
   // placeholders decode back to Remote<T> proxies.
   setValueTransformer(convertServiceValue);
   setValueUntransformer(decodeActorValue);
-
-  // The dependency stubs need this worker's id to build routeable refIds;
-  // expose the worker-actor runtime's registry to them via the global slot.
-  registerControlHandler("__worker-id", (frame) => {
-    if (typeof frame.refId !== "string") return;
-    (globalThis as unknown as { __maieuticsWorkerId: string }).__maieuticsWorkerId = frame.refId;
-  });
 
   installDependencyLoadHook(config.actorEntries);
 
@@ -584,12 +578,8 @@ function disposePlugin(): void {
   contractExportIdentities = [];
   linkedSurface = {};
   clearNamespaceSurface();
-  for (const close of closeHandlers) close();
-  closeHandlers.length = 0;
+  clearDependencyStubs();
 }
-
-/** Registered close hooks (link cleanup etc.) run on dispose. */
-const closeHandlers: Array<() => void> = [];
 
 function scopePostMessage(message: unknown): void {
   (self as unknown as { postMessage(m: unknown): void }).postMessage(message);

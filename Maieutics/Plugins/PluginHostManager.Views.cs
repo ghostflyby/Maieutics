@@ -30,8 +30,8 @@ internal sealed partial class PluginHostManager
     {
         foreach (var (id, view) in _pluginViews.ToArray())
         {
-            if (IsApprovedState(_approvalStates.GetValueOrDefault(view.Plugin)) &&
-                _declarationFingerprints.GetValueOrDefault(view.Plugin) == view.Fingerprint) continue;
+            if (IsApprovedState(_approvals.StateLock(view.Plugin)) &&
+                _approvals.FingerprintLock(view.Plugin) == view.Fingerprint) continue;
             _pluginViews.Remove(id);
             view.Closed.TrySetResult();
         }
@@ -48,9 +48,9 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             if (!_contributionsEnabled || _lifetime.IsCancellationRequested ||
-                !IsApprovedState(_approvalStates.GetValueOrDefault(plugin)) ||
+                !IsApprovedState(_approvals.StateLock(plugin)) ||
                 _descriptors.FirstOrDefault(item => item.Id == plugin)?.UiForm is not { Error: null } form ||
-                !_declarationFingerprints.TryGetValue(plugin, out var fingerprint))
+                _approvals.FingerprintLock(plugin) is not { } fingerprint)
                 throw new PluginViewException("The approved form is unavailable.");
             var owner = form.Scope == "workspace"
                 ? "workspace:" + (workspace ?? throw new PluginViewException("A workspace is required."))

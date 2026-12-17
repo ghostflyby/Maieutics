@@ -181,3 +181,21 @@ Deno.test("mailboxes validate their byte length", () => {
   const mailbox = storageMailboxFor(new SharedArrayBuffer(12 + STORAGE_PAYLOAD_BYTES));
   assertEquals(mailbox.state[0], 0);
 });
+
+Deno.test("oversized UTF-8 responses report a quota error and allow the next request", () => {
+  const mailbox = createStorageMailbox();
+  const store = createRpcStorage(mailbox, ({ sab }) => {
+    const remote = storageMailboxFor(sab);
+    const request = readStorageRequest(remote);
+    assert(request !== null);
+    writeStorageResponse(remote, {
+      ok: true,
+      value: request.op === "get" && request.key === "large"
+        ? "界".repeat(Math.ceil(STORAGE_PAYLOAD_BYTES / 3))
+        : "small",
+    });
+  });
+  const error = assertThrows(() => store.getItem("large"), DOMException);
+  assertEquals(error.name, "QuotaExceededError");
+  assertEquals(store.getItem("next"), "small");
+});

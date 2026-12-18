@@ -129,6 +129,9 @@ public interface IAgentSubagentLifecycleSink
 /// and limits, adds its own task instructions, and narrows the available tools.</summary>
 public sealed record AgentSubagentSpec
 {
+    /// <summary>Gets the optional named subagent profile that selected this task's limits and instructions.</summary>
+    public string? Profile { get; init; }
+
     /// <summary>Gets a separate task instruction message to add after the configured base prompt.</summary>
     public string? Instructions { get; init; }
 
@@ -441,14 +444,47 @@ internal sealed class AgentSubagentHost(
             throw;
         }
 
-        var record = new ChildRecord(owner, childSession, childRun, linkedCts);
+        var record = new ChildRecord(
+            owner, childSession, childRun, linkedCts, baseOptions.Lifecycle, sessionId, owner.RunId?.Value,
+            spec.Profile);
         lock (_gate)
         {
             _detached.Add(record);
         }
 
         record.Start(eventSink);
+        await NotifyObservationAsync(
+            baseOptions.Lifecycle,
+            new AgentLifecycleEvent(
+                "subagent.started",
+                sessionId.Value,
+                owner.RunId?.Value ?? childRun.Id.Value,
+                ChildSessionId: childSession.Id.Value,
+                ChildRunId: childRun.Id.Value,
+                Profile: spec.Profile),
+            cancellationToken).ConfigureAwait(false);
         return record;
+    }
+
+    private static async Task NotifyObservationAsync(
+        AgentLifecycleHook? hook,
+        AgentLifecycleEvent notification,
+        CancellationToken cancellationToken)
+    {
+        if (hook is null) return;
+        try
+        {
+            await hook(notification, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            // SessionLifecycle observers are observational; a failure never fails the spawn.
+            System.Diagnostics.Trace.TraceWarning(
+                "Agent lifecycle observer failed for {0}: {1}", notification.Event, exception.Message);
+        }
     }
 
     /// <summary>Waits for one detached child to reach a terminal state and returns its result.</summary>
@@ -783,13 +819,25 @@ internal sealed class AgentSubagentHost(
                     onChildSessionCreated?.Invoke(childSession.Id);
                     var childRun = await childSession.StartTurnAsync(AgentTurn.FromText(spec.Input), linkedCts.Token)
                         .ConfigureAwait(false);
-                    var record = new ChildRecord(rootOwner, childSession, childRun, linkedCts);
+                    var record = new ChildRecord(
+                        rootOwner, childSession, childRun, linkedCts, parentOptions.Lifecycle,
+                        sessionId, parentRunId.Value, spec.Profile);
                     lock (host._gate)
                     {
                         children.Add(record);
                         startup.Registered = true;
                     }
                     record.Start(eventSink);
+                    await NotifyObservationAsync(
+                        parentOptions.Lifecycle,
+                        new AgentLifecycleEvent(
+                            "subagent.started",
+                            sessionId.Value,
+                            parentRunId.Value,
+                            ChildSessionId: childSession.Id.Value,
+                            ChildRunId: childRun.Id.Value,
+                            Profile: spec.Profile),
+                        linkedCts.Token).ConfigureAwait(false);
                     return record;
                 }
                 catch
@@ -879,7 +927,11 @@ internal sealed class AgentSubagentHost(
         AgentSubagentOwner owner,
         AgentSession childSession,
         IAgentRun run,
-        CancellationTokenSource linkedCts) : IAgentSubagentHandle
+        CancellationTokenSource linkedCts,
+        AgentLifecycleHook? sessionLifecycle = null,
+        AgentSessionId? parentSessionId = null,
+        Guid? parentRunId = null,
+        string? profileName = null) : IAgentSubagentHandle
     {
         private readonly TaskCompletionSource<AgentSubagentResult> _completionSource =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -982,6 +1034,23 @@ internal sealed class AgentSubagentHost(
 
             var result = await Completion.ConfigureAwait(false);
             owner.RecordResult?.Invoke(result);
+            if (sessionLifecycle is not null && parentSessionId is { } parentSession)
+                await AgentSubagentHost.NotifyObservationAsync(
+                    sessionLifecycle,
+                    new AgentLifecycleEvent(
+                        "subagent.settled",
+                        parentSession.Value,
+                        parentRunId ?? RunId.Value,
+                        Status: result.Status switch
+                        {
+                            AgentSubagentStatus.Completed => "completed",
+                            AgentSubagentStatus.Cancelled => "cancelled",
+                            _ => "failed"
+                        },
+                        ChildSessionId: SessionId.Value,
+                        ChildRunId: RunId.Value,
+                        Profile: profileName),
+                    CancellationToken.None).ConfigureAwait(false);
             if (lifecycle is not null)
             {
                 // Fired after the event stream drained, so a surface can close its view on the

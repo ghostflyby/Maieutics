@@ -35,6 +35,18 @@ internal sealed record PluginDescriptor(
     /// <summary>Whether the kernel materialized this descriptor from its embedded
     /// built-in plugin set. Only kernel discovery sets it; manifests cannot.</summary>
     internal bool IsBuiltIn { get; init; }
+
+    internal bool InspectionsUserInputRead { get; init; }
+
+    internal bool InspectionsAssistantOutputRead { get; init; }
+
+    internal bool InspectionsToolResultTransform { get; init; }
+
+    internal string ToolResultTransformFailurePolicy { get; init; } = "failOpen";
+
+    internal PluginSettingsSchema? SettingsSchema { get; init; }
+
+    internal bool InspectionsTurnStopSubagents { get; init; }
 }
 
 internal sealed record AgentHookGrant(string ExportName, string Point);
@@ -367,6 +379,7 @@ internal static class PluginManifest
         try
         {
             extensions = ReadExtensions(pluginManifest.Extensions, out extensionDiagnostics);
+            ValidatePromptTemplateProviders(extensions, workers);
         }
         catch (JsonException exception)
         {
@@ -411,6 +424,10 @@ internal static class PluginManifest
         // means the hooks fire without result payloads.
         var agentHooks = new List<AgentHookGrant>();
         var contentReadAll = false;
+        var userInputRead = false;
+        var assistantOutputRead = false;
+        var toolResultTransform = false;
+        var turnStopSubagents = false;
         if (pluginManifest.Inspections is { ValueKind: JsonValueKind.Object } inspections)
         {
             if (inspections.TryGetProperty("agentHooks", out var hooks))
@@ -426,7 +443,8 @@ internal static class PluginManifest
                     {
                         if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } point ||
                             point is not (ReplExtensionPointName.AgentToolPreInvoke or ReplExtensionPointName.AgentToolPostInvoke
-                                or ReplExtensionPointName.SessionLifecycle)) return false;
+                                or ReplExtensionPointName.SessionLifecycle or ReplExtensionPointName.UserPromptSubmit
+                                or ReplExtensionPointName.TurnStop)) return false;
                         var grant = new AgentHookGrant(entry.Name, point);
                         if (agentHooks.Contains(grant)) return false;
                         agentHooks.Add(grant);
@@ -442,6 +460,53 @@ internal static class PluginManifest
                 }
 
                 contentReadAll = readAll.GetBoolean();
+            }
+
+            if (!ReadInspectionBoolean(inspections, "userInputRead", out userInputRead) ||
+                !ReadInspectionBoolean(inspections, "assistantOutputRead", out assistantOutputRead) ||
+                !ReadInspectionBoolean(inspections, "toolResultTransform", out toolResultTransform) ||
+                !ReadInspectionBoolean(inspections, "turnStopSubagents", out turnStopSubagents))
+            {
+                error = "Invalid 'inspections' section: inspection grants must be booleans.";
+                return false;
+            }
+        }
+
+        var failurePolicy = pluginManifest.ToolResultTransformFailurePolicy;
+        if (failurePolicy is null && pluginManifest.Inspections is { ValueKind: JsonValueKind.Object } inspectionPolicy &&
+            inspectionPolicy.TryGetProperty("toolResultTransformFailurePolicy", out var policyElement))
+        {
+            if (policyElement.ValueKind != JsonValueKind.String)
+            {
+                error = "Invalid 'toolResultTransformFailurePolicy': expected failOpen or failClosed.";
+                return false;
+            }
+
+            failurePolicy = policyElement.GetString();
+        }
+
+        failurePolicy ??= "failOpen";
+        if (failurePolicy.Equals("failOpen", StringComparison.OrdinalIgnoreCase))
+            failurePolicy = "failOpen";
+        else if (failurePolicy.Equals("failClosed", StringComparison.OrdinalIgnoreCase))
+            failurePolicy = "failClosed";
+        else
+        {
+            error = "Invalid 'toolResultTransformFailurePolicy': expected failOpen or failClosed.";
+            return false;
+        }
+
+        PluginSettingsSchema? settingsSchema = null;
+        if (pluginManifest.SettingsSchema is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } schemaElement)
+        {
+            try
+            {
+                settingsSchema = PluginSettingsSchema.Parse(schemaElement);
+            }
+            catch (JsonException exception)
+            {
+                error = $"Invalid 'settingsSchema' section: {exception.Message}";
+                return false;
             }
         }
 
@@ -485,9 +550,24 @@ internal static class PluginManifest
         {
             AgentHooks = agentHooks.ToArray(),
             InstructionSurfacePatterns =
-                Contributions.InstructionSurfaceContributionKind.ReadPatterns(extensions)
+                Contributions.InstructionSurfaceContributionKind.ReadPatterns(extensions),
+            InspectionsUserInputRead = userInputRead,
+            InspectionsAssistantOutputRead = assistantOutputRead,
+            InspectionsToolResultTransform = toolResultTransform,
+            ToolResultTransformFailurePolicy = failurePolicy,
+            SettingsSchema = settingsSchema,
+            InspectionsTurnStopSubagents = turnStopSubagents
         };
         error = string.Empty;
+        return true;
+    }
+
+    private static bool ReadInspectionBoolean(JsonElement inspections, string name, out bool value)
+    {
+        value = false;
+        if (!inspections.TryGetProperty(name, out var element)) return true;
+        if (element.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
+        value = element.GetBoolean();
         return true;
     }
 
@@ -754,6 +834,35 @@ internal static class PluginManifest
                     }
                 }
 
+                if (extensionContract is Contributions.PromptTemplateContributionKind)
+                {
+                    if (entries.Count(item => item.Kind == extensionContract.KindName) >=
+                        Contributions.PromptTemplateContributionKind.MaximumTemplates)
+                        throw new JsonException(
+                            $"A plugin can declare up to {Contributions.PromptTemplateContributionKind.MaximumTemplates} prompt templates.");
+                    if (entry.TryGetProperty("provider", out _))
+                    {
+                        var provider = Contributions.PromptTemplateContributionKind.ParseProvider(entry);
+                        if (compactionPromptNames.Contains("template:" + provider.Name))
+                            throw new JsonException(
+                                $"The 'extensions.{kind.Name}' section contains duplicate template name '{provider.Name}'.");
+                        compactionPromptNames.Add("template:" + provider.Name);
+                    }
+                    else
+                    {
+                        var template = Contributions.PromptTemplateContributionKind.ParseStatic(entry, "manifest");
+                        if (compactionPromptNames.Contains("template:" + template.Name) ||
+                            entries.Any(item => item.Kind == extensionContract.KindName &&
+                                !item.Data.TryGetProperty("provider", out _) &&
+                                item.Data.TryGetProperty("name", out var existingName) &&
+                                existingName.ValueKind == JsonValueKind.String &&
+                                existingName.GetString() == template.Name))
+                            throw new JsonException(
+                                $"The 'extensions.{kind.Name}' section contains duplicate template name '{template.Name}'.");
+                        compactionPromptNames.Add("template:" + template.Name);
+                    }
+                }
+
                 if (extensionContract is Contributions.SessionTitleContributionKind)
                 {
                     if (entries.Count(item => item.Kind == extensionContract.KindName) >=
@@ -767,6 +876,22 @@ internal static class PluginManifest
 
         diagnostics = found.AsReadOnly();
         return entries;
+    }
+
+    /// <summary>Validates that each prompt template provider names a declared worker export.</summary>
+    private static void ValidatePromptTemplateProviders(
+        IReadOnlyList<PluginExtensionEntry> extensions,
+        IReadOnlyList<PluginWorkerDescriptor> workers)
+    {
+        foreach (var entry in extensions)
+        {
+            if (entry.Kind != Contributions.PromptTemplateContributionKind.ExtensionKind ||
+                !entry.Data.TryGetProperty("provider", out _)) continue;
+            var provider = Contributions.PromptTemplateContributionKind.ParseProvider(entry.Data);
+            if (workers.All(worker => !string.Equals(worker.ExportName, provider.Export, StringComparison.Ordinal)))
+                throw new JsonException(
+                    $"PromptTemplate provider '{provider.Export}' does not name a declared worker export.");
+        }
     }
 
     /// <summary>Reads the package name from deno.json (falling back to the directory name).</summary>
@@ -916,7 +1041,9 @@ internal sealed record MaieuticsManifestFile(
     IReadOnlyList<string>? Capabilities = null,
     JsonElement? Extensions = null,
     JsonElement? Inspections = null,
-    JsonElement? Triggers = null);
+    JsonElement? Triggers = null,
+    JsonElement? SettingsSchema = null,
+    string? ToolResultTransformFailurePolicy = null);
 
 /// <summary>The package identity file (deno.json), read for name and permissions only.</summary>
 internal sealed record PluginManifestFile(

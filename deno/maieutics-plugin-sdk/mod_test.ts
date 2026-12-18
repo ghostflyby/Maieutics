@@ -171,6 +171,23 @@ Deno.test("Agent events have distinct typed markers from REPL tools", () => {
   assert(ExtensionPoint.SessionLifecycle in session);
 });
 
+Deno.test("UserPromptSubmit, TurnStop and PromptTemplate expose typed markers", () => {
+  const submit = defineExtensionPoint("UserPromptSubmit", (context) => ({
+    decision: "deny" as const,
+    reason: context.submissionId,
+  }));
+  const stop = defineExtensionPoint("TurnStop", (context) => ({
+    decision: "continue" as const,
+    feedback: context.runKind,
+  }));
+  const template = defineExtensionPoint("PromptTemplate", (context) => ({
+    text: `${context.name}:${context.arguments.base ?? "main"}`,
+  }));
+  assert(ExtensionPoint.UserPromptSubmit in submit);
+  assert(ExtensionPoint.TurnStop in stop);
+  assert(ExtensionPoint.PromptTemplate in template);
+});
+
 Deno.test("command, context and resource handlers have distinct worker markers", () => {
   const command = defineExtensionPoint(
     "Command",

@@ -91,7 +91,8 @@ internal sealed partial class ContributionCoordinator
             if (!owners.TryGetValue(registration.PluginId, out var owner) ||
                 !owner.Workers.Any(worker => worker.ExportName == registration.ExportName)) continue;
             if (registration.ExtensionPoint is ReplExtensionPointName.AgentToolPreInvoke
-                    or ReplExtensionPointName.AgentToolPostInvoke or ReplExtensionPointName.SessionLifecycle &&
+                    or ReplExtensionPointName.AgentToolPostInvoke or ReplExtensionPointName.SessionLifecycle
+                    or ReplExtensionPointName.UserPromptSubmit or ReplExtensionPointName.TurnStop &&
                 !owner.AgentHooks.Contains(new AgentHookGrant(registration.ExportName, registration.ExtensionPoint))) continue;
             _active.TryGetValue(registration, out var previous);
             var epoch = epochs is not null && epochs.TryGetValue(owner.Id, out var value)

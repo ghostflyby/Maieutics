@@ -21,6 +21,7 @@ internal static class ContributionKindCatalog
         McpDiscoverContributionKind.Instance,
         SkillsContributionKind.Instance,
         SystemPromptContributionKind.Instance,
+        PromptTemplateContributionKind.Instance,
         CompactionPromptContributionKind.Instance,
         SessionTitleContributionKind.Instance,
         UiContributionKind.Instance,

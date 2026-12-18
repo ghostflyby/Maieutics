@@ -733,6 +733,13 @@ public sealed class PluginApprovalTests
             Assert.Contains(pluginId, list.Markdown);
             Assert.Contains("pending approval", list.Markdown);
 
+            var review = await executor.ExecuteAsync(
+                $"%plugin review {pluginId}", null, TestContext.Current.CancellationToken);
+            Assert.Contains("Plugin review", review.Markdown);
+            Assert.Contains(pluginId, review.Markdown);
+            Assert.Contains("McpDiscover", review.Markdown);
+            Assert.Contains("No approved declaration record", review.Markdown);
+
             var approve = await executor.ExecuteAsync(
                 $"%plugin approve {pluginId}", null, TestContext.Current.CancellationToken);
             Assert.Contains("Approved", approve.Markdown);

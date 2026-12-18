@@ -540,7 +540,7 @@ public sealed class AgentSession : IAgentSession
     /// usage reaches the configured fraction of the profile's context window. A failed summary
     /// is not a turn failure: the retained history is still bounded by the byte limits, and the
     /// turn proceeds uncompacted.</summary>
-    private async Task TryAutoCompactAsync(AgentRunProfile profile, CancellationToken cancellationToken)
+    private async Task TryAutoCompactAsync(AgentRunProfile profile, AgentRunId runId, CancellationToken cancellationToken)
     {
         var options = profile.Options;
         if (options.AutoCompactionThreshold <= 0) return;
@@ -563,7 +563,7 @@ public sealed class AgentSession : IAgentSession
 
         try
         {
-            await CompactCoreAsync(profile, "auto", cancellationToken).ConfigureAwait(false);
+            await CompactCoreAsync(profile, "auto", cancellationToken, runId).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -582,7 +582,8 @@ public sealed class AgentSession : IAgentSession
     private async Task<AgentCompactionResult> CompactCoreAsync(
         AgentRunProfile profile,
         string trigger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AgentRunId? runId = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentException.ThrowIfNullOrWhiteSpace(trigger);
@@ -599,6 +600,16 @@ public sealed class AgentSession : IAgentSession
 
         var input = RenderSummaryInput(snapshot.Turns, cutoff, options.CompactionInputCharacters);
         if (input.Length == 0) return new AgentCompactionResult(0, snapshot.Turns.Length, 0);
+
+        if (options.Lifecycle is { } observer)
+            await NotifyAsync(observer, new AgentLifecycleEvent(
+                "compaction.before",
+                Id.Value,
+                runId?.Value,
+                Trigger: trigger,
+                TurnCount: snapshot.Turns.Length,
+                CutoffTurns: cutoff,
+                RetainedTurns: snapshot.Turns.Length - cutoff), cancellationToken).ConfigureAwait(false);
 
         var instructions = CompactionInstructions;
         if (options.ComposeCompactionInstructions is { } compose)
@@ -704,6 +715,15 @@ public sealed class AgentSession : IAgentSession
             cutoff,
             committed.Turns.Length,
             trigger));
+        if (options.Lifecycle is { } completedObserver)
+            await NotifyAsync(completedObserver, new AgentLifecycleEvent(
+                "compaction.after",
+                Id.Value,
+                runId?.Value,
+                Trigger: trigger,
+                SummarizedTurns: cutoff,
+                RetainedTurns: committed.Turns.Length,
+                SummaryCharacters: summary.Length), CancellationToken.None).ConfigureAwait(false);
         return new AgentCompactionResult(cutoff, committed.Turns.Length, summary.Length);
     }
 
@@ -784,7 +804,7 @@ public sealed class AgentSession : IAgentSession
         var loopToken = budget?.Token ?? cancellationToken;
         try
         {
-            await TryAutoCompactAsync(profile, loopToken).ConfigureAwait(false);
+            await TryAutoCompactAsync(profile, run.Id, loopToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (
             budget?.IsExpired == true && !cancellationToken.IsCancellationRequested)
@@ -800,9 +820,11 @@ public sealed class AgentSession : IAgentSession
                 skippedTurns,
                 history.RetainedTurns,
                 "replay"));
-        var requestMessages = options.SystemInstructions
+        var prefixMessages = options.SystemInstructions
             .Select(static instruction => new ChatMessage(ChatRole.System, instruction)).ToList();
-        requestMessages.AddRange(history.Messages);
+        prefixMessages.AddRange(history.Messages);
+        var requestMessages = new List<ChatMessage>(prefixMessages.Count + 1);
+        requestMessages.AddRange(prefixMessages);
         requestMessages.Add(run.UserMessage);
         // Hosted tools are declared alongside the local functions but executed by the provider;
         // they never enter the local registry and no call for them reaches the runtime.
@@ -822,56 +844,170 @@ public sealed class AgentSession : IAgentSession
         }
         try
         {
-            await foreach (var _ in functionClient
-                               .GetStreamingResponseAsync(requestMessages, chatOptions, loopToken)
-                               .ConfigureAwait(false))
+            var continuationAttempt = 0;
+            while (true)
             {
+                toolState.BeginModelRequest();
+                try
+                {
+                    await foreach (var _ in functionClient
+                                       .GetStreamingResponseAsync(requestMessages, chatOptions, loopToken)
+                                       .ConfigureAwait(false))
+                    {
+                    }
+                }
+                catch (AgentModelIterationLimitExceededException)
+                {
+                    // The model exhausted its per-turn iteration budget while requesting tools. The loop
+                    // stopped at a clean boundary (all completed tool rounds are recorded), so the run
+                    // commits partial progress below instead of failing the whole turn.
+                }
+                catch (OperationCanceledException) when (
+                    budget?.IsExpired == true && !cancellationToken.IsCancellationRequested)
+                {
+                    if (run.InterruptOnDurationExpiry)
+                    {
+                        run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
+                        run.InterruptedUsage = toolState.BuildUsage();
+                    }
+
+                    throw new AgentTurnDurationExceededException(options.MaxTurnDuration);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
+                    run.InterruptedUsage = toolState.BuildUsage();
+                    throw;
+                }
+                catch (AgentException)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    throw new AgentProviderException(exception);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                var (turnMessages, truncated) = await toolState.BuildCompletedMessagesAsync(cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (!truncated && options.TurnStop is { } turnStop &&
+                    continuationAttempt < options.MaxTurnStopContinuations &&
+                    recordingClient.IterationCount < options.MaxModelIterationsPerTurn &&
+                    toolState.ToolCallCount < options.MaxToolCallsPerTurn &&
+                    toolState.ResponseCharacters < options.MaxResponseCharacters &&
+                    budget?.IsExpired != true)
+                {
+                    var assistantText = BoundText(
+                        ExtractText(turnMessages[^1]), 16_384);
+                    var request = new AgentTurnStopRequest(
+                        Id,
+                        run.Id,
+                        ParentRun is not null ? AgentRunKind.Child :
+                            IsDetachedChild ? AgentRunKind.Detached : AgentRunKind.Root,
+                        continuationAttempt,
+                        options.MaxTurnStopContinuations,
+                        assistantText,
+                        toolState.ToolsInvoked());
+                    run.InterruptOnDurationExpiry = true;
+                    AgentTurnStopDecision decision;
+                    try
+                    {
+                        decision = (await turnStop(request, loopToken).ConfigureAwait(false)) ??
+                                   AgentTurnStopDecision.Accept;
+                        loopToken.ThrowIfCancellationRequested();
+                    }
+                    catch (OperationCanceledException) when (
+                        budget?.IsExpired == true && !cancellationToken.IsCancellationRequested)
+                    {
+                        run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
+                        run.InterruptedUsage = toolState.BuildUsage();
+                        throw new AgentTurnDurationExceededException(options.MaxTurnDuration);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
+                        run.InterruptedUsage = toolState.BuildUsage();
+                        throw;
+                    }
+                    catch (Exception exception)
+                    {
+                        System.Diagnostics.Trace.TraceWarning(
+                            "TurnStop verification hook failed for session {0}: {1}",
+                            Id.Value,
+                            exception.Message);
+                        decision = AgentTurnStopDecision.Accept;
+                    }
+
+                    if (decision.Action == AgentTurnStopAction.Continue &&
+                        !string.IsNullOrWhiteSpace(decision.Feedback) &&
+                        continuationAttempt < options.MaxTurnStopContinuations &&
+                        recordingClient.IterationCount < options.MaxModelIterationsPerTurn)
+                    {
+                        var feedback = BoundText(decision.Feedback, 6_144);
+                        var feedbackMessage = new ChatMessage(ChatRole.User, feedback)
+                        {
+                            AdditionalProperties = new AdditionalPropertiesDictionary
+                            {
+                                [AgentTranscriptCodec.ContinuationFeedbackPropertyName] = true
+                            }
+                        };
+                        toolState.AppendContinuationFeedback(feedbackMessage);
+                        continuationAttempt++;
+                        await run.WriteEventAsync(
+                            sequence => new AgentTurnContinuationRequested(
+                                run.Id,
+                                sequence,
+                                continuationAttempt,
+                                options.MaxTurnStopContinuations,
+                                feedback,
+                                decision.Reason),
+                            cancellationToken).ConfigureAwait(false);
+                        requestMessages = new List<ChatMessage>(
+                            prefixMessages.Count + turnMessages.Count + 1);
+                        requestMessages.AddRange(prefixMessages);
+                        requestMessages.AddRange(turnMessages);
+                        requestMessages.Add(feedbackMessage);
+                        continue;
+                    }
+                }
+                else if (!truncated && options.TurnStop is not null &&
+                         options.MaxTurnStopContinuations > 0 &&
+                         continuationAttempt >= options.MaxTurnStopContinuations)
+                {
+                    System.Diagnostics.Trace.TraceWarning(
+                        "TurnStop continuation limit reached for session {0}; forcing completion.",
+                        Id.Value);
+                }
+
+                if (truncated)
+                    await run.WriteEventAsync(
+                        sequence => new AgentTurnTruncated(run.Id, sequence),
+                        cancellationToken).ConfigureAwait(false);
+
+                return new PreparedRunResult(turnMessages, turnMessages[^1], truncated, toolState.BuildUsage());
             }
         }
-        catch (AgentModelIterationLimitExceededException)
-        {
-            // The model exhausted its per-turn iteration budget while requesting tools. The loop
-            // stopped at a clean boundary (all completed tool rounds are recorded), so the run
-            // commits partial progress below instead of failing the whole turn.
-        }
-        catch (OperationCanceledException) when (
-            budget?.IsExpired == true && !cancellationToken.IsCancellationRequested)
-        {
-            throw new AgentTurnDurationExceededException(options.MaxTurnDuration);
-        }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
             run.InterruptedUsage = toolState.BuildUsage();
             throw;
         }
-        catch (AgentException)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            throw new AgentProviderException(exception);
-        }
+    }
 
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var (turnMessages, truncated) = await toolState.BuildCompletedMessagesAsync(cancellationToken)
-                .ConfigureAwait(false);
-            if (truncated)
-                await run.WriteEventAsync(
-                    sequence => new AgentTurnTruncated(run.Id, sequence),
-                    cancellationToken).ConfigureAwait(false);
+    private static string ExtractText(ChatMessage message)
+    {
+        return string.Concat(message.Contents.OfType<TextContent>().Select(static content => content.Text));
+    }
 
-            return new PreparedRunResult(turnMessages, turnMessages[^1], truncated, toolState.BuildUsage());
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            run.InterruptedTurnMessages = toolState.BuildInterruptedMessages();
-            run.InterruptedUsage = toolState.BuildUsage();
-            throw;
-        }
+    private static string BoundText(string text, int maximumCharacters)
+    {
+        if (text.Length <= maximumCharacters) return text;
+        var length = maximumCharacters - 1;
+        if (length > 0 && char.IsHighSurrogate(text[length - 1])) length--;
+        return text[..length] + "…";
     }
 
     private CommitOutcome CommitTurn(
@@ -1056,11 +1192,24 @@ public sealed class AgentSession : IAgentSession
     private static IReadOnlyList<ChatMessage> TrimTruncatedTurn(IReadOnlyList<ChatMessage> messages)
     {
         var trimmed = messages.ToList();
-        while (trimmed.Count > 0 &&
-               trimmed[^1].Role == ChatRole.Assistant &&
-               trimmed[^1].Contents.Count > 0 &&
-               trimmed[^1].Contents.All(static content => content is FunctionCallContent))
-            trimmed.RemoveAt(trimmed.Count - 1);
+        while (trimmed.Count > 0)
+        {
+            if (trimmed[^1].Role == ChatRole.Assistant &&
+                trimmed[^1].Contents.Count > 0 &&
+                trimmed[^1].Contents.All(static content => content is FunctionCallContent))
+            {
+                trimmed.RemoveAt(trimmed.Count - 1);
+                continue;
+            }
+
+            if (trimmed[^1].Role == ChatRole.User && AgentTranscriptCodec.IsContinuationFeedback(trimmed[^1]))
+            {
+                trimmed.RemoveAt(trimmed.Count - 1);
+                continue;
+            }
+
+            break;
+        }
 
         if (trimmed.Count > 0 &&
             trimmed[^1].Role == ChatRole.Assistant &&
@@ -1256,9 +1405,27 @@ public sealed class AgentSession : IAgentSession
         private readonly Dictionary<(int Iteration, string MessageId), AgentMessageId> _messageIds = [];
         private readonly HashSet<int> _publishedIterations = [];
         private int _responseCharacters;
+
+        internal int ResponseCharacters => _responseCharacters;
         private int _toolCallCount;
         private int _deferredIteration = -1;
+        private int _modelRequestIterationOffset;
+        private readonly List<string> _toolsInvoked = [];
         private UsageDetails? _usage;
+
+        internal int ToolCallCount => _toolCallCount;
+
+        internal void BeginModelRequest()
+        {
+            _modelRequestIterationOffset = recordingClient.IterationCount;
+        }
+
+        internal IReadOnlyList<string> ToolsInvoked() => _toolsInvoked.ToArray();
+
+        internal void AppendContinuationFeedback(ChatMessage feedback)
+        {
+            _intermediateMessages.Add(feedback);
+        }
 
         /// <summary>Accumulates the provider-reported token usage. Usage chunks carry no
         /// text, so this must run before the text fast-path in the update observer.</summary>
@@ -1320,11 +1487,10 @@ public sealed class AgentSession : IAgentSession
                 !ReferenceEquals(function, invocation.Function))
                 throw new AgentToolArgumentsException("The model requested an unregistered Agent tool.");
 
-            var recordedIteration = checked(invocation.Iteration + 1);
+            var recordedIteration = checked(_modelRequestIterationOffset + invocation.Iteration + 1);
             if (recordedIteration >= options.MaxModelIterationsPerTurn)
                 throw new AgentModelIterationLimitExceededException(
                     options.MaxModelIterationsPerTurn);
-
             EnsureIterationCalls(recordedIteration);
             await PublishIterationMessagesAsync(recordedIteration, cancellationToken).ConfigureAwait(false);
             var callContent = invocation.CallContent;
@@ -1434,8 +1600,8 @@ public sealed class AgentSession : IAgentSession
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            if (!_toolsInvoked.Contains(function.Name)) _toolsInvoked.Add(function.Name);
             JsonElement envelope;
-            JsonElement? observed = null;
             var successResult = true;
             // request_input and its task-plane siblings are human waits: the turn's work
             // budget is suspended while one of them blocks, matching the approval gate.
@@ -1451,42 +1617,98 @@ public sealed class AgentSession : IAgentSession
                         _ => throw new InvalidOperationException(
                             $"AI function results must be JsonElement or null, but '{result.GetType().Name}' was returned.")
                     };
-                    observed = envelope;
                 }
                 catch (AgentToolException exception)
                 {
                     successResult = false;
                     envelope = ToolJson.CreateFailureEnvelope(exception.Code, exception.Message);
-                    observed = envelope;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
+                    if (options.Lifecycle is { } cancelledObserver)
+                        await NotifyAsync(cancelledObserver, ToolEvent("tool.after", "cancelled", null),
+                            CancellationToken.None).ConfigureAwait(false);
                     throw;
                 }
                 catch (AgentException)
                 {
                     await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
+                    if (options.Lifecycle is { } failedObserver)
+                        await NotifyAsync(failedObserver, ToolEvent("tool.after", "failed", null),
+                            CancellationToken.None).ConfigureAwait(false);
                     throw;
                 }
                 catch (Exception exception)
                 {
                     await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
+                    if (options.Lifecycle is { } failedObserver)
+                        await NotifyAsync(failedObserver, ToolEvent("tool.after", "failed", null),
+                            CancellationToken.None).ConfigureAwait(false);
                     throw new AgentToolInvocationException(function.Name, exception);
-                }
-                finally
-                {
-                    if (options.Lifecycle is { } after)
-                    {
-                        var status = observed is null && cancellationToken.IsCancellationRequested
-                            ? "cancelled" : observed is not null && successResult ? "succeeded" : "failed";
-                        await NotifyAsync(after, ToolEvent("tool.after", status, observed), CancellationToken.None)
-                            .ConfigureAwait(false);
-                    }
                 }
             }
 
             var images = successResult ? context.Images : [];
             if (images.Count > 0) envelope = AgentMedia.AddReferences(envelope, images);
+
+            if (options.ToolPostInvokeTransform is { } transform)
+            {
+                var transformDecision = AgentToolPostInvokeTransformDecision.Keep;
+                try
+                {
+                    transformDecision = (await transform(
+                        new AgentToolPostInvokeTransformRequest(
+                            owner.Id,
+                            run.Id,
+                            record.CallId,
+                            record.ProviderCallId,
+                            function.Name,
+                            record.Arguments.Clone(),
+                            successResult ? "succeeded" : "failed",
+                            envelope.Clone()),
+                        cancellationToken).ConfigureAwait(false)) ??
+                        AgentToolPostInvokeTransformDecision.Keep;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    if (options.Lifecycle is { } cancelledObserver)
+                        await NotifyAsync(cancelledObserver,
+                            ToolEvent("tool.after", "cancelled", null),
+                            CancellationToken.None).ConfigureAwait(false);
+                    throw;
+                }
+                catch (Exception)
+                {
+                    transformDecision = AgentToolPostInvokeTransformDecision.Keep;
+                }
+
+                if (transformDecision.Action == AgentToolPostInvokeTransformAction.Replace &&
+                    transformDecision.Result is { } replacement)
+                {
+                    if (AgentToolPostInvokeValidation.IsValidReplacement(envelope, replacement, out var rejection))
+                        envelope = replacement.Clone();
+                    else
+                        System.Diagnostics.Trace.TraceWarning(
+                            "Agent tool post-invoke replacement rejected: {0}", rejection);
+                }
+
+                if (!string.IsNullOrWhiteSpace(transformDecision.Note))
+                    System.Diagnostics.Trace.TraceInformation(
+                        "Agent tool post-invoke transform note: {0}",
+                        BoundText(transformDecision.Note, 1_024));
+            }
+
+            var envelopeStatus = AgentToolPostInvokeValidation.StatusOf(envelope);
+            successResult = string.Equals(envelopeStatus, "ok", StringComparison.Ordinal);
+            var envelopeStatusLabel = envelopeStatus switch
+            {
+                "ok" => "succeeded",
+                "cancelled" => "cancelled",
+                _ => "failed"
+            };
+            var retainedImages = AgentMedia.References(new ChatMessage(
+                ChatRole.Tool,
+                [new FunctionResultContent(record.ProviderCallId, envelope)])).ToArray();
 
             if (Encoding.UTF8.GetByteCount(envelope.GetRawText()) > options.MaxToolResultBytes)
             {
@@ -1496,16 +1718,46 @@ public sealed class AgentSession : IAgentSession
                 if (objectStore is null || !successResult)
                 {
                     await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
+                    if (options.Lifecycle is { } failedObserver)
+                        await NotifyAsync(failedObserver,
+                            ToolEvent("tool.after", successResult ? "failed" : envelopeStatusLabel, null),
+                            CancellationToken.None).ConfigureAwait(false);
                     throw new AgentToolLimitExceededException(
                         nameof(AgentSessionOptions.MaxToolResultBytes),
                         options.MaxToolResultBytes);
                 }
 
-                var descriptor = objectStore.Ingest(
-                    new MemoryStream(Encoding.UTF8.GetBytes(envelope.GetRawText()), writable: false));
+                AgentObjectDescriptor descriptor;
+                try
+                {
+                    descriptor = objectStore.Ingest(
+                        new MemoryStream(Encoding.UTF8.GetBytes(envelope.GetRawText()), writable: false));
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    if (options.Lifecycle is { } cancelledObserver)
+                        await NotifyAsync(cancelledObserver,
+                            ToolEvent("tool.after", "cancelled", null),
+                            CancellationToken.None).ConfigureAwait(false);
+                    throw;
+                }
+                catch (Exception)
+                {
+                    if (options.Lifecycle is { } failedObserver)
+                        await NotifyAsync(failedObserver,
+                            ToolEvent("tool.after", successResult ? "failed" : envelopeStatusLabel, null),
+                            CancellationToken.None).ConfigureAwait(false);
+                    throw;
+                }
+
                 envelope = AgentMedia.AddReferences(ToolJson.CreateTruncatedSuccessEnvelope(
-                    descriptor.Sha256, descriptor.Size, "application/json"), images);
+                    descriptor.Sha256, descriptor.Size, "application/json"), retainedImages);
             }
+
+            if (options.Lifecycle is { } after)
+                await NotifyAsync(after,
+                    ToolEvent("tool.after", envelopeStatusLabel, envelope),
+                    CancellationToken.None).ConfigureAwait(false);
 
             return await PublishResultAsync(record, envelope, cancellationToken).ConfigureAwait(false);
         }
@@ -1789,6 +2041,9 @@ public sealed class AgentSession : IAgentSession
                 messages.Add(new ChatMessage(ChatRole.Tool, pending.Select(static call =>
                     (AIContent)new FunctionResultContent(call.CallId, ToolJson.CreateCancelledEnvelope())).ToArray()));
 
+            while (messages.Count > 0 && messages[^1].Role == ChatRole.User &&
+                   AgentTranscriptCodec.IsContinuationFeedback(messages[^1]))
+                messages.RemoveAt(messages.Count - 1);
             return messages;
         }
 
@@ -1957,6 +2212,14 @@ public sealed class AgentSession : IAgentSession
             lock (_gate)
             {
                 return _iterations.ToArray();
+            }
+        }
+
+        internal int IterationCount
+        {
+            get
+            {
+                lock (_gate) return _iterations.Count;
             }
         }
 
@@ -2132,6 +2395,8 @@ public sealed class AgentSession : IAgentSession
 
         internal UsageDetails? InterruptedUsage { get; set; }
 
+        internal bool InterruptOnDurationExpiry { get; set; }
+
         internal AgentRunProfile Profile { get; } = profile;
 
         internal ImmutableDictionary<string, AIFunction> Tools { get; } = tools;
@@ -2215,6 +2480,7 @@ public sealed class AgentSession : IAgentSession
             PreparedRunResult? prepared = null;
             AgentRunResult? result = null;
             Exception? failure = null;
+            AgentTurnDurationExceededException? interruptedDurationFailure = null;
             var canceled = false;
             try
             {
@@ -2230,6 +2496,11 @@ public sealed class AgentSession : IAgentSession
             catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
             {
                 canceled = true;
+            }
+            catch (AgentTurnDurationExceededException exception) when (InterruptOnDurationExpiry)
+            {
+                canceled = true;
+                interruptedDurationFailure = exception;
             }
             catch (Exception exception)
             {
@@ -2290,6 +2561,9 @@ public sealed class AgentSession : IAgentSession
                     {
                         failure = exception;
                     }
+
+                if (failure is null && interruptedDurationFailure is not null)
+                    failure = interruptedDurationFailure;
 
                 try
                 {

@@ -64,7 +64,8 @@ internal sealed class FrontendTurnQueue(
     public FrontendQueueEnqueueResponse Enqueue(string sessionId, IReadOnlyList<string> texts)
     {
         ArgumentNullException.ThrowIfNull(texts);
-        return EnqueueSubmissions(sessionId, texts.Select(text => FrontendTurnSubmission.Create(text, null)).ToArray());
+        return EnqueueSubmissions(sessionId,
+            texts.Select(text => FrontendTurnSubmission.Create(text, null, service.MaxInputCharacters)).ToArray());
     }
 
     /// <summary>Captures validated structured or legacy inputs atomically; expansion happens in the worker.</summary>

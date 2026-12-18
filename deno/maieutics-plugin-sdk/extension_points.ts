@@ -14,6 +14,12 @@ export const ExtensionPoint: {
   readonly AgentToolPreInvoke: symbol;
   /** Requires separate approval of AgentToolPostInvoke for this worker export. */
   readonly AgentToolPostInvoke: symbol;
+  /** Requires approval of UserPromptSubmit under inspections.agentHooks. */
+  readonly UserPromptSubmit: symbol;
+  /** Requires approval of TurnStop under inspections.agentHooks. */
+  readonly TurnStop: symbol;
+  /** Provider declaration for dynamic PromptTemplate expansion. */
+  readonly PromptTemplate: symbol;
   readonly Command: symbol;
   readonly ContextProvider: symbol;
   readonly ResourceProvider: symbol;
@@ -34,6 +40,9 @@ export const ExtensionPoint: {
   PluginEvent: Symbol.for(`${NAMESPACE}/plugin.event`),
   AgentToolPreInvoke: Symbol.for(`${NAMESPACE}/agent.tools.preInvoke`),
   AgentToolPostInvoke: Symbol.for(`${NAMESPACE}/agent.tools.postInvoke`),
+  UserPromptSubmit: Symbol.for(`${NAMESPACE}/agent.userPromptSubmit`),
+  TurnStop: Symbol.for(`${NAMESPACE}/agent.turnStop`),
+  PromptTemplate: Symbol.for(`${NAMESPACE}/prompt.template`),
   Command: Symbol.for(`${NAMESPACE}/composer.command`),
   ContextProvider: Symbol.for(`${NAMESPACE}/composer.context`),
   ResourceProvider: Symbol.for(`${NAMESPACE}/resource.provider`),
@@ -147,7 +156,7 @@ export interface SystemPromptContext {
   readonly mcpServers: readonly string[];
   /** Sorted model capability names reported for this run. */
   readonly capabilities: readonly string[];
-  /** Read-only per-contributor options from `Prompts.Contributors` configuration. */
+  /** Read-only resolved settings for this plugin. */
   readonly options: Readonly<Record<string, unknown>>;
 }
 
@@ -212,7 +221,7 @@ export interface CompactionPromptContext {
   readonly retainedTurns: number;
   /** Maximum summary length the model may return. */
   readonly maxSummaryCharacters: number;
-  /** Reserved; the kernel currently passes an empty object. */
+  /** Read-only resolved settings for this plugin. */
   readonly options: Readonly<Record<string, unknown>>;
 }
 
@@ -256,7 +265,7 @@ export interface SessionTitleContext {
   readonly currentTitle: string | null;
   /** The session's resolved model profile id, when known. */
   readonly profile?: string | null;
-  /** Reserved; the kernel currently passes an empty object. */
+  /** Read-only resolved settings for this plugin. */
   readonly options: Readonly<Record<string, unknown>>;
 }
 
@@ -293,6 +302,126 @@ export type SessionTitleInput = SessionTitleObjectInput | SessionTitleFunctionIn
 
 /** The marked `SessionTitle` extension-point export. */
 export type SessionTitle = SessionTitleObject | SessionTitleFunction;
+
+/** Context for one dynamic `PromptTemplate` expansion. */
+export interface PromptTemplateContext {
+  /** Template name requested by the user (the leading slash removed). */
+  readonly name: string;
+  /** Decoded name=value arguments supplied by the user. */
+  readonly arguments: Readonly<Record<string, string>>;
+  /** Addressed session identifier. */
+  readonly sessionId: string;
+  /** Active workspace root, or `null` when no workspace is bound. */
+  readonly workspaceRoot: string | null;
+  /** Read-only resolved settings for this plugin. */
+  readonly options: Readonly<Record<string, unknown>>;
+}
+
+/** The expanded user text returned by a `PromptTemplate` provider. */
+export type PromptTemplateResult = string | {
+  /** Expanded user text. */
+  readonly text: string;
+};
+
+/** Object-form `PromptTemplate` provider input. */
+export interface PromptTemplateObjectInput {
+  /** Expands one dynamic template invocation into user text. */
+  handler(
+    context: PromptTemplateContext,
+  ): PromptTemplateResult | Promise<PromptTemplateResult>;
+}
+
+/** Object-form `PromptTemplate` export. */
+export interface PromptTemplateObject extends PromptTemplateObjectInput {
+  /** Marks this export as a `PromptTemplate` provider. */
+  readonly [ExtensionPoint.PromptTemplate]: true;
+}
+
+/** Handler signature for a `PromptTemplate` export. */
+export type PromptTemplateFunctionInput = (
+  context: PromptTemplateContext,
+) => PromptTemplateResult | Promise<PromptTemplateResult>;
+
+/** Callable-form `PromptTemplate` export. */
+export type PromptTemplateFunction = PromptTemplateFunctionInput & {
+  /** Marks this export as a `PromptTemplate` provider. */
+  readonly [ExtensionPoint.PromptTemplate]: true;
+};
+
+/** Input accepted by `defineExtensionPoint("PromptTemplate", ...)`. */
+export type PromptTemplateInput = PromptTemplateObjectInput | PromptTemplateFunctionInput;
+/** The marked `PromptTemplate` extension-point export. */
+export type PromptTemplate = PromptTemplateObject | PromptTemplateFunction;
+
+/** Context sent to a `UserPromptSubmit` policy hook. */
+export interface UserPromptSubmitContext {
+  /** Stable identifier of the logical user submission. */
+  readonly submissionId: string;
+  /** Addressed session identifier. */
+  readonly sessionId: string;
+  /** Present only with inspections.userInputRead or inspections.contentReadAll. */
+  readonly text?: string;
+  /** Name of the prompt template that produced the turn, when expanded from one. */
+  readonly templateName?: string | null;
+  /** Number of attachment references carried by the submission. */
+  readonly attachmentCount: number;
+  /** Active workspace root, or `null` when no workspace is bound. */
+  readonly workspaceRoot: string | null;
+  /** Read-only resolved settings for this plugin. */
+  readonly options: Readonly<Record<string, unknown>>;
+}
+
+/** Monotonic decision returned by a `UserPromptSubmit` policy hook. */
+export type UserPromptSubmitDecision =
+  | {
+    /** Allows the submission to proceed. */
+    readonly decision: "allow";
+    /** Optional bounded user-role context appended before admission. */
+    readonly additionalUserContext?: string;
+  }
+  | {
+    /** Rejects the submission without starting a run. */
+    readonly decision: "deny";
+    /** Optional bounded reason shown to the user. */
+    readonly reason?: string;
+  };
+
+/** Context sent to a `TurnStop` completion verification hook. */
+export interface TurnStopContext {
+  /** Session whose run is being verified. */
+  readonly sessionId: string;
+  /** Run being verified. */
+  readonly runId: string;
+  /** Whether the run is the root turn or a subagent run. */
+  readonly runKind: "root" | "subagent";
+  /** Zero-based number of continuations already requested in this run. */
+  readonly continuationAttempt: number;
+  /** Maximum continuations configured for this run. */
+  readonly maxContinuations: number;
+  /** Present only with inspections.assistantOutputRead or inspections.contentReadAll. */
+  readonly assistantText?: string;
+  /** Distinct tool names invoked during the run, in first-use order. */
+  readonly toolsInvoked: readonly string[];
+  /** Active workspace root, or `null` when no workspace is bound. */
+  readonly workspaceRoot: string | null;
+  /** Read-only resolved settings for this plugin. */
+  readonly options: Readonly<Record<string, unknown>>;
+}
+
+/** Decision returned by a `TurnStop` verification hook. */
+export type TurnStopDecision =
+  | {
+    /** Accepts the assistant response for commit. */
+    readonly decision: "accept";
+  }
+  | {
+    /** Requests another in-run model pass with bounded feedback. */
+    readonly decision: "continue";
+    /** Feedback appended as a synthetic user message. */
+    readonly feedback: string;
+    /** Optional short reason shown by frontends. */
+    readonly reason?: string;
+  };
 
 /** One generated skill: the catalog entry plus an inline bounded body. */
 export interface SkillGeneration {
@@ -802,6 +931,8 @@ export interface AgentToolContext extends AgentEventIdentity {
   readonly tool: string;
   /** Tool arguments, present only when `inspections.contentReadAll` is approved. */
   readonly arguments?: unknown;
+  /** Read-only resolved settings for this plugin. */
+  readonly options: Readonly<Record<string, unknown>>;
 }
 
 /** The monotonic tool-policy decision returned by an `AgentToolPreInvoke` hook. */
@@ -822,12 +953,78 @@ export interface AgentToolResultContext extends Omit<AgentToolContext, "event"> 
   readonly result?: unknown;
 }
 
+/** Optional controlled output replacement returned by an `AgentToolPostInvoke` hook. */
+export type AgentToolPostInvokeResult =
+  | void
+  | {
+    /** Keeps the previous valid envelope. */
+    readonly action: "keep";
+  }
+  | {
+    /** Replaces the envelope before spillover and observation. */
+    readonly action: "replace";
+    /** Replacement envelope validated by the kernel. */
+    readonly result: unknown;
+    /** Optional bounded note for diagnostics. */
+    readonly note?: string;
+  };
+
 /** Session opening is delivered once, at the first admitted turn. */
 export type SessionLifecycleContext =
-  & AgentEventIdentity
+  & Omit<AgentEventIdentity, "runId">
+  & {
+    /** Owning run identifier; absent for session-scoped manual compaction. */
+    readonly runId?: string | null;
+  }
   & (
     | { readonly event: "created" | "resumed" | "forked" | "turn.beforeSubmit" }
     | { readonly event: "turn.completed"; readonly status: "succeeded" | "failed" | "cancelled" }
+    | {
+      /** A child run started. */
+      readonly event: "subagent.started";
+      /** Child session identifier. */
+      readonly childSessionId: string;
+      /** Child run identifier. */
+      readonly childRunId: string;
+      /** Optional child profile name. */
+      readonly profile?: string | null;
+    }
+    | {
+      /** A child run settled. */
+      readonly event: "subagent.settled";
+      /** Child session identifier. */
+      readonly childSessionId: string;
+      /** Child run identifier. */
+      readonly childRunId: string;
+      /** Terminal child status label. */
+      readonly status: string;
+      /** Optional child profile name. */
+      readonly profile?: string | null;
+    }
+    | {
+      /** History compaction is about to summarize older turns. */
+      readonly event: "compaction.before";
+      /** Compaction trigger label. */
+      readonly trigger: string;
+      /** Committed turn count before compaction. */
+      readonly turnCount: number;
+      /** Number of older turns to summarize. */
+      readonly cutoffTurns: number;
+      /** Number of turns kept verbatim. */
+      readonly retainedTurns: number;
+    }
+    | {
+      /** History compaction committed its summary. */
+      readonly event: "compaction.after";
+      /** Compaction trigger label. */
+      readonly trigger: string;
+      /** Number of older turns summarized. */
+      readonly summarizedTurns: number;
+      /** Number of turns retained after compaction, including the summary. */
+      readonly retainedTurns: number;
+      /** Character length of the generated summary. */
+      readonly summaryCharacters: number;
+    }
   );
 
 /** Request sent to a plugin slash-command provider. */
@@ -872,6 +1069,9 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "PluginEvent" ? PluginEventContext
     : K extends "AgentToolPreInvoke" ? AgentToolContext
     : K extends "AgentToolPostInvoke" ? AgentToolResultContext
+    : K extends "UserPromptSubmit" ? UserPromptSubmitContext
+    : K extends "TurnStop" ? TurnStopContext
+    : K extends "PromptTemplate" ? PromptTemplateContext
     : K extends "Command" ? CommandRequest
     : K extends "ContextProvider" ? ContextProviderRequest
     : K extends "ResourceProvider" ? ResourceProviderRequest
@@ -890,7 +1090,12 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
     : K extends "PluginEvent" ? PluginEventInput
     : K extends "AgentToolPreInvoke"
       ? LifecycleHandler<AgentToolContext, AgentToolPreInvokeDecision>
-    : K extends "AgentToolPostInvoke" ? LifecycleHandler<AgentToolResultContext, void>
+    : K extends "AgentToolPostInvoke"
+      ? LifecycleHandler<AgentToolResultContext, AgentToolPostInvokeResult>
+    : K extends "UserPromptSubmit"
+      ? LifecycleHandler<UserPromptSubmitContext, UserPromptSubmitDecision>
+    : K extends "TurnStop" ? LifecycleHandler<TurnStopContext, TurnStopDecision>
+    : K extends "PromptTemplate" ? PromptTemplateInput
     : K extends "Command" ? LifecycleHandler<CommandRequest, CommandResult>
     : K extends "ContextProvider" ? LifecycleHandler<ContextProviderRequest, ContextProviderResult>
     : K extends "ResourceProvider"
@@ -912,9 +1117,18 @@ interface ExtensionPointShape<K extends ExtensionPointName> {
       ? LifecycleHandler<AgentToolContext, AgentToolPreInvokeDecision> & {
         readonly [ExtensionPoint.AgentToolPreInvoke]: true;
       }
-    : K extends "AgentToolPostInvoke" ? LifecycleHandler<AgentToolResultContext, void> & {
+    : K extends "AgentToolPostInvoke"
+      ? LifecycleHandler<AgentToolResultContext, AgentToolPostInvokeResult> & {
         readonly [ExtensionPoint.AgentToolPostInvoke]: true;
       }
+    : K extends "UserPromptSubmit"
+      ? LifecycleHandler<UserPromptSubmitContext, UserPromptSubmitDecision> & {
+        readonly [ExtensionPoint.UserPromptSubmit]: true;
+      }
+    : K extends "TurnStop" ? LifecycleHandler<TurnStopContext, TurnStopDecision> & {
+        readonly [ExtensionPoint.TurnStop]: true;
+      }
+    : K extends "PromptTemplate" ? PromptTemplate
     : K extends "Command" ? LifecycleHandler<CommandRequest, CommandResult> & {
         readonly [ExtensionPoint.Command]: true;
       }

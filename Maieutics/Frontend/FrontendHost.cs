@@ -10,6 +10,7 @@ using Maieutics.DenoRepl;
 using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Persistence;
+using Maieutics.Plugins;
 using Maieutics.Skills;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -49,6 +50,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private readonly IFrontendPluginSurface? _pluginSurface;
     private readonly SkillCatalog? _skillCatalog;
     private readonly Func<IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
+    private readonly PluginHostManager? _pluginHosts;
     private readonly IdeRequestRegistry? _ideRequests;
     private readonly FrontendIdeSockets? _ideSockets;
     private readonly FrontendOutputRenderer? _outputRenderer;
@@ -79,7 +81,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         AgentRequestRegistry? inputRequests = null,
         FrontendManagement? management = null,
         TaskResourceProvider? taskResources = null,
-        TerminalRegistry? terminals = null)
+        TerminalRegistry? terminals = null,
+        PluginHostManager? pluginHosts = null)
     {
         _service = service;
         _turnQueue = turnQueue;
@@ -89,6 +92,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         _outputRenderer = outputRenderer;
         _inputRequests = inputRequests;
         _management = management;
+        _pluginHosts = pluginHosts;
         _taskResources = taskResources;
         _terminals = terminals;
         _elicitationPresenter = elicitationPresenter
@@ -625,8 +629,17 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     McpPromptReferenceGrammar.IsValidPromptName(prompt.Name));
             })
             .ToArray();
+        var templates = (_pluginHosts?.SnapshotPromptTemplates() ?? [])
+            .Select(static template => new FrontendPromptTemplateInfo(
+                template.Name,
+                template.Description,
+                template.Arguments
+                    .Select(static argument => new FrontendPromptArgument(
+                        argument.Name, argument.Description, argument.Required, argument.Default))
+                    .ToArray()))
+            .ToArray();
         return Results.Json(
-            new FrontendPromptList(prompts),
+            new FrontendPromptList(prompts, templates.Length == 0 ? null : templates),
             FrontendJsonContext.Default.FrontendPromptList);
     }
 
@@ -892,7 +905,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
         try
         {
-            var submission = FrontendTurnSubmission.Create(request.Text, request.Input);
+            var submission = FrontendTurnSubmission.Create(request.Text, request.Input, _service.MaxInputCharacters);
             // A command cell executes inline and answers with markdown, so the same cell text keeps its historical
             // semantics. The addressing session scopes session-aware commands; the answer's
             // sessionId lets the frontend re-pin when a command switched the foreground.
@@ -1516,7 +1529,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             var submissions = request.Items is null ? [] : request.Items.Select(item =>
                 item is null
                     ? throw new FrontendFailureException(FrontendErrors.InvalidRequest, "A queue item must be an object.")
-                    : FrontendTurnSubmission.Create(item.Text, item.Input)).ToArray();
+                    : FrontendTurnSubmission.Create(item.Text, item.Input, _service.MaxInputCharacters)).ToArray();
             response = _turnQueue.EnqueueSubmissions(sessionId, submissions);
         }
         catch (FrontendFailureException exception)
@@ -2736,7 +2749,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 => StatusCodes.Status409Conflict,
             FrontendErrors.NotFound or "request_not_pending" or "resource_not_found" or
                 "workspace_checkpoint_not_found" => StatusCodes.Status404NotFound,
-            "not_recipient" or "task_forbidden" => StatusCodes.Status403Forbidden,
+            "not_recipient" or "task_forbidden" or FrontendErrors.SubmissionDenied
+                => StatusCodes.Status403Forbidden,
             "resource_invalid_uri" => StatusCodes.Status400BadRequest,
             "task_cancel_failed" => StatusCodes.Status502BadGateway,
             "task_plane_unavailable" => StatusCodes.Status503ServiceUnavailable,
@@ -2760,7 +2774,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 "workspace_checkpoint_conflict" or "workspace_checkpoint_incomplete" => StatusCodes.Status409Conflict,
             "workspace_checkpoint_restore_failed" => StatusCodes.Status500InternalServerError,
             "workspace_read_forbidden" or "workspace_write_forbidden" or "instructions_write_forbidden" => StatusCodes.Status403Forbidden,
-            "history_turn_too_large" or "plugin_declaration_too_large" => StatusCodes.Status413PayloadTooLarge,
+            "history_turn_too_large" or "plugin_declaration_too_large" or FrontendErrors.SubmissionTooLarge
+                => StatusCodes.Status413PayloadTooLarge,
             _ => StatusCodes.Status400BadRequest
         };
         context.Response.ContentType = "application/json";

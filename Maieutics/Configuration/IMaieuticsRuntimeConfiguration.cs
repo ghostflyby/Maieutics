@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Permissions;
@@ -33,6 +34,13 @@ internal interface IMaieuticsRuntimeConfiguration : IAgentRunProfileProvider, IM
 
     /// <summary>The active limits for plugin auxiliary model completions.</summary>
     PluginModelCompleteSettings GetPluginModelCompleteSettings();
+
+    /// <summary>The active maximum UTF-16 character length of one user turn.</summary>
+    int MaxInputCharacters { get; }
+
+    /// <summary>Resolves one plugin's merged, schema-validated settings object, including
+    /// writeOnly values for delivery to the plugin worker.</summary>
+    JsonElement? ResolvePluginSettings(string pluginId);
 
     /// <summary>Whether the named compaction-prompt contributor is enabled.</summary>
     bool IsCompactionContributorEnabled(string contributorId);

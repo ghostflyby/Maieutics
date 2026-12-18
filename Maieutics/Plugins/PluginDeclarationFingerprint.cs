@@ -50,6 +50,14 @@ internal static class PluginDeclarationFingerprint
                     trigger.IntervalSeconds?.ToString(System.Globalization.CultureInfo.InvariantCulture))})")));
         foreach (var hook in descriptor.AgentHooks) items.Add(new("agentHook", hook.ExportName, hook.Point));
         if (descriptor.InspectionsContentReadAll) items.Add(new("observation", "contentReadAll"));
+        if (descriptor.InspectionsUserInputRead) items.Add(new("observation", "userInputRead"));
+        if (descriptor.InspectionsAssistantOutputRead) items.Add(new("observation", "assistantOutputRead"));
+        if (descriptor.InspectionsToolResultTransform) items.Add(new("observation", "toolResultTransform"));
+        if (descriptor.InspectionsTurnStopSubagents) items.Add(new("observation", "turnStopSubagents"));
+        if (descriptor.SettingsSchema is { } settingsSchema)
+            items.Add(new("settingsSchema", "schema", Digest(CanonicalJson(settingsSchema.Source))));
+        if (descriptor.ToolResultTransformFailurePolicy != "failOpen")
+            items.Add(new("toolResultTransformFailurePolicy", descriptor.ToolResultTransformFailurePolicy));
         return items.OrderBy(item => item.Kind, StringComparer.Ordinal)
             .ThenBy(item => item.Name, StringComparer.Ordinal)
             .ThenBy(item => item.Value, StringComparer.Ordinal).ToArray();
@@ -220,6 +228,26 @@ internal static class PluginDeclarationFingerprint
             Add(hook.ExportName);
             Add(hook.Point);
         }
+
+        if (descriptor.InspectionsUserInputRead)
+            Add("inspections.userInputRead");
+        if (descriptor.InspectionsAssistantOutputRead)
+            Add("inspections.assistantOutputRead");
+        if (descriptor.InspectionsToolResultTransform)
+            Add("inspections.toolResultTransform");
+        if (descriptor.InspectionsTurnStopSubagents)
+            Add("inspections.turnStopSubagents");
+        if (descriptor.ToolResultTransformFailurePolicy != "failOpen")
+        {
+            Add("toolResultTransformFailurePolicy");
+            Add(descriptor.ToolResultTransformFailurePolicy);
+        }
+
+        if (descriptor.SettingsSchema is { } settingsSchema)
+        {
+            Add("settingsSchema");
+            Add(CanonicalJson(settingsSchema.Source));
+        }
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
@@ -237,6 +265,10 @@ internal static class PluginDeclarationFingerprint
                descriptor.McpServers.Count == 0 &&
                descriptor.Triggers.Count == 0 &&
                descriptor.AgentHooks.Count == 0 && !descriptor.InspectionsContentReadAll &&
+               !descriptor.InspectionsUserInputRead && !descriptor.InspectionsAssistantOutputRead &&
+               !descriptor.InspectionsToolResultTransform && !descriptor.InspectionsTurnStopSubagents &&
+               descriptor.ToolResultTransformFailurePolicy == "failOpen" &&
+               descriptor.SettingsSchema is null &&
                HasNoGrants(descriptor.Permissions);
     }
 

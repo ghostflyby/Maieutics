@@ -765,6 +765,73 @@ internal sealed partial class PluginHostManager
     /// snapshot can pick up changed declarative model providers. Never raised under the gate.</summary>
     internal Action? ModelProvidersChanged { get; set; }
 
+    internal Func<string, JsonElement?>? SettingsResolver { get; set; }
+
+    internal static string FormatSessionId(string value) =>
+        Guid.TryParse(value, out var parsed) ? parsed.ToString("D") : value;
+
+    private long _generationEpoch;
+
+    internal long GenerationEpoch => Interlocked.Read(ref _generationEpoch);
+
+    private void BumpGenerationEpoch() => Interlocked.Increment(ref _generationEpoch);
+
+    internal PluginDescriptor? FindActiveDescriptor(string pluginId)
+    {
+        lock (_gate)
+        {
+            return _contributions.ActiveDescriptors
+                .FirstOrDefault(descriptor => string.Equals(descriptor.Id, pluginId, StringComparison.Ordinal));
+        }
+    }
+
+    internal JsonElement ResolveOptions(string pluginId, Func<string, JsonElement?>? fallback = null)
+    {
+        JsonElement? settings = null;
+        try
+        {
+            settings = SettingsResolver?.Invoke(pluginId);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                exception, "Resolving settings for plugin '{PluginId}' failed; using legacy options.", pluginId);
+        }
+
+        var legacy = fallback?.Invoke(pluginId);
+        if (settings is not { } resolved) return legacy ?? EmptyOptions;
+        if (legacy is not { ValueKind: JsonValueKind.Object } legacyObject) return resolved;
+        if (FindActiveDescriptor(pluginId)?.SettingsSchema is not null) return resolved;
+        if (resolved.ValueKind != JsonValueKind.Object) return legacyObject;
+
+        var merged = System.Text.Json.Nodes.JsonNode.Parse(resolved.GetRawText()) as System.Text.Json.Nodes.JsonObject ??
+                     new System.Text.Json.Nodes.JsonObject();
+        foreach (var property in legacyObject.EnumerateObject())
+            merged[property.Name] = System.Text.Json.Nodes.JsonNode.Parse(property.Value.GetRawText());
+        return PluginSettingsSchema.ToElement(merged);
+    }
+
+    internal (JsonElement? Schema, JsonElement? Settings) DescribePluginSettings(string pluginId)
+    {
+        var descriptor = FindActiveDescriptor(pluginId);
+        var schema = descriptor?.SettingsSchema;
+        JsonElement? settings;
+        try
+        {
+            settings = SettingsResolver?.Invoke(pluginId);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                exception, "Resolving settings for plugin '{PluginId}' failed.", pluginId);
+            settings = null;
+        }
+
+        return schema is null
+            ? (null, null)
+            : (schema.Source.Clone(), settings is { } value ? schema.Mask(value) : null);
+    }
+
     /// <summary>Whether the plugin declared any network grant. Tier 2 scriptable providers
     /// require it: the worker performs the HTTP calls the kernel would otherwise own.</summary>
     internal bool PluginHasNetworkAccess(string pluginId)
@@ -942,6 +1009,7 @@ internal sealed partial class PluginHostManager
             initialSnapshot,
             ContributionFrameInput.NoForcedPlugins,
             seedPlugins));
+        BumpGenerationEpoch();
     }
 
     /// <summary>Creates the plugins root on first start as an empty deno project skeleton:
@@ -1374,6 +1442,7 @@ internal sealed partial class PluginHostManager
             _contributionsEnabled = enabled;
             _contributions.RefreshEnablementLock(ActiveDescriptorsLock());
         }
+        BumpGenerationEpoch();
         _skillCatalog?.SetPluginContributionsEnabled(enabled);
         _logger.LogInformation(
             "Plugin contributions are {State}.", enabled ? "enabled" : "disabled");
@@ -1392,11 +1461,20 @@ internal sealed partial class PluginHostManager
     /// active descriptors and their tool exports are forced through a describe pass.</summary>
     internal void RefreshPluginEnablement()
     {
-        if (!_contributionsEnabled) return;
+        if (!_contributionsEnabled)
+        {
+            BumpGenerationEpoch();
+            return;
+        }
+
         ContributionFrameInput? frame;
         lock (_gate) frame = _contributions.RefreshEnablementLock(ActiveDescriptorsLock());
-        if (frame is not null) _contributions.OnRegistryFrame(frame);
+        if (frame is not null)
+            _contributions.OnRegistryFrame(frame);
+        BumpGenerationEpoch();
     }
+
+    internal void NotifyConfigurationChanged() => RefreshPluginEnablement();
 
     private bool IsPluginDisabledLock(string pluginId)
     {
@@ -1857,6 +1935,7 @@ internal sealed partial class PluginHostManager
     /// <see cref="_gate" />.</summary>
     private async Task ApplyApprovalSnapshotAsync(HashSet<string> previouslyBlocked, PluginDescriptor? previousDescriptor = null)
     {
+        BumpGenerationEpoch();
         var activations = new List<(string PluginId, PluginHostConfigPlugin Config, string[] Exports)>();
         var stops = new List<(string PluginId, string[] Exports)>();
         PluginRegistration[] registrySnapshot;
@@ -2237,6 +2316,7 @@ internal sealed partial class PluginHostManager
             frame.Registrations.Count, payload.Plugins.Count);
         RegistryChanges.Writer.TryWrite(frame.Registrations.ToArray());
         _contributions.OnRegistryFrame(frame);
+        BumpGenerationEpoch();
 
         ModelProvidersChanged?.Invoke();
     }

@@ -13,10 +13,10 @@ This reference documents the complete public plugin contract supported by the Ma
 
 A Maieutics plugin is a directory containing a `maieutics.json` manifest and an optional `deno.json` package file.
 
-- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `capabilities`, `extensions`, `inspections`, `triggers`, `dependencies`, and `isolation`.
+- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `capabilities`, `extensions`, `inspections`, `settingsSchema`, `toolResultTransformFailurePolicy`, `triggers`, `dependencies`, and `isolation`.
 - **`deno.json`** (package metadata and Deno runtime permissions): declares `name`, `imports`, and `permissions.default` (`env`, `net`, `read`, `write`, `run`, `ffi`, `sys`, `import`). Exports in `deno.json` never start workers; only `maieutics.json` entrypoints do.
 - **Namespace**: Third-party plugin directory names cannot use the reserved `builtin:` prefix. Built-in plugins materialized by the kernel carry `builtin:<id>` identifiers (`builtin:agents-md`, `builtin:output-target`, `builtin:compaction`, `builtin:session-title`, `builtin:subagent-profiles`).
-- **Approval & fingerprinting**: Every non-empty declaration enters `PluginDeclarationFingerprint`. Third-party plugins start in `PendingApproval` until approved via `%plugin approve <id>` (or the management UI). Any change to entrypoints, capabilities, extensions, inspections, MCP servers, or Deno permissions changes the fingerprint and requires re-approval. Use `%plugin list` and `%plugin revoke <id>` to inspect or withdraw access.
+- **Approval & fingerprinting**: Every non-empty declaration enters `PluginDeclarationFingerprint`. Third-party plugins start in `PendingApproval` until approved via `%plugin approve <id>` (or the management UI). Any change to entrypoints, capabilities, extensions, inspections, settingsSchema, toolResultTransformFailurePolicy, MCP servers, or Deno permissions changes the fingerprint and requires re-approval. Use `%plugin list`, `%plugin review <id>`, and `%plugin revoke <id>` to inspect or withdraw access.
 
 ---
 
@@ -48,9 +48,22 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
   },
   "inspections": {
     "agentHooks": {
-      "main": ["AgentToolPreInvoke", "AgentToolPostInvoke", "SessionLifecycle"]
+      "main": ["AgentToolPreInvoke", "AgentToolPostInvoke", "UserPromptSubmit", "TurnStop", "SessionLifecycle"]
     },
-    "contentReadAll": false
+    "contentReadAll": false,
+    "userInputRead": false,
+    "assistantOutputRead": false,
+    "toolResultTransform": false,
+    "turnStopSubagents": false
+  },
+  "toolResultTransformFailurePolicy": "failOpen",
+  "settingsSchema": {
+    "type": "object",
+    "properties": {
+      "mode": { "type": "string", "enum": ["fast", "careful"], "default": "careful" },
+      "apiKey": { "type": "string", "writeOnly": true }
+    },
+    "additionalProperties": false
   },
   "dependencies": [],
   "isolation": "worker",
@@ -66,8 +79,14 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
 | `entrypoints.<data>` | `string` | Relative path to a kernel-parsed JSON data file. Supported data entry names: `mcp`, `ui`. |
 | `capabilities` | `string[]` | Deny-by-default kernel capabilities requested by this plugin (must be listed in the capability catalog below). |
 | `extensions` | `Record<string, object[]>` | Declarative contributions and worker-provider registrations keyed by contribution kind. |
-| `inspections.agentHooks` | `Record<string, string[]>` | Explicitly authorizes worker exports to receive `AgentToolPreInvoke`, `AgentToolPostInvoke`, or `SessionLifecycle` hooks. |
-| `inspections.contentReadAll` | `boolean` | Opts approved hooks into receiving tool `arguments` and `result` payloads (redacted when `false`). |
+| `inspections.agentHooks` | `Record<string, string[]>` | Explicitly authorizes worker exports to receive `AgentToolPreInvoke`, `AgentToolPostInvoke`, `UserPromptSubmit`, `TurnStop`, or `SessionLifecycle`. PromptTemplate providers are declared through `extensions.PromptTemplate` and are not in this map. |
+| `inspections.contentReadAll` | `boolean` | Broad conversation/tool content read grant (implies the specific text grants); required alongside `toolResultTransform` for result transformation. |
+| `inspections.userInputRead` | `boolean` | Allows `UserPromptSubmit` to receive raw user `text` (otherwise the text field is omitted). |
+| `inspections.assistantOutputRead` | `boolean` | Allows `TurnStop` to receive bounded `assistantText` and presenters/hooks to read assistant output. |
+| `inspections.toolResultTransform` | `boolean` | Opts an approved `AgentToolPostInvoke` hook into returning validated replaced tool-result envelopes; also requires `contentReadAll` and `agentHooks`. |
+| `inspections.turnStopSubagents` | `boolean` | Also delivers `TurnStop` verification to child (subagent) runs; off by default so root-only hooks do not observe child content. |
+| `toolResultTransformFailurePolicy` | `"failOpen" \| "failClosed"` | Per-plugin transform failure handling. `failOpen` (default) keeps the last valid envelope; `failClosed` replaces output with a bounded status-preserving withheld envelope. |
+| `settingsSchema` | `object` | Optional bounded JSON Schema subset for declarative plugin settings: object/array/string/number/integer/boolean/null, properties, required, additionalProperties, items, default, enum, minimum, maximum, maxLength, description, title, writeOnly. Defaults fill missing keys, invalid settings fall back with diagnostics, and `writeOnly` values stay available to the worker but are masked from management/status snapshots. |
 | `dependencies` | `string[]` | Declared plugin package dependencies for cross-plugin Actor/service interop. |
 | `isolation` | `string` | Worker isolation mode. |
 | `triggers` | `object[]` | Declarative activation triggers. |
@@ -107,8 +126,9 @@ Register worker extension points with `defineExtensionPoint(kind, handler)` (or 
 | Contribution / Extension Point | Form | Summary & Bounds |
 | --- | --- | --- |
 | `SystemPrompt` | Static manifest entries or worker provider (`{ "provider": "main" }`) | Contributes segmented system instructions (`phase`, `priority`, `name`, `content`) to `PromptOrchestrator`. |
-| `CompactionPrompt` | Static entries (`{ name, content, priority? }`) or worker provider (`{ provider, priority? }`) | Contributes bounded history-compaction directives (max 8 entries, 4,096 chars/entry, 8,192 chars/plugin, 5s wait budget). Receives `CompactionPromptContext` (`workspaceRoot`, `trigger` (`"auto"` / `"command"` / host reason), `turnCount`, `cutoffTurns`, `retainedTurns`, `maxSummaryCharacters`, `options` (reserved `{}`)). |
-| `SessionTitle` | Worker provider (`extensions.SessionTitle: [{ "provider": "main" }]`) | Receives `SessionTitleContext` (`initialRequest`, `latestAnswer`, `currentTitle`, `profile?`, `options` (reserved `{}`)) and returns `{ title: string | null }`. Kernel normalizes title (single line, ≤ 80 chars) and owns `ControlRevision` fencing. |
+| `PromptTemplate` | Static entries (`{ name, description?, arguments?, template }`) or named worker providers (`{ name, description?, arguments?, provider }`). Provider `provider` must name a declared worker export. | Expands `/name` submissions into plain user text. Static templates interpolate declared `{{argument}}` placeholders; providers receive `PromptTemplateInvokePayload` (`name`, resolved `arguments`, `sessionId`, `workspaceRoot`, `options`) and return `{ text }` or a string. Both forms expose `name`/`description`/`arguments` in `/v1/prompts` (commands stay in `/v1/agent/complete`); non-matching `/word` text stays ordinary user text. Precedence for duplicate names: workspace (non-built-in) plugin > built-in plugin > ordinal plugin id. |
+| `CompactionPrompt` | Static entries (`{ name, content, priority? }`) or worker provider (`{ provider, priority? }`) | Contributes bounded history-compaction directives (max 8 entries, 4,096 chars/entry, 8,192 chars/plugin, 5s wait budget). Receives `CompactionPromptContext` (`workspaceRoot`, `trigger` (`"auto"` / `"command"` / host reason), `turnCount`, `cutoffTurns`, `retainedTurns`, `maxSummaryCharacters`, `options` with the resolved plugin settings). |
+| `SessionTitle` | Worker provider (`extensions.SessionTitle: [{ "provider": "main" }]`) | Receives `SessionTitleContext` (`initialRequest`, `latestAnswer`, `currentTitle`, `profile?`, `options` with the resolved plugin settings) and returns `{ title: string | null }`. Kernel normalizes title (single line, ≤ 80 chars) and owns `ControlRevision` fencing. |
 | `SubagentProfile` | Static manifest entries only (no worker required, max 16/plugin) | Declares reusable `agent_spawn` presets (`name`, `description` ≤ 512 chars, `instructions` ≤ 8,192 chars, optional `tools`/`excludeTools` ≤ 64 names, `maxTurnDurationSeconds` `1..3600`, `maxDepth` `0..8`). Strictly monotonic narrowing against parent tools, depth, and duration. |
 | `InstructionSurface` | Static manifest entries (`{ "pattern": "<glob>" }`) | Additive workspace-relative glob patterns protected alongside built-in `AGENTS.md` and `.agents/` rules. |
 
@@ -118,8 +138,10 @@ Register worker extension points with `defineExtensionPoint(kind, handler)` (or 
 | --- | --- | --- |
 | `Tool` | `defineTool(...)` export | Model-callable tool with JSON Schema input validation (`schema.*`), timeout (`1s..10m`, default `120s`), MCP-style `annotations` (`readOnly`, `destructive`, `idempotent`, `openWorld`, `title`), optional `approvalScope: { keys: string[] }` (1–8 unique ASCII keys, 1–64 chars each), and `AbortSignal` cancellation on `context.signal`. |
 | `AgentToolPreInvoke` | `inspections.agentHooks` | Runs **before** the approval gate. Returns `{ decision: "allow" | "deny" | "requireApproval", reason? }` (backward-compatible with `{ allow: boolean, reason? }`). Monotonic: `allow` never weakens kernel approval; `requireApproval` bypasses prior `AlwaysAllow` and cannot be remembered; `deny` rejects immediately as `tool_denied`; stale/revoked hooks are skipped. |
-| `AgentToolPostInvoke` | `inspections.agentHooks` | Observational hook invoked in `finally` after tool execution (`event: "tool.after"`, `status`, optional `result` when `contentReadAll: true`). 5s budget. |
-| `SessionLifecycle` | `inspections.agentHooks` | Observational hook receiving `created`, `resumed`, `forked`, `turn.beforeSubmit`, and `turn.completed`. |
+| `AgentToolPostInvoke` | `inspections.agentHooks` | Observational hook invoked after tool execution (`event: "tool.after"`, `status`, optional `result` when `contentReadAll: true`). 5s budget. With `inspections.contentReadAll` **and** `inspections.toolResultTransform` it may return `{ action: "replace", result, note? }`; the chain runs before object-store spillover, validates every hop against the previous valid envelope (status, object/media identities, embedded object URIs), and supports `toolResultTransformFailurePolicy`. |
+| `UserPromptSubmit` | `inspections.agentHooks` (text needs `userInputRead` or `contentReadAll`) | Receives `submissionId`, `sessionId`, `templateName`, `attachmentCount`, `workspaceRoot`, `options`, and optional raw `text`. Returns `{ decision: "allow" | "deny", reason?, additionalUserContext? }`. Evaluated once per cached submission generation/session with a 5s budget; `deny` rejects the submission with `submission_denied`, additional context is bounded, and hook text reads only happen with the explicit grant. |
+| `TurnStop` | `inspections.agentHooks` (assistant text needs `assistantOutputRead` or `contentReadAll`; children need `turnStopSubagents`) | After a completed assistant response, returns `{ decision: "accept" }` or `{ decision: "continue", feedback, reason? }` to request another in-run model pass. `feedback` and `reason` are bounded, observations are fail-open, and continuations share model/tool/response/duration budgets and honor `MaxTurnStopContinuations` (default 2, max 5). |
+| `SessionLifecycle` | `inspections.agentHooks` | Observational hook receiving `created`, `resumed`, `forked`, `turn.beforeSubmit`, `turn.completed`, `subagent.started`, `subagent.settled`, `compaction.before`, and `compaction.after`. |
 | `ToolPreInvoke` / `ToolPostInvoke` | Worker export | REPL/control-bus tool lifecycle hooks. |
 
 #### Kernel-hashed `approvalScope` for plugin tools
@@ -201,7 +223,16 @@ Operators configure built-in and third-party plugin behavior in the host `maieut
     "SessionTitle": {
       "Provider": "builtin:session-title"
     },
+    "Agent": {
+      "MaxTurnStopContinuations": 2
+    },
     "Plugins": {
+      "Settings": {
+        "my-plugin": {
+          "mode": "careful",
+          "apiKey": "operator-secret"
+        }
+      },
       "ModelComplete": {
         "MaxConcurrentPerPlugin": 2,
         "MaxOutputTokens": 2048,
@@ -211,3 +242,7 @@ Operators configure built-in and third-party plugin behavior in the host `maieut
   }
 }
 ```
+
+`Maieutics:Plugins:Settings.<pluginId>` holds declarative raw JSON settings. When a plugin declares `settingsSchema`, the kernel validates and types these values (including defaults, enums, bounds, arrays, and nested objects), overlays legacy `Maieutics:Prompts:Contributors.<pluginId>.Options` for prompt contributors, and accepts case-insensitive environment/CLI scalar overrides such as `MAIEUTICS__Plugins__Settings__my-plugin__mode=fast`. Invalid overrides are diagnosed and ignored; rejected hot-reload files keep the last-known-good settings snapshot and never leak into live resolution. The resolved settings are delivered to workers as `context.options`, and management snapshots mask `writeOnly` fields (including array item schemas). Configuration changes participate in the runtime generation/fingerprint, so pending submissions re-evaluate prompt hooks after a plugin enablement or settings change.
+
+`Maieutics:Agent:MaxTurnStopContinuations` sets the per-run TurnStop continuation ceiling (default 2, allowed 0–5). The shared user-input ceiling is `Maieutics:Agent:MaxInputCharacters` (default 32,000 UTF-16 characters).

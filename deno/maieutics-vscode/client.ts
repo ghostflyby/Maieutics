@@ -743,7 +743,12 @@ export class FrontendClient {
     if (!response.ok) throw await this.errorOf(response);
     return await response.json();
   }
-  async prompts(signal?: AbortSignal): Promise<{ prompts: PromptChoice[] }> {
+  async prompts(
+    signal?: AbortSignal,
+  ): Promise<{
+    prompts: PromptChoice[];
+    templates?: readonly import("../maieutics-frontend/frontendProtocol.ts").PromptTemplateInfo[];
+  }> {
     return await this.get("/v1/prompts", signal);
   }
   async complete(

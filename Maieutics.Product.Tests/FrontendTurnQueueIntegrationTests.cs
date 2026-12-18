@@ -6,9 +6,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Maieutics.Agent;
-using Harness = Maieutics.Product.Tests.FrontendApiIntegrationTests.FrontendHarness;
 using EventsConnection = Maieutics.Product.Tests.FrontendApiIntegrationTests.FrontendEventsConnection;
 using GatedOpenAiServer = Maieutics.Testing.GatedModelProvider;
+using Harness = Maieutics.Product.Tests.FrontendApiIntegrationTests.FrontendHarness;
 
 namespace Maieutics.Product.Tests;
 
@@ -44,7 +44,7 @@ public sealed class FrontendTurnQueueIntegrationTests(ITestOutputHelper output)
         if (failBeforeRun)
         {
             Assert.Equal("failed", outcome.GetProperty("state").GetString());
-            Assert.Equal("agent_input_too_large", outcome.GetProperty("error").GetProperty("code").GetString());
+            Assert.Equal("submission_too_large", outcome.GetProperty("error").GetProperty("code").GetString());
             Assert.False(outcome.TryGetProperty("runId", out _));
         }
         else
@@ -425,8 +425,8 @@ public sealed class FrontendTurnQueueIntegrationTests(ITestOutputHelper output)
             $"/v1/agent/sessions/{sessionId}/queue",
             new { items = new[] { new { text = new string('x', 32_001) } } },
             TestContext.Current.CancellationToken);
-        Assert.Equal(HttpStatusCode.BadRequest, oversized.StatusCode);
-        Assert.Equal("agent_input_too_large", (await oversized.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversized.StatusCode);
+        Assert.Equal("submission_too_large", (await oversized.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
             .GetProperty("code").GetString());
 
         var missing = await harness.Client.PostAsJsonAsync(

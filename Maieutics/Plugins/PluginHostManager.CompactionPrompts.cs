@@ -140,7 +140,7 @@ internal sealed partial class PluginHostManager
                     context.CutoffTurns,
                     context.RetainedTurns,
                     context.MaxSummaryCharacters,
-                    optionsAccessor?.Invoke(descriptor.Id) ?? EmptyOptions),
+                    ResolveOptions(descriptor.Id, optionsAccessor)),
                 CompactionPromptJsonContext.Default.CompactionPromptInvokePayload);
             foreach (var provider in providers.DistinctBy(static declaration => declaration.Export))
             {

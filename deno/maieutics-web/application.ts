@@ -1,7 +1,11 @@
 /// <reference path="../vue-shims.d.ts" />
 import { probeRequest } from "../maieutics-frontend/modelProbes.ts";
 import { pluginApprovalActive, pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
-import type { PluginViewResponse, PluginViews } from "../maieutics-frontend/frontendProtocol.ts";
+import type {
+  PluginViewResponse,
+  PluginViews,
+  PromptTemplateInfo,
+} from "../maieutics-frontend/frontendProtocol.ts";
 import { type App, createApp, ref, type ShallowRef, shallowRef } from "vue";
 import {
   type CommandCompletion,
@@ -788,7 +792,10 @@ export class BrowserApplication {
     }
     const [skills, prompts] = await Promise.all([
       this.connection.request<{ skills: SkillChoice[] }>("/v1/skills", signal),
-      this.connection.request<{ prompts: PromptChoice[] }>("/v1/prompts", signal),
+      this.connection.request<{ prompts: PromptChoice[]; templates?: PromptTemplateInfo[] }>(
+        "/v1/prompts",
+        signal,
+      ),
     ]);
     return { skills: skills.skills, prompts: prompts.prompts };
   }

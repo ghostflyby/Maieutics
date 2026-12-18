@@ -7,9 +7,9 @@ using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Configuration;
 using Maieutics.Control;
-using Maieutics.Plugins;
 using Maieutics.Mcp;
 using Maieutics.Memory;
+using Maieutics.Plugins;
 using Maieutics.Providers.Probing;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
@@ -247,7 +247,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         {
             var commands = plugins.Providers(ReplExtensionPointName.Command).Select(item => "/" + item.Name)
                 .Where(name => name.StartsWith(before, StringComparison.OrdinalIgnoreCase));
-            return baseline with { Matches = baseline.Matches.Concat(commands).Distinct().Take(128).ToArray() };
+            return baseline with
+            {
+                Matches = baseline.Matches.Concat(commands)
+                    .Distinct(StringComparer.Ordinal).Take(128).ToArray()
+            };
         }
         if (plugins.FindCommand(before) is not { } command || before.Length > 4096) return baseline;
         var id = request.SessionId is null ? null : ResolveSession(request.SessionId).Id.Value.ToString("N");
@@ -1063,7 +1067,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         string sessionId,
         string text,
         CancellationToken cancellationToken) =>
-        StartSubmissionAsync(sessionId, FrontendTurnSubmission.Create(text, null), cancellationToken);
+        StartSubmissionAsync(sessionId, FrontendTurnSubmission.Create(text, null, MaxInputCharacters), cancellationToken);
 
     /// <summary>Starts one captured legacy or structured submission through the same session gate.
     /// <paramref name="admit" />, when supplied, observes the session under the same admission
@@ -1076,8 +1080,16 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         Func<IAgentSession, bool>? admit = null)
     {
         var session = ResolveSession(sessionId);
+        var canonicalSessionId = session.Id.Value.ToString("N");
         ValidateTurnConfiguration();
-        var turn = await BuildTurnAsync(submission, session.Id.Value.ToString("N"), cancellationToken).ConfigureAwait(false);
+        var plugins = _commandExecutor.Plugins;
+        var generationEpoch = plugins?.GenerationEpoch ?? 0;
+        var prepared = await submission.GetOrPrepareAsync(
+            generationEpoch,
+            canonicalSessionId,
+            token => PrepareSubmissionAsync(submission, canonicalSessionId, token),
+            cancellationToken).ConfigureAwait(false);
+        var turn = prepared.Turn;
         // Pin before starting the producer: even a turn completing immediately cannot fall
         // between transcript seeding and the run's synchronous frontend projection tap.
         using var admission = ReserveConversationForRun(session);
@@ -1216,7 +1228,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 "turn_not_latest", "Only the latest interrupted turn can be continued.");
         return await StartSubmissionAsync(
                 sessionId,
-                FrontendTurnSubmission.Create(ContinueInstruction, null),
+                FrontendTurnSubmission.Create(ContinueInstruction, null, MaxInputCharacters),
                 cancellationToken,
                 admit: candidate => IsLatestTruncated(candidate, run))
             .ConfigureAwait(false);
@@ -1236,6 +1248,10 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// band, not an attachment upload. Internal-settable so integration tests can shrink
     /// the bound instead of allocating a full-size payload.</summary>
     internal long MaxIngestBytes { get; set; } = 32 * 1024 * 1024;
+
+    internal int MaxInputCharacters => _runtimeConfiguration?.MaxInputCharacters is > 0 and var configured
+        ? configured
+        : new AgentSessionOptions().MaxInputCharacters;
 
     /// <summary>Asynchronously ingests attachment bytes into the session's object library (the
     /// upload half of the attachment flow) without buffering the full payload in memory.
@@ -1268,10 +1284,114 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// A marker whose object was pruned or never ingested, a skill reference whose name
     /// is not in the catalog, or a prompt reference that cannot resolve or validate,
     /// fails the submission typed before a run starts.</summary>
-    private async Task<AgentTurn> BuildTurnAsync(FrontendTurnSubmission submission, string sessionId, CancellationToken cancellationToken)
+    private async Task<PreparedSubmission> PrepareSubmissionAsync(
+        FrontendTurnSubmission submission,
+        string sessionId,
+        CancellationToken cancellationToken)
+    {
+        var prepared = await BuildPreparedTurnAsync(submission, sessionId, cancellationToken).ConfigureAwait(false);
+        var maxInput = MaxInputCharacters;
+        var baseCharacters = CountTurnInputCharacters(prepared.Turn);
+        if (baseCharacters > maxInput)
+            throw new FrontendFailureException(
+                FrontendErrors.SubmissionTooLarge,
+                $"The expanded prompt exceeds the {maxInput} character submission limit.");
+        if (_commandExecutor.Plugins is not { } plugins) return prepared;
+        var evaluation = await plugins.EvaluateUserPromptSubmitAsync(
+            new UserPromptSubmitEvaluateRequest(
+                submission.SubmissionId,
+                sessionId,
+                submission.Text,
+                prepared.TemplateName,
+                prepared.AttachmentCount,
+                _workspaceRootAccessor?.Invoke()),
+            cancellationToken).ConfigureAwait(false);
+        if (!evaluation.Allowed)
+            throw new FrontendFailureException(
+                FrontendErrors.SubmissionDenied,
+                evaluation.Reason ?? "The submission was denied by a policy hook.");
+
+        var turn = prepared.Turn;
+        if (evaluation.AdditionalContext is { Count: > 0 } segments)
+        {
+            var additional = ImmutableArray.CreateBuilder<AIContent>();
+            var contextCharacters = 0;
+            var totalCharacters = (long)baseCharacters;
+            foreach (var segment in segments)
+            {
+                if (segment.Length > 4_096 || contextCharacters + segment.Length > 8_192)
+                {
+                    throw new FrontendFailureException(
+                        FrontendErrors.SubmissionTooLarge,
+                        "The additional user context exceeds the submission limit.");
+                }
+
+                contextCharacters += segment.Length;
+                const string header = "\n\n[Additional user context]\n";
+                var block = header + segment;
+                totalCharacters += block.Length;
+                if (totalCharacters > maxInput)
+                {
+                    throw new FrontendFailureException(
+                        FrontendErrors.SubmissionTooLarge,
+                        $"The submission and its additional user context exceed the {maxInput} character limit.");
+                }
+
+                additional.Add(new TextContent(block));
+            }
+
+            if (additional.Count > 0)
+                turn = new AgentTurn(turn.Contents.AddRange(additional.ToImmutable()))
+                {
+                    AuthoredInput = turn.AuthoredInput
+                };
+        }
+
+        return prepared with { Turn = turn };
+    }
+
+    private static int CountTurnInputCharacters(AgentTurn turn)
+    {
+        var characters = 0;
+        foreach (var content in turn.Contents)
+        {
+            characters = checked(characters + content switch
+            {
+                TextContent text => text.Text.Length,
+                DataContent data when
+                    string.Equals(data.MediaType, AgentBlobContent.MediaType, StringComparison.OrdinalIgnoreCase)
+                    => data.Data.Length,
+                _ => 0
+            });
+        }
+
+        return characters;
+    }
+
+    private async Task<PreparedSubmission> BuildPreparedTurnAsync(FrontendTurnSubmission submission, string sessionId, CancellationToken cancellationToken)
     {
         var text = submission.Text;
         var selected = submission.Input?.Context;
+        if ((selected is null || selected.Count == 0) &&
+            text.AsSpan().TrimStart().StartsWith("/", StringComparison.Ordinal) &&
+            _commandExecutor.Plugins is { } templatePlugins)
+        {
+            var expansion = await templatePlugins.ExpandPromptTemplateInvocationAsync(
+                text, sessionId, _workspaceRootAccessor?.Invoke(), cancellationToken).ConfigureAwait(false);
+            if (expansion.Found)
+            {
+                if (!expansion.Success)
+                    throw new FrontendFailureException(
+                        FrontendErrors.InvalidRequest,
+                        expansion.Error ?? "The prompt template could not be expanded.");
+                var expandedTurn = new AgentTurn([new TextContent(expansion.Text ?? string.Empty)])
+                {
+                    AuthoredInput = new AgentAuthoredInput(text, [])
+                };
+                return new PreparedSubmission(expandedTurn, expansion.TemplateName, 0);
+            }
+        }
+
         var attachmentSplit = selected is null
             ? FrontendAttachmentMarkers.Split(text)
             : new FrontendAttachmentMarkers.SplitResult(text, selected.OfType<FrontendObjectContext>()
@@ -1289,12 +1409,15 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         if (references.Length == 0 && attachmentSplit.Markers.Count == 0 &&
             skillSplit.Markers.Count == 0 &&
             promptSplit.Markers.Count == 0)
-            return AgentTurn.FromText(text) with
-            {
-                AuthoredInput = selected is not null || promptSplit.Remainder == text
-                    ? new AgentAuthoredInput(text, [])
-                    : null
-            };
+            return new PreparedSubmission(
+                AgentTurn.FromText(text) with
+                {
+                    AuthoredInput = selected is not null || promptSplit.Remainder == text
+                        ? new AgentAuthoredInput(text, [])
+                        : null
+                },
+                null,
+                0);
 
         var described = new Dictionary<string, AgentObjectDescriptor>(StringComparer.Ordinal);
         foreach (var marker in attachmentSplit.Markers)
@@ -1368,7 +1491,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         }
 
         if (budgetRemaining < 0)
-            throw new FrontendFailureException(FrontendErrors.InputTooLarge, "Selected context exceeds the expansion limit.");
+            throw new FrontendFailureException(
+                FrontendErrors.SubmissionTooLarge, "Selected context exceeds the expansion limit.");
         if (promptSplit.Markers.Count > 0)
         {
             var promptServers = _promptServersAccessor?.Invoke() ?? [];
@@ -1387,10 +1511,15 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             foreach (var part in promptParts) contents.Add(part);
         }
 
-        return new AgentTurn(contents.ToImmutable())
-        {
-            AuthoredInput = selected is null ? null : new AgentAuthoredInput(text, selected.Select(ToAuthoredContext).ToImmutableArray())
-        };
+        return new PreparedSubmission(
+            new AgentTurn(contents.ToImmutable())
+            {
+                AuthoredInput = selected is null
+                    ? null
+                    : new AgentAuthoredInput(text, selected.Select(ToAuthoredContext).ToImmutableArray())
+            },
+            null,
+            attachmentSplit.Markers.Count);
     }
 
     private static AgentAuthoredContext ToAuthoredContext(FrontendInputContext context) => context switch

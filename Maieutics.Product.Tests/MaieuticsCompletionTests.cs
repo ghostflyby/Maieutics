@@ -293,7 +293,7 @@ public sealed class MaieuticsCompletionTests
         Assert.Equal(5, mcp.CursorEnd);
 
         var plugin = Complete("%plugin ");
-        Assert.Equal(new[] { "approve", "list", "revoke" }, plugin.Matches);
+        Assert.Equal(new[] { "approve", "list", "review", "revoke" }, plugin.Matches);
         Assert.Equal(8, plugin.CursorStart);
         Assert.Equal(8, plugin.CursorEnd);
 

@@ -2,6 +2,7 @@ import {
   PresentationError,
   type RenderDiagnostic,
 } from "../maieutics-output-client/renderProtocol.ts";
+import type { PromptChoice } from "./frontendInput.ts";
 export { readRenderDiagnostics } from "../maieutics-output-client/renderProtocol.ts";
 export type { RenderDiagnostic } from "../maieutics-output-client/renderProtocol.ts";
 /**
@@ -385,6 +386,7 @@ export type EventFrameType =
   | "history.trimmed"
   | "run.completed"
   | "run.failed"
+  | "provider.notice"
   | "run.missing"
   | "repl.display"
   | "repl.updateDisplay"
@@ -518,4 +520,35 @@ export interface PluginInfo {
 /** The plugins surface snapshot: `GET /v1/plugins`. */
 export interface PluginsResponse {
   plugins: PluginInfo[];
+}
+
+/** One declared argument of an active plugin prompt template. */
+export interface PromptTemplateArgument {
+  name: string;
+  description?: string | null;
+  required: boolean;
+  default?: string | null;
+}
+
+/** One active plugin prompt template exposed by `GET /v1/prompts`. */
+export interface PromptTemplateInfo {
+  name: string;
+  description: string;
+  arguments: readonly PromptTemplateArgument[];
+}
+
+/** The prompt discovery response: live MCP prompts plus active plugin templates. */
+export interface PromptsResponse {
+  prompts: PromptChoice[];
+  templates?: readonly PromptTemplateInfo[];
+}
+
+/** One runtime plugin status entry returned by management and enablement endpoints. */
+export interface PluginStatus {
+  id: string;
+  name: string;
+  state: string;
+  workers: number;
+  settingsSchema?: Record<string, unknown>;
+  settings?: Record<string, unknown>;
 }

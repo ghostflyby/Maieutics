@@ -9,6 +9,8 @@ namespace Maieutics.Agent;
 
 internal static class AgentTranscriptCodec
 {
+    internal const string ContinuationFeedbackPropertyName = "maieutics.continuationFeedback";
+
     private static readonly JsonSerializerOptions SerializerOptions =
         new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
 
@@ -117,13 +119,24 @@ internal static class AgentTranscriptCodec
             }
         }
 
-        return new ChatMessage(message.Role, publicContents)
+        var publicMessage = new ChatMessage(message.Role, publicContents)
         {
             AuthorName = message.AuthorName,
             CreatedAt = message.CreatedAt,
             MessageId = message.MessageId
         };
+        if (IsContinuationFeedback(message))
+            publicMessage.AdditionalProperties = new AdditionalPropertiesDictionary
+            {
+                [ContinuationFeedbackPropertyName] = true
+            };
+        return publicMessage;
     }
+
+    internal static bool IsContinuationFeedback(ChatMessage message) =>
+        message.AdditionalProperties is { } properties &&
+        properties.TryGetValue(ContinuationFeedbackPropertyName, out var marker) &&
+        marker is true or JsonElement { ValueKind: JsonValueKind.True };
 
     /// <summary>Projects every message onto its sanitized public form; callers that need fresh
     /// instances deserialize <see cref="AgentTranscriptStateTurn.PublicBytes" /> instead.</summary>

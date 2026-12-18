@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Maieutics.Agent;
 using Maieutics.Execution;
@@ -408,6 +409,17 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 options.MaxConcurrentPerPlugin,
                 options.MaxOutputTokens,
                 TimeSpan.FromSeconds(options.TimeoutSeconds));
+        }
+    }
+
+    public int MaxInputCharacters
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _current?.Options.Agent.MaxInputCharacters ?? new MaieuticsOptions().Agent.MaxInputCharacters;
+            }
         }
     }
 
@@ -1096,6 +1108,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     "The runtime configuration is already bound to a different plugin host manager.");
 
             Volatile.Write(ref _pluginHosts, activePluginHosts);
+            activePluginHosts.SettingsResolver = ResolvePluginSettings;
             if (_processSandbox is Processes.PolicyProcessSandboxPolicy sandbox)
                 sandbox.SetProfileSource(activePluginHosts.SnapshotSandboxProfiles);
             activePluginHosts.SetReservedToolNames(ReservedToolNames);
@@ -1475,8 +1488,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
             CancellationToken.None).ConfigureAwait(false);
         string? removedOverride = null;
         var committed = false;
-        var promptsChanged = false;
-        var companionChanged = false;
         try
         {
             lock (_gate)
@@ -1490,14 +1501,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                 previous = GetCurrent();
                 _current = replacement;
-                promptsChanged = !string.Equals(
-                    previous.Key.PromptsFingerprint,
-                    replacement.Key.PromptsFingerprint,
-                    StringComparison.Ordinal);
-                companionChanged = !string.Equals(
-                    previous.Key.CompanionFingerprint,
-                    replacement.Key.CompanionFingerprint,
-                    StringComparison.Ordinal);
                 if (sandbox is not null && launchSettings is not null) sandbox.Publish(launchSettings);
                 committed = true;
                 Volatile.Write(ref _toolApproval, CreateApprovalOptions());
@@ -1553,8 +1556,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
             throw;
         }
 
-        if (committed && (promptsChanged || companionChanged))
-            Volatile.Read(ref _pluginHosts)?.RefreshPluginEnablement();
+        if (committed)
+            Volatile.Read(ref _pluginHosts)?.NotifyConfigurationChanged();
 
         if (removedOverride is not null)
             _logger.LogWarning(
@@ -1653,7 +1656,11 @@ internal sealed class MaieuticsRuntimeConfiguration :
         var root = _configuration.GetSection(MaieuticsOptions.SectionName);
         var options = new MaieuticsOptions();
         root.Bind(options);
+        var rawPluginSettings = LoadRawPluginSettings();
+        options.Plugins.Settings = rawPluginSettings;
+        options.Plugins.ConfigurationOverrides = LoadPluginSettingOverrides(rawPluginSettings);
         BindPromptContributorOptions(root.GetSection("Prompts:Contributors"), options.Prompts.Contributors);
+        LoadRawPromptContributorOptions(options.Prompts.Contributors);
         BindCompactionContributorOptions(
             root.GetSection("Compaction:Contributors"), options.Compaction.Contributors);
         BindExplicitEmptySubagentToolArrays(root, options);
@@ -1918,6 +1925,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             options.Agent.MaxInputCharacters,
             options.Agent.MaxResponseCharacters,
             options.Agent.MaxModelIterationsPerTurn,
+            options.Agent.MaxTurnStopContinuations,
             options.Agent.MaxTurnDuration,
             options.Agent.MaxToolCallsPerTurn,
             options.Agent.MaxToolArgumentsBytes,
@@ -1997,6 +2005,14 @@ internal sealed class MaieuticsRuntimeConfiguration :
         builder.Append(options.Plugins.ModelComplete.MaxConcurrentPerPlugin).Append('\0')
             .Append(options.Plugins.ModelComplete.MaxOutputTokens).Append('\0')
             .Append(options.Plugins.ModelComplete.TimeoutSeconds).Append('\0');
+        foreach (var (id, settings) in options.Plugins.Settings.OrderBy(
+                     static pair => pair.Key, StringComparer.Ordinal))
+            builder.Append("setting:").Append(id).Append('\0').Append(settings.GetRawText()).Append('\n');
+        foreach (var (id, values) in options.Plugins.ConfigurationOverrides.OrderBy(
+                     static pair => pair.Key, StringComparer.Ordinal))
+            foreach (var (path, value) in values.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+                builder.Append("setting-override:").Append(id).Append('\0').Append(path).Append('\0')
+                    .Append(value).Append('\n');
         foreach (var (name, profile) in options.Subagents.Profiles.OrderBy(
                      static pair => pair.Key, StringComparer.Ordinal))
         {
@@ -2422,6 +2438,368 @@ internal sealed class MaieuticsRuntimeConfiguration :
         using var _ = JsonDocument.Parse(stream);
     }
 
+    private Dictionary<string, JsonElement> LoadRawPluginSettings()
+    {
+        var settings = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        if (_configurationFile.Path is not { } path || !File.Exists(path)) return settings;
+        using var stream = OpenConfigurationRead(path);
+        using var document = JsonDocument.Parse(stream);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) return settings;
+        if (!TryGetPropertyIgnoreCase(root, MaieuticsOptions.SectionName, out var maieutics) ||
+            maieutics.ValueKind != JsonValueKind.Object) return settings;
+        if (!TryGetPropertyIgnoreCase(maieutics, "Plugins", out var plugins) ||
+            plugins.ValueKind != JsonValueKind.Object) return settings;
+        if (!TryGetPropertyIgnoreCase(plugins, "Settings", out var values)) return settings;
+        if (values.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("Maieutics:Plugins:Settings must be a JSON object keyed by plugin id.");
+
+        foreach (var property in values.EnumerateObject())
+            settings[property.Name] = property.Value.Clone();
+        return settings;
+    }
+
+    private Dictionary<string, Dictionary<string, string>> LoadPluginSettingOverrides(
+        Dictionary<string, JsonElement> rawSettings)
+    {
+        var overrides = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        var section = _configuration.GetSection($"{MaieuticsOptions.SectionName}:Plugins:Settings");
+        foreach (var pair in section.AsEnumerable())
+        {
+            if (pair.Value is null || pair.Key.Length <= section.Path.Length) continue;
+            var relative = pair.Key[(section.Path.Length + 1)..];
+            if (relative.Length == 0) continue;
+            var pluginId = ResolvePluginIdPrefix(relative, rawSettings);
+            if (pluginId.Length == 0 && relative.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase))
+            {
+                var secondColon = relative.IndexOf(':', "builtin:".Length);
+                if (secondColon > "builtin:".Length) pluginId = relative[..secondColon];
+            }
+
+            var separator = pluginId.Length;
+            if (separator >= relative.Length || relative[separator] != ':') pluginId = NextSegment(relative);
+            var path = relative.Length > pluginId.Length ? relative[(pluginId.Length + 1)..] : string.Empty;
+            if (pluginId.Length == 0 || path.Length == 0) continue;
+            if (!overrides.TryGetValue(pluginId, out var values))
+            {
+                values = new Dictionary<string, string>(StringComparer.Ordinal);
+                overrides[pluginId] = values;
+            }
+
+            values[path] = pair.Value;
+        }
+
+        return overrides;
+    }
+
+    private static string ResolvePluginIdPrefix(
+        string relative,
+        Dictionary<string, JsonElement> rawSettings)
+    {
+        var best = string.Empty;
+        foreach (var id in rawSettings.Keys)
+            if (relative.Length > id.Length && relative[id.Length] == ':' &&
+                relative.StartsWith(id, StringComparison.OrdinalIgnoreCase) && id.Length > best.Length)
+                best = id;
+        return best;
+    }
+
+    private static string NextSegment(string relative)
+    {
+        var index = relative.IndexOf(':');
+        return index < 0 ? relative : relative[..index];
+    }
+
+    private void LoadRawPromptContributorOptions(
+        Dictionary<string, MaieuticsPromptContributorOptions> contributors)
+    {
+        if (_configurationFile.Path is not { } path || !File.Exists(path)) return;
+        using var stream = OpenConfigurationRead(path);
+        using var document = JsonDocument.Parse(stream);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !TryGetPropertyIgnoreCase(root, MaieuticsOptions.SectionName, out var maieutics) ||
+            maieutics.ValueKind != JsonValueKind.Object ||
+            !TryGetPropertyIgnoreCase(maieutics, "Prompts", out var prompts) ||
+            prompts.ValueKind != JsonValueKind.Object ||
+            !TryGetPropertyIgnoreCase(prompts, "Contributors", out var values) ||
+            values.ValueKind != JsonValueKind.Object) return;
+
+        foreach (var contributor in values.EnumerateObject())
+        {
+            if (contributor.Value.ValueKind != JsonValueKind.Object ||
+                !TryGetPropertyIgnoreCase(contributor.Value, "Options", out var options) ||
+                options.ValueKind != JsonValueKind.Object) continue;
+            var key = contributors.Keys.FirstOrDefault(id =>
+                string.Equals(id, contributor.Name, StringComparison.OrdinalIgnoreCase));
+            if (key is not null) contributors[key].RawSourceOptions = options.Clone();
+        }
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string name, out JsonElement value)
+    {
+        foreach (var property in element.EnumerateObject())
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+
+        value = default;
+        return false;
+    }
+
+    private static JsonElement? FindRawPluginSettings(MaieuticsPluginsOptions plugins, string pluginId)
+    {
+        if (plugins.Settings.TryGetValue(pluginId, out var exact)) return exact;
+        foreach (var (id, value) in plugins.Settings)
+            if (string.Equals(id, pluginId, StringComparison.OrdinalIgnoreCase)) return value;
+        return null;
+    }
+
+    private static JsonElement? FindLegacyPromptOptions(MaieuticsPromptsOptions prompts, string pluginId)
+    {
+        if (prompts.Contributors.TryGetValue(pluginId, out var exact))
+            return exact.RawSourceOptions ?? exact.RawOptions;
+        foreach (var (id, options) in prompts.Contributors)
+            if (string.Equals(id, pluginId, StringComparison.OrdinalIgnoreCase))
+                return options.RawSourceOptions ?? options.RawOptions;
+        return null;
+    }
+
+    private static Dictionary<string, string>? FindPluginSettingOverrides(
+        MaieuticsPluginsOptions plugins,
+        string pluginId)
+    {
+        if (plugins.ConfigurationOverrides.TryGetValue(pluginId, out var exact)) return exact;
+        foreach (var (id, values) in plugins.ConfigurationOverrides)
+            if (string.Equals(id, pluginId, StringComparison.OrdinalIgnoreCase)) return values;
+        return null;
+    }
+
+    public JsonElement? ResolvePluginSettings(string pluginId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
+        var hosts = Volatile.Read(ref _pluginHosts);
+        var schema = hosts?.FindActiveDescriptor(pluginId)?.SettingsSchema;
+        JsonElement effective;
+        var diagnostics = new List<string>();
+        lock (_gate)
+        {
+            if (_current is not { } snapshot) return null;
+            var raw = FindRawPluginSettings(snapshot.Options.Plugins, pluginId);
+            var legacy = FindLegacyPromptOptions(snapshot.Options.Prompts, pluginId);
+            var overrides = FindPluginSettingOverrides(snapshot.Options.Plugins, pluginId);
+            if (schema is not null)
+            {
+                effective = schema.Resolve(raw, legacy, diagnostics);
+                effective = ApplyTypedSettingOverrides(schema, raw, effective, overrides, diagnostics);
+            }
+            else
+            {
+                effective = MergeRawSettings(raw, legacy);
+                effective = ApplyUntypedSettingOverrides(effective, raw, overrides);
+            }
+        }
+
+        foreach (var diagnostic in diagnostics.Distinct(StringComparer.Ordinal))
+            _logger.LogWarning("Plugin settings diagnostic for {PluginId}: {Diagnostic}", pluginId, diagnostic);
+        return effective;
+    }
+
+    private JsonElement ApplyTypedSettingOverrides(
+        PluginSettingsSchema schema,
+        JsonElement? rawBase,
+        JsonElement effective,
+        Dictionary<string, string>? overrides,
+        List<string> diagnostics)
+    {
+        if (overrides is not { Count: > 0 }) return effective;
+        var root = JsonNode.Parse(effective.GetRawText()) as JsonObject ?? new JsonObject();
+        var changed = false;
+        foreach (var (relative, text) in overrides)
+        {
+            var segments = relative.Split(':');
+            if (rawBase is { ValueKind: JsonValueKind.Object } raw &&
+                TryGetJsonPath(raw, segments, out var rawValue) && rawValue is { } baseValue &&
+                baseValue.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
+                ScalarEquals(baseValue, text)) continue;
+            if (rawBase is { ValueKind: JsonValueKind.Object } emptyRaw &&
+                TryGetJsonPath(emptyRaw, segments, out var emptyRawValue) && emptyRawValue is { } emptyArray &&
+                ((emptyArray.ValueKind == JsonValueKind.Array && emptyArray.GetArrayLength() == 0) ||
+                 (emptyArray.ValueKind == JsonValueKind.Object && !emptyArray.EnumerateObject().Any())) &&
+                text.Length == 0) continue;
+            if (!schema.TryCoerceConfigurationPath(segments, text, out var coerced, out var canonical))
+            {
+                diagnostics.Add(
+                    $"Configuration override '{relative}' does not match the declared settingsSchema type and was ignored.");
+                continue;
+            }
+
+            SetJsonPath(root, canonical, coerced);
+            changed = true;
+        }
+
+        return changed ? schema.Validate(PluginSettingsSchema.ToElement(root), diagnostics) : effective;
+    }
+
+    private static bool ScalarEquals(JsonElement value, string text)
+    {
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => string.Equals(value.GetString(), text, StringComparison.Ordinal),
+            JsonValueKind.Number => value.GetRawText() == text ||
+                                    (double.TryParse(value.GetRawText(),
+                                         System.Globalization.NumberStyles.Float,
+                                         System.Globalization.CultureInfo.InvariantCulture, out var left) &&
+                                     double.TryParse(text, System.Globalization.NumberStyles.Float,
+                                         System.Globalization.CultureInfo.InvariantCulture, out var right) &&
+                                     left.Equals(right)),
+            JsonValueKind.True or JsonValueKind.False =>
+                bool.TryParse(text, out var flag) && flag == value.GetBoolean(),
+            _ => false
+        };
+    }
+
+    private static bool TryGetJsonPath(JsonElement root, string[] segments, out JsonElement? value)
+    {
+        var current = root;
+        foreach (var segment in segments)
+        {
+            if (current.ValueKind == JsonValueKind.Array &&
+                int.TryParse(segment, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var index) &&
+                index >= 0 && index < current.GetArrayLength())
+            {
+                current = current[index];
+                continue;
+            }
+
+            if (current.ValueKind != JsonValueKind.Object)
+            {
+                value = null;
+                return false;
+            }
+
+            var found = false;
+            foreach (var property in current.EnumerateObject())
+            {
+                if (!string.Equals(property.Name, segment, StringComparison.OrdinalIgnoreCase)) continue;
+                current = property.Value;
+                found = true;
+                break;
+            }
+
+            if (!found)
+            {
+                value = null;
+                return false;
+            }
+        }
+
+        value = current;
+        return true;
+    }
+
+    private static JsonElement ApplyUntypedSettingOverrides(
+        JsonElement effective,
+        JsonElement? rawBase,
+        Dictionary<string, string>? overrides)
+    {
+        if (overrides is not { Count: > 0 }) return effective;
+        var root = JsonNode.Parse(effective.GetRawText()) as JsonObject ?? new JsonObject();
+        foreach (var (relative, text) in overrides)
+        {
+            var segments = relative.Split(':');
+            if (rawBase is { ValueKind: JsonValueKind.Object } raw &&
+                TryGetJsonPath(raw, segments, out var rawValue) && rawValue is { } baseValue &&
+                baseValue.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
+                ScalarEquals(baseValue, text)) continue;
+            if (!CanSetJsonPath(root, segments)) continue;
+            JsonElement parsed;
+            try
+            {
+                using var document = JsonDocument.Parse(text);
+                parsed = document.RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                parsed = PluginSettingsSchema.StringElement(text);
+            }
+
+            SetJsonPath(root, segments, parsed);
+        }
+
+        return PluginSettingsSchema.ToElement(root);
+    }
+
+    private static bool CanSetJsonPath(JsonObject root, string[] segments)
+    {
+        JsonNode? current = root;
+        foreach (var segment in segments)
+        {
+            if (current is JsonArray) return false;
+            if (current is not JsonObject node) return false;
+            if (!TryGetJsonProperty(node, segment, out _, out current)) return true;
+        }
+
+        return current is not JsonArray;
+    }
+
+    private static bool TryGetJsonProperty(
+        JsonObject node,
+        string name,
+        out string actualName,
+        out JsonNode? value)
+    {
+        foreach (var property in node)
+            if (string.Equals(property.Key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                actualName = property.Key;
+                value = property.Value;
+                return true;
+            }
+
+        actualName = name;
+        value = null;
+        return false;
+    }
+
+    private static JsonElement MergeRawSettings(JsonElement? raw, JsonElement? legacy)
+    {
+        var root = new JsonObject();
+        CopySettings(raw, root);
+        CopySettings(legacy, root);
+        return PluginSettingsSchema.ToElement(root);
+    }
+
+    private static void CopySettings(JsonElement? source, JsonObject target)
+    {
+        if (source is not { ValueKind: JsonValueKind.Object } value) return;
+        foreach (var property in value.EnumerateObject())
+            target[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+    }
+
+    private static void SetJsonPath(JsonObject root, string[] segments, JsonElement value)
+    {
+        var current = root;
+        for (var index = 0; index < segments.Length - 1; index++)
+        {
+            var segment = segments[index];
+            if (!TryGetJsonProperty(current, segment, out var actual, out var existing) ||
+                existing is not JsonObject next)
+            {
+                next = new JsonObject();
+                current[actual] = next;
+            }
+
+            current = next;
+        }
+
+        _ = TryGetJsonProperty(current, segments[^1], out var lastActual, out _);
+        current[lastActual] = JsonNode.Parse(value.GetRawText());
+    }
+
     // Editors must be able to write or atomically replace the watched file during validation.
     internal static FileStream OpenConfigurationRead(string path) =>
         new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -2565,6 +2943,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         {
             Lifecycle = Volatile.Read(ref _pluginHosts)?.CaptureAgentHooks(),
             ToolPreInvoke = Volatile.Read(ref _pluginHosts)?.CaptureToolPreInvokeHook(),
+            TurnStop = Volatile.Read(ref _pluginHosts)?.CaptureTurnStopHook(),
+            ToolPostInvokeTransform = Volatile.Read(ref _pluginHosts)?.CaptureToolPostInvokeTransformHook(),
             SystemPrompt = options.SystemPrompt,
             MaxRetainedTurns = options.Agent.MaxRetainedTurns,
             MaxHistoryBytes = options.Agent.MaxHistoryBytes,
@@ -2575,6 +2955,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             MaxInputCharacters = options.Agent.MaxInputCharacters,
             MaxResponseCharacters = options.Agent.MaxResponseCharacters,
             MaxModelIterationsPerTurn = options.Agent.MaxModelIterationsPerTurn,
+            MaxTurnStopContinuations = options.Agent.MaxTurnStopContinuations,
             MaxTurnDuration = options.Agent.MaxTurnDuration,
             MaxToolCallsPerTurn = options.Agent.MaxToolCallsPerTurn,
             MaxToolArgumentsBytes = options.Agent.MaxToolArgumentsBytes,
@@ -2816,6 +3197,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         int MaxInputCharacters,
         int MaxResponseCharacters,
         int MaxModelIterationsPerTurn,
+        int MaxTurnStopContinuations,
         TimeSpan MaxTurnDuration,
         int MaxToolCallsPerTurn,
         int MaxToolArgumentsBytes,

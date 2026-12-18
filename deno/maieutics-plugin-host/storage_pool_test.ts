@@ -172,6 +172,7 @@ class FakePoolWorker {
 
   postMessage(message: {
     type?: string;
+    receipt?: number;
     sab?: SharedArrayBuffer;
     pluginId?: string;
     dataDir?: string;
@@ -180,9 +181,13 @@ class FakePoolWorker {
     queueMicrotask(() => {
       if (!this.process) return;
       // Ack on receipt first, exactly like the real worker.
-      this.#emit({ data: { type: STORAGE_ACK_FRAME_TYPE, sab: message.sab } });
+      this.#emit({ data: { type: STORAGE_ACK_FRAME_TYPE, receipt: message.receipt } });
       this.#engine.handle(message.pluginId!, message.dataDir!, message.sab!);
     });
+  }
+
+  terminate(): void {
+    this.#engine.shutdown();
   }
 
   /** Simulates the worker crashing with every frame left unacked. */
@@ -214,7 +219,7 @@ Deno.test("fails pending ops and rebinds when a pool worker crashes", async () =
   const dataRoot = Deno.makeTempDirSync();
   const spawned: FakePoolWorker[] = [];
   const pool = new PluginStoragePool({
-    maxWorkers: 2,
+    maxWorkers: 1,
     readDirs: [...moduleDirs(), dataRoot],
     writeDirs: [dataRoot],
     spawnWorker: () => {
@@ -230,7 +235,7 @@ Deno.test("fails pending ops and rebinds when a pool worker crashes", async () =
     // Start the op (it is forwarded to the silent worker, which never acks
     // or replies), then crash that worker.
     const pending = op({ op: "set", key: "a", value: "1" });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    assertEquals(spawned.length, 1);
     spawned[0].crash("The storage pool worker crashed.");
     const failed = await pending;
     // The crash is surfaced as a typed error on the parked realm's mailbox —

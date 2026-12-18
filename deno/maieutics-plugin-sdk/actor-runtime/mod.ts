@@ -60,3 +60,5 @@ export { BINARY_GRAPH_CODEC, createBinaryGraphCodec } from "./core/binary_graph.
 export type { BinaryGraphCodec, BinaryGraphOptions } from "./core/binary_graph.ts";
 
 export { type ActorPeerLimits, DEFAULT_PEER_LIMITS } from "./core/peer_limits.ts";
+
+export { KeyedReceiptPool } from "./pool.ts";

@@ -1,25 +1,25 @@
-# Actor Runtime & Host Deferred Follow-Ups
+# Actor Runtime & Host Follow-Ups
 
-This short note tracks the optional refinements intentionally deferred from the completed [Actor Runtime & Host Refactoring](archive/actor-and-host-refactoring.md). Untrusted and Kestrel-relayed JS Actor adoption boundaries remain tracked separately in [Deferred JS Actor Boundaries](deferred-js-actor-boundaries.md).
+These contracts extend [Actor Runtime & Host Refactoring](archive/actor-and-host-refactoring.md). Untrusted and relayed Actor connections are covered separately in [Deferred JS Actor Boundaries](deferred-js-actor-boundaries.md).
 
-## 1. VS Code Webview Live State via `ReactiveRef<T>`
+## 1. VS Code Webview live state
 
-- **Current state**: Live conversation state (`profile`, `context`, `usage`, `plan`, `draft`) travels from the VS Code Extension Host to the Webview via typed Actor view callbacks over the trusted `postMessage` `createActorConnection`.
-- **Deferred refinement**: Replace the per-field callback set with `actor-runtime`'s `ReactiveRef<T>` streams over the same connection so Webview state composes reactively without manual push handlers.
-- **Constraints**: Bind subscription teardown strictly to view/session generation `AbortSignal`s, keep `binary_graph.ts` out of browser/Webview bundles, and never Base64-encode binary payloads inside reactive state snapshots.
+The Webview subscribes to five readonly [reactive refs](../deno/maieutics-vscode/liveState.ts) over the trusted Actor connection. Profile, context, usage, plan and draft have independent revisions. A slow consumer pulls the most recent state. Local editing takes precedence over delayed draft echoes. View cancellation releases watches and handles. Connection closure retires the underlying channels.
 
-## 2. Kestrel-Proxied Scoped Binary Attachment Uploads
+The SDK and Webview share the [ref protocol](../deno/maieutics-plugin-sdk/ref_protocol.ts). Plugin peers retain the binary graph codec. Webview peers use a separate codec tag for bounded UTF-8 data records. The Webview bundle excludes the binary graph module. Attachments never enter these snapshots.
 
-- **Current state**: `maieutics-vscode` streams attachment bytes through `AttachmentUploadGateway`, a dedicated one-use loopback HTTP gateway with byte bounds and revocation, avoiding Base64-over-`postMessage`.
-- **Deferred refinement**: Once plugin/frontend upload proxy routes are unified on Kestrel, retire the loopback gateway in favor of a scoped, single-use Kestrel binary upload endpoint.
-- **Constraints**: Preserve native binary streaming (no Base64 in JSON or Actor frames), explicit size ceilings, single-use token revocation, and zero bearer-token leakage into Webview scripts.
+## 2. Scoped binary attachment uploads
 
-## 3. Storage Pool & `actor-runtime/pool.ts` Alignment
+The Extension Host obtains a grant through authenticated `POST /v1/agent/sessions/{sessionId}/uploads/{viewId}`. The view ID is a fresh UUID for each Webview generation. Only the Extension Host knows the frontend bearer. The Webview sends raw bytes to [Kestrel](../Maieutics/Frontend/FrontendHost.Uploads.cs) using `POST /attachment-upload`, `Content-Type: application/octet-stream` and a single-use `X-Maieutics-Upload` header. Redirects and ambient credentials are disabled. Only VS Code Webview origins may use this route.
 
-- **Current state**: [storage_pool.ts](../deno/maieutics-plugin-host/storage_pool.ts) intentionally retains its own bounded worker router rather than adopting `actor-runtime/pool.ts`, because SQLite storage requires strict per-plugin worker affinity (one worker per database at a time) and explicit receipt acknowledgements to separate router-owned failures from worker-owned operations on crash.
-- **Deferred refinement**: Revisit only if `actor-runtime/pool.ts` adds generic keyed-affinity routing and receipt/in-flight crash semantics without introducing Maieutics domain coupling into `actor-runtime/`.
+The server binds each grant to a session and view, admits at most 128 outstanding grants and eight simultaneous transfers, and consumes the grant before reading the body. Unused grants expire after 30 seconds. Each transfer has a two-minute deadline and a streaming limit of 24 MiB or the kernel ingest limit, whichever is smaller. Authenticated `DELETE` on the grant issuance route revokes the view’s unused grants and cancels its transfers. The Webview receives the content address.
 
-## 4. Plugin Discovery and Process Supervision
+## 3. Storage pool affinity and receipts
 
-- **Current state**: UI form lookup, system prompt provider discovery and built-in availability checks use the ordered `ContributionCoordinator.ActiveDescriptors` snapshot under the host gate. Live approval and enablement checks can withdraw a contribution immediately. Once removed from the snapshot, a plugin becomes visible again only after reconciliation republishes it. The discovery list remains the source for rebuilding that snapshot and for management diagnostics.
-- **Deferred refinement**: Extract plugin discovery/materialization or process supervision out of `PluginHostManager.cs` only when upcoming plugin features (such as external agent adapters or distribution) require independent testing or ownership boundaries.
+The [storage router](../deno/maieutics-plugin-host/storage_pool.ts) uses the Actor runtime’s [keyed pool](../deno/maieutics-plugin-sdk/actor-runtime/keyed_pool.ts). Each database has one worker. New keys grow the pool up to its limit and then use the least loaded member. A worker acknowledges a numeric receipt before executing an operation. The router can fail only unacknowledged calls when a member retires. Acknowledged operations remain subject to the calling realm’s bounded wait. Retirement releases the worker slot and its keys for reassignment.
+
+## 4. Plugin discovery and contribution reads
+
+[PluginDiscovery](../Maieutics/Plugins/PluginDiscovery.cs) owns project initialization, local and built-in scanning, registry inputs, dependency validation and import merging. Discovery runs outside the host gates. The manager owns process supervision and publishes the resulting dependency order with the descriptor set under the state gate.
+
+UI form lookup, system prompt provider discovery and built-in availability checks use the ordered `ContributionCoordinator.ActiveDescriptors` snapshot. Live approval and enablement checks withdraw a contribution immediately. A removed plugin becomes visible again when reconciliation republishes it.

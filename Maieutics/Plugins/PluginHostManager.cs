@@ -952,11 +952,6 @@ internal sealed partial class PluginHostManager
         BumpGenerationEpoch();
     }
 
-    /// <summary>Creates the plugins root on first start as an empty deno project skeleton:
-    /// a <c>deno.json</c> (package identity + SDK import mapping) and a <c>maieutics.json</c>
-    /// with no entrypoints. The directory is idempotent — an existing user project is never
-    /// overwritten.</summary>
-
     private void StartDynamicMcpCoordinator()
     {
         _adjustmentChain = new McpAdjustmentChain(

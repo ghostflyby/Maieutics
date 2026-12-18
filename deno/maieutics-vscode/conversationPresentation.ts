@@ -73,6 +73,9 @@ export class ConversationPresentation {
   uploadSource(): Promise<string> {
     return this.uploads.uploadSource();
   }
+  revokeUpload(attempt: string) {
+    return this.uploads.revokeAttempt(attempt);
+  }
   offerUpload(signal: AbortSignal) {
     return this.uploads.offerUpload(signal);
   }

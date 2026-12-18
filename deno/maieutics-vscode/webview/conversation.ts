@@ -31,7 +31,7 @@ import {
   createSessionClient,
 } from "./actorClients.ts";
 import { usageIndicator } from "../../maieutics-frontend/usage.ts";
-import { type DraftSnapshot, readDraftSnapshot } from "../../maieutics-ui/core/draft.ts";
+import { DraftSync } from "../draftSync.ts";
 import type { PromptChoice } from "../../maieutics-frontend/frontendInput.ts";
 import type {
   ContextUsage,
@@ -142,8 +142,9 @@ const state = reactive<ConversationAppState>({
 
 let runtime: ConversationRuntime | undefined;
 let view: ConversationViewState | undefined;
-let locallyEdited = false;
-let draft: DraftSnapshot = { text: "", items: [] };
+const draftSync = new DraftSync((snapshot) => {
+  void session.draft({ snapshot }).catch(fail);
+});
 let stopDraft: (() => void) | undefined;
 let frameQueue = Promise.resolve();
 let queuedFrames = 0;
@@ -212,35 +213,40 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
             throw new Error("File exceeds 24 MiB.");
           }
           const prepared = await session.prepareUpload(label, file.type, file.size, signal);
-          signal.throwIfAborted();
-          const response = await fetch(prepared.url, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/octet-stream",
-              "X-Maieutics-Upload": prepared.grant,
-            },
-            redirect: "error",
-            referrerPolicy: "no-referrer",
-            body: file,
-            credentials: "omit",
-            signal,
-          });
-          if (!response.ok) {
-            let message = `Upload failed (${response.status}).`;
-            try {
-              const error = await response.json() as { message?: string };
-              if (typeof error?.message === "string" && error.message) message = error.message;
-            } catch { /* Non-JSON gateway denial. */ }
-            throw new Error(message);
+          try {
+            signal.throwIfAborted();
+            const response = await fetch(prepared.url, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/octet-stream",
+                "X-Maieutics-Upload": prepared.grant,
+              },
+              redirect: "error",
+              referrerPolicy: "no-referrer",
+              body: file,
+              credentials: "omit",
+              signal,
+            });
+            if (!response.ok) {
+              let message = `Upload failed (${response.status}).`;
+              try {
+                const error = await response.json() as { message?: string };
+                if (typeof error?.message === "string" && error.message) message = error.message;
+              } catch { /* Non-JSON gateway denial. */ }
+              throw new Error(message);
+            }
+            const { sha256 } = await response.json() as { sha256: string };
+            if (!/^[a-f0-9]{64}$/i.test(sha256)) throw new Error("Invalid attachment response");
+            return {
+              kind: "object" as const,
+              sha256,
+              name: prepared.name,
+              mediaType: prepared.mediaType,
+            };
+          } catch (error) {
+            if (!owner.signal.aborted) await session.revokeUpload(prepared.attempt);
+            throw error;
           }
-          const { sha256 } = await response.json() as { sha256: string };
-          if (!/^[a-f0-9]{64}$/i.test(sha256)) throw new Error("Invalid attachment response");
-          return {
-            kind: "object" as const,
-            sha256,
-            name: prepared.name,
-            mediaType: prepared.mediaType,
-          };
         });
       }
     },
@@ -271,11 +277,6 @@ function handleFrame(value: ViewFrame): Promise<void> {
   }
   frameQueue = frameQueue.then(() => apply(value)).catch(fail).finally(() => queuedFrames--);
   return frameQueue;
-}
-
-function handleDraft(value: unknown): void {
-  draft = typeof value === "string" ? { text: value, items: [] } : readDraftSnapshot(value);
-  view?.input.restore(draft);
 }
 
 function handleFailure(value: { message: string }): Promise<void> {
@@ -369,12 +370,8 @@ async function apply(frame: ViewFrame): Promise<void> {
       },
     });
     if (!config.readonly) {
-      localView.input.restore(draft);
-      stopDraft = localView.subscribe(() => {
-        locallyEdited = true;
-        draft = localView.input.snapshot();
-        void session.draft({ snapshot: draft }).catch(fail);
-      });
+      draftSync.attach(localView.input);
+      stopDraft = localView.subscribe(() => draftSync.changed(localView.input));
       state.composerActions = markRaw(createComposerActions(localView));
     }
     state.host = host;
@@ -503,7 +500,7 @@ void session.ready().then(async (readyState) => {
   const refs = await connection.actor("live").subscribe();
   observeState(refs, owner.signal, {
     draft: (value) => {
-      if (value && !locallyEdited) handleDraft(value);
+      if (value) draftSync.receive(value, view?.input);
     },
     profile: (value) => {
       if (value) handleProfile(value);

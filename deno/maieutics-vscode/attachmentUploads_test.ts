@@ -49,7 +49,8 @@ Deno.test("upload URLs never carry credentials or grants", async () => {
   };
   const uploads = new AttachmentUploads({ ...options, externalUri: (url) => Promise.resolve(url) });
   await uploads.uploadSource();
-  assertEquals(await uploads.offerUpload(owner.signal), {
+  const { url, grant } = await uploads.offerUpload(owner.signal);
+  assertEquals({ url, grant }, {
     url: "http://localhost:3000/attachment-upload",
     grant: "one-use",
   });
@@ -65,4 +66,45 @@ Deno.test("upload URLs never carry credentials or grants", async () => {
     await assertRejects(() => bad.uploadSource());
     await bad.dispose();
   }
+});
+
+Deno.test("a cancelled issue revokes only that attempt even if a grant arrives late", async () => {
+  const started = Promise.withResolvers<AbortSignal>();
+  const late = Promise.withResolvers<string>();
+  const attempts: string[] = [];
+  const revoked: (string | undefined)[] = [];
+  const client = {
+    baseUrl: "http://localhost:3000",
+    issueUpload(_session: string, _view: string, signal: AbortSignal, attempt: string) {
+      attempts.push(attempt);
+      if (attempts.length === 1) {
+        started.resolve(signal);
+        return late.promise;
+      }
+      return Promise.resolve("other");
+    },
+    revokeUploads(_session: string, _view: string, _signal: AbortSignal, attempt?: string) {
+      revoked.push(attempt);
+      return Promise.resolve();
+    },
+  };
+  const owner = new AbortController(), caller = new AbortController();
+  const uploads = new AttachmentUploads({
+    sessionId: "session",
+    client: () => Promise.resolve(client),
+    signal: owner.signal,
+    externalUri: (url) => Promise.resolve(url),
+  });
+  await uploads.uploadSource();
+  const pending = uploads.offerUpload(caller.signal);
+  const signal = await started.promise;
+  const other = await uploads.offerUpload(owner.signal);
+  caller.abort();
+  late.resolve("unused");
+  await assertRejects(() => pending);
+  assertEquals(signal.aborted, true);
+  assertEquals(revoked, [attempts[0]]);
+  assertEquals(other.grant, "other");
+  await uploads.dispose();
+  assertEquals(revoked, [attempts[0], undefined]);
 });

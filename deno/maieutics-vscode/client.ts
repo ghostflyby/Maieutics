@@ -723,10 +723,17 @@ export class FrontendClient {
   async skills(signal?: AbortSignal): Promise<{ skills: SkillChoice[] }> {
     return await this.get("/v1/skills", signal);
   }
-  async issueUpload(session: string, view: string, signal: AbortSignal): Promise<string> {
+  async issueUpload(
+    session: string,
+    view: string,
+    signal: AbortSignal,
+    attempt: string,
+  ): Promise<string> {
     const response = await this.fetchJson(
       "POST",
-      `/v1/agent/sessions/${encodeURIComponent(session)}/uploads/${view}`,
+      `/v1/agent/sessions/${encodeURIComponent(session)}/uploads/${view}?attempt=${
+        encodeURIComponent(attempt)
+      }`,
       undefined,
       signal,
     );
@@ -735,8 +742,18 @@ export class FrontendClient {
     if (!/^[A-F0-9]{64}$/.test(grant)) throw new Error("Invalid attachment grant");
     return grant;
   }
-  async revokeUploads(session: string, view: string, signal: AbortSignal): Promise<void> {
-    await this.delete(`/v1/agent/sessions/${encodeURIComponent(session)}/uploads/${view}`, signal);
+  async revokeUploads(
+    session: string,
+    view: string,
+    signal: AbortSignal,
+    attempt?: string,
+  ): Promise<void> {
+    await this.delete(
+      `/v1/agent/sessions/${encodeURIComponent(session)}/uploads/${view}${
+        attempt === undefined ? "" : "?attempt=" + encodeURIComponent(attempt)
+      }`,
+      signal,
+    );
   }
   async uploadObject(
     sessionId: string,

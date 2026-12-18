@@ -30,9 +30,9 @@ public sealed class FrontendObjectAttachmentTests
         using var denied = await browser.PostAsync(path, null, token);
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
 
-        async Task<string> Issue()
+        async Task<string> Issue(string? address = null)
         {
-            using var response = await client.PostAsync(path, null, token);
+            using var response = await client.PostAsync(address ?? path, null, token);
             response.EnsureSuccessStatusCode();
             return await response.Content.ReadAsStringAsync(token);
         }
@@ -53,7 +53,12 @@ public sealed class FrontendObjectAttachmentTests
         using var allowed = await browser.SendAsync(preflight, token);
         Assert.Equal(HttpStatusCode.NoContent, allowed.StatusCode);
         Assert.Equal("https://test.vscode-cdn.net", Assert.Single(allowed.Headers.GetValues("Access-Control-Allow-Origin")));
-        var grant = await Issue();
+        var cancelledPath = $"{path}?attempt={Guid.NewGuid():D}";
+        var cancelled = await Issue(cancelledPath);
+        var grant = await Issue($"{path}?attempt={Guid.NewGuid():D}");
+        using var cancelledResponse = await client.DeleteAsync(cancelledPath, token);
+        Assert.Equal(HttpStatusCode.NoContent, cancelledResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(cancelled));
         Assert.Equal(HttpStatusCode.Forbidden, await Send(grant, "null"));
         var race = await Task.WhenAll(Send(grant), Send(grant));
         Assert.Single(race, status => status == HttpStatusCode.OK);

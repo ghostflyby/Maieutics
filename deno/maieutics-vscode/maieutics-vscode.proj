@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <DenoSourceDirectory Include="../maieutics-frontend;../maieutics-ui;../maieutics-output-client;../maieutics-plugin-sdk/actor-runtime;../shared" />
-    <DenoInput Include="../vite.ts;../../LICENSE" />
+    <DenoInput Include="../vite.ts;../maieutics-plugin-sdk/ref_protocol.ts;../maieutics-plugin-sdk/vue_reactivity.ts;../../LICENSE" />
   </ItemGroup>
   <Import Project="../../build/Deno.Build.targets" />
 </Project>

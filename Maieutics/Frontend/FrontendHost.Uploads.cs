@@ -9,12 +9,12 @@ internal sealed partial class FrontendHost
     private readonly Lock _uploadGate = new();
     private readonly Dictionary<string, Upload> _uploads = new(StringComparer.Ordinal);
 
-    private sealed record Upload(string Session, Guid View, long Issued)
+    private sealed record Upload(string Session, Guid View, Guid? Attempt, long Issued)
     {
         internal CancellationTokenSource? Transfer { get; set; }
     }
 
-    private async Task IssueUpload(HttpContext context, string sessionId, Guid viewId)
+    private async Task IssueUpload(HttpContext context, string sessionId, Guid viewId, Guid? attempt)
     {
         try
         {
@@ -22,6 +22,7 @@ internal sealed partial class FrontendHost
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             lock (_uploadGate)
             {
+                context.RequestAborted.ThrowIfCancellationRequested();
                 var now = Environment.TickCount64;
                 foreach (var entry in _uploads.Where(pair =>
                              pair.Value.Transfer is null && now - pair.Value.Issued >= 30_000).ToArray())
@@ -31,10 +32,23 @@ internal sealed partial class FrontendHost
                     context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
                     return;
                 }
-                _uploads.Add(token, new Upload(session, viewId, now));
+                _uploads.Add(token, new Upload(session, viewId, attempt, now));
             }
             context.Response.Headers.CacheControl = "no-store";
-            await context.Response.WriteAsync(token, context.RequestAborted).ConfigureAwait(false);
+            try
+            {
+                await context.Response.WriteAsync(token, context.RequestAborted).ConfigureAwait(false);
+                context.RequestAborted.ThrowIfCancellationRequested();
+            }
+            catch
+            {
+                lock (_uploadGate)
+                {
+                    if (_uploads.TryGetValue(token, out var upload) && upload.Transfer is null)
+                        _uploads.Remove(token);
+                }
+                throw;
+            }
         }
         catch (FrontendFailureException error)
         {
@@ -42,7 +56,7 @@ internal sealed partial class FrontendHost
         }
     }
 
-    private async Task RevokeUploads(HttpContext context, string sessionId, Guid viewId)
+    private async Task RevokeUploads(HttpContext context, string sessionId, Guid viewId, Guid? attempt)
     {
         if (!Guid.TryParse(sessionId, out var id))
         {
@@ -53,7 +67,8 @@ internal sealed partial class FrontendHost
         lock (_uploadGate)
         {
             foreach (var pair in _uploads.Where(pair =>
-                         pair.Value.View == viewId && pair.Value.Session == id.ToString("N")).ToArray())
+                         pair.Value.View == viewId && pair.Value.Session == id.ToString("N") &&
+                         (attempt is null || pair.Value.Attempt == attempt)).ToArray())
             {
                 if (pair.Value.Transfer is { } transfer) cancellations.Add(transfer.CancelAsync());
                 else _uploads.Remove(pair.Key);

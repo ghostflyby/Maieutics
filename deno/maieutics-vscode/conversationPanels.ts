@@ -448,6 +448,7 @@ export class ConversationPanel {
       selectPrompt: (prompt, signal) => this.run("selectPrompt", { prompt }, signal),
       upload: (handle, itemId, attempt, signal) =>
         this.run("upload", { handle, itemId, attempt }, signal),
+      revokeUpload: (attempt) => this.run("revokeUpload", { attempt }),
       prepareUpload: (name, mediaType, size, signal) =>
         this.run("prepareUpload", { name, mediaType, size }, signal),
       uploadUri: (uri, signal) => this.run("uploadUri", { uri }, signal),
@@ -479,6 +480,10 @@ export class ConversationPanel {
       return null;
     }
     if (this.snapshot) return await this.executeSnapshot(request.method, params, this.snapshot);
+    if (request.method === "revokeUpload") {
+      await this.presentation?.revokeUpload(text(params.attempt, 36));
+      return null;
+    }
     if (request.method === "draft") {
       this.draft = params.snapshot
         ? readDraftSnapshot(params.snapshot)

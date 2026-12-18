@@ -52,7 +52,7 @@ export interface ReactiveRef<T> extends Readonly<Ref<DeepReadonly<T>>>, Disposab
 export function createRefProtocol(REACTIVE_REF_TAG: string, graph: {
   encode(value: unknown): Uint8Array;
   decode(value: Uint8Array): unknown;
-}): {
+}, options: { shallow?: boolean } = {}): {
   shareRef<T>(source: Readonly<Ref<T>>): ReactiveRef<T>;
   reactiveRefCodec: Codec<ReactiveRef<unknown>>;
 } {
@@ -72,6 +72,8 @@ export function createRefProtocol(REACTIVE_REF_TAG: string, graph: {
 
   /** Detach Vue proxies while tracking the actual nested reads; never evaluate data accessors. */
   function snapshotOf(input: unknown): Uint8Array {
+    // Shallow sources publish complete replacements. Their codec checks the original descriptors.
+    if (options.shallow) return graph.encode(input);
     const seen = new Map<object, object>();
     let items = 0;
     function visit(value: unknown, depth: number): unknown {

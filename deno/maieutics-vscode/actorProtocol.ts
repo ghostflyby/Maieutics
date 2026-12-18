@@ -109,12 +109,13 @@ export type SessionSurface = {
     attempt: string,
     signal?: AbortSignal,
   ): Rpc<InputContext>;
+  revokeUpload(attempt: string): Rpc<void>;
   prepareUpload(
     name: string,
     mediaType: string,
     size: number | undefined,
     signal?: AbortSignal,
-  ): Rpc<{ url: string; grant: string; name: string; mediaType: string }>;
+  ): Rpc<{ url: string; grant: string; attempt: string; name: string; mediaType: string }>;
   uploadUri(uri: string, signal?: AbortSignal): Rpc<InputContext>;
   complete(text: string, cursor: number, signal?: AbortSignal): Rpc<CommandCompletion>;
   queue(signal?: AbortSignal): Rpc<QueueRecovery | undefined>;

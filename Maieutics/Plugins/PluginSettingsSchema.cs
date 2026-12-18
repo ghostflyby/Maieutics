@@ -55,21 +55,17 @@ internal sealed class PluginSettingsSchema
             throw new JsonException("settingsSchema must be a JSON object.");
         if (Encoding.UTF8.GetByteCount(schema.GetRawText()) > MaximumBytes)
             throw new JsonException($"settingsSchema exceeds {MaximumBytes} bytes.");
-        var budget = new ParseBudget();
-        var node = ParseNode(schema, budget, isRoot: true);
+        var properties = 0;
+        var node = ParseNode(schema, depth: 0, ref properties, isRoot: true);
         return new PluginSettingsSchema(node, schema.Clone());
     }
 
-    private sealed class ParseBudget
-    {
-        internal int Depth;
-        internal int Properties;
-    }
-
-    private static PluginSettingsSchemaNode ParseNode(JsonElement element, ParseBudget budget,
+    // Depth is passed by value so each recursive branch carries its own nesting level.
+    // ReSharper disable once ParameterOnlyUsedForPreconditionCheck.Local
+    private static PluginSettingsSchemaNode ParseNode(JsonElement element, int depth, ref int properties,
         bool isRoot = false)
     {
-        if (budget.Depth > MaximumDepth)
+        if (depth > MaximumDepth)
             throw new JsonException("settingsSchema exceeds the maximum nesting depth.");
         if (element.ValueKind != JsonValueKind.Object)
             throw new JsonException("settingsSchema nodes must be JSON objects.");
@@ -180,11 +176,11 @@ internal sealed class PluginSettingsSchema
             {
                 if (property.Name.Length is 0 or > 128)
                     throw new JsonException("settingsSchema property names must be 1-128 characters.");
-                budget.Properties++;
-                if (budget.Properties > MaximumProperties)
+                properties++;
+                if (properties > MaximumProperties)
                     throw new JsonException($"settingsSchema exceeds {MaximumProperties} properties.");
                 parsedProperties.Add(property.Name,
-                    ParseChild(property.Value, budget));
+                    ParseNode(property.Value, depth + 1, ref properties));
             }
 
             if (element.TryGetProperty("required", out var requiredElement))
@@ -211,7 +207,7 @@ internal sealed class PluginSettingsSchema
         {
             if (type != "array")
                 throw new JsonException("settingsSchema 'items' is valid only on array nodes.");
-            items = ParseChild(itemsElement, budget);
+            items = ParseNode(itemsElement, depth + 1, ref properties);
         }
 
         var node = new PluginSettingsSchemaNode(type, enumValues, minimum, maximum, maxLength, description, title,
@@ -225,19 +221,6 @@ internal sealed class PluginSettingsSchema
         }
 
         return node;
-    }
-
-    private static PluginSettingsSchemaNode ParseChild(JsonElement element, ParseBudget budget)
-    {
-        budget.Depth++;
-        try
-        {
-            return ParseNode(element, budget);
-        }
-        finally
-        {
-            budget.Depth--;
-        }
     }
 
     private static bool TryNumber(JsonElement element, out double value)

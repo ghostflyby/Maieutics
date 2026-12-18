@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Maieutics.Control;
 
@@ -33,16 +34,16 @@ internal sealed partial class PluginHostManager
 
     private void InvalidatePluginViewsLock()
     {
-        lock (_gate)
+        Debug.Assert(_gate.IsHeldByCurrentThread);
+        // ReSharper disable InconsistentlySynchronizedField
+        foreach (var (id, view) in _pluginViews.ToArray())
         {
-            foreach (var (id, view) in _pluginViews.ToArray())
-            {
-                if (IsApprovedState(_approvals.StateLock(view.Plugin)) &&
-                    _approvals.FingerprintLock(view.Plugin) == view.Fingerprint) continue;
-                _pluginViews.Remove(id);
-                view.Closed.TrySetResult();
-            }
+            if (IsApprovedState(_approvals.StateLock(view.Plugin)) &&
+                _approvals.FingerprintLock(view.Plugin) == view.Fingerprint) continue;
+            _pluginViews.Remove(id);
+            view.Closed.TrySetResult();
         }
+        // ReSharper restore InconsistentlySynchronizedField
     }
 
     internal async Task<PluginViewResult> ChangePluginViewAsync(string plugin, string session, string? workspace,

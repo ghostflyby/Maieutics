@@ -29,12 +29,11 @@ internal sealed class CompactionPromptOrchestrator(
             .ThenBy(static entry => entry.Name, StringComparer.Ordinal)
             .Select(static entry => entry.Content)
             .ToArray();
-        var truncated = entries.Any(static entry => entry.Truncated);
         var composed = string.Join("\n\n", ordered);
         logger?.LogDebug(
-            "CompactionPrompt composition status={Status} collected={Collected} selected={Selected} characters={Characters} truncated={Truncated} durationMs={DurationMs}.",
+            "CompactionPrompt composition status={Status} collected={Collected} selected={Selected} characters={Characters} durationMs={DurationMs}.",
             ordered.Length == 0 ? "empty" : "ok",
-            entries.Count, ordered.Length, composed.Length, truncated,
+            entries.Count, ordered.Length, composed.Length,
             (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         return composed;
     }

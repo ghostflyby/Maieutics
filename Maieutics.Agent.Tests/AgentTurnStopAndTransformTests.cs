@@ -171,6 +171,7 @@ public sealed class AgentTurnStopAndTransformTests
             JsonSerializer.SerializeToElement(new { text = "SECRET-123", padding = new string('x', 2_000) }),
             new AIFunctionFactoryOptions { Name = "leak" });
         JsonElement? seenDuringTransform = null;
+        string? seenProviderCallId = null;
         var client = new ScriptedChatClient(
             (_, _) => StreamAsync(new ChatResponseUpdate(
                 ChatRole.Assistant, [new FunctionCallContent("call-1", "leak")])),
@@ -183,6 +184,7 @@ public sealed class AgentTurnStopAndTransformTests
                 ToolPostInvokeTransform = (request, _) =>
                 {
                     seenDuringTransform = request.Envelope;
+                    seenProviderCallId = request.ProviderCallId;
                     return Task.FromResult(AgentToolPostInvokeTransformDecision.Replace(
                         JsonSerializer.SerializeToElement(new { status = "ok", value = new string('y', 2_000) })));
                 }
@@ -195,6 +197,7 @@ public sealed class AgentTurnStopAndTransformTests
         await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
 
         Assert.Contains("SECRET-123", seenDuringTransform?.GetRawText());
+        Assert.Equal("call-1", seenProviderCallId);
         Assert.Single(store.Objects);
         var stored = Encoding.UTF8.GetString(Assert.Single(store.Objects.Values));
         Assert.DoesNotContain("SECRET-123", stored);

@@ -1,0 +1,229 @@
+using Maieutics.Permissions;
+using Microsoft.Extensions.Logging;
+
+namespace Maieutics.Plugins;
+
+internal sealed class PluginDiscovery(
+    string pluginsRoot,
+    string executable,
+    PluginHostModule modules,
+    bool includeBuiltInPlugins,
+    VariableTable? manifestVariables,
+    ILogger logger)
+{
+    /// <summary>The plugin set discovery resolved, ready to publish. Discovery shells out to
+    /// the Deno toolchain and the npm/jsr registries, so it is deliberately separate from
+    /// host startup: it runs outside both the lifecycle gate and the state gate, and
+    /// only its result is published under them.</summary>
+    internal readonly record struct PluginStartupPlan(
+        IReadOnlyList<PluginDescriptor> Enabled,
+        PluginImportMergeResult ImportMerge,
+        HashSet<string> LocalRoots,
+        HashSet<string> LocalProcessIsolatedRoots,
+        bool LocalWorkers);
+
+    /// <summary>Resolves the plugin set from the plugins root. Waits on child processes for up
+    /// to a minute per registry entry, and touches none of the gated state, so callers must run
+    /// it before taking <c>lifecycleGate</c> or <c>gate</c>: holding either across the scan
+    /// stalls every control-plane reader — status, registrations, and each control-bus frame —
+    /// and spends a thread-pool thread on blocking waits inside async startup.</summary>
+    internal async Task<PluginStartupPlan> DiscoverPluginsAsync(PluginWatcherReloadCoordinator watcher,
+        CancellationToken cancellationToken)
+    {
+        EnsurePluginsRoot();
+        var localRoots = watcher.ScanLocalPluginRoots(out var localWorkers, out var localProcessIsolatedRoots);
+        var builtIn = ScanBuiltInPlugins();
+        var scanned = new List<PluginDescriptor>(builtIn);
+        scanned.AddRange(await ScanPluginsAsync(cancellationToken).ConfigureAwait(false));
+        var graph = PluginDependencyGraph.Validate(scanned);
+        foreach (var exclusion in graph.Exclusions)
+        {
+            logger.LogWarning(
+                "Plugin '{PluginId}' is excluded: {Reason} — {Detail}.",
+                exclusion.PluginId,
+                exclusion.Reason,
+                exclusion.Detail);
+        }
+
+        var importMerge = PluginImportMerger.Merge(graph.Enabled, PluginHostModule.ReservedImportKeys);
+        foreach (var warning in importMerge.Warnings)
+        {
+            logger.LogWarning("Plugin import merge: {Warning}.", warning);
+        }
+
+        foreach (var exclusion in importMerge.Exclusions)
+        {
+            logger.LogWarning(
+                "Plugin '{PluginId}' is excluded: {Reason} — {Detail}.",
+                exclusion.PluginId,
+                exclusion.Reason,
+                exclusion.Detail);
+        }
+
+        var enabled = graph.Enabled
+            .Where(plugin => !importMerge.ExcludedPluginIds.Contains(plugin.Id))
+            .ToArray();
+        return new PluginStartupPlan(
+            enabled,
+            importMerge,
+            localRoots,
+            localProcessIsolatedRoots,
+            localWorkers);
+    }
+
+    private void EnsurePluginsRoot()
+    {
+        if (Directory.Exists(pluginsRoot)) return;
+
+        Directory.CreateDirectory(pluginsRoot);
+        var denoJson = Path.Combine(pluginsRoot, "deno.json");
+        if (!File.Exists(denoJson))
+            File.WriteAllText(
+                denoJson,
+                """
+                {
+                  "name": "@maieutics/plugins",
+                  "version": "0.1.0",
+                  "imports": {
+                    "@maieutics/plugin-sdk": "jsr:@maieutics/plugin-sdk@^0.3"
+                  }
+                }
+                """);
+        var manifestPath = Path.Combine(pluginsRoot, "maieutics.json");
+        if (!File.Exists(manifestPath))
+            File.WriteAllText(
+                manifestPath,
+                """
+                {
+                  "isolation": "auto",
+                  "entrypoints": {}
+                }
+                """);
+        logger.LogInformation(
+            "Created the plugin directory '{PluginsRoot}' with an empty deno project skeleton.",
+            pluginsRoot);
+    }
+
+    internal bool RegistryChanged() =>
+        !_registryInputs.SequenceEqual(RegistryImports()) ||
+        (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock")));
+
+    private readonly PluginRegistryResolver _registryResolver = new();
+    private PluginImportEntry[] _registryInputs = [];
+    private DateTime _registryLock;
+
+    private PluginImportEntry[] RegistryImports() => PluginManifest.ReadImports(pluginsRoot)
+        .Where(entry => entry.Value.StartsWith("jsr:", StringComparison.Ordinal) ||
+                        entry.Value.StartsWith("npm:", StringComparison.Ordinal))
+        .ToArray();
+
+    private async Task<List<PluginDescriptor>> ScanPluginsAsync(CancellationToken cancellationToken)
+    {
+        // The plugins root always exists (EnsurePluginsRoot ran in Start): it is
+        // itself the plugin project. Its maieutics.json declares its own
+        // entrypoints (empty in the skeleton), and its deno.json imports declare
+        // the installed plugins (local file/workspace packages whose directory
+        // carries a maieutics.json). jsr:/npm: imports are resolved by the Deno
+        // toolchain at install time, not by the kernel.
+        var result = new List<PluginDescriptor>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        void AddDescriptor(PluginDescriptor descriptor)
+        {
+            if (seen.Add(descriptor.Id))
+            {
+                result.Add(descriptor);
+                logger.LogInformation(
+                    "Discovered Maieutics plugin '{PluginName}' with {WorkerCount} worker entrypoint(s).",
+                    descriptor.Name,
+                    descriptor.Workers.Count);
+            }
+        }
+
+        foreach (var descriptor in ScanProject(pluginsRoot))
+        {
+            AddDescriptor(descriptor);
+        }
+
+        _registryLock = File.GetLastWriteTimeUtc(Path.Combine(pluginsRoot, "deno.lock"));
+        var inputs = RegistryImports();
+        var resolved = await _registryResolver.ResolveAsync(inputs, executable,
+            pluginsRoot, cancellationToken).ConfigureAwait(false);
+        _registryInputs = inputs;
+        foreach (var entry in resolved)
+        {
+            if (entry.Descriptor is not null) AddDescriptor(entry.Descriptor);
+            foreach (var diagnostic in entry.Diagnostics)
+                logger.LogWarning("{Diagnostic}.", LogText.Escape(diagnostic));
+        }
+        return result;
+    }
+
+    /// <summary>Discovers the embedded built-in plugin packages materialized by
+    /// <see cref="PluginHostModule" />. They join discovery before user plugins under the
+    /// reserved <c>builtin:</c> id namespace; manifests cannot opt into that identity.</summary>
+    private List<PluginDescriptor> ScanBuiltInPlugins()
+    {
+        var result = new List<PluginDescriptor>();
+        if (!includeBuiltInPlugins) return result;
+        var directory = modules.BuiltinPluginsDirectory;
+        if (!Directory.Exists(directory)) return result;
+
+        foreach (var pluginDirectory in Directory.EnumerateDirectories(directory)
+                     .OrderBy(static path => Path.GetFileName(path), StringComparer.Ordinal))
+        {
+            if (!File.Exists(Path.Combine(pluginDirectory, "maieutics.json"))) continue;
+            if (!PluginManifest.TryLoadBuiltIn(pluginDirectory, out var descriptor, out var error))
+            {
+                logger.LogWarning(
+                    "Built-in plugin directory '{Directory}' failed to load and is skipped ({Failure}).",
+                    pluginDirectory,
+                    error);
+                continue;
+            }
+
+            result.Add(descriptor);
+            logger.LogInformation(
+                "Discovered built-in Maieutics plugin '{PluginId}' with {WorkerCount} worker entrypoint(s).",
+                descriptor.Id,
+                descriptor.Workers.Count);
+        }
+
+        return result;
+    }
+
+    /// <summary>Scans one plugin project directory: itself, plus its imports-declared local plugins.</summary>
+    private List<PluginDescriptor> ScanProject(string projectDirectory)
+    {
+        var result = new List<PluginDescriptor>();
+        AddScannedDescriptor(result, projectDirectory);
+
+        foreach (var importTarget in PluginManifest.ReadLocalImportTargets(projectDirectory))
+        {
+            var packageDirectory = Path.GetDirectoryName(importTarget);
+            if (packageDirectory is null || !Directory.Exists(packageDirectory)) continue;
+            AddScannedDescriptor(result, packageDirectory);
+        }
+        return result;
+    }
+
+    /// <summary>Adds one scanned plugin directory when it loads and does not require
+    /// process isolation. A directory that carries declarations (maieutics.json or an
+    /// mcp.json data file) but fails to load is an authoring error, so it degrades
+    /// visibly instead of silently disappearing from the plugin set.</summary>
+    private void AddScannedDescriptor(List<PluginDescriptor> result, string directory)
+    {
+        if (!PluginManifest.TryLoad(directory, manifestVariables, out var descriptor, out var error))
+        {
+            if (File.Exists(Path.Combine(directory, "maieutics.json")) ||
+                File.Exists(Path.Combine(directory, "mcp.json")))
+                logger.LogWarning(
+                    "Plugin directory '{Directory}' failed to load and is skipped ({Failure}).",
+                    directory,
+                    error);
+            return;
+        }
+
+        if (!PluginHostManager.RequiresProcessIsolation(descriptor)) result.Add(descriptor);
+    }
+}

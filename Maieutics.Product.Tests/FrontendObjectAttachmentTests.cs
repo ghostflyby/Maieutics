@@ -15,6 +15,61 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendObjectAttachmentTests
 {
     [Fact(Timeout = 60_000)]
+    public async Task ScopedUploadsRequireOneUseGrantsAndHonorViewRevocation()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        var token = deadline.Token;
+        await using var harness = await StartPersistenceHostAsync(token);
+        using var client = harness.CreateClient();
+
+        var session = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{session}/uploads/{Guid.NewGuid():N}";
+        using var browser = harness.CreateClient();
+        browser.DefaultRequestHeaders.Authorization = null;
+        using var denied = await browser.PostAsync(path, null, token);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+
+        async Task<string> Issue()
+        {
+            using var response = await client.PostAsync(path, null, token);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStringAsync(token);
+        }
+
+        async Task<HttpStatusCode> Send(string grant, string origin = "vscode-webview://test")
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/attachment-upload");
+            request.Headers.Add("Origin", origin);
+            request.Headers.Add("X-Maieutics-Upload", grant);
+            request.Content = new ChunkedContent([[0, 255], [7]]);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            using var response = await browser.SendAsync(request, token);
+            return response.StatusCode;
+        }
+
+        using var preflight = new HttpRequestMessage(HttpMethod.Options, "/attachment-upload");
+        preflight.Headers.Add("Origin", "https://test.vscode-cdn.net");
+        using var allowed = await browser.SendAsync(preflight, token);
+        Assert.Equal(HttpStatusCode.NoContent, allowed.StatusCode);
+        Assert.Equal("https://test.vscode-cdn.net", Assert.Single(allowed.Headers.GetValues("Access-Control-Allow-Origin")));
+        var grant = await Issue();
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(grant, "null"));
+        var race = await Task.WhenAll(Send(grant), Send(grant));
+        Assert.Single(race, status => status == HttpStatusCode.OK);
+        Assert.Single(race, status => status == HttpStatusCode.Forbidden);
+        harness.SessionService.MaxIngestBytes = 2;
+        var oversized = await Issue();
+        Assert.Equal(HttpStatusCode.BadRequest, await Send(oversized));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(oversized));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(grant));
+        var unused = await Issue();
+        using var revoked = await client.DeleteAsync(path, token);
+        Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(unused));
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task UploadAnswersContentAddressAndServesTheBytesBack()
     {
         await using var harness = await StartPersistenceHostAsync(TestContext.Current.CancellationToken);

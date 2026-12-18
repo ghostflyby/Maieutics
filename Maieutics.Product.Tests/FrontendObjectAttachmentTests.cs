@@ -15,6 +15,72 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendObjectAttachmentTests
 {
     [Fact(Timeout = 60_000)]
+    public async Task ScopedUploadsRequireOneUseGrantsAndHonorViewRevocation()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        var token = deadline.Token;
+        await using var harness = await StartPersistenceHostAsync(token);
+        using var client = harness.CreateClient();
+
+        var session = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{session}/uploads/{Guid.NewGuid():N}";
+        using var browser = harness.CreateClient();
+        browser.DefaultRequestHeaders.Authorization = null;
+        using var denied = await browser.PostAsync(path, null, token);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+
+        static async Task<string> Issue(HttpClient client, string address, CancellationToken token)
+        {
+            using var response = await client.PostAsync(address, null, token);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStringAsync(token);
+        }
+
+        static async Task<HttpStatusCode> Send(
+            HttpClient browser,
+            string grant,
+            CancellationToken token,
+            string origin = "vscode-webview://test")
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/attachment-upload");
+            request.Headers.Add("Origin", origin);
+            request.Headers.Add("X-Maieutics-Upload", grant);
+            request.Content = new ChunkedContent([[0, 255], [7]]);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            using var response = await browser.SendAsync(request, token);
+            return response.StatusCode;
+        }
+
+        using var preflight = new HttpRequestMessage(HttpMethod.Options, "/attachment-upload");
+        preflight.Headers.Add("Origin", "https://test.vscode-cdn.net");
+        using var allowed = await browser.SendAsync(preflight, token);
+        Assert.Equal(HttpStatusCode.NoContent, allowed.StatusCode);
+        Assert.Equal("https://test.vscode-cdn.net", Assert.Single(allowed.Headers.GetValues("Access-Control-Allow-Origin")));
+        var cancelledPath = $"{path}?attempt={Guid.NewGuid():D}";
+        var cancelled = await Issue(client, cancelledPath, token);
+        var grant = await Issue(client, $"{path}?attempt={Guid.NewGuid():D}", token);
+        using var cancelledResponse = await client.DeleteAsync(cancelledPath, token);
+        Assert.Equal(HttpStatusCode.NoContent, cancelledResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(browser, cancelled, token));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(browser, grant, token, "null"));
+        var race = await Task.WhenAll(
+            Send(browser, grant, token),
+            Send(browser, grant, token));
+        Assert.Single(race, status => status == HttpStatusCode.OK);
+        Assert.Single(race, status => status == HttpStatusCode.Forbidden);
+        harness.SessionService.MaxIngestBytes = 2;
+        var oversized = await Issue(client, path, token);
+        Assert.Equal(HttpStatusCode.BadRequest, await Send(browser, oversized, token));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(browser, oversized, token));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(browser, grant, token));
+        var unused = await Issue(client, path, token);
+        using var revoked = await client.DeleteAsync(path, token);
+        Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(browser, unused, token));
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task UploadAnswersContentAddressAndServesTheBytesBack()
     {
         await using var harness = await StartPersistenceHostAsync(TestContext.Current.CancellationToken);

@@ -85,9 +85,15 @@ public sealed class PluginViewTests
             await Change("unmount", third);
             await Assert.ThrowsAsync<FrontendFailureException>(() => pending);
             var fourth = (await Change("mount")).ViewId;
+            Assert.NotNull(manager.GetUiFormTemplate(plugin.Id));
             await manager.RevokeAsync(plugin.Id, token);
+            Assert.Null(manager.GetUiFormTemplate(plugin.Id));
+            await Assert.ThrowsAnyAsync<FrontendFailureException>(() => Change("mount"));
             await Assert.ThrowsAsync<FrontendFailureException>(() => Change("submit", fourth, values));
             Assert.Equal(2, calls);
+            await manager.ApproveAsync(plugin.Id, token);
+            Assert.NotNull(manager.GetUiFormTemplate(plugin.Id));
+            await Change("mount");
         }
         finally
         {

@@ -37,6 +37,7 @@
  * storage).
  */
 
+import { KeyedReceiptPool } from "../maieutics-plugin-sdk/actor-runtime/keyed_pool.ts";
 import {
   type StorageMailbox,
   storageMailboxFor,
@@ -75,31 +76,23 @@ export interface PluginStoragePoolOptions {
   spawnWorker?: (url: URL, options: WorkerOptions) => Worker;
 }
 
-interface PoolMember {
-  worker: Worker;
-  /** Plugin ids whose database this worker owns. */
-  plugins: Set<string>;
-  /** Frames forwarded but not yet acked, by mailbox. */
-  pending: Map<SharedArrayBuffer, { pluginId: string; dataDir: string }>;
-  terminated: boolean;
-}
-
 const DEFAULT_MAX_WORKERS = 4;
 
 export class PluginStoragePool {
-  readonly #members: PoolMember[] = [];
-  /** pluginId → owning member (sticky for the plugin's lifetime). */
-  readonly #bindings = new Map<string, PoolMember>();
-  /** Mailbox → owning plugin id, bound on first sight and validated after. */
-  readonly #mailboxes = new Map<SharedArrayBuffer, string>();
-  readonly #maxWorkers: number;
+  readonly #pool: KeyedReceiptPool<string, Worker, { pluginId: string; mailbox: StorageMailbox }>;
+  readonly #mailboxes = new WeakMap<SharedArrayBuffer, string>();
+  readonly #closing = new Map<Worker, () => void>();
+  #shutdown?: Promise<void>;
   readonly #readDirs: readonly string[];
   readonly #writeDirs: readonly string[];
   readonly #spawnWorker: (url: URL, options: WorkerOptions) => Worker;
   #disposed = false;
 
   constructor(options: PluginStoragePoolOptions) {
-    this.#maxWorkers = Math.max(1, options.maxWorkers ?? DEFAULT_MAX_WORKERS);
+    this.#pool = new KeyedReceiptPool(
+      options.maxWorkers ?? DEFAULT_MAX_WORKERS,
+      () => this.#spawn(),
+    );
     this.#readDirs = options.readDirs;
     this.#writeDirs = options.writeDirs;
     this.#spawnWorker = options.spawnWorker ??
@@ -143,8 +136,8 @@ export class PluginStoragePool {
       });
       return;
     }
-    const member = this.#bindings.get(plugin.id) ?? this.#assign(plugin.id);
-    if (member === undefined) {
+    const reservation = this.#pool.reserve(plugin.id, { pluginId: plugin.id, mailbox });
+    if (reservation === undefined) {
       // Spawn failed; the failure is already logged. Reply inline.
       writeStorageResponse(mailbox, {
         ok: false,
@@ -153,9 +146,10 @@ export class PluginStoragePool {
       });
       return;
     }
-    member.pending.set(sab, { pluginId: plugin.id, dataDir: plugin.storage.dataDir });
+
     try {
-      member.worker.postMessage({
+      reservation.member.postMessage({
+        receipt: reservation.receipt,
         type: STORAGE_OP_FRAME_TYPE,
         sab,
         pluginId: plugin.id,
@@ -164,61 +158,47 @@ export class PluginStoragePool {
     } catch (error) {
       // A terminated member drops messages silently on some runtimes; fail
       // the pending instead of letting the realm wait out its timeout.
-      member.pending.delete(sab);
+      this.#pool.acknowledge(reservation.member, reservation.receipt);
       this.#failPending(plugin.id, mailbox, error);
     }
   }
 
   /** Graceful shutdown: ask every worker to close its databases, wait bounded
    * for the acks, then terminate whatever is left. */
-  async shutdown(timeoutMs: number = 2_000): Promise<void> {
+  shutdown(timeoutMs = 2000): Promise<void> {
     this.#disposed = true;
-    const live = this.#members.filter((member) => !member.terminated);
-    if (live.length === 0) return;
-    await Promise.race([
-      Promise.allSettled(live.map((member) => this.#closeMember(member))),
-      new Promise((resolve) => setTimeout(resolve, timeoutMs)),
-    ]);
-    for (const member of live) this.#terminate(member);
+    return this.#shutdown ??= this.#drain(timeoutMs);
   }
 
-  /** Immediate teardown: terminate workers and fail every pending. Data
-   * safety relies on WAL (a terminated worker is equivalent to a crash). */
+  async #drain(timeoutMs: number): Promise<void> {
+    const timer = setTimeout(() => this.dispose(), timeoutMs);
+    try {
+      await Promise.all(this.#pool.members.map((worker) =>
+        new Promise<void>((resolve) => {
+          this.#closing.set(worker, resolve);
+          try {
+            worker.postMessage({ type: STORAGE_CLOSE_FRAME_TYPE });
+          } catch {
+            this.#retire(worker);
+          }
+        })
+      ));
+    } finally {
+      clearTimeout(timer);
+      this.dispose();
+    }
+  }
+  /** Terminate members and release all router-owned calls. */
   dispose(): void {
     this.#disposed = true;
-    for (const member of this.#members) this.#terminate(member);
+    for (const worker of this.#pool.members) this.#retire(worker);
   }
-
-  /** The worker currently owning a plugin's database (diagnostics/tests). */
+  /** Worker currently bound to the database. */
   workerOf(pluginId: string): Worker | undefined {
-    return this.#bindings.get(pluginId)?.worker;
+    return this.#pool.owner(pluginId);
   }
 
-  #assign(pluginId: string): PoolMember | undefined {
-    const live = this.#members.filter((member) => !member.terminated);
-    // Grow while under the cap; otherwise (or if the spawn unexpectedly
-    // fails) attach to the least-loaded live member. One worker may own
-    // several databases — still exactly one connection per database.
-    const member = live.length < this.#maxWorkers
-      ? (this.#spawn() ?? this.#leastLoaded())
-      : this.#leastLoaded();
-    if (member === undefined) return undefined;
-    member.plugins.add(pluginId);
-    this.#bindings.set(pluginId, member);
-    return member;
-  }
-
-  #leastLoaded(): PoolMember | undefined {
-    let best: PoolMember | undefined;
-    for (const member of this.#members) {
-      if (member.terminated) continue;
-      if (best === undefined || member.plugins.size < best.plugins.size) best = member;
-    }
-    return best;
-  }
-
-  #spawn(): PoolMember | undefined {
-    if (this.#members.length >= this.#maxWorkers) return undefined;
+  #spawn(): Worker | undefined {
     const url = new URL("./storage_pool_worker.ts", import.meta.url);
     let worker: Worker;
     try {
@@ -230,61 +210,33 @@ export class PluginStoragePool {
       console.error("[plugin-host] storage pool worker spawn failed:", error);
       return undefined;
     }
-    const member: PoolMember = {
-      worker,
-      plugins: new Set(),
-      pending: new Map(),
-      terminated: false,
-    };
-    worker.onmessage = (event: MessageEvent) => this.#onMemberMessage(member, event);
-    worker.onerror = (event) => this.#onMemberError(member, event);
-    this.#members.push(member);
-    return member;
-  }
-
-  #onMemberMessage(member: PoolMember, event: MessageEvent): void {
-    const frame = event.data as { type?: string; sab?: unknown };
-    if (frame?.type === STORAGE_ACK_FRAME_TYPE && frame.sab instanceof SharedArrayBuffer) {
-      member.pending.delete(frame.sab);
-    }
-  }
-
-  #onMemberError(member: PoolMember, event: ErrorEvent): void {
-    console.error(
-      `[plugin-host] storage pool worker crashed: ${event.message}; failing ` +
-        `${member.pending.size} pending op(s) and rebinding ${member.plugins.size} plugin(s).`,
-    );
-    event.preventDefault?.();
-    this.#failMember(member, new Error("The storage pool worker crashed."));
-  }
-
-  #failMember(member: PoolMember, error: Error): void {
-    member.terminated = true;
-    try {
-      member.worker.terminate();
-    } catch {
-      // Already gone.
-    }
-    for (const [sab, pending] of member.pending) {
-      this.#mailboxes.delete(sab);
-      let mailbox: StorageMailbox | undefined;
-      try {
-        mailbox = storageMailboxFor(sab);
-      } catch {
-        continue;
+    worker.onmessage = ({ data }) => {
+      if (data?.type === STORAGE_ACK_FRAME_TYPE) this.#pool.acknowledge(worker, data.receipt);
+      if (data?.type === STORAGE_CLOSED_FRAME_TYPE && this.#closing.has(worker)) {
+        this.#retire(worker);
       }
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      console.error("[plugin-host] storage pool worker crashed");
+      this.#retire(worker);
+    };
+    worker.onmessageerror = () => this.#retire(worker);
+    return worker;
+  }
+
+  #retire(worker: Worker): void {
+    worker.onmessage = worker.onerror = worker.onmessageerror = null;
+    worker.terminate();
+    for (const { pluginId, mailbox } of this.#pool.retire(worker)) {
       writeStorageResponse(mailbox, {
         ok: false,
         name: "StorageError",
-        message: `${error.message} (plugin '${pending.pluginId}')`,
+        message: `The storage pool worker crashed or stopped (plugin '${pluginId}').`,
       });
     }
-    member.pending.clear();
-    for (const pluginId of member.plugins) {
-      const bound = this.#bindings.get(pluginId);
-      if (bound === member) this.#bindings.delete(pluginId);
-    }
-    member.plugins.clear();
+    this.#closing.get(worker)?.();
+    this.#closing.delete(worker);
   }
 
   #failPending(pluginId: string, mailbox: StorageMailbox, error: unknown): void {
@@ -294,37 +246,5 @@ export class PluginStoragePool {
       message: `The storage op for plugin '${pluginId}' could not be forwarded: ` +
         `${error instanceof Error ? error.message : String(error)}`,
     });
-  }
-
-  async #closeMember(member: PoolMember): Promise<void> {
-    await new Promise<void>((resolve) => {
-      const onClosed = (event: MessageEvent): void => {
-        if ((event.data as { type?: string } | null)?.type === STORAGE_CLOSED_FRAME_TYPE) {
-          clearTimeout(timeout);
-          member.worker.removeEventListener("message", onClosed);
-          resolve();
-        }
-      };
-      const timeout = setTimeout(() => {
-        member.worker.removeEventListener("message", onClosed);
-        resolve();
-      }, 1_000);
-      member.worker.addEventListener("message", onClosed);
-      member.worker.postMessage({ type: STORAGE_CLOSE_FRAME_TYPE });
-    });
-  }
-
-  #terminate(member: PoolMember): void {
-    if (member.terminated) return;
-    member.terminated = true;
-    try {
-      member.worker.terminate();
-    } catch {
-      // Already gone.
-    }
-    // Terminating is crash-equivalent for SQLite (WAL recovery on reopen);
-    // any still-pending frames belong to realms that are being torn down
-    // with the host.
-    member.pending.clear();
   }
 }

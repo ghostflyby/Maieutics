@@ -34,6 +34,7 @@ const scope = self as unknown as {
 scope.onmessage = (event: MessageEvent) => {
   const frame = event.data as {
     type?: string;
+    receipt?: number;
     sab?: unknown;
     pluginId?: unknown;
     dataDir?: unknown;
@@ -48,7 +49,7 @@ scope.onmessage = (event: MessageEvent) => {
       return;
     }
     const sab: SharedArrayBuffer = frame.sab;
-    scope.postMessage({ type: STORAGE_ACK_FRAME_TYPE, sab });
+    scope.postMessage({ type: STORAGE_ACK_FRAME_TYPE, receipt: frame.receipt });
     engine.handle(frame.pluginId, frame.dataDir, sab);
     return;
   }

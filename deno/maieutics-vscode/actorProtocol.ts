@@ -19,13 +19,9 @@ import type {
   StructuredInput,
 } from "../maieutics-frontend/frontendInput.ts";
 import type {
-  ContextUsage,
-  PlanState,
   PluginInfo,
   PluginViewRequest,
   PluginViewResponse,
-  SessionProfile,
-  UsageSummary,
 } from "../maieutics-frontend/frontendProtocol.ts";
 import type { ComposerContextCatalog } from "../maieutics-ui/core/completion.ts";
 import type { DraftSnapshot } from "../maieutics-ui/core/draft.ts";
@@ -53,9 +49,6 @@ export interface ReadyState {
   admissionUnknown: boolean;
   history: boolean;
   management: boolean;
-  context?: ContextUsage;
-  usage?: UsageSummary;
-  plan?: PlanState;
 }
 
 export type ContextChoice = InputContext | { kind: "file"; handle: string; name: string };
@@ -116,12 +109,13 @@ export type SessionSurface = {
     attempt: string,
     signal?: AbortSignal,
   ): Rpc<InputContext>;
+  revokeUpload(attempt: string): Rpc<void>;
   prepareUpload(
     name: string,
     mediaType: string,
     size: number | undefined,
     signal?: AbortSignal,
-  ): Rpc<{ url: string }>;
+  ): Rpc<{ url: string; grant: string; attempt: string; name: string; mediaType: string }>;
   uploadUri(uri: string, signal?: AbortSignal): Rpc<InputContext>;
   complete(text: string, cursor: number, signal?: AbortSignal): Rpc<CommandCompletion>;
   queue(signal?: AbortSignal): Rpc<QueueRecovery | undefined>;
@@ -159,12 +153,7 @@ export type RenderingSurface = {
 /** Host-to-Webview events and rendering responses. */
 export type ViewSurface = {
   frame(value: ViewFrame): Promise<void>;
-  draft(value: unknown): Promise<void>;
   failure(value: { message: string; code?: string }): Promise<void>;
-  profile(value: SessionProfile): Promise<void>;
-  context(value: ContextUsage): Promise<void>;
-  usage(value: UsageSummary | null): Promise<void>;
-  plan(value: PlanState | null): Promise<void>;
   plugin(value: string): Promise<void>;
   presentation(value: OutputResponse): Promise<void>;
   form(value: FormRendererMessage): Promise<void>;
@@ -177,6 +166,7 @@ export type ConversationActors = {
   forms: FormSurfaceActions;
   rendering: RenderingSurface;
   view: ViewSurface;
+  live: { subscribe(): import("./liveState.ts").LiveRefs };
 };
 
 /** Envelope key shared by both transports; never appears in view protocol messages. */

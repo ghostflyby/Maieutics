@@ -246,6 +246,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/agent/sessions/{sessionId}/turns", HandleTurn);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/turns/{runId}/continue", HandleContinueTurn);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/objects", HandleIngestObject);
+        frontend.MapPost("/v1/agent/sessions/{sessionId}/uploads/{viewId:guid}", IssueUpload);
+        frontend.MapDelete("/v1/agent/sessions/{sessionId}/uploads/{viewId:guid}", RevokeUploads);
+        endpoints.MapMethods("/attachment-upload", ["POST", "OPTIONS"], ReceiveUploadAsync);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/queue", HandleGetQueue);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/queue", HandleEnqueueTurns);
         frontend.MapDelete("/v1/agent/sessions/{sessionId}/queue/{itemId}", HandleDeleteQueuedItem);
@@ -964,11 +967,14 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     /// library and answers the content address the marker grammar references. The session
     /// must exist; the ingest bound is enforced server-side with a typed 400 rather than a
     /// transport-level abort.</summary>
-    private async Task HandleIngestObject(HttpContext context, string sessionId)
+    private Task HandleIngestObject(HttpContext context, string sessionId) =>
+        IngestAsync(context, sessionId, _service.MaxIngestBytes, context.RequestAborted);
+
+    private async Task IngestAsync(HttpContext context, string sessionId, long limit, CancellationToken cancellationToken)
     {
         try
         {
-            if (context.Request.ContentLength is { } declared && declared > _service.MaxIngestBytes)
+            if (context.Request.ContentLength is { } declared && declared > limit)
                 throw Oversized();
 
             // Kestrel's own body cap would end the request as a bare 413 before the typed
@@ -977,8 +983,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 is { } bodySize)
                 bodySize.MaxRequestBodySize = null;
 
-            await using var bounded = new BoundedBodyStream(context.Request.Body, _service.MaxIngestBytes, Oversized());
-            var uploaded = await _service.IngestObjectAsync(sessionId, bounded, context.RequestAborted)
+            await using var bounded = new BoundedBodyStream(context.Request.Body, limit, Oversized());
+            var uploaded = await _service.IngestObjectAsync(sessionId, bounded, cancellationToken)
                 .ConfigureAwait(false);
             context.Response.StatusCode = StatusCodes.Status200OK;
             await context.Response.WriteAsJsonAsync(

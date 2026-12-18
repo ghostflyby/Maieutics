@@ -135,7 +135,6 @@ internal readonly record struct ReplDeriveOutcome(bool Failed, string Message, i
 internal sealed partial class PluginHostManager
     : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource, ICompactionPromptSource, ISessionTitleSource
 {
-    private readonly string _pluginsRoot;
     private readonly string _pluginDataRoot;
     private readonly string _socketPath;
     private readonly IMcpWorkspaceRootsSource? _workspaceRootsSource;
@@ -173,7 +172,8 @@ internal sealed partial class PluginHostManager
         _loggerFactory = loggerFactory ?? throw new ArgumentNullException(nameof(loggerFactory));
         _modules = modules ?? throw new ArgumentNullException(nameof(modules));
         _denoOptions = denoOptions ?? throw new ArgumentNullException(nameof(denoOptions));
-        _includeBuiltInPlugins = includeBuiltInPlugins;
+        _discovery = new PluginDiscovery(pluginsRoot, denoOptions.Executable, modules, includeBuiltInPlugins,
+            manifestVariables, logger);
         _windowsPipeName = windowsPipeBootstrap?.PipeName;
         _sessionRegistry = sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
         _broker = broker;
@@ -186,7 +186,6 @@ internal sealed partial class PluginHostManager
         _approvals = new PluginApprovalCoordinator(_gate, _reconcile, _descriptors, pluginDataRoot,
             pluginApprovalsPath, _timeProvider, _logger, InvalidatePluginViewsLock,
             blocked => ApplyApprovalSnapshotAsync(blocked));
-        _pluginsRoot = pluginsRoot;
         _pluginDataRoot = pluginDataRoot;
         _socketPath = socketPath;
         _workspaceRootsSource = workspaceRootsSource;
@@ -194,8 +193,8 @@ internal sealed partial class PluginHostManager
         _skillCatalog = skillCatalog;
         _manifestVariables = manifestVariables;
         _workspaceRootAccessor = workspaceRootAccessor;
-        _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, _pluginsRoot, _manifestVariables,
-            _timeProvider, _logger, _approvals, _descriptors, RegistryChanged, ReloadChangedPluginAsync,
+        _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, pluginsRoot, _manifestVariables,
+            _timeProvider, _logger, _approvals, _descriptors, _discovery.RegistryChanged, ReloadChangedPluginAsync,
             () => _stopping is not null || _externallyStopped, EnsureStoppedAsync, StartNextGenerationLock);
         _capabilities = new PluginCapabilityDispatcher(_connection, _logger, IsCapabilityGranted,
             () => _skillsDelivery, workspaceCapabilities, modelCapabilities, sessionCapabilities, memoryCapabilities);
@@ -219,7 +218,7 @@ internal sealed partial class PluginHostManager
     internal static TimeSpan PluginReloadDebounce => PluginWatcherReloadCoordinator.PluginReloadDebounce;
 
     private readonly DenoReplOptions _denoOptions;
-    private readonly bool _includeBuiltInPlugins;
+    private readonly PluginDiscovery _discovery;
     private readonly string? _windowsPipeName;
     private readonly List<PluginDescriptor> _descriptors = [];
     private PluginHttpGatewayPayload? _httpGateway;
@@ -554,7 +553,7 @@ internal sealed partial class PluginHostManager
         if (!_contributionsEnabled) return null;
         lock (_gate)
         {
-            return _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)?.UiForm;
+            return GetUiFormTemplateLock(pluginId);
         }
     }
 
@@ -653,7 +652,7 @@ internal sealed partial class PluginHostManager
             // Discovery waits on child processes and touches no gated state, so it runs
             // before the lifecycle gate. Holding that gate across it blocked GetStatus for
             // the whole scan (the gate is also what serializes startup against dispose).
-            var plan = await DiscoverPluginsAsync(cancellationToken).ConfigureAwait(false);
+            var plan = await _discovery.DiscoverPluginsAsync(_watcher, cancellationToken).ConfigureAwait(false);
 
             // The host generation's live-child slot (the test process gate): acquired
             // asynchronously out here — never inside the lifecycle lock, which must not
@@ -856,69 +855,7 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    /// <summary>The plugin set discovery resolved, ready to publish. Discovery shells out to
-    /// the Deno toolchain and the npm/jsr registries, so it is deliberately separate from
-    /// <see cref="Start"/>: it runs outside both the lifecycle gate and the state gate, and
-    /// only its result is published under them.</summary>
-    private readonly record struct PluginStartupPlan(
-        IReadOnlyList<PluginDescriptor> Enabled,
-        PluginImportMergeResult ImportMerge,
-        HashSet<string> LocalRoots,
-        HashSet<string> LocalProcessIsolatedRoots,
-        bool LocalWorkers);
-
-    /// <summary>Resolves the plugin set from the plugins root. Waits on child processes for up
-    /// to a minute per registry entry, and touches none of the gated state, so callers must run
-    /// it before taking <c>lifecycleGate</c> or <c>gate</c>: holding either across the scan
-    /// stalls every control-plane reader — status, registrations, and each control-bus frame —
-    /// and spends a thread-pool thread on blocking waits inside async startup.</summary>
-    private async Task<PluginStartupPlan> DiscoverPluginsAsync(CancellationToken cancellationToken)
-    {
-        EnsurePluginsRoot();
-        var localRoots = _watcher.ScanLocalPluginRoots(out var localWorkers, out var localProcessIsolatedRoots);
-        var builtIn = ScanBuiltInPlugins();
-        var scanned = new List<PluginDescriptor>(builtIn);
-        scanned.AddRange(await ScanPluginsAsync(cancellationToken).ConfigureAwait(false));
-        var graph = PluginDependencyGraph.Validate(scanned);
-        foreach (var exclusion in graph.Exclusions)
-        {
-            _logger.LogWarning(
-                "Plugin '{PluginId}' is excluded: {Reason} — {Detail}.",
-                exclusion.PluginId,
-                exclusion.Reason,
-                exclusion.Detail);
-        }
-
-        var importMerge = PluginImportMerger.Merge(graph.Enabled, PluginHostModule.ReservedImportKeys);
-        foreach (var warning in importMerge.Warnings)
-        {
-            _logger.LogWarning("Plugin import merge: {Warning}.", warning);
-        }
-
-        foreach (var exclusion in importMerge.Exclusions)
-        {
-            _logger.LogWarning(
-                "Plugin '{PluginId}' is excluded: {Reason} — {Detail}.",
-                exclusion.PluginId,
-                exclusion.Reason,
-                exclusion.Detail);
-        }
-
-        var enabled = graph.Enabled
-            .Where(plugin => !importMerge.ExcludedPluginIds.Contains(plugin.Id))
-            .ToArray();
-        // The enabled list preserves the dependency-topological wave order, which is
-        // the responsibility-chain order for MCP adjusters (ADR 0034).
-        _pluginOrder = enabled.Select(static plugin => plugin.Id).ToArray();
-        return new PluginStartupPlan(
-            enabled,
-            importMerge,
-            localRoots,
-            localProcessIsolatedRoots,
-            localWorkers);
-    }
-
-    private void Start(PluginStartupPlan plan, ChildSlotLease? hostSlot)
+    private void Start(PluginDiscovery.PluginStartupPlan plan, ChildSlotLease? hostSlot)
     {
         // The contribution engine exists before any generation state is published, so
         // the generation reset and the start seed below both reach it.
@@ -929,6 +866,7 @@ internal sealed partial class PluginHostManager
         // never observe a half-replaced registry.
         lock (_gate)
         {
+            _pluginOrder = plan.Enabled.Select(static plugin => plugin.Id).ToArray();
             _watcher.SetSnapshotLock(plan.LocalRoots, plan.LocalProcessIsolatedRoots, plan.LocalWorkers);
             _descriptors.Clear();
             _descriptors.AddRange(plan.Enabled);
@@ -1012,43 +950,6 @@ internal sealed partial class PluginHostManager
         BumpGenerationEpoch();
     }
 
-    /// <summary>Creates the plugins root on first start as an empty deno project skeleton:
-    /// a <c>deno.json</c> (package identity + SDK import mapping) and a <c>maieutics.json</c>
-    /// with no entrypoints. The directory is idempotent — an existing user project is never
-    /// overwritten.</summary>
-    private void EnsurePluginsRoot()
-    {
-        if (Directory.Exists(_pluginsRoot)) return;
-
-        Directory.CreateDirectory(_pluginsRoot);
-        var denoJson = Path.Combine(_pluginsRoot, "deno.json");
-        if (!File.Exists(denoJson))
-            File.WriteAllText(
-                denoJson,
-                """
-                {
-                  "name": "@maieutics/plugins",
-                  "version": "0.1.0",
-                  "imports": {
-                    "@maieutics/plugin-sdk": "jsr:@maieutics/plugin-sdk@^0.3"
-                  }
-                }
-                """);
-        var manifestPath = Path.Combine(_pluginsRoot, "maieutics.json");
-        if (!File.Exists(manifestPath))
-            File.WriteAllText(
-                manifestPath,
-                """
-                {
-                  "isolation": "auto",
-                  "entrypoints": {}
-                }
-                """);
-        _logger.LogInformation(
-            "Created the plugin directory '{PluginsRoot}' with an empty deno project skeleton.",
-            _pluginsRoot);
-    }
-
     private void StartDynamicMcpCoordinator()
     {
         _adjustmentChain = new McpAdjustmentChain(
@@ -1100,10 +1001,6 @@ internal sealed partial class PluginHostManager
     internal void StopPluginWatcher() => _watcher.Stop();
     internal void OnPluginFileChanged(object sender, FileSystemEventArgs args) => _watcher.OnPluginFileChanged(sender, args);
     internal void OnApprovalFileChanged(object sender, FileSystemEventArgs args) => _watcher.OnApprovalFileChanged(sender, args);
-
-    private bool RegistryChanged() =>
-        !_registryInputs.SequenceEqual(RegistryImports()) ||
-        (_registryInputs.Length > 0 && _registryLock != File.GetLastWriteTimeUtc(Path.Combine(_pluginsRoot, "deno.lock")));
 
     private Task? StartNextGenerationLock()
     {
@@ -1425,7 +1322,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
-            return _contributions.ActiveDescriptors.Where(item => IsPluginActiveLock(item.Id))
+            return PublishedDescriptorsLock()
                 .SelectMany(item => item.Extensions)
                 .Where(item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
                 .Select(item => SandboxProfileContributionKind.Parse(item.Data)).ToArray();
@@ -1440,7 +1337,7 @@ internal sealed partial class PluginHostManager
         {
             if (_contributionsEnabled == enabled) return;
             _contributionsEnabled = enabled;
-            _contributions.RefreshEnablementLock(ActiveDescriptorsLock());
+            _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
         }
         BumpGenerationEpoch();
         _skillCatalog?.SetPluginContributionsEnabled(enabled);
@@ -1468,7 +1365,7 @@ internal sealed partial class PluginHostManager
         }
 
         ContributionFrameInput? frame;
-        lock (_gate) frame = _contributions.RefreshEnablementLock(ActiveDescriptorsLock());
+        lock (_gate) frame = _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
         if (frame is not null)
             _contributions.OnRegistryFrame(frame);
         BumpGenerationEpoch();
@@ -1488,6 +1385,10 @@ internal sealed partial class PluginHostManager
     {
         lock (_gate) return IsPluginDisabledLock(pluginId);
     }
+
+    private bool IsPluginActiveLock(PluginDescriptor descriptor) =>
+        !IsApprovalBlockedLock(descriptor.Id) &&
+        (!descriptor.IsBuiltIn || Volatile.Read(ref _pluginEnabledResolver)?.Invoke(descriptor.Id) != false);
 
     private bool IsPluginActiveLock(string pluginId) =>
         !IsApprovalBlockedLock(pluginId) && !IsPluginDisabledLock(pluginId);
@@ -1684,125 +1585,6 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    private readonly PluginRegistryResolver _registryResolver = new();
-    private PluginImportEntry[] _registryInputs = [];
-    private DateTime _registryLock;
-
-    private PluginImportEntry[] RegistryImports() => PluginManifest.ReadImports(_pluginsRoot)
-        .Where(entry => entry.Value.StartsWith("jsr:", StringComparison.Ordinal) ||
-                        entry.Value.StartsWith("npm:", StringComparison.Ordinal))
-        .ToArray();
-
-    private async Task<List<PluginDescriptor>> ScanPluginsAsync(CancellationToken cancellationToken)
-    {
-        // The plugins root always exists (EnsurePluginsRoot ran in Start): it is
-        // itself the plugin project. Its maieutics.json declares its own
-        // entrypoints (empty in the skeleton), and its deno.json imports declare
-        // the installed plugins (local file/workspace packages whose directory
-        // carries a maieutics.json). jsr:/npm: imports are resolved by the Deno
-        // toolchain at install time, not by the kernel.
-        var result = new List<PluginDescriptor>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        void AddDescriptor(PluginDescriptor descriptor)
-        {
-            if (seen.Add(descriptor.Id))
-            {
-                result.Add(descriptor);
-                _logger.LogInformation(
-                    "Discovered Maieutics plugin '{PluginName}' with {WorkerCount} worker entrypoint(s).",
-                    descriptor.Name,
-                    descriptor.Workers.Count);
-            }
-        }
-
-        foreach (var descriptor in ScanProject(_pluginsRoot))
-        {
-            AddDescriptor(descriptor);
-        }
-
-        _registryLock = File.GetLastWriteTimeUtc(Path.Combine(_pluginsRoot, "deno.lock"));
-        var inputs = RegistryImports();
-        var resolved = await _registryResolver.ResolveAsync(inputs, _denoOptions.Executable,
-            _pluginsRoot, cancellationToken).ConfigureAwait(false);
-        _registryInputs = inputs;
-        foreach (var entry in resolved)
-        {
-            if (entry.Descriptor is not null) AddDescriptor(entry.Descriptor);
-            foreach (var diagnostic in entry.Diagnostics)
-                _logger.LogWarning("{Diagnostic}.", LogText.Escape(diagnostic));
-        }
-        return result;
-    }
-
-    /// <summary>Discovers the embedded built-in plugin packages materialized by
-    /// <see cref="PluginHostModule" />. They join discovery before user plugins under the
-    /// reserved <c>builtin:</c> id namespace; manifests cannot opt into that identity.</summary>
-    private List<PluginDescriptor> ScanBuiltInPlugins()
-    {
-        var result = new List<PluginDescriptor>();
-        if (!_includeBuiltInPlugins) return result;
-        var directory = _modules.BuiltinPluginsDirectory;
-        if (!Directory.Exists(directory)) return result;
-
-        foreach (var pluginDirectory in Directory.EnumerateDirectories(directory)
-                     .OrderBy(static path => Path.GetFileName(path), StringComparer.Ordinal))
-        {
-            if (!File.Exists(Path.Combine(pluginDirectory, "maieutics.json"))) continue;
-            if (!PluginManifest.TryLoadBuiltIn(pluginDirectory, out var descriptor, out var error))
-            {
-                _logger.LogWarning(
-                    "Built-in plugin directory '{Directory}' failed to load and is skipped ({Failure}).",
-                    pluginDirectory,
-                    error);
-                continue;
-            }
-
-            result.Add(descriptor);
-            _logger.LogInformation(
-                "Discovered built-in Maieutics plugin '{PluginId}' with {WorkerCount} worker entrypoint(s).",
-                descriptor.Id,
-                descriptor.Workers.Count);
-        }
-
-        return result;
-    }
-
-    /// <summary>Scans one plugin project directory: itself, plus its imports-declared local plugins.</summary>
-    private List<PluginDescriptor> ScanProject(string projectDirectory)
-    {
-        var result = new List<PluginDescriptor>();
-        AddScannedDescriptor(result, projectDirectory);
-
-        foreach (var importTarget in PluginManifest.ReadLocalImportTargets(projectDirectory))
-        {
-            var packageDirectory = Path.GetDirectoryName(importTarget);
-            if (packageDirectory is null || !Directory.Exists(packageDirectory)) continue;
-            AddScannedDescriptor(result, packageDirectory);
-        }
-        return result;
-    }
-
-    /// <summary>Adds one scanned plugin directory when it loads and does not require
-    /// process isolation. A directory that carries declarations (maieutics.json or an
-    /// mcp.json data file) but fails to load is an authoring error, so it degrades
-    /// visibly instead of silently disappearing from the plugin set.</summary>
-    private void AddScannedDescriptor(List<PluginDescriptor> result, string directory)
-    {
-        if (!PluginManifest.TryLoad(directory, _manifestVariables, out var descriptor, out var error))
-        {
-            if (File.Exists(Path.Combine(directory, "maieutics.json")) ||
-                File.Exists(Path.Combine(directory, "mcp.json")))
-                _logger.LogWarning(
-                    "Plugin directory '{Directory}' failed to load and is skipped ({Failure}).",
-                    directory,
-                    error);
-            return;
-        }
-
-        if (!RequiresProcessIsolation(descriptor)) result.Add(descriptor);
-    }
-
     internal static bool RequiresProcessIsolation(PluginDescriptor descriptor)
     {
         return string.Equals(descriptor.Isolation, "process", StringComparison.OrdinalIgnoreCase) ||
@@ -1862,8 +1644,11 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    private IEnumerable<PluginDescriptor> ActiveDescriptorsLock() =>
-        _contributionsEnabled ? _descriptors.Where(item => IsPluginActiveLock(item.Id)) : [];
+    private IEnumerable<PluginDescriptor> PublishedDescriptorsLock() =>
+        _contributions.ActiveDescriptors.Where(IsPluginActiveLock);
+
+    private IEnumerable<PluginDescriptor> DescriptorsForPublicationLock() =>
+        _contributionsEnabled ? _descriptors.Where(IsPluginActiveLock) : [];
 
     private void ReconcileDescriptorsLock() =>
         _contributions.ReconcileDescriptorsLock(_descriptors.Where(item => !IsApprovalBlockedLock(item.Id)),
@@ -2308,7 +2093,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             _httpGateway = payload.HttpGateway;
-            frame = _contributions.ApplyRegistryLock(payload, ActiveDescriptorsLock(), IsApprovalBlockedLock);
+            frame = _contributions.ApplyRegistryLock(payload, DescriptorsForPublicationLock(), IsApprovalBlockedLock);
         }
 
         _logger.LogInformation(

@@ -9,7 +9,7 @@ This document describes the architecture of the Actor runtime, plugin SDK, VS Co
   - **VS Code Extension Host ↔ Webview**: Both sides are trusted Maieutics JS/TS runtimes; consolidating their `postMessage` IPC onto a single `createActorConnection` eliminates hand-rolled untyped request tables, duplicated correlation layers, and the loopback form WebSocket hop.
 - **Boundaries outside this phase**:
   - **C# Kestrel ↔ JS frontends** stay on HTTP/SSE/WebSocket without introducing a C# Actor runtime.
-  - **Untrusted or relayed JS boundaries** (Protected Component Worker, sandboxed plugin page `iframe`, and Kestrel-relayed Plugin Worker ↔ Frontend channels) stay unchanged for now and are tracked in [Deferred JS Actor Boundaries](../deferred-js-actor-boundaries.md). Optional deferred refinements from this refactoring are tracked in [Actor Runtime & Host Deferred Follow-Ups](../actor-and-host-follow-ups.md).
+  - **Untrusted or relayed JS boundaries** (Protected Component Worker, sandboxed plugin page `iframe`, and Kestrel-relayed Plugin Worker ↔ Frontend channels) stay unchanged for now and are tracked in [Deferred JS Actor Boundaries](../deferred-js-actor-boundaries.md). The follow-up contracts completed after this refactoring are recorded in [Actor Runtime & Host Follow-Ups](actor-and-host-follow-ups.md).
 - **No Base64 for binary byte streams**: Binary payloads and byte streams must never be Base64-encoded inside JSON or text Actor RPC messages. Use native binary channels instead (structured-clone `Uint8Array`/`ArrayBuffer` or `Transferable` streams over `postMessage`/`MessagePort`, binary WebSocket frames, or dedicated binary HTTP streaming endpoints).
 
 ## 2. Preserving `actor-runtime` as an Extractable Package

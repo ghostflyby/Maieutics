@@ -1,6 +1,6 @@
 import type { FrontendClient } from "./client.ts";
 import { OutputRenderingBridge } from "./outputRendering.ts";
-import { AttachmentUploadGateway } from "./attachmentUploadGateway.ts";
+import { AttachmentUploads } from "./attachmentUploads.ts";
 import type { WebviewActorServer } from "./webviewActorServer.ts";
 import { UiBridgeViews } from "./uiBridge.ts";
 import { waitForStartup } from "./startupWait.ts";
@@ -19,13 +19,13 @@ interface Options {
 
 /** Owns the rendering and binary form bridges for one document generation. */
 export class ConversationPresentation {
-  private readonly uploads: AttachmentUploadGateway;
+  private readonly uploads: AttachmentUploads;
   private readonly rendering: OutputRenderingBridge;
   private readonly forms: UiBridgeViews<object>;
   private readonly owner = {};
   private closing: Promise<void> | undefined;
   constructor(private readonly options: Options) {
-    this.uploads = new AttachmentUploadGateway(options);
+    this.uploads = new AttachmentUploads(options);
     this.rendering = new OutputRenderingBridge({
       writeClipboard: options.writeClipboard,
       render: async (documentId, text, cancellation, template, vue, assistant, progressive) => {
@@ -71,18 +71,13 @@ export class ConversationPresentation {
     await this.forms.handleRendererMessage(this.owner, message);
   }
   uploadSource(): Promise<string> {
-    return this.uploads.uploadSource(this.options.signal);
+    return this.uploads.uploadSource();
   }
-  offerUpload(
-    signal: AbortSignal,
-    maxBytes: number,
-    handle: (stream: ReadableStream<Uint8Array>, signal: AbortSignal) => Promise<unknown>,
-  ): Promise<string> {
-    return this.uploads.offerUpload(
-      AbortSignal.any([signal, this.options.signal]),
-      maxBytes,
-      handle,
-    );
+  revokeUpload(attempt: string) {
+    return this.uploads.revokeAttempt(attempt);
+  }
+  offerUpload(signal: AbortSignal) {
+    return this.uploads.offerUpload(signal);
   }
   async receive(message: unknown): Promise<void> {
     if (this.options.signal.aborted) return;

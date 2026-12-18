@@ -68,9 +68,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             var result = new List<SystemPromptProviderDescriptor>();
-            foreach (var descriptor in _descriptors
-                         .Where(descriptor => !IsApprovalBlockedLock(descriptor.Id))
-                         .OrderBy(descriptor => descriptor.Id, StringComparer.Ordinal))
+            foreach (var descriptor in PublishedDescriptorsLock())
             {
                 var declarations = descriptor.Extensions
                     .Where(static entry => entry.Kind == ReplExtensionPointName.SystemPrompt)
@@ -110,15 +108,14 @@ internal sealed partial class PluginHostManager
         if (!_contributionsEnabled) return [];
         lock (_gate)
         {
-            return _contributions.ActiveDescriptors
-                .Where(descriptor => IsPluginActiveLock(descriptor.Id))
+            return PublishedDescriptorsLock()
                 .SelectMany(static descriptor => descriptor.InstructionSurfacePatterns)
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
         }
     }
 
-    /// <summary>Whether the named embedded built-in plugin is present, not approval-blocked,
+    /// <summary>Whether the named embedded built-in plugin is active,
     /// and its host is ready (or starting) with contributions enabled. Used by the host
     /// fallback for semantics that survive a missing or failed plugin host (for example the
     /// output-target instruction).</summary>
@@ -128,8 +125,8 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             if (!_contributionsEnabled) return false;
-            present = _descriptors.Any(descriptor =>
-                descriptor.Id == pluginId && descriptor.IsBuiltIn && !IsApprovalBlockedLock(descriptor.Id));
+            present = PublishedDescriptorsLock().Any(descriptor =>
+                descriptor.Id == pluginId && descriptor.IsBuiltIn);
         }
 
         if (!present) return false;
@@ -157,8 +154,7 @@ internal sealed partial class PluginHostManager
         }
         lock (_gate)
         {
-            sources = _contributions.ActiveDescriptors.Where(descriptor => IsPluginActiveLock(descriptor.Id))
-                .OrderBy(descriptor => descriptor.Id, StringComparer.Ordinal)
+            sources = PublishedDescriptorsLock()
                 .Select(descriptor => (descriptor, descriptor.Extensions
                     .Where(static entry => entry.Kind == ReplExtensionPointName.SystemPrompt)
                     .Select(TryReadProviderDeclaration)

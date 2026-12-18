@@ -32,9 +32,9 @@ previews. Binary objects retain a textual fallback. The composer remains indepen
 shares theme tokens with history.
 
 The webview receives only addressed presentation and input capabilities. The extension host owns
-authentication. Its CSP admits the extension-owned form gateway origin, and the authenticated
-compiler supplies live component code. Raw model HTML remains inert. Saved files disable network
-access and code evaluation in the webview.
+authentication. Its CSP admits the resolved Kestrel upload origin, and the authenticated compiler
+supplies live component code. Raw model HTML remains inert. Saved files disable network access and
+code evaluation in the webview.
 
 Hiding, reloading, or closing a tab releases its browser rendering and forms. The native session
 stream keeps tracking an active run through input and approval dialogs, even after the last tab
@@ -52,9 +52,9 @@ while the accepted action continues under its 30-second budget. Connection shutd
 joins those actions. Connection-owned receipts prevent repeated physical actions.
 
 Live forms use a generation-bound Actor connection to the addressed session. A one-use capability
-connects the webview to the extension-owned binary gateway on a loopback port. Remote extension
-hosts resolve the address via `vscode.env.asExternalUri`. Closing or hiding the view releases its
-connection. Saved forms display frozen state.
+authorizes an attachment upload to Kestrel over HTTP. Remote extension hosts resolve the address via
+`vscode.env.asExternalUri`. Closing or hiding the view releases its connection. Saved forms display
+frozen state.
 
 ### Display language
 
@@ -133,7 +133,7 @@ Each structured form field has an explicit **Cancel request** title button. Use 
 cancel the request; Esc only hides the dialog and preserves its values.
 
 Streamed attachments use the existing loopback network access. If the kernel rejects the attachment
-early, the gateway returns the error and cancels the unfinished transfer.
+early, the Webview receives the failure directly.
 
 Busy ordinary submissions use **Queue**; commands stay on the command path. The queue picker removes
 or clears waiting items and restores failed admission drafts. Originating recovery copies survive
@@ -168,15 +168,17 @@ connects to the executable over HTTP and WebSocket, and starts it via Node's chi
 
 Conversation assets are packaged locally. Kernel-authenticated HTTP/WebSocket activity remains in
 the extension host. Each live conversation page shares a generation-bound Actor connection with the
-extension host over `postMessage`; typed session, management, rendering and form calls plus
-frames/draft/state callbacks use it instead of a loopback socket or a hand-rolled request table.
-Attachment uploads use a separate extension-owned HTTP streaming gateway, and the webview CSP admits
-only its resolved origin; each upload URL is one-use and generation-bound instead of carrying kernel
-credentials. Copy uses the host clipboard only after the user's copy action. Vite uses build-tool
-permissions to read browser sources and dependencies, load its compiler, and write webview assets.
-The localization step reads the three source catalog directories, writes `dist/l10n/`, and removes
-the four retired generated paths under `dist/`. Build-time license staging reads the repository
-license, Actor LICENSE/NOTICE and authored `licenses/` files, and writes only `dist/licenses/`.
+extension host over `postMessage`; typed session, management, rendering and form calls plus event
+frames and ReactiveRef state updates share that connection. Attachment uploads use the kernel’s
+Kestrel listener. The extension host requests a session-bound grant for each upload and revokes the
+view’s grants when it closes. The Webview sends the grant in a dedicated header on a raw binary
+POST. URLs contain no credentials. Grants expire after 30 seconds and uploads are limited to 24 MiB
+or the kernel ingest limit, whichever is smaller. Copy uses the host clipboard only after the user's
+copy action. Vite uses build-tool permissions to read browser sources and dependencies, load its
+compiler, and write webview assets. The localization step reads the three source catalog
+directories, writes `dist/l10n/`, and removes the four retired generated paths under `dist/`.
+Build-time license staging reads the repository license, Actor LICENSE/NOTICE and authored
+`licenses/` files, and writes only `dist/licenses/`.
 
 The IDE file-system bridge receives standalone requests on the session socket even when no Agent
 turn is active, and serves them through the editor's workspace APIs under the kernel's existing

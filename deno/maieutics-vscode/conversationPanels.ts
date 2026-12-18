@@ -8,7 +8,7 @@ import {
 import type { HistoryHit, HistoryLocation } from "../maieutics-frontend/frontendConversation.ts";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
-import { MaximumAttachmentBytes, uploadAttachment, uploadAttachmentStream } from "./attachments.ts";
+import { attachmentMetadata, MaximumAttachmentBytes, uploadAttachment } from "./attachments.ts";
 import messages from "./locales/en.json" with { type: "json" };
 import { conversationChrome, escapeHtml } from "./conversationChrome.ts";
 import * as vscode from "vscode";
@@ -313,13 +313,13 @@ export class ConversationPanel {
         visible: () => panel.visible,
         title: (value) => panel.title = value,
         contextChanged: (usage) => {
-          this.actors?.notifyView("context", usage);
+          if (this.actors) this.actors.state.sources.context.value = usage;
         },
         usageChanged: (usage) => {
-          this.actors?.notifyView("usage", usage ?? null);
+          if (this.actors) this.actors.state.sources.usage.value = usage ?? null;
         },
         planChanged: (plan) => {
-          this.actors?.notifyView("plan", plan ?? null);
+          if (this.actors) this.actors.state.sources.plan.value = plan ?? null;
         },
         profilesChanged: (client) => {
           if (this.typedProfile && !this.owner.signal.aborted) {
@@ -448,6 +448,7 @@ export class ConversationPanel {
       selectPrompt: (prompt, signal) => this.run("selectPrompt", { prompt }, signal),
       upload: (handle, itemId, attempt, signal) =>
         this.run("upload", { handle, itemId, attempt }, signal),
+      revokeUpload: (attempt) => this.run("revokeUpload", { attempt }),
       prepareUpload: (name, mediaType, size, signal) =>
         this.run("prepareUpload", { name, mediaType, size }, signal),
       uploadUri: (uri, signal) => this.run("uploadUri", { uri }, signal),
@@ -479,10 +480,15 @@ export class ConversationPanel {
       return null;
     }
     if (this.snapshot) return await this.executeSnapshot(request.method, params, this.snapshot);
+    if (request.method === "revokeUpload") {
+      await this.presentation?.revokeUpload(text(params.attempt, 36));
+      return null;
+    }
     if (request.method === "draft") {
       this.draft = params.snapshot
         ? readDraftSnapshot(params.snapshot)
         : { text: text(params.text, 64_000), items: [] };
+      if (this.actors) this.actors.state.sources.draft.value = this.draft;
       if (params.saved) {
         this.savedDrafts.push(readDraftSnapshot(params.saved));
         if (this.savedDrafts.length > 8) this.savedDrafts.shift();
@@ -517,8 +523,14 @@ export class ConversationPanel {
       this.checkpointFork = capabilities.management?.checkpointFork === true &&
         session.persistenceEnabled && this.openBranch !== undefined;
       this.panel.title = session.title || "Maieutics";
-      if (this.typedProfile) await this.postProfile(session);
-      this.actors?.notifyView("draft", this.draft);
+      if (this.typedProfile) this.postProfile(session);
+      if (this.actors) {
+        const { context, usage, plan } = this.actors.state.sources;
+        context.value = session.context ?? null;
+        usage.value = session.usage ?? null;
+        plan.value = session.plan ?? null;
+      }
+      if (this.actors) this.actors.state.sources.draft.value = this.draft;
       // The native stream announces IDE capability before the browser can submit.
       await this.native?.ready(client, signal);
       this.track(this.pump(client, this.owner.signal), this.address);
@@ -526,9 +538,6 @@ export class ConversationPanel {
         admissionUnknown: this.admissionUnknown,
         history: capabilities.history?.version === 1,
         management: this.typedManagement && this.showFileDiff !== undefined,
-        context: session.context,
-        usage: session.usage,
-        plan: session.plan,
       };
     }
     if (!this.epoch) {
@@ -692,24 +701,10 @@ export class ConversationPanel {
       ) {
         throw new FrontendError("payload_too_large", 413, "File exceeds 24 MiB.");
       }
-      const leaseController = new AbortController();
-      const cancelBeforeReply = () => leaseController.abort(signal.reason);
-      signal.addEventListener("abort", cancelBeforeReply, { once: true });
-      try {
-        const url = await this.presentation.offerUpload(
-          AbortSignal.any([this.owner.signal, leaseController.signal]),
-          MaximumAttachmentBytes,
-          (stream, uploadSignal) =>
-            uploadAttachmentStream(client, this.sessionId, name, mediaType, stream, uploadSignal),
-        );
-        signal.throwIfAborted();
-        return { url };
-      } catch (error) {
-        leaseController.abort(error);
-        throw error;
-      } finally {
-        signal.removeEventListener("abort", cancelBeforeReply);
-      }
+      return {
+        ...await this.presentation.offerUpload(signal),
+        ...attachmentMetadata(name, mediaType),
+      };
     }
     if (request.method === "uploadUri") {
       if (!this.structured) {
@@ -1026,19 +1021,21 @@ export class ConversationPanel {
   ): Promise<void> {
     const stamp = ++this.profileRead;
     const session = await client.sessionInfo(this.sessionId, signal);
-    if (stamp === this.profileRead && !signal.aborted) await this.postProfile(session);
+    if (stamp === this.profileRead && !signal.aborted) this.postProfile(session);
   }
 
-  private async postProfile(
+  private postProfile(
     profile: Pick<
       import("../maieutics-frontend/frontendProtocol.ts").SessionInfo,
       "overrideProfileId" | "effectiveProfileId"
     >,
-  ): Promise<void> {
-    await this.actors?.postView("profile", {
-      overrideProfileId: profile.overrideProfileId ?? null,
-      effectiveProfileId: profile.effectiveProfileId ?? null,
-    });
+  ): void {
+    if (this.actors) {
+      this.actors.state.sources.profile.value = {
+        overrideProfileId: profile.overrideProfileId ?? null,
+        effectiveProfileId: profile.effectiveProfileId ?? null,
+      };
+    }
   }
 
   async selectModel(): Promise<void> {

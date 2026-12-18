@@ -43,14 +43,16 @@ export async function uploadAttachmentStream(
     throw new Error("File exceeds 24 MiB.");
   }
   const object = await client.uploadObject(sessionId, payload, signal);
+  return { kind: "object", sha256: object.sha256, ...attachmentMetadata(name, mediaType) };
+}
+
+export function attachmentMetadata(name: string, mediaType?: string) {
   const safeName = name.split(/[/\\]/).pop() || "file";
   const resolvedType = mediaType &&
       /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/.test(mediaType)
     ? mediaType
     : attachmentMediaType(safeName);
   return {
-    kind: "object",
-    sha256: object.sha256,
     mediaType: resolvedType,
     name: safeName,
   };

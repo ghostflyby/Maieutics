@@ -396,3 +396,5 @@ export function createActorPool<
 
   return pool;
 }
+
+export { KeyedReceiptPool } from "./keyed_pool.ts";

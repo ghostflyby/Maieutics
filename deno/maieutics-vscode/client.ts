@@ -723,6 +723,21 @@ export class FrontendClient {
   async skills(signal?: AbortSignal): Promise<{ skills: SkillChoice[] }> {
     return await this.get("/v1/skills", signal);
   }
+  async issueUpload(session: string, view: string, signal: AbortSignal): Promise<string> {
+    const response = await this.fetchJson(
+      "POST",
+      `/v1/agent/sessions/${encodeURIComponent(session)}/uploads/${view}`,
+      undefined,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    const grant = await response.text();
+    if (!/^[A-F0-9]{64}$/.test(grant)) throw new Error("Invalid attachment grant");
+    return grant;
+  }
+  async revokeUploads(session: string, view: string, signal: AbortSignal): Promise<void> {
+    await this.delete(`/v1/agent/sessions/${encodeURIComponent(session)}/uploads/${view}`, signal);
+  }
   async uploadObject(
     sessionId: string,
     payload: Uint8Array | ReadableStream<Uint8Array>,

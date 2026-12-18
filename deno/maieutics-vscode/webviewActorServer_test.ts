@@ -1,4 +1,5 @@
 /// <reference lib="deno.ns" />
+import { observeState, viewStateCodec } from "./liveState.ts";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import {
   type ActorConnection,
@@ -53,12 +54,7 @@ function viewSurface(onForm: (message: unknown) => Promise<void>): ViewSurface {
   const noop = () => Promise.resolve();
   return {
     frame: noop,
-    draft: noop,
     failure: noop,
-    profile: noop,
-    context: noop,
-    usage: noop,
-    plan: noop,
     plugin: noop,
     presentation: noop,
     form: onForm,
@@ -107,6 +103,7 @@ function fixture(
   let client: ActorConnection<ConversationActors> | undefined;
   const connectClient = () =>
     client ??= createActorConnection<ConversationActors>(clientTransport, {
+      codecs: [viewStateCodec],
       actors: {
         view: viewSurface((message) => {
           views.push(message);
@@ -291,6 +288,7 @@ Deno.test("A same-generation document reload keeps the new connection alive", as
     });
     active.transport = transport;
     return createActorConnection<ConversationActors>(transport, {
+      codecs: [viewStateCodec],
       actors: { view: viewSurface(() => Promise.resolve()) },
       signal: lifetime.signal,
     });
@@ -307,5 +305,33 @@ Deno.test("A same-generation document reload keeps the new connection alive", as
     first.close();
     second.close();
     lifetime.abort();
+  }
+});
+
+Deno.test("Live view refs deliver initial and updated state and release on abort", async () => {
+  const f = fixture();
+  try {
+    await budget(f.client.ready);
+    f.server.state.sources.draft.value = { text: "first", items: [] };
+    const refs = await budget(f.client.actor("live").subscribe());
+    assertEquals(refs.draft.value?.text, "first");
+    const seen = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const noop = () => {};
+    observeState(refs, controller.signal, {
+      profile: noop,
+      usage: noop,
+      plan: noop,
+      context: noop,
+      draft(value) {
+        if (value?.text === "second") seen.resolve();
+      },
+    });
+    f.server.state.sources.draft.value = { text: "second", items: [] };
+    await budget(seen.promise);
+    controller.abort();
+    for (const ref of Object.values(refs)) assertEquals(ref.status.value.kind, "closed");
+  } finally {
+    await f.dispose();
   }
 });

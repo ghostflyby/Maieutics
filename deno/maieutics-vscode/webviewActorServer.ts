@@ -8,6 +8,7 @@
  * the current generation (the Webview has loaded), so panel creation or a
  * background tab cannot time it out.
  */
+import { liveState, viewStateCodec } from "./liveState.ts";
 import {
   type ActorConnection,
   ActorTransportError,
@@ -33,7 +34,7 @@ export interface WebviewActorServerOptions {
   /** Handshake budget starts when the Webview is ready, not when the panel is created. */
   readonly handshakeTimeoutMs?: number;
   /** Host-owned surfaces served to the Webview. */
-  readonly actors: Omit<ConversationActors, "view">;
+  readonly actors: Omit<ConversationActors, "view" | "live">;
   /** Raw Webview delivery; the envelope is added by this endpoint. */
   post(message: unknown): void | PromiseLike<unknown>;
   readonly signal: AbortSignal;
@@ -51,7 +52,10 @@ export class WebviewActorServer {
   #closed = false;
   #closing: Promise<void> | undefined;
 
-  constructor(private readonly options: WebviewActorServerOptions) {}
+  readonly state: ReturnType<typeof liveState>;
+  constructor(private readonly options: WebviewActorServerOptions) {
+    this.state = liveState(options.signal);
+  }
 
   /** The handshake timer starts only once the Webview document is ready. */
   #start(): void {
@@ -68,7 +72,8 @@ export class WebviewActorServer {
     let connection: ActorConnection<ConversationActors>;
     try {
       connection = createActorConnection<ConversationActors>(transport, {
-        actors: this.options.actors,
+        actors: { ...this.options.actors, live: { subscribe: this.state.subscribe } },
+        codecs: [viewStateCodec],
         signal: this.options.signal,
         handshakeTimeoutMs: this.options.handshakeTimeoutMs,
         maxPendingCalls: MAX_PENDING_CALLS,
@@ -144,6 +149,7 @@ export class WebviewActorServer {
 
   dispose(): Promise<void> {
     this.#closing ??= (async () => {
+      this.state.dispose();
       const connection = this.#connection;
       if (!this.#closed && connection) {
         try {

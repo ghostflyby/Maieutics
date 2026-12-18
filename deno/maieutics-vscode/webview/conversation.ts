@@ -1,6 +1,7 @@
 /// <reference path="../../vue-shims.d.ts" />
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
+import { observeState, viewStateCodec } from "../liveState.ts";
 import { createApp, h, markRaw, reactive } from "vue";
 import messages from "../locales/en.json" with { type: "json" };
 import { localize } from "./localization.ts";
@@ -31,7 +32,7 @@ import {
 } from "./actorClients.ts";
 import { usageIndicator } from "../../maieutics-frontend/usage.ts";
 import { type DraftSnapshot, readDraftSnapshot } from "../../maieutics-ui/core/draft.ts";
-import type { InputContext, PromptChoice } from "../../maieutics-frontend/frontendInput.ts";
+import type { PromptChoice } from "../../maieutics-frontend/frontendInput.ts";
 import type {
   ContextUsage,
   PlanState,
@@ -58,15 +59,11 @@ const actorTransport = messageTransport({
   send: (frame) => vscode.postMessage(actorEnvelope(frame, config.generation)),
 });
 const connection = createActorConnection<ConversationActors>(actorTransport, {
+  codecs: [viewStateCodec],
   actors: {
     view: {
       frame: (value) => handleFrame(value),
-      draft: (value) => handleDraft(value),
       failure: (value) => handleFailure(value),
-      profile: (value) => handleProfile(value),
-      context: (value) => handleContext(value),
-      usage: (value) => handleUsage(value),
-      plan: (value) => handlePlan(value),
       plugin: (value) => handlePlugin(value),
       presentation: (value) => handlePresentation(value),
       form: (value) => handlePresentation(value),
@@ -145,6 +142,7 @@ const state = reactive<ConversationAppState>({
 
 let runtime: ConversationRuntime | undefined;
 let view: ConversationViewState | undefined;
+let locallyEdited = false;
 let draft: DraftSnapshot = { text: "", items: [] };
 let stopDraft: (() => void) | undefined;
 let frameQueue = Promise.resolve();
@@ -217,7 +215,12 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
           signal.throwIfAborted();
           const response = await fetch(prepared.url, {
             method: "POST",
-            headers: { "Content-Type": "application/octet-stream" },
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "X-Maieutics-Upload": prepared.grant,
+            },
+            redirect: "error",
+            referrerPolicy: "no-referrer",
             body: file,
             credentials: "omit",
             signal,
@@ -230,7 +233,14 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
             } catch { /* Non-JSON gateway denial. */ }
             throw new Error(message);
           }
-          return await response.json() as InputContext;
+          const { sha256 } = await response.json() as { sha256: string };
+          if (!/^[a-f0-9]{64}$/i.test(sha256)) throw new Error("Invalid attachment response");
+          return {
+            kind: "object" as const,
+            sha256,
+            name: prepared.name,
+            mediaType: prepared.mediaType,
+          };
         });
       }
     },
@@ -263,10 +273,9 @@ function handleFrame(value: ViewFrame): Promise<void> {
   return frameQueue;
 }
 
-function handleDraft(value: unknown): Promise<void> {
+function handleDraft(value: unknown): void {
   draft = typeof value === "string" ? { text: value, items: [] } : readDraftSnapshot(value);
   view?.input.restore(draft);
-  return Promise.resolve();
 }
 
 function handleFailure(value: { message: string }): Promise<void> {
@@ -275,28 +284,24 @@ function handleFailure(value: { message: string }): Promise<void> {
   return Promise.resolve();
 }
 
-function handleProfile(value: SessionProfile): Promise<void> {
+function handleProfile(value: SessionProfile): void {
   const effective = value.effectiveProfileId ?? "Default";
   state.profileVisible = true;
   state.profileText = value.overrideProfileId && value.overrideProfileId !== effective
     ? `${value.overrideProfileId} → ${effective}`
     : effective;
-  return Promise.resolve();
 }
 
-function handleContext(value: ContextUsage): Promise<void> {
+function handleContext(value: ContextUsage): void {
   state.contextText = formatContext(value);
-  return Promise.resolve();
 }
 
-function handleUsage(value: UsageSummary | null): Promise<void> {
+function handleUsage(value: UsageSummary | null): void {
   state.usageText = usageIndicator(value ?? undefined)?.text ?? "";
-  return Promise.resolve();
 }
 
-function handlePlan(value: PlanState | null): Promise<void> {
+function handlePlan(value: PlanState | null): void {
   state.plan = value ?? undefined;
-  return Promise.resolve();
 }
 
 function handlePlugin(value: string): Promise<void> {
@@ -366,6 +371,7 @@ async function apply(frame: ViewFrame): Promise<void> {
     if (!config.readonly) {
       localView.input.restore(draft);
       stopDraft = localView.subscribe(() => {
+        locallyEdited = true;
         draft = localView.input.snapshot();
         void session.draft({ snapshot: draft }).catch(fail);
       });
@@ -489,13 +495,25 @@ globalThis.addEventListener("pagehide", () => {
   owner.abort();
 }, { once: true });
 
-void session.ready().then((readyState) => {
+void session.ready().then(async (readyState) => {
   state.admissionUnknown = readyState?.admissionUnknown === true;
   state.historyEnabled = readyState?.history === true;
   state.managementEnabled = readyState?.management === true;
-  if (readyState?.context) state.contextText = formatContext(readyState.context);
-  state.usageText = usageIndicator(readyState?.usage)?.text ?? "";
-  state.plan = readyState?.plan ?? undefined;
+  if (config.readonly || owner.signal.aborted) return;
+  const refs = await connection.actor("live").subscribe();
+  observeState(refs, owner.signal, {
+    draft: (value) => {
+      if (value && !locallyEdited) handleDraft(value);
+    },
+    profile: (value) => {
+      if (value) handleProfile(value);
+    },
+    context: (value) => {
+      if (value) handleContext(value);
+    },
+    usage: handleUsage,
+    plan: handlePlan,
+  });
 }).catch((error) => {
   if (owner.signal.aborted) return;
   state.status = localize(messages.interrupted);

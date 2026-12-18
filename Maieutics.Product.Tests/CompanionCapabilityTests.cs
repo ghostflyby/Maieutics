@@ -105,7 +105,7 @@ public sealed class CompanionCapabilityTests
     {
         TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
         await using var manager = new MaieuticsAgentSessionManager(
-            new Testing.FixedProfileProvider(),
+            new FixedProfileProvider(),
             null,
             null,
             NullLogger<MaieuticsAgentSessionManager>.Instance);
@@ -182,7 +182,7 @@ public sealed class CompanionCapabilityTests
         }
 
         await using var manager = new MaieuticsAgentSessionManager(
-            new Testing.FixedProfileProvider(),
+            new FixedProfileProvider(),
             areaPath,
             family => new SqliteTranscriptStore(
                 SqliteTranscriptStore.FamilyDatabasePath(areaPath, family)),

@@ -212,7 +212,7 @@ public sealed class PluginHostIntegrationTests
         File.Move(PluginApprovalSeeds.SeedLocalPlugins(root), approvals);
         var registry = new ReplControlSessionRegistry();
         var socket = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule(new DenoExecution.DenoModuleCache(
+        var modules = new PluginHostModule(new DenoModuleCache(
             ApplicationPaths.Resolve() with { CacheRoot = Path.Combine(area.Path, "runtime-cache") }));
         // This entry exercises the real PluginHost/SDK/control bus with eager startAll and
         // registry publication deliberately absent. Kernel collection must wake the worker.

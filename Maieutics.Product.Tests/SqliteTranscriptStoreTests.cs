@@ -175,8 +175,8 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Equal([turns[0].RunId.ToString()], wireCoverage.ReplacedRunIds);
         Assert.Equal([turns[1].RunId.ToString()], wireCoverage.RetainedRunIds);
 
-        using var client = new Testing.ScriptedChatClient();
-        var profiles = new Testing.FixedProfileProvider(client);
+        using var client = new ScriptedChatClient();
+        var profiles = new FixedProfileProvider(client);
         var resumed = AgentSession.Resume(profiles, reopened, fork).GetTranscriptSnapshot();
         var branched = AgentSession.Fork(profiles, reopened, root, AgentSessionId.Create(), 3).GetTranscriptSnapshot();
         foreach (var context in new[] { resumed, branched })

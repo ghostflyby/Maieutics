@@ -10,7 +10,6 @@ internal sealed record PromptTemplateArgument(
     string? Default);
 
 internal sealed record PromptTemplateDeclaration(
-    string Source,
     string Name,
     string Description,
     IReadOnlyList<PromptTemplateArgument> Arguments,
@@ -22,7 +21,7 @@ internal sealed record PromptTemplateProviderDeclaration(
     string Description,
     IReadOnlyList<PromptTemplateArgument> Arguments);
 
-internal sealed partial class PromptTemplateContributionKind : ContributionKindContract
+internal sealed class PromptTemplateContributionKind : ContributionKindContract
 {
     public const string ExtensionKind = "PromptTemplate";
     internal const int MaximumTemplates = 32;
@@ -44,7 +43,7 @@ internal sealed partial class PromptTemplateContributionKind : ContributionKindC
 
     public override string KindName => ExtensionKind;
     public override string? DataEntryName => null;
-    public override string? ExtensionPointName => Control.ReplExtensionPointName.PromptTemplate;
+    public override string ExtensionPointName => Control.ReplExtensionPointName.PromptTemplate;
     public override bool HasComputeForm => true;
     public override bool HasPublishForm => false;
     public override string? PublishCapability => null;
@@ -154,7 +153,7 @@ internal sealed partial class PromptTemplateContributionKind : ContributionKindC
         return arguments;
     }
 
-    internal static PromptTemplateDeclaration ParseStatic(JsonElement entry, string source)
+    internal static PromptTemplateDeclaration ParseStatic(JsonElement entry)
     {
         if (entry.ValueKind != JsonValueKind.Object)
             throw new JsonException("PromptTemplate entries must be objects.");
@@ -245,7 +244,7 @@ internal sealed partial class PromptTemplateContributionKind : ContributionKindC
         if (stripped.Contains("{{", StringComparison.Ordinal) ||
             stripped.Contains("}}", StringComparison.Ordinal))
             throw new JsonException("PromptTemplate contains a malformed argument placeholder.");
-        return new PromptTemplateDeclaration(source, name, description ?? string.Empty, arguments, template);
+        return new PromptTemplateDeclaration(name, description ?? string.Empty, arguments, template);
     }
 
     internal static bool TryInterpolate(

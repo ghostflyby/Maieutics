@@ -61,7 +61,7 @@ public sealed class BuiltInPluginTests
         AssertProviderListed(false);
         Assert.Empty(harness.Manager.GetInstructionSurfacePatterns());
         var outcome = await harness.Manager.InvokeExtensionPointAsync(
-            "builtin:agents-md", "main", Maieutics.Control.ReplExtensionPointName.SystemPrompt,
+            "builtin:agents-md", "main", Control.ReplExtensionPointName.SystemPrompt,
             request: null, budget.Token);
         Assert.True(outcome.IsError);
         Assert.Equal("plugin_disabled", outcome.Code);

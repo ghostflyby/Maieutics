@@ -11,8 +11,9 @@ public sealed class DenoStartupTests
     public async Task ConcurrentReadersReuseCompleteTreesAndRecoverInterruptedWrites()
     {
         await using var area = TempArea.Create("runtime-cache");
+        var areaPath = area.Path;
         var files = new Dictionary<string, byte[]> { ["pkg/main.ts"] = [1, 2], ["pkg/lib.ts"] = [3] };
-        string Load() => DenoModuleCache.Materialize(area.Path, files);
+        string Load() => DenoModuleCache.Materialize(areaPath, files);
         var paths = await Task.WhenAll(Enumerable.Range(0, 8)
             .Select(_ => Task.Run(Load, TestContext.Current.CancellationToken)));
         var root = Assert.Single(paths.Distinct());
@@ -80,34 +81,35 @@ public sealed class DenoStartupTests
     public async Task DiscoveryBoundsParallelQueriesAndInvalidatesChangedInputs()
     {
         await using var area = TempArea.Create("registry");
+        var areaPath = area.Path;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var calls = 0;
+        var calls = new int[1];
         var token = TestContext.Current.CancellationToken;
         var resolver = new PluginRegistryResolver(async (_, name, ct) =>
         {
-            if (Interlocked.Increment(ref calls) == 4) started.TrySetResult();
+            if (Interlocked.Increment(ref calls[0]) == 4) started.TrySetResult();
             await release.Task.WaitAsync(ct);
-            return new PluginRegistryDiscovery.NpmPackageInfo(name, "1.0.0", area.Path);
+            return new PluginRegistryDiscovery.NpmPackageInfo(name, "1.0.0", areaPath);
         });
         var entries = Enumerable.Range(0, 6).Select(i => new PluginImportEntry($"p{i}", $"npm:p{i}@1", false)).ToArray();
-        Task<PluginRegistryResolver.Result[]> Scan() => resolver.ResolveAsync(entries, "deno", area.Path, token);
+        Task<PluginRegistryResolver.Result[]> Scan() => resolver.ResolveAsync(entries, "deno", areaPath, token);
         var first = Scan();
         await started.Task.WaitAsync(token);
-        var beforeRelease = Volatile.Read(ref calls);
+        var beforeRelease = Volatile.Read(ref calls[0]);
         release.TrySetResult();
         var results = await first;
         Assert.Equal(4, beforeRelease);
         for (var i = 0; i < entries.Length; i++)
             Assert.Contains(entries[i].Value, Assert.Single(results[i].Diagnostics));
         await Scan();
-        Assert.Equal(6, calls);
+        Assert.Equal(6, calls[0]);
         entries[0] = entries[0] with { Value = "npm:p0@2" };
         await Scan();
-        Assert.Equal(7, calls);
-        await File.WriteAllTextAsync(Path.Combine(area.Path, "deno.lock"), "{}", token);
+        Assert.Equal(7, calls[0]);
+        await File.WriteAllTextAsync(Path.Combine(areaPath, "deno.lock"), "{}", token);
         await Scan();
-        Assert.Equal(13, calls);
+        Assert.Equal(13, calls[0]);
     }
 
     [Fact(Timeout = 10_000)]

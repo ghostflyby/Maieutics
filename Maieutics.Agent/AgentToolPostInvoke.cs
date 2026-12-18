@@ -14,7 +14,6 @@ internal sealed record AgentToolPostInvokeTransformRequest(
     AgentSessionId SessionId,
     AgentRunId RunId,
     AgentToolCallId CallId,
-    string ProviderCallId,
     string Tool,
     JsonElement Arguments,
     string Status,

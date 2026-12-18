@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using Maieutics.Agent;
-using Maieutics.Commands;
 using Maieutics.Execution;
 using Maieutics.Prompts;
 using Maieutics.Skills;

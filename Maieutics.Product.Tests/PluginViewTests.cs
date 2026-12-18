@@ -1,6 +1,6 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Maieutics.Frontend;
-using Maieutics.Plugins;
 
 namespace Maieutics.Product.Tests;
 
@@ -41,16 +41,22 @@ public sealed class PluginViewTests
                 string? address = null, string workspace = "project") =>
                 adapter.ChangeViewAsync(plugin.Id, address ?? session, workspace, new(action, id, values), token);
             var calls = 0;
-            var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var began = new StrongBox<TaskCompletionSource>(
+                new(TaskCreationOptions.RunContinuationsAsynchronously));
+            var release = new StrongBox<TaskCompletionSource>(
+                new(TaskCreationOptions.RunContinuationsAsynchronously));
+            TaskCompletionSource Began() =>
+                began.Value ?? throw new InvalidOperationException("The test signal is uninitialized.");
+            TaskCompletionSource Release() =>
+                release.Value ?? throw new InvalidOperationException("The test signal is uninitialized.");
             manager.FormToolExecutor = async (tool, arguments, caller, cancel) =>
             {
                 Interlocked.Increment(ref calls);
                 Assert.Equal("inspect", tool);
                 Assert.Equal("hello", arguments.GetProperty("note").GetString());
                 Assert.Equal(session, caller);
-                began.TrySetResult();
-                await release.Task.WaitAsync(cancel);
+                Began().TrySetResult();
+                await Release().Task.WaitAsync(cancel);
                 return JsonSerializer.SerializeToElement(new { ok = true });
             };
             var first = (await Change("mount")).ViewId;
@@ -71,17 +77,17 @@ public sealed class PluginViewTests
                 return;
             }
             var pending = Change("submit", first);
-            await began.Task.WaitAsync(token);
+            await Began().Task.WaitAsync(token);
             await Assert.ThrowsAsync<FrontendFailureException>(() => Change("submit", first));
-            release.SetResult();
+            Release().SetResult();
             Assert.Equal("submitted", (await pending).State);
             await Assert.ThrowsAsync<FrontendFailureException>(() => Change("submit", first, values));
             Assert.Equal(1, calls);
             var third = (await Change("mount")).ViewId;
-            began = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            began.Value = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            release.Value = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             pending = Change("submit", third, values);
-            await began.Task.WaitAsync(token);
+            await Began().Task.WaitAsync(token);
             await Change("unmount", third);
             await Assert.ThrowsAsync<FrontendFailureException>(() => pending);
             var fourth = (await Change("mount")).ViewId;

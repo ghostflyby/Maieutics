@@ -1,12 +1,13 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
-using Maieutics.Frontend;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Time.Testing;
 using Maieutics.Control;
 using Maieutics.Execution;
+using Maieutics.Frontend;
 using Maieutics.Plugins;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using static Maieutics.Product.Tests.PluginProviderFixture;
 
 namespace Maieutics.Product.Tests;
@@ -31,14 +32,15 @@ public sealed class PluginProviderTests
             SeedApprovals(root.Path, approvals.Path));
         var manager = harness.Manager;
         var id = Path.GetFileName(root.Path);
-        ResourceRegistry? registry = null;
-        var provider = new PluginResourceProvider(() => manager, () => registry ?? throw new InvalidOperationException());
-        registry = new ResourceRegistry([provider]);
+        var registry = new StrongBox<ResourceRegistry?>(null);
+        var provider = new PluginResourceProvider(() => manager,
+            () => registry.Value ?? throw new InvalidOperationException());
+        registry.Value = new ResourceRegistry([provider]);
         Assert.Empty(provider.Claims);
         Register(manager, id, 0);
         Assert.Equal("issue", Assert.Single(provider.Claims).Scheme);
         const string uri = "issue://repo/123";
-        Assert.Same(provider, registry.Resolve(new Uri(uri)));
+        Assert.Same(provider, registry.Value?.Resolve(new Uri(uri)));
         var listing = provider.ListAsync(budget.Token);
         var call = await ReadInvokeAsync(harness, "ResourceProvider", budget.Token);
         Reply(manager, call, """{"value":{"resources":[{"uri":"issue://repo/123"},{"uri":"file:///tmp"},{"uri":"other://repo/456"}]}}""");
@@ -63,7 +65,7 @@ public sealed class PluginProviderTests
         Reply(manager, call, """{"value":{"text":"stale"}}""");
         await Assert.ThrowsAsync<ResourceException>(() => reading);
         await manager.RevokeAsync(id, budget.Token);
-        Assert.Null(registry.Resolve(new Uri(uri)));
+        Assert.Null(registry.Value?.Resolve(new Uri(uri)));
     }
 
     [Fact(Timeout = 60_000)]

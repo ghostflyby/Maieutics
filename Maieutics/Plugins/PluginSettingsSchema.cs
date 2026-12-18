@@ -12,8 +12,6 @@ internal sealed record PluginSettingsSchemaNode(
     double? Minimum = null,
     double? Maximum = null,
     int? MaxLength = null,
-    string? Description = null,
-    string? Title = null,
     bool WriteOnly = false,
     JsonElement? Default = null,
     IReadOnlyDictionary<string, PluginSettingsSchemaNode>? Properties = null,
@@ -55,15 +53,21 @@ internal sealed class PluginSettingsSchema
             throw new JsonException("settingsSchema must be a JSON object.");
         if (Encoding.UTF8.GetByteCount(schema.GetRawText()) > MaximumBytes)
             throw new JsonException($"settingsSchema exceeds {MaximumBytes} bytes.");
-        var properties = 0;
-        var node = ParseNode(schema, depth: 0, ref properties, isRoot: true);
+        var budget = new ParseBudget();
+        var node = ParseNode(schema, budget, isRoot: true);
         return new PluginSettingsSchema(node, schema.Clone());
     }
 
-    private static PluginSettingsSchemaNode ParseNode(JsonElement element, int depth, ref int properties,
+    private sealed class ParseBudget
+    {
+        internal int Depth;
+        internal int Properties;
+    }
+
+    private static PluginSettingsSchemaNode ParseNode(JsonElement element, ParseBudget budget,
         bool isRoot = false)
     {
-        if (depth > MaximumDepth)
+        if (budget.Depth > MaximumDepth)
             throw new JsonException("settingsSchema exceeds the maximum nesting depth.");
         if (element.ValueKind != JsonValueKind.Object)
             throw new JsonException("settingsSchema nodes must be JSON objects.");
@@ -129,21 +133,13 @@ internal sealed class PluginSettingsSchema
             maxLength = parsedLength;
         }
 
-        string? description = null;
-        if (element.TryGetProperty("description", out var descriptionElement))
-        {
-            if (descriptionElement.ValueKind != JsonValueKind.String || descriptionElement.GetString()?.Length > 1024)
-                throw new JsonException("settingsSchema 'description' must be a bounded string.");
-            description = descriptionElement.GetString();
-        }
+        if (element.TryGetProperty("description", out var descriptionElement) &&
+            (descriptionElement.ValueKind != JsonValueKind.String || descriptionElement.GetString()?.Length > 1024))
+            throw new JsonException("settingsSchema 'description' must be a bounded string.");
 
-        string? title = null;
-        if (element.TryGetProperty("title", out var titleElement))
-        {
-            if (titleElement.ValueKind != JsonValueKind.String || titleElement.GetString()?.Length > 256)
-                throw new JsonException("settingsSchema 'title' must be a bounded string.");
-            title = titleElement.GetString();
-        }
+        if (element.TryGetProperty("title", out var titleElement) &&
+            (titleElement.ValueKind != JsonValueKind.String || titleElement.GetString()?.Length > 256))
+            throw new JsonException("settingsSchema 'title' must be a bounded string.");
 
         var writeOnly = false;
         if (element.TryGetProperty("writeOnly", out var writeOnlyElement))
@@ -174,11 +170,11 @@ internal sealed class PluginSettingsSchema
             {
                 if (property.Name.Length is 0 or > 128)
                     throw new JsonException("settingsSchema property names must be 1-128 characters.");
-                properties++;
-                if (properties > MaximumProperties)
+                budget.Properties++;
+                if (budget.Properties > MaximumProperties)
                     throw new JsonException($"settingsSchema exceeds {MaximumProperties} properties.");
                 parsedProperties.Add(property.Name,
-                    ParseNode(property.Value, depth + 1, ref properties));
+                    ParseChild(property.Value, budget));
             }
 
             if (element.TryGetProperty("required", out var requiredElement))
@@ -205,10 +201,10 @@ internal sealed class PluginSettingsSchema
         {
             if (type != "array")
                 throw new JsonException("settingsSchema 'items' is valid only on array nodes.");
-            items = ParseNode(itemsElement, depth + 1, ref properties);
+            items = ParseChild(itemsElement, budget);
         }
 
-        var node = new PluginSettingsSchemaNode(type, enumValues, minimum, maximum, maxLength, description, title,
+        var node = new PluginSettingsSchemaNode(type, enumValues, minimum, maximum, maxLength,
             writeOnly, null, childProperties, required, items, additionalProperties);
 
         if (element.TryGetProperty("default", out var defaultElement))
@@ -219,6 +215,19 @@ internal sealed class PluginSettingsSchema
         }
 
         return node;
+    }
+
+    private static PluginSettingsSchemaNode ParseChild(JsonElement element, ParseBudget budget)
+    {
+        budget.Depth++;
+        try
+        {
+            return ParseNode(element, budget);
+        }
+        finally
+        {
+            budget.Depth--;
+        }
     }
 
     private static bool TryNumber(JsonElement element, out double value)
@@ -491,7 +500,7 @@ internal sealed class PluginSettingsSchema
         if (value.TryGetInt64(out _) || value.TryGetUInt64(out _)) return true;
         if (value.TryGetDecimal(out var decimalValue)) return decimalValue == decimal.Truncate(decimalValue);
         return value.TryGetDouble(out var doubleValue) && double.IsFinite(doubleValue) &&
-               Math.Truncate(doubleValue) == doubleValue;
+               double.IsInteger(doubleValue);
     }
 
     internal bool TryCoerceConfigurationPath(
@@ -502,18 +511,17 @@ internal sealed class PluginSettingsSchema
     {
         value = default;
         canonicalPath = [];
-        PluginSettingsSchemaNode? node = Root;
+        var node = Root;
         var canonical = new List<string>(path.Length);
         foreach (var segment in path)
         {
-            if (node is null || node.Type != "object" || node.Properties is null ||
+            if (node.Type != "object" || node.Properties is null ||
                 !TryGetProperty(node.Properties, segment, out var name, out var child) || child is null)
                 return false;
             canonical.Add(name);
             node = child;
         }
 
-        if (node is null) return false;
         canonicalPath = canonical.ToArray();
         return TryCoerceScalar(node, raw, out value);
     }

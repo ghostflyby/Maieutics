@@ -181,7 +181,7 @@ internal sealed partial class PluginHostManager
             }
             foreach (var declaration in declarations)
             {
-                if (declaration.Data.TryGetProperty("provider", out var provider))
+                if (declaration.Data.TryGetProperty("provider", out _))
                 {
                     if (TryReadProviderDeclaration(declaration) is { } providerDeclaration &&
                         descriptor.Workers.Any(worker => worker.ExportName == providerDeclaration.Export))

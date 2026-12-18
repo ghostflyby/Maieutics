@@ -33,12 +33,15 @@ internal sealed partial class PluginHostManager
 
     private void InvalidatePluginViewsLock()
     {
-        foreach (var (id, view) in _pluginViews.ToArray())
+        lock (_gate)
         {
-            if (IsApprovedState(_approvals.StateLock(view.Plugin)) &&
-                _approvals.FingerprintLock(view.Plugin) == view.Fingerprint) continue;
-            _pluginViews.Remove(id);
-            view.Closed.TrySetResult();
+            foreach (var (id, view) in _pluginViews.ToArray())
+            {
+                if (IsApprovedState(_approvals.StateLock(view.Plugin)) &&
+                    _approvals.FingerprintLock(view.Plugin) == view.Fingerprint) continue;
+                _pluginViews.Remove(id);
+                view.Closed.TrySetResult();
+            }
         }
     }
 

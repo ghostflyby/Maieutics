@@ -22,12 +22,12 @@ public sealed class AgentSession : IAgentSession
     private AgentTranscriptState _canonicalState;
     private string? _opening = "created";
 
-    private static async Task<bool> NotifyAsync(
+    private static async Task NotifyAsync(
         AgentLifecycleHook hook, AgentLifecycleEvent notification, CancellationToken cancellationToken)
     {
         try
         {
-            return await hook(notification, cancellationToken).ConfigureAwait(false);
+            await hook(notification, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -36,7 +36,6 @@ public sealed class AgentSession : IAgentSession
         catch (Exception)
         {
             System.Diagnostics.Trace.TraceWarning("Agent lifecycle observer failed for {0}.", notification.Event);
-            return false;
         }
     }
 
@@ -914,8 +913,7 @@ public sealed class AgentSession : IAgentSession
                     AgentTurnStopDecision decision;
                     try
                     {
-                        decision = (await turnStop(request, loopToken).ConfigureAwait(false)) ??
-                                   AgentTurnStopDecision.Accept;
+                        decision = await turnStop(request, loopToken).ConfigureAwait(false);
                         loopToken.ThrowIfCancellationRequested();
                     }
                     catch (OperationCanceledException) when (
@@ -954,16 +952,17 @@ public sealed class AgentSession : IAgentSession
                             }
                         };
                         toolState.AppendContinuationFeedback(feedbackMessage);
-                        continuationAttempt++;
+                        var nextContinuationAttempt = continuationAttempt + 1;
                         await run.WriteEventAsync(
                             sequence => new AgentTurnContinuationRequested(
                                 run.Id,
                                 sequence,
-                                continuationAttempt,
+                                nextContinuationAttempt,
                                 options.MaxTurnStopContinuations,
                                 feedback,
                                 decision.Reason),
                             cancellationToken).ConfigureAwait(false);
+                        continuationAttempt = nextContinuationAttempt;
                         requestMessages = new List<ChatMessage>(
                             prefixMessages.Count + turnMessages.Count + 1);
                         requestMessages.AddRange(prefixMessages);
@@ -1626,7 +1625,7 @@ public sealed class AgentSession : IAgentSession
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     if (options.Lifecycle is { } cancelledObserver)
-                        await NotifyAsync(cancelledObserver, ToolEvent("tool.after", "cancelled", null),
+                        await NotifyAsync(cancelledObserver, ToolEvent("tool.after", "cancelled"),
                             CancellationToken.None).ConfigureAwait(false);
                     throw;
                 }
@@ -1634,7 +1633,7 @@ public sealed class AgentSession : IAgentSession
                 {
                     await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
                     if (options.Lifecycle is { } failedObserver)
-                        await NotifyAsync(failedObserver, ToolEvent("tool.after", "failed", null),
+                        await NotifyAsync(failedObserver, ToolEvent("tool.after", "failed"),
                             CancellationToken.None).ConfigureAwait(false);
                     throw;
                 }
@@ -1642,7 +1641,7 @@ public sealed class AgentSession : IAgentSession
                 {
                     await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
                     if (options.Lifecycle is { } failedObserver)
-                        await NotifyAsync(failedObserver, ToolEvent("tool.after", "failed", null),
+                        await NotifyAsync(failedObserver, ToolEvent("tool.after", "failed"),
                             CancellationToken.None).ConfigureAwait(false);
                     throw new AgentToolInvocationException(function.Name, exception);
                 }
@@ -1653,27 +1652,25 @@ public sealed class AgentSession : IAgentSession
 
             if (options.ToolPostInvokeTransform is { } transform)
             {
-                var transformDecision = AgentToolPostInvokeTransformDecision.Keep;
+                AgentToolPostInvokeTransformDecision transformDecision;
                 try
                 {
-                    transformDecision = (await transform(
+                    transformDecision = await transform(
                         new AgentToolPostInvokeTransformRequest(
                             owner.Id,
                             run.Id,
                             record.CallId,
-                            record.ProviderCallId,
                             function.Name,
                             record.Arguments.Clone(),
                             successResult ? "succeeded" : "failed",
                             envelope.Clone()),
-                        cancellationToken).ConfigureAwait(false)) ??
-                        AgentToolPostInvokeTransformDecision.Keep;
+                        cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     if (options.Lifecycle is { } cancelledObserver)
                         await NotifyAsync(cancelledObserver,
-                            ToolEvent("tool.after", "cancelled", null),
+                            ToolEvent("tool.after", "cancelled"),
                             CancellationToken.None).ConfigureAwait(false);
                     throw;
                 }
@@ -1720,7 +1717,7 @@ public sealed class AgentSession : IAgentSession
                     await PublishTerminalFailureAsync(record.CallId, cancellationToken).ConfigureAwait(false);
                     if (options.Lifecycle is { } failedObserver)
                         await NotifyAsync(failedObserver,
-                            ToolEvent("tool.after", successResult ? "failed" : envelopeStatusLabel, null),
+                            ToolEvent("tool.after", successResult ? "failed" : envelopeStatusLabel),
                             CancellationToken.None).ConfigureAwait(false);
                     throw new AgentToolLimitExceededException(
                         nameof(AgentSessionOptions.MaxToolResultBytes),
@@ -1737,7 +1734,7 @@ public sealed class AgentSession : IAgentSession
                 {
                     if (options.Lifecycle is { } cancelledObserver)
                         await NotifyAsync(cancelledObserver,
-                            ToolEvent("tool.after", "cancelled", null),
+                            ToolEvent("tool.after", "cancelled"),
                             CancellationToken.None).ConfigureAwait(false);
                     throw;
                 }
@@ -1745,7 +1742,7 @@ public sealed class AgentSession : IAgentSession
                 {
                     if (options.Lifecycle is { } failedObserver)
                         await NotifyAsync(failedObserver,
-                            ToolEvent("tool.after", successResult ? "failed" : envelopeStatusLabel, null),
+                            ToolEvent("tool.after", successResult ? "failed" : envelopeStatusLabel),
                             CancellationToken.None).ConfigureAwait(false);
                     throw;
                 }

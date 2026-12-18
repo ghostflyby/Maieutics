@@ -151,7 +151,7 @@ public sealed class PluginSettingsAndHookContractTests
               {"name":"base","description":"Target branch.","required":false,"default":"main"}
             ],"template":"Review changes against {{base}} and cite files."}
             """);
-        var declaration = PromptTemplateContributionKind.ParseStatic(entry.RootElement, "plugin");
+        var declaration = PromptTemplateContributionKind.ParseStatic(entry.RootElement);
         Assert.True(PromptTemplateContributionKind.TryInterpolate(
             declaration, new Dictionary<string, string>(), out var defaulted, out _));
         Assert.Equal("Review changes against main and cite files.", defaulted);
@@ -164,11 +164,11 @@ public sealed class PluginSettingsAndHookContractTests
         using var invalid = JsonDocument.Parse(
             """{"name":"BadName","template":"hello"}""");
         Assert.Throws<JsonException>(() =>
-            PromptTemplateContributionKind.ParseStatic(invalid.RootElement, "plugin"));
+            PromptTemplateContributionKind.ParseStatic(invalid.RootElement));
         using var undeclared = JsonDocument.Parse(
             """{"name":"review","template":"Review {{missing}}."}""");
         Assert.Throws<JsonException>(() =>
-            PromptTemplateContributionKind.ParseStatic(undeclared.RootElement, "plugin"));
+            PromptTemplateContributionKind.ParseStatic(undeclared.RootElement));
     }
 
     [Fact(Timeout = 60_000)]
@@ -411,7 +411,7 @@ public sealed class PluginSettingsAndHookContractTests
         Assert.NotNull(hook);
         using var envelope = JsonDocument.Parse("""{"status":"ok","value":"SECRET"}""");
         var pending = hook(new AgentToolPostInvokeTransformRequest(
-            AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(), "provider-call",
+            AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(),
             "tool", JsonDocument.Parse("""{"x":1}""").RootElement, "succeeded", envelope.RootElement.Clone()),
             budget.Token);
         var invoke = await ReadInvokeAsync(harness, "AgentToolPostInvoke", budget.Token);
@@ -427,7 +427,7 @@ public sealed class PluginSettingsAndHookContractTests
 
         using var invalidEnvelope = JsonDocument.Parse("""{"status":"ok","value":"SECRET-2"}""");
         pending = hook(new AgentToolPostInvokeTransformRequest(
-            AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(), "provider-call-2",
+            AgentSessionId.Create(), AgentRunId.Create(), AgentToolCallId.Create(),
             "tool", JsonDocument.Parse("""{"x":2}""").RootElement, "succeeded", invalidEnvelope.RootElement.Clone()),
             budget.Token);
         invoke = await ReadInvokeAsync(harness, "AgentToolPostInvoke", budget.Token);

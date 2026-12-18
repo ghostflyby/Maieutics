@@ -1,13 +1,10 @@
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Control;
-using Maieutics.DenoRepl;
 using Maieutics.Execution;
 using Maieutics.Plugins;
 using Maieutics.Prompts;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Product.Tests;
 
@@ -310,7 +307,7 @@ public sealed class BuiltInPromptPluginTests
         Assert.EndsWith("…", text, StringComparison.Ordinal);
     }
 
-    private static async Task<IReadOnlyList<Maieutics.Plugins.Contributions.SystemPromptContribution>>
+    private static async Task<IReadOnlyList<Plugins.Contributions.SystemPromptContribution>>
         PromptEntriesAsync(PluginHostManager manager, string workspaceRoot, CancellationToken cancellationToken)
     {
         var context = PromptComposeContext.Create(

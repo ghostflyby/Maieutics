@@ -157,13 +157,7 @@ internal sealed class PluginSessionCapabilities(
                 truncated = true;
                 (userText, assistantText) = TruncateTurn(userText, assistantText, remaining);
                 if (userText.Length + assistantText.Length == 0)
-                {
-                    if (remaining <= 0) break;
-                    result.Add(new PluginSessionTurn(
-                        turn.RunId.ToString(), userText, assistantText,
-                        turn.Messages.LastOrDefault()?.CreatedAt));
                     break;
-                }
             }
 
             remaining -= userText.Length + assistantText.Length;

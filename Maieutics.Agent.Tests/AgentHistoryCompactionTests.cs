@@ -139,6 +139,7 @@ public sealed class AgentHistoryCompactionTests
         Assert.Equal(2, request.TurnCount);
         Assert.Equal(1, request.CutoffTurns);
         Assert.Equal(1, request.RetainedTurns);
+        Assert.Equal(48_000, request.MaxInputCharacters);
         Assert.Equal("CUSTOM COMPACTION INSTRUCTIONS", client.LastCompactionOptions?.Instructions);
     }
 

@@ -8,8 +8,6 @@ using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Prompts;
 using Maieutics.Providers;
-using Maieutics.Testing;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -423,52 +421,58 @@ public sealed class ModelCapabilityTests
 
     private class LeaseTrackingRuntime : DispatchProxy
     {
+        private static readonly ConditionalWeakTable<object, LeaseTrackingState> States = new();
+
+        internal static IMaieuticsRuntimeConfiguration Create(
+            IMaieuticsRuntimeConfiguration inner,
+            out LeaseTrackingState tracker)
+        {
+            var proxy = DispatchProxy.Create<IMaieuticsRuntimeConfiguration, LeaseTrackingRuntime>();
+            tracker = new LeaseTrackingState(inner);
+            States.Add(proxy, tracker);
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod is null || !States.TryGetValue(this, out var state))
+                throw new InvalidOperationException("The lease-tracking runtime is not initialized.");
+            if (targetMethod.Name == nameof(IAgentRunProfileProvider.AcquireAsync))
+            {
+                var callToken = args is [CancellationToken token] ? token : default;
+                return state.TrackAsync(state.Inner.AcquireAsync(callToken));
+            }
+
+            if (targetMethod.Name == nameof(IMaieuticsRuntimeConfiguration.AcquireProfileAsync) &&
+                args is [string profileId, CancellationToken profileToken])
+            {
+                return state.TrackProfileAsync(state.Inner.AcquireProfileAsync(profileId, profileToken));
+            }
+
+            return targetMethod.Invoke(state.Inner, args);
+        }
+    }
+
+    private sealed class LeaseTrackingState(IMaieuticsRuntimeConfiguration inner)
+    {
         private readonly Lock _gate = new();
         private readonly List<TrackingLease> _leases = [];
-        private IMaieuticsRuntimeConfiguration? _inner;
+
+        internal IMaieuticsRuntimeConfiguration Inner { get; } = inner;
 
         internal IReadOnlyList<TrackingLease> Leases
         {
             get { lock (_gate) return [.. _leases]; }
         }
 
-        internal static IMaieuticsRuntimeConfiguration Create(
-            IMaieuticsRuntimeConfiguration inner,
-            out LeaseTrackingRuntime tracker)
-        {
-            var proxy = DispatchProxy.Create<IMaieuticsRuntimeConfiguration, LeaseTrackingRuntime>();
-            tracker = (LeaseTrackingRuntime)(object)proxy;
-            tracker._inner = inner;
-            return proxy;
-        }
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        {
-            if (targetMethod is null || _inner is not { } inner)
-                throw new InvalidOperationException("The lease-tracking runtime is not initialized.");
-            if (targetMethod.Name == nameof(IAgentRunProfileProvider.AcquireAsync))
-            {
-                var callToken = args is [CancellationToken token] ? token : default;
-                return TrackAsync(inner.AcquireAsync(callToken));
-            }
-
-            if (targetMethod.Name == nameof(IMaieuticsRuntimeConfiguration.AcquireProfileAsync) &&
-                args is [string profileId, CancellationToken profileToken])
-            {
-                return TrackProfileAsync(inner.AcquireProfileAsync(profileId, profileToken));
-            }
-
-            return targetMethod.Invoke(inner, args);
-        }
-
-        private async Task<IAgentRunProfileLease> TrackAsync(Task<IAgentRunProfileLease> pending)
+        internal async Task<IAgentRunProfileLease> TrackAsync(Task<IAgentRunProfileLease> pending)
         {
             var lease = new TrackingLease(await pending.ConfigureAwait(false));
             lock (_gate) _leases.Add(lease);
             return lease;
         }
 
-        private async Task<IAgentRunProfileLease?> TrackProfileAsync(
+        internal async Task<IAgentRunProfileLease?> TrackProfileAsync(
             Task<IAgentRunProfileLease?> pending)
         {
             if (await pending.ConfigureAwait(false) is not { } inner) return null;
@@ -530,11 +534,9 @@ public sealed class ModelCapabilityTests
     private sealed class RuntimeFixture(
         IAsyncDisposable host,
         TempArea area,
-        MaieuticsRuntimeConfiguration runtime,
-        PluginHostManager pluginHosts) : IAsyncDisposable
+        MaieuticsRuntimeConfiguration runtime) : IAsyncDisposable
     {
         internal MaieuticsRuntimeConfiguration Runtime { get; } = runtime;
-        internal PluginHostManager PluginHosts { get; } = pluginHosts;
 
         internal static async Task<RuntimeFixture> CreateAsync(
             IChatClient client,
@@ -558,7 +560,7 @@ public sealed class ModelCapabilityTests
                     var pluginHosts = host.Services.GetRequiredService<PluginHostManager>();
                     pluginHosts.SetContributionsEnabled(false);
                     await runtime.InitializeAsync(pluginHosts, cancellationToken);
-                    return new RuntimeFixture(host, area, runtime, pluginHosts);
+                    return new RuntimeFixture(host, area, runtime);
                 }
                 catch
                 {

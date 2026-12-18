@@ -82,7 +82,7 @@ public sealed class PluginAgentHookTests
         var hook = harness.Manager.CaptureToolPreInvokeHook();
         Assert.NotNull(hook);
         var before = new AgentLifecycleEvent("tool.before", Guid.NewGuid(), Guid.NewGuid(), null,
-            Guid.NewGuid(), "read", default);
+            Guid.NewGuid(), "read");
         var pending = hook(before, budget.Token);
         var invoke = await ReadInvokeAsync(harness, "AgentToolPreInvoke", budget.Token);
         Reply(harness.Manager, invoke, """{"value":{"decision":"requireApproval","reason":"Review first."}}""");
@@ -133,7 +133,7 @@ public sealed class PluginAgentHookTests
         var hook = harness.Manager.CaptureToolPreInvokeHook();
         Assert.NotNull(hook);
         var before = new AgentLifecycleEvent("tool.before", Guid.NewGuid(), Guid.NewGuid(), null,
-            Guid.NewGuid(), "read", default);
+            Guid.NewGuid(), "read");
 
         var firstDecision = hook(before, budget.Token);
         var firstInvoke = await ReadInvokeAsync(harness, "AgentToolPreInvoke", budget.Token);
@@ -184,7 +184,7 @@ public sealed class PluginAgentHookTests
         var hook = harness.Manager.CaptureToolPreInvokeHook();
         Assert.NotNull(hook);
         var before = new AgentLifecycleEvent("tool.before", Guid.NewGuid(), Guid.NewGuid(), null,
-            Guid.NewGuid(), "read", default);
+            Guid.NewGuid(), "read");
 
         harness.Manager.SetContributionsEnabled(false);
 

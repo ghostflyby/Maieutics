@@ -9,11 +9,9 @@ namespace Maieutics.Plugins;
 
 internal sealed record PluginPromptTemplateInfo(
     string PluginId,
-    string Source,
     string Name,
     string Description,
-    IReadOnlyList<PromptTemplateArgument> Arguments,
-    bool IsBuiltIn);
+    IReadOnlyList<PromptTemplateArgument> Arguments);
 
 internal sealed record PromptTemplateExpansionResult(
     bool Found,
@@ -37,11 +35,9 @@ internal sealed partial class PluginHostManager
         return SelectPromptTemplateCandidates()
             .Select(static candidate => new PluginPromptTemplateInfo(
                 candidate.Descriptor.Id,
-                candidate.Descriptor.IsBuiltIn ? "builtin" : "plugin",
                 candidate.Name,
                 candidate.Description,
-                candidate.Arguments,
-                candidate.Descriptor.IsBuiltIn))
+                candidate.Arguments))
             .OrderBy(static template => template.Name, StringComparer.Ordinal)
             .ToArray();
     }
@@ -78,7 +74,7 @@ internal sealed partial class PluginHostManager
                     }
                     else
                     {
-                        var declaration = PromptTemplateContributionKind.ParseStatic(entry.Data, descriptor.Id);
+                        var declaration = PromptTemplateContributionKind.ParseStatic(entry.Data);
                         candidates.Add(new PromptTemplateCandidate(
                             descriptor,
                             declaration.Name,

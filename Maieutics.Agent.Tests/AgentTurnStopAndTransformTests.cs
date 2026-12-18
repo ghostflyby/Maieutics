@@ -42,7 +42,9 @@ public sealed class AgentTurnStopAndTransformTests
 
         Assert.Equal("fixed", result.AssistantMessage.Text);
         Assert.Equal(["draft", "fixed"], seen);
-        Assert.Single(events.OfType<AgentTurnContinuationRequested>());
+        var continuation = Assert.Single(events.OfType<AgentTurnContinuationRequested>());
+        Assert.Equal(1, continuation.ContinuationAttempt);
+        Assert.Equal(2, continuation.MaxContinuations);
         var turn = Assert.Single(session.GetTranscriptSnapshot().Turns);
         Assert.Equal(
             ["assistant:draft", "user:Please cite the file.", "assistant:fixed"],

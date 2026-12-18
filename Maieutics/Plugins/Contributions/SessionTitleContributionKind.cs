@@ -10,9 +10,6 @@ internal sealed record SessionTitleContext(
     string? CurrentTitle,
     string? Profile = null);
 
-/// <summary>The provider result; a null title explicitly declines to name the session.</summary>
-internal sealed record SessionTitleResult(string? Title);
-
 /// <summary>Whether a provider ran and, when it did, its title result.</summary>
 internal sealed record SessionTitleCallResult(bool Executed, string? Title, bool TimedOut = false);
 
@@ -38,7 +35,7 @@ internal sealed class SessionTitleContributionKind : ContributionKindContract
 
     public override string KindName => ExtensionKind;
     public override string? DataEntryName => null;
-    public override string? ExtensionPointName => ReplExtensionPointName.SessionTitle;
+    public override string ExtensionPointName => ReplExtensionPointName.SessionTitle;
     public override bool HasComputeForm => true;
     public override bool HasPublishForm => false;
     public override string? PublishCapability => null;

@@ -207,7 +207,7 @@ internal sealed partial class PluginHostManager
                         status,
                         envelope.Clone(),
                         ResolveOptions(id));
-                    var failed = false;
+                    bool failed;
                     try
                     {
                         budget.Token.ThrowIfCancellationRequested();

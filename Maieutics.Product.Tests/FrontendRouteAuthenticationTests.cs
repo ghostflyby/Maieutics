@@ -49,7 +49,7 @@ public sealed class FrontendRouteAuthenticationTests
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
         await using var upstream = builder.Build();
-        upstream.MapPost("/private/plugins/demo/items", async (HttpContext context) =>
+        upstream.MapPost("/private/plugins/demo/items", async context =>
         {
             if (context.Request.Headers.ContainsKey("Authorization") || context.Request.Headers.ContainsKey("Cookie"))
             {

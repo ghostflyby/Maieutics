@@ -109,7 +109,9 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
 
     private TranscriptConnectionCache.Reservation? Reserve()
     {
-        if (_cache is not { } cache) return null;
+        TranscriptConnectionCache? cache;
+        lock (_gate) cache = _cache;
+        if (cache is null) return null;
         var pending = cache.ReserveAsync();
         return pending.IsCompletedSuccessfully ? pending.Result : pending.AsTask().GetAwaiter().GetResult();
     }

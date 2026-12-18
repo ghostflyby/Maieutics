@@ -105,11 +105,11 @@ public sealed class CompanionCapabilityTests
     {
         TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
         await using var manager = new MaieuticsAgentSessionManager(
-            new Maieutics.Testing.FixedProfileProvider(),
+            new Testing.FixedProfileProvider(),
             null,
             null,
             NullLogger<MaieuticsAgentSessionManager>.Instance);
-        var capabilities = new PluginSessionCapabilities(() => manager);
+        var capabilities = new PluginSessionCapabilities(SessionAccessor(manager));
 
         var metadata = capabilities.Execute("plugin-1",
             JsonSerializer.SerializeToElement(new { method = "getMetadata" }));
@@ -149,11 +149,12 @@ public sealed class CompanionCapabilityTests
     {
         var token = TestContext.Current.CancellationToken;
         await using var area = TempArea.Create("plugin-session-capability");
+        var areaPath = area.Path;
         var sessionId = AgentSessionId.Create();
         var identity = new AgentModelIdentity(
             new AgentModelProfileId("stored-profile"), "test-provider", "test-model");
         using (var store = new SqliteTranscriptStore(
-                   SqliteTranscriptStore.FamilyDatabasePath(area.Path, sessionId)))
+                   SqliteTranscriptStore.FamilyDatabasePath(areaPath, sessionId)))
         {
             store.AppendTurn(
                 sessionId,
@@ -181,12 +182,12 @@ public sealed class CompanionCapabilityTests
         }
 
         await using var manager = new MaieuticsAgentSessionManager(
-            new Maieutics.Testing.FixedProfileProvider(),
-            area.Path,
+            new Testing.FixedProfileProvider(),
+            areaPath,
             family => new SqliteTranscriptStore(
-                SqliteTranscriptStore.FamilyDatabasePath(area.Path, family)),
+                SqliteTranscriptStore.FamilyDatabasePath(areaPath, family)),
             NullLogger<MaieuticsAgentSessionManager>.Instance);
-        var capabilities = new PluginSessionCapabilities(() => manager);
+        var capabilities = new PluginSessionCapabilities(SessionAccessor(manager));
         var metadata = capabilities.Execute("plugin-1",
             JsonSerializer.SerializeToElement(new
             {
@@ -384,7 +385,8 @@ public sealed class CompanionCapabilityTests
             Path.Combine(Path.GetTempPath(), $"mc-profile-registry-{Guid.NewGuid():N}"),
             budget.Token,
             includeBuiltInPlugins: true);
-        var registry = new SubagentProfileRegistry(() => harness.Manager);
+        var manager = harness.Manager;
+        var registry = new SubagentProfileRegistry(() => manager);
 
         var researcher = registry.Resolve("researcher");
 
@@ -566,4 +568,7 @@ public sealed class CompanionCapabilityTests
             return Task.FromResult(entries);
         }
     }
+
+    private static Func<MaieuticsAgentSessionManager?> SessionAccessor(
+        MaieuticsAgentSessionManager manager) => () => manager;
 }

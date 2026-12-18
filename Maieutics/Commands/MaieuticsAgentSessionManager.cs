@@ -69,8 +69,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly Func<AgentSessionId, SqliteTranscriptStore>? _storeFactory;
     private readonly IAgentObjectStore? _objectStore;
     private readonly IObjectReclaimer? _reclaimer;
-    private readonly Execution.WorkspaceCheckpointStore? _checkpoints;
-    private readonly Execution.AgentPlanStore? _plans;
+    private readonly WorkspaceCheckpointStore? _checkpoints;
+    private readonly AgentPlanStore? _plans;
     private readonly string? _viewSessionsRoot;
     private readonly string? _objectsRoot;
     private readonly ILogger<MaieuticsAgentSessionManager> _logger;
@@ -79,7 +79,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private readonly PromptOrchestrator _promptOrchestrator;
     private readonly CompactionPromptOrchestrator _compactionPromptOrchestrator;
     private readonly ISystemPromptSource? _systemPrompts;
-    private readonly SubagentProfileRegistry? _subagentProfiles;
     private readonly Func<string?>? _workspaceRootAccessor;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, LiveSession> _live = new(StringComparer.Ordinal);
@@ -112,8 +111,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         AgentInteractionTools? interactionTools = null,
         AIFunction? readTextTool = null,
         Memory.MemoryStore? memory = null,
-        Execution.WorkspaceCheckpointStore? checkpoints = null,
-        Execution.AgentPlanStore? plans = null,
+        WorkspaceCheckpointStore? checkpoints = null,
+        AgentPlanStore? plans = null,
         Func<string?>? workspaceRootAccessor = null,
         PromptCompositionReportStore? promptReports = null,
         SubagentProfileRegistry? subagentProfiles = null)
@@ -134,7 +133,6 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _systemPrompts = systemPrompts;
         Titles = new SessionTitleService(
             this, titleMode, logger, systemPrompts as ISessionTitleSource, runtimeConfiguration);
-        _subagentProfiles = subagentProfiles;
         _workspaceRootAccessor = workspaceRootAccessor;
         _compactionPromptOrchestrator = new CompactionPromptOrchestrator(
             systemPrompts as ICompactionPromptSource, runtimeConfiguration, _logger);
@@ -149,8 +147,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         if (memory is not null) contributors.Add(new MemoryPromptContributor(memory));
         if (systemPrompts is not null)
             contributors.Add(new PluginPromptContributor(systemPrompts, runtimeConfiguration));
-        if (_subagentProfiles is not null)
-            contributors.Add(new SubagentProfilesPromptContributor(_subagentProfiles));
+        if (subagentProfiles is not null)
+            contributors.Add(new SubagentProfilesPromptContributor(subagentProfiles));
         _promptOrchestrator = new PromptOrchestrator(contributors, runtimeConfiguration, PromptReports);
         _foreground = CreateLive(AgentSessionId.Create());
     }
@@ -1028,7 +1026,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                     InteractionTools = availableInteractionTools ?? profile.Options.InteractionTools,
                     OutputTarget = AgentOutputTarget.Human(settings.ImageOutput, documents),
                     ComposeCompactionInstructions = innerOptions.ComposeCompactionInstructions ??
-                        (async (request, cancellationToken) =>
+                        (async (request, ct) =>
                         {
                             var context = new CompactionPromptContext(
                                 workspaceRootAccessor?.Invoke(),
@@ -1037,10 +1035,10 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                                 request.CutoffTurns,
                                 request.RetainedTurns,
                                 request.MaxSummaryCharacters);
-                            return await compactionPromptOrchestrator.ComposeAsync(context, null, cancellationToken)
+                            return await compactionPromptOrchestrator.ComposeAsync(context, null, ct)
                                 .ConfigureAwait(false);
                         }),
-                    ComposeInstructions = innerOptions.ComposeInstructions ?? (async (request, cancellationToken) =>
+                    ComposeInstructions = innerOptions.ComposeInstructions ?? (async (request, ct) =>
                     {
                         var context = PromptComposeContext.Create(
                             request,
@@ -1051,7 +1049,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                             context,
                             innerOptions.SystemPrompt,
                             innerOptions.MaxInstructionCharacters,
-                            cancellationToken).ConfigureAwait(false);
+                            ct).ConfigureAwait(false);
                         return result.Sections;
                     })
                 },

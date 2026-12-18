@@ -2650,10 +2650,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
             JsonValueKind.String => string.Equals(value.GetString(), text, StringComparison.Ordinal),
             JsonValueKind.Number => value.GetRawText() == text ||
                                     (double.TryParse(value.GetRawText(),
-                                         System.Globalization.NumberStyles.Float,
-                                         System.Globalization.CultureInfo.InvariantCulture, out var left) &&
-                                     double.TryParse(text, System.Globalization.NumberStyles.Float,
-                                         System.Globalization.CultureInfo.InvariantCulture, out var right) &&
+                                         NumberStyles.Float,
+                                         CultureInfo.InvariantCulture, out var left) &&
+                                     double.TryParse(text, NumberStyles.Float,
+                                         CultureInfo.InvariantCulture, out var right) &&
                                      left.Equals(right)),
             JsonValueKind.True or JsonValueKind.False =>
                 bool.TryParse(text, out var flag) && flag == value.GetBoolean(),
@@ -2667,8 +2667,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         foreach (var segment in segments)
         {
             if (current.ValueKind == JsonValueKind.Array &&
-                int.TryParse(segment, System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out var index) &&
+                int.TryParse(segment, NumberStyles.None,
+                    CultureInfo.InvariantCulture, out var index) &&
                 index >= 0 && index < current.GetArrayLength())
             {
                 current = current[index];

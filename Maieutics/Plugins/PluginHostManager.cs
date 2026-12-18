@@ -135,7 +135,6 @@ internal readonly record struct ReplDeriveOutcome(bool Failed, string Message, i
 internal sealed partial class PluginHostManager
     : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource, ICompactionPromptSource, ISessionTitleSource
 {
-    private readonly string _pluginsRoot;
     private readonly string _pluginDataRoot;
     private readonly string _socketPath;
     private readonly IMcpWorkspaceRootsSource? _workspaceRootsSource;
@@ -187,7 +186,6 @@ internal sealed partial class PluginHostManager
         _approvals = new PluginApprovalCoordinator(_gate, _reconcile, _descriptors, pluginDataRoot,
             pluginApprovalsPath, _timeProvider, _logger, InvalidatePluginViewsLock,
             blocked => ApplyApprovalSnapshotAsync(blocked));
-        _pluginsRoot = pluginsRoot;
         _pluginDataRoot = pluginDataRoot;
         _socketPath = socketPath;
         _workspaceRootsSource = workspaceRootsSource;
@@ -195,7 +193,7 @@ internal sealed partial class PluginHostManager
         _skillCatalog = skillCatalog;
         _manifestVariables = manifestVariables;
         _workspaceRootAccessor = workspaceRootAccessor;
-        _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, _pluginsRoot, _manifestVariables,
+        _watcher = new PluginWatcherReloadCoordinator(_gate, _lifecycleGate, pluginsRoot, _manifestVariables,
             _timeProvider, _logger, _approvals, _descriptors, _discovery.RegistryChanged, ReloadChangedPluginAsync,
             () => _stopping is not null || _externallyStopped, EnsureStoppedAsync, StartNextGenerationLock);
         _capabilities = new PluginCapabilityDispatcher(_connection, _logger, IsCapabilityGranted,

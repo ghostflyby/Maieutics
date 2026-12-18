@@ -8,8 +8,8 @@ using Maieutics.Commands;
 using Maieutics.Frontend;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -126,15 +126,19 @@ public sealed class FrontendRouteAuthenticationTests
                      "/v1/plugins/{pluginId}/form",
                      "/v1/agent/session",
                      "/v1/agent/sessions/{sessionId}/events",
+                     "/attachment-upload",
                  })
         {
             Assert.Contains(route, routeTexts);
         }
 
-        var unauthenticated = new List<string>();
+        // The attachment upload route is bearer-free by design: its handler requires a
+        // VS Code Webview Origin and a single-use upload grant. A bare probe must still fail.
+        var capabilityRoutes = new HashSet<string>(StringComparer.Ordinal) { "/attachment-upload" };
+        var unexpected = new List<string>();
         foreach (var endpoint in endpoints)
         {
-            var rawText = endpoint.RoutePattern.RawText;
+            var rawText = endpoint.RoutePattern.RawText ?? string.Empty;
             if (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>() is not { } methodMetadata)
             {
                 throw new InvalidOperationException($"Route '{rawText}' carries no HTTP method metadata.");
@@ -147,14 +151,17 @@ public sealed class FrontendRouteAuthenticationTests
                 using var request = new HttpRequestMessage(new HttpMethod(httpMethod), probePath);
                 using var response = await fixture.Client.SendAsync(
                     request, HttpCompletionOption.ResponseHeadersRead, TestContext.Current.CancellationToken);
-                if (response.StatusCode != HttpStatusCode.Unauthorized)
+                var expected = capabilityRoutes.Contains(rawText)
+                    ? HttpStatusCode.Forbidden
+                    : HttpStatusCode.Unauthorized;
+                if (response.StatusCode != expected)
                 {
-                    unauthenticated.Add($"{httpMethod} {probePath} -> {(int)response.StatusCode}");
+                    unexpected.Add($"{httpMethod} {probePath} -> {(int)response.StatusCode}, expected {(int)expected}");
                 }
             }
         }
 
-        Assert.Empty(unauthenticated);
+        Assert.Empty(unexpected);
     }
 
     [Fact(Timeout = 60_000)]

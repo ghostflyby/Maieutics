@@ -30,14 +30,18 @@ public sealed class FrontendObjectAttachmentTests
         using var denied = await browser.PostAsync(path, null, token);
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
 
-        async Task<string> Issue(string? address = null)
+        static async Task<string> Issue(HttpClient client, string address, CancellationToken token)
         {
-            using var response = await client.PostAsync(address ?? path, null, token);
+            using var response = await client.PostAsync(address, null, token);
             response.EnsureSuccessStatusCode();
             return await response.Content.ReadAsStringAsync(token);
         }
 
-        async Task<HttpStatusCode> Send(string grant, string origin = "vscode-webview://test")
+        static async Task<HttpStatusCode> Send(
+            HttpClient browser,
+            string grant,
+            CancellationToken token,
+            string origin = "vscode-webview://test")
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "/attachment-upload");
             request.Headers.Add("Origin", origin);
@@ -54,24 +58,26 @@ public sealed class FrontendObjectAttachmentTests
         Assert.Equal(HttpStatusCode.NoContent, allowed.StatusCode);
         Assert.Equal("https://test.vscode-cdn.net", Assert.Single(allowed.Headers.GetValues("Access-Control-Allow-Origin")));
         var cancelledPath = $"{path}?attempt={Guid.NewGuid():D}";
-        var cancelled = await Issue(cancelledPath);
-        var grant = await Issue($"{path}?attempt={Guid.NewGuid():D}");
+        var cancelled = await Issue(client, cancelledPath, token);
+        var grant = await Issue(client, $"{path}?attempt={Guid.NewGuid():D}", token);
         using var cancelledResponse = await client.DeleteAsync(cancelledPath, token);
         Assert.Equal(HttpStatusCode.NoContent, cancelledResponse.StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, await Send(cancelled));
-        Assert.Equal(HttpStatusCode.Forbidden, await Send(grant, "null"));
-        var race = await Task.WhenAll(Send(grant), Send(grant));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(browser, cancelled, token));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(browser, grant, token, "null"));
+        var race = await Task.WhenAll(
+            Send(browser, grant, token),
+            Send(browser, grant, token));
         Assert.Single(race, status => status == HttpStatusCode.OK);
         Assert.Single(race, status => status == HttpStatusCode.Forbidden);
         harness.SessionService.MaxIngestBytes = 2;
-        var oversized = await Issue();
-        Assert.Equal(HttpStatusCode.BadRequest, await Send(oversized));
-        Assert.Equal(HttpStatusCode.Forbidden, await Send(oversized));
-        Assert.Equal(HttpStatusCode.Forbidden, await Send(grant));
-        var unused = await Issue();
+        var oversized = await Issue(client, path, token);
+        Assert.Equal(HttpStatusCode.BadRequest, await Send(browser, oversized, token));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(browser, oversized, token));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(browser, grant, token));
+        var unused = await Issue(client, path, token);
         using var revoked = await client.DeleteAsync(path, token);
         Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, await Send(unused));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(browser, unused, token));
     }
 
     [Fact(Timeout = 60_000)]

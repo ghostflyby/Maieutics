@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
@@ -31,17 +32,15 @@ public sealed class PluginProviderTests
             SeedApprovals(root.Path, approvals.Path));
         var manager = harness.Manager;
         var id = Path.GetFileName(root.Path);
-        ResourceRegistry? registry = null;
-        // The provider receives a lazily read registry that is assigned immediately after construction.
-        // ReSharper disable once AccessToModifiedClosure
+        var registry = new StrongBox<ResourceRegistry?>(null);
         var provider = new PluginResourceProvider(() => manager,
-            () => registry ?? throw new InvalidOperationException());
-        registry = new ResourceRegistry([provider]);
+            () => registry.Value ?? throw new InvalidOperationException());
+        registry.Value = new ResourceRegistry([provider]);
         Assert.Empty(provider.Claims);
         Register(manager, id, 0);
         Assert.Equal("issue", Assert.Single(provider.Claims).Scheme);
         const string uri = "issue://repo/123";
-        Assert.Same(provider, registry.Resolve(new Uri(uri)));
+        Assert.Same(provider, registry.Value?.Resolve(new Uri(uri)));
         var listing = provider.ListAsync(budget.Token);
         var call = await ReadInvokeAsync(harness, "ResourceProvider", budget.Token);
         Reply(manager, call, """{"value":{"resources":[{"uri":"issue://repo/123"},{"uri":"file:///tmp"},{"uri":"other://repo/456"}]}}""");
@@ -66,7 +65,7 @@ public sealed class PluginProviderTests
         Reply(manager, call, """{"value":{"text":"stale"}}""");
         await Assert.ThrowsAsync<ResourceException>(() => reading);
         await manager.RevokeAsync(id, budget.Token);
-        Assert.Null(registry.Resolve(new Uri(uri)));
+        Assert.Null(registry.Value?.Resolve(new Uri(uri)));
     }
 
     [Fact(Timeout = 60_000)]

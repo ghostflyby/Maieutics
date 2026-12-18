@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Maieutics.Configuration;
 using Maieutics.DenoExecution;
 using Maieutics.DenoRepl;
@@ -84,13 +85,11 @@ public sealed class DenoStartupTests
         var areaPath = area.Path;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var calls = 0;
+        var calls = new StrongBox<int>(0);
         var token = TestContext.Current.CancellationToken;
         var resolver = new PluginRegistryResolver(async (_, name, ct) =>
         {
-            // Concurrent resolver callbacks share this counter; all awaits complete before it is read.
-            // ReSharper disable once AccessToModifiedClosure
-            if (Interlocked.Increment(ref calls) == 4) started.TrySetResult();
+            if (Interlocked.Increment(ref calls.Value) == 4) started.TrySetResult();
             await release.Task.WaitAsync(ct);
             return new PluginRegistryDiscovery.NpmPackageInfo(name, "1.0.0", areaPath);
         });
@@ -98,20 +97,20 @@ public sealed class DenoStartupTests
         Task<PluginRegistryResolver.Result[]> Scan() => resolver.ResolveAsync(entries, "deno", areaPath, token);
         var first = Scan();
         await started.Task.WaitAsync(token);
-        var beforeRelease = Volatile.Read(ref calls);
+        var beforeRelease = Volatile.Read(ref calls.Value);
         release.TrySetResult();
         var results = await first;
         Assert.Equal(4, beforeRelease);
         for (var i = 0; i < entries.Length; i++)
             Assert.Contains(entries[i].Value, Assert.Single(results[i].Diagnostics));
         await Scan();
-        Assert.Equal(6, calls);
+        Assert.Equal(6, calls.Value);
         entries[0] = entries[0] with { Value = "npm:p0@2" };
         await Scan();
-        Assert.Equal(7, calls);
+        Assert.Equal(7, calls.Value);
         await File.WriteAllTextAsync(Path.Combine(areaPath, "deno.lock"), "{}", token);
         await Scan();
-        Assert.Equal(13, calls);
+        Assert.Equal(13, calls.Value);
     }
 
     [Fact(Timeout = 10_000)]

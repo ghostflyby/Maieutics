@@ -35,6 +35,14 @@ internal sealed class SubagentProfileRegistry(
     Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor = null,
     ILogger<SubagentProfileRegistry>? logger = null)
 {
+    internal SubagentProfileRegistry(
+        PluginHostManager plugins,
+        Func<IMaieuticsRuntimeConfiguration?>? runtimeAccessor = null,
+        ILogger<SubagentProfileRegistry>? logger = null)
+        : this(() => plugins, runtimeAccessor, logger)
+    {
+    }
+
     internal SubagentProfileDefinition? Resolve(string name)
     {
         foreach (var profile in Snapshot())

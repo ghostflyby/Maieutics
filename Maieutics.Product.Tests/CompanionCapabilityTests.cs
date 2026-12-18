@@ -109,7 +109,9 @@ public sealed class CompanionCapabilityTests
             null,
             null,
             NullLogger<MaieuticsAgentSessionManager>.Instance);
-        var capabilities = new PluginSessionCapabilities(SessionAccessor(manager));
+        // Capabilities are exercised within this scope, before the manager is disposed.
+        // ReSharper disable once AccessToDisposedClosure
+        var capabilities = new PluginSessionCapabilities(() => manager);
 
         var metadata = capabilities.Execute("plugin-1",
             JsonSerializer.SerializeToElement(new { method = "getMetadata" }));
@@ -187,7 +189,9 @@ public sealed class CompanionCapabilityTests
             family => new SqliteTranscriptStore(
                 SqliteTranscriptStore.FamilyDatabasePath(areaPath, family)),
             NullLogger<MaieuticsAgentSessionManager>.Instance);
-        var capabilities = new PluginSessionCapabilities(SessionAccessor(manager));
+        // Capabilities are exercised within this scope, before the manager is disposed.
+        // ReSharper disable once AccessToDisposedClosure
+        var capabilities = new PluginSessionCapabilities(() => manager);
         var metadata = capabilities.Execute("plugin-1",
             JsonSerializer.SerializeToElement(new
             {
@@ -385,8 +389,9 @@ public sealed class CompanionCapabilityTests
             Path.Combine(Path.GetTempPath(), $"mc-profile-registry-{Guid.NewGuid():N}"),
             budget.Token,
             includeBuiltInPlugins: true);
-        var manager = harness.Manager;
-        var registry = new SubagentProfileRegistry(() => manager);
+        // The registry only resolves through harness during this test, before disposal.
+        // ReSharper disable once AccessToDisposedClosure
+        var registry = new SubagentProfileRegistry(() => harness.Manager);
 
         var researcher = registry.Resolve("researcher");
 
@@ -569,6 +574,4 @@ public sealed class CompanionCapabilityTests
         }
     }
 
-    private static Func<MaieuticsAgentSessionManager?> SessionAccessor(
-        MaieuticsAgentSessionManager manager) => () => manager;
 }

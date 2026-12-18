@@ -84,11 +84,13 @@ public sealed class DenoStartupTests
         var areaPath = area.Path;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var calls = new int[1];
+        var calls = 0;
         var token = TestContext.Current.CancellationToken;
         var resolver = new PluginRegistryResolver(async (_, name, ct) =>
         {
-            if (Interlocked.Increment(ref calls[0]) == 4) started.TrySetResult();
+            // Concurrent resolver callbacks share this counter; all awaits complete before it is read.
+            // ReSharper disable once AccessToModifiedClosure
+            if (Interlocked.Increment(ref calls) == 4) started.TrySetResult();
             await release.Task.WaitAsync(ct);
             return new PluginRegistryDiscovery.NpmPackageInfo(name, "1.0.0", areaPath);
         });
@@ -96,20 +98,20 @@ public sealed class DenoStartupTests
         Task<PluginRegistryResolver.Result[]> Scan() => resolver.ResolveAsync(entries, "deno", areaPath, token);
         var first = Scan();
         await started.Task.WaitAsync(token);
-        var beforeRelease = Volatile.Read(ref calls[0]);
+        var beforeRelease = Volatile.Read(ref calls);
         release.TrySetResult();
         var results = await first;
         Assert.Equal(4, beforeRelease);
         for (var i = 0; i < entries.Length; i++)
             Assert.Contains(entries[i].Value, Assert.Single(results[i].Diagnostics));
         await Scan();
-        Assert.Equal(6, calls[0]);
+        Assert.Equal(6, calls);
         entries[0] = entries[0] with { Value = "npm:p0@2" };
         await Scan();
-        Assert.Equal(7, calls[0]);
+        Assert.Equal(7, calls);
         await File.WriteAllTextAsync(Path.Combine(areaPath, "deno.lock"), "{}", token);
         await Scan();
-        Assert.Equal(13, calls[0]);
+        Assert.Equal(13, calls);
     }
 
     [Fact(Timeout = 10_000)]

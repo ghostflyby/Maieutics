@@ -12,6 +12,8 @@ internal sealed record PluginSettingsSchemaNode(
     double? Minimum = null,
     double? Maximum = null,
     int? MaxLength = null,
+    string? Description = null,
+    string? Title = null,
     bool WriteOnly = false,
     JsonElement? Default = null,
     IReadOnlyDictionary<string, PluginSettingsSchemaNode>? Properties = null,
@@ -133,13 +135,21 @@ internal sealed class PluginSettingsSchema
             maxLength = parsedLength;
         }
 
-        if (element.TryGetProperty("description", out var descriptionElement) &&
-            (descriptionElement.ValueKind != JsonValueKind.String || descriptionElement.GetString()?.Length > 1024))
-            throw new JsonException("settingsSchema 'description' must be a bounded string.");
+        string? description = null;
+        if (element.TryGetProperty("description", out var descriptionElement))
+        {
+            if (descriptionElement.ValueKind != JsonValueKind.String || descriptionElement.GetString()?.Length > 1024)
+                throw new JsonException("settingsSchema 'description' must be a bounded string.");
+            description = descriptionElement.GetString();
+        }
 
-        if (element.TryGetProperty("title", out var titleElement) &&
-            (titleElement.ValueKind != JsonValueKind.String || titleElement.GetString()?.Length > 256))
-            throw new JsonException("settingsSchema 'title' must be a bounded string.");
+        string? title = null;
+        if (element.TryGetProperty("title", out var titleElement))
+        {
+            if (titleElement.ValueKind != JsonValueKind.String || titleElement.GetString()?.Length > 256)
+                throw new JsonException("settingsSchema 'title' must be a bounded string.");
+            title = titleElement.GetString();
+        }
 
         var writeOnly = false;
         if (element.TryGetProperty("writeOnly", out var writeOnlyElement))
@@ -204,7 +214,7 @@ internal sealed class PluginSettingsSchema
             items = ParseChild(itemsElement, budget);
         }
 
-        var node = new PluginSettingsSchemaNode(type, enumValues, minimum, maximum, maxLength,
+        var node = new PluginSettingsSchemaNode(type, enumValues, minimum, maximum, maxLength, description, title,
             writeOnly, null, childProperties, required, items, additionalProperties);
 
         if (element.TryGetProperty("default", out var defaultElement))

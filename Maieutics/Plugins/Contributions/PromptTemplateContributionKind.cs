@@ -10,6 +10,7 @@ internal sealed record PromptTemplateArgument(
     string? Default);
 
 internal sealed record PromptTemplateDeclaration(
+    string Source,
     string Name,
     string Description,
     IReadOnlyList<PromptTemplateArgument> Arguments,
@@ -153,7 +154,7 @@ internal sealed class PromptTemplateContributionKind : ContributionKindContract
         return arguments;
     }
 
-    internal static PromptTemplateDeclaration ParseStatic(JsonElement entry)
+    internal static PromptTemplateDeclaration ParseStatic(JsonElement entry, string source)
     {
         if (entry.ValueKind != JsonValueKind.Object)
             throw new JsonException("PromptTemplate entries must be objects.");
@@ -244,7 +245,7 @@ internal sealed class PromptTemplateContributionKind : ContributionKindContract
         if (stripped.Contains("{{", StringComparison.Ordinal) ||
             stripped.Contains("}}", StringComparison.Ordinal))
             throw new JsonException("PromptTemplate contains a malformed argument placeholder.");
-        return new PromptTemplateDeclaration(name, description ?? string.Empty, arguments, template);
+        return new PromptTemplateDeclaration(source, name, description ?? string.Empty, arguments, template);
     }
 
     internal static bool TryInterpolate(

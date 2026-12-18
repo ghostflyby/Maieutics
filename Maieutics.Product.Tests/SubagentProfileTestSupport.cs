@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using Maieutics.Configuration;
 using Maieutics.Execution;
 
@@ -7,23 +6,28 @@ namespace Maieutics.Product.Tests;
 
 internal static class SubagentProfileTestSupport
 {
-    private static readonly ConditionalWeakTable<object, IReadOnlyList<SubagentProfileOverride>> Overrides = new();
-
     internal static SubagentProfileRegistry CreateRegistry(
         params SubagentProfileOverride[] overrides)
     {
         var runtime = DispatchProxy.Create<IMaieuticsRuntimeConfiguration, OverrideRuntime>();
-        Overrides.Add(runtime, overrides);
+        // DispatchProxy returns a generated OverrideRuntime subclass.
+        // ReSharper disable RedundantCast
+        // ReSharper disable SuspiciousTypeConversion.Global
+        ((OverrideRuntime)(object)runtime).Overrides = overrides;
+        // ReSharper restore SuspiciousTypeConversion.Global
+        // ReSharper restore RedundantCast
         return new SubagentProfileRegistry(() => null, () => runtime);
     }
 
     private class OverrideRuntime : DispatchProxy
     {
+        internal IReadOnlyList<SubagentProfileOverride> Overrides { get; set; } = [];
+
         protected override object Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (targetMethod?.Name == nameof(IMaieuticsRuntimeConfiguration.SnapshotSubagentProfileOverrides) &&
-                Overrides.TryGetValue(this, out var overrides))
-                return overrides;
+            if (targetMethod?.Name ==
+                nameof(IMaieuticsRuntimeConfiguration.SnapshotSubagentProfileOverrides))
+                return Overrides;
             throw new NotSupportedException(
                 $"The profile test runtime does not support '{targetMethod?.Name}'.");
         }

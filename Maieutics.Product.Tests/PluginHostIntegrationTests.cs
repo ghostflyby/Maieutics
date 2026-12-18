@@ -1018,7 +1018,6 @@ public sealed class PluginHostIntegrationTests
     [Fact(Timeout = 60_000)]
     public async Task RegistryImportChangesRestartTheHost()
     {
-        var logger = new CollectingLogger<PluginHostManager>();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(55));
         var pluginsRoot = CreateAliasedPluginsRoot("sdk-alias");
@@ -1030,8 +1029,8 @@ public sealed class PluginHostIntegrationTests
             new DenoReplOptions { Executable = "deno" },
             new PluginHostModule(),
             new ReplControlSessionRegistry(),
-            logger,
-            logger,
+            NullLogger<PluginHostManager>.Instance,
+            NullLoggerFactory.Instance,
             clock,
             pluginApprovalsPath: PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot));
 
@@ -1550,20 +1549,6 @@ public sealed class PluginHostIntegrationTests
             export const math = defineActor({ double(n: number): number { return n * 2; } });
             """);
         return root;
-    }
-
-    private sealed class CollectingLogger<T> : ILogger<T>, ILoggerFactory
-    {
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
-        public void AddProvider(ILoggerProvider provider) { }
-        public ILogger CreateLogger(string categoryName) => this;
-        public void Dispose() { }
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        {
-            formatter(state, exception);
-        }
     }
 
     private sealed class DebugConsoleLogger<T> : ILogger<T>

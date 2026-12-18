@@ -9,7 +9,8 @@ internal sealed record CompactionPromptContribution(
     string Source,
     string Name,
     string Content,
-    int Priority);
+    int Priority,
+    bool Truncated = false);
 
 /// <summary>A worker provider declaration for the CompactionPrompt extension point.</summary>
 internal sealed record CompactionPromptProviderDeclaration(string Export, int Priority);

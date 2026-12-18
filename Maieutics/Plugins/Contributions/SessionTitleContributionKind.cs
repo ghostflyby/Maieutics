@@ -10,6 +10,9 @@ internal sealed record SessionTitleContext(
     string? CurrentTitle,
     string? Profile = null);
 
+/// <summary>The provider result; a null title explicitly declines to name the session.</summary>
+internal sealed record SessionTitleResult(string? Title);
+
 /// <summary>Whether a provider ran and, when it did, its title result.</summary>
 internal sealed record SessionTitleCallResult(bool Executed, string? Title, bool TimedOut = false);
 
@@ -64,22 +67,19 @@ internal sealed class SessionTitleContributionKind : ContributionKindContract
         return (export, 0);
     }
 
-    internal static bool TryReadResult(JsonElement value, out string? title)
+    internal static bool TryReadResult(JsonElement value, out SessionTitleResult result)
     {
-        title = null;
+        result = new SessionTitleResult(null);
         if (value.ValueKind != JsonValueKind.Object) return false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in value.EnumerateObject())
             if (!seen.Add(property.Name) || property.Name != "title") return false;
         if (!value.TryGetProperty("title", out var titleValue)) return false;
         if (titleValue.ValueKind == JsonValueKind.Null)
-        {
-            title = null;
             return true;
-        }
 
         if (titleValue.ValueKind != JsonValueKind.String) return false;
-        title = titleValue.GetString();
+        result = new SessionTitleResult(titleValue.GetString());
         return true;
     }
 }

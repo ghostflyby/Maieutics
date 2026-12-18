@@ -8,4 +8,4 @@ internal sealed record AgentCompactionComposeRequest(
     int CutoffTurns,
     int RetainedTurns,
     int MaxSummaryCharacters,
-    int MaxInputCharacters);
+    int CompactionInputCharacters);

@@ -913,7 +913,10 @@ public sealed class AgentSession : IAgentSession
                     AgentTurnStopDecision decision;
                     try
                     {
-                        decision = await turnStop(request, loopToken).ConfigureAwait(false);
+                        // Hook delegates can return null at runtime despite their declared contract.
+                        // ReSharper disable once NullCoalescingConditionIsAlwaysNotNullAccordingToAPIContract
+                        decision = (await turnStop(request, loopToken).ConfigureAwait(false)) ??
+                                   AgentTurnStopDecision.Accept;
                         loopToken.ThrowIfCancellationRequested();
                     }
                     catch (OperationCanceledException) when (
@@ -1655,16 +1658,20 @@ public sealed class AgentSession : IAgentSession
                 AgentToolPostInvokeTransformDecision transformDecision;
                 try
                 {
-                    transformDecision = await transform(
+                    // Hook delegates can return null at runtime despite their declared contract.
+                    // ReSharper disable once NullCoalescingConditionIsAlwaysNotNullAccordingToAPIContract
+                    transformDecision = (await transform(
                         new AgentToolPostInvokeTransformRequest(
                             owner.Id,
                             run.Id,
                             record.CallId,
+                            record.ProviderCallId,
                             function.Name,
                             record.Arguments.Clone(),
                             successResult ? "succeeded" : "failed",
                             envelope.Clone()),
-                        cancellationToken).ConfigureAwait(false);
+                        cancellationToken).ConfigureAwait(false)) ??
+                        AgentToolPostInvokeTransformDecision.Keep;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {

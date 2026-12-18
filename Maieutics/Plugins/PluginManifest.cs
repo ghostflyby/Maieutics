@@ -850,7 +850,7 @@ internal static class PluginManifest
                     }
                     else
                     {
-                        var template = Contributions.PromptTemplateContributionKind.ParseStatic(entry);
+                        var template = Contributions.PromptTemplateContributionKind.ParseStatic(entry, "manifest");
                         if (compactionPromptNames.Contains("template:" + template.Name) ||
                             entries.Any(item => item.Kind == extensionContract.KindName &&
                                 !item.Data.TryGetProperty("provider", out _) &&

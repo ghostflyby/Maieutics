@@ -1,5 +1,4 @@
 using System.Net.WebSockets;
-using System.Runtime.CompilerServices;
 using Maieutics.Plugins;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -25,15 +24,17 @@ public sealed class PluginHostCoordinationTests
             Path.Combine(root.Path, "approvals.json"), clock, logger, () => { }, _ => Task.CompletedTask);
         var scanned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var change = new FileSystemEventArgs(WatcherChangeTypes.Changed, root.Path, "deno.json");
-        var interrupt = new StrongBox<Action?>(generation.Cancel);
+        Action interrupt = generation.Cancel;
         var watcher = new PluginWatcherReloadCoordinator(gate, new Lock(), root.Path, null,
             clock, logger, approvals, [], () =>
             {
-                interrupt.Value?.Invoke();
+                // The watcher is fully constructed before this callback runs; superseded mode replaces it.
+                // ReSharper disable once AccessToModifiedClosure
+                interrupt();
                 scanned.TrySetResult();
                 return false;
             }, (_, _, _) => Task.CompletedTask, () => false, () => Task.CompletedTask, () => null);
-        if (superseded) interrupt.Value = () => watcher.OnPluginFileChanged(this, change);
+        if (superseded) interrupt = () => watcher.OnPluginFileChanged(this, change);
         watcher.Start(generation.Token);
         var applied = watcher.ReloadApplied;
         try

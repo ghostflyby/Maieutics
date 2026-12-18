@@ -103,14 +103,14 @@ internal sealed partial class PluginHostManager
                 return new SessionTitleCallResult(false, null, timedOut);
             }
 
-            if (!SessionTitleContributionKind.TryReadResult(outcome.Value ?? default, out var title))
+            if (!SessionTitleContributionKind.TryReadResult(outcome.Value ?? default, out var result))
             {
                 _logger.LogWarning(
                     "Plugin '{PluginId}' SessionTitle hook returned an invalid result.", descriptor.Id);
                 return new SessionTitleCallResult(false, null);
             }
 
-            return new SessionTitleCallResult(true, title);
+            return new SessionTitleCallResult(true, result.Title);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

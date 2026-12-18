@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Control;
@@ -19,9 +18,11 @@ public sealed class PluginModelProviderTests
     public async Task RevokingNetworkAccessStopsAnExistingWorkerBeforeAnotherPull()
     {
         var token = TestContext.Current.CancellationToken;
-        var granted = new StrongBox<bool>(true);
+        var granted = true;
         var calls = new List<string>();
-        using var client = new PluginChatProviderChatClient("model", () => granted.Value, (request, _) =>
+        // Revocation flips this gate after the stream opens; the client reads its current value.
+        // ReSharper disable once AccessToModifiedClosure
+        using var client = new PluginChatProviderChatClient("model", () => granted, (request, _) =>
         {
             calls.Add(request.Phase);
             return Task.FromResult(request.Phase == "open"
@@ -32,7 +33,7 @@ public sealed class PluginModelProviderTests
             .GetAsyncEnumerator(token);
         Assert.True(await stream.MoveNextAsync());
         Assert.Equal("answer", stream.Current.Text);
-        granted.Value = false;
+        granted = false;
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => stream.MoveNextAsync().AsTask());
         Assert.Equal(["open", "next"], calls);
     }

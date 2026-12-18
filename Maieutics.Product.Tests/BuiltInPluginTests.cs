@@ -46,7 +46,19 @@ public sealed class BuiltInPluginTests
             includeBuiltInPlugins: true);
         Assert.Contains("**/AGENTS.md", harness.Manager.GetInstructionSurfacePatterns());
 
-        harness.Manager.SetPluginEnabledResolver(id => id != "builtin:agents-md");
+        const string plugin = "builtin:agents-md";
+        void AssertProviderListed(bool expected)
+        {
+            var providers = harness.Manager.DescribeProviders();
+            if (expected) Assert.Single(providers, item => item.Source == plugin);
+            else Assert.DoesNotContain(providers, item => item.Source == plugin);
+        }
+
+        AssertProviderListed(true);
+        harness.Manager.SetPluginEnabledResolver(id => id != plugin);
+        AssertProviderListed(false);
+        harness.Manager.RefreshPluginEnablement();
+        AssertProviderListed(false);
         Assert.Empty(harness.Manager.GetInstructionSurfacePatterns());
         var outcome = await harness.Manager.InvokeExtensionPointAsync(
             "builtin:agents-md", "main", Maieutics.Control.ReplExtensionPointName.SystemPrompt,
@@ -55,6 +67,9 @@ public sealed class BuiltInPluginTests
         Assert.Equal("plugin_disabled", outcome.Code);
 
         harness.Manager.SetPluginEnabledResolver(_ => true);
+        AssertProviderListed(false);
+        harness.Manager.RefreshPluginEnablement();
+        AssertProviderListed(true);
         Assert.Contains("**/AGENTS.md", harness.Manager.GetInstructionSurfacePatterns());
     }
 

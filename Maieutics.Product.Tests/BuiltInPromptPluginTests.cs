@@ -156,13 +156,17 @@ public sealed class BuiltInPromptPluginTests
         var initial = await host.Manager.GetSystemPromptsAsync(context, (JsonElement?)null, deadline.Token);
         Assert.Contains(initial, static entry => entry.Source == "builtin:agents-md");
 
+        Assert.True(host.Manager.IsBuiltInPluginAvailable("builtin:agents-md"));
         host.Manager.SetPluginEnabledResolver(id => id != "builtin:agents-md");
+        Assert.False(host.Manager.IsBuiltInPluginAvailable("builtin:agents-md"));
         host.Manager.RefreshPluginEnablement();
         var disabled = await host.Manager.GetSystemPromptsAsync(context, (JsonElement?)null, deadline.Token);
         Assert.DoesNotContain(disabled, static entry => entry.Source == "builtin:agents-md");
 
         host.Manager.SetPluginEnabledResolver(_ => true);
+        Assert.False(host.Manager.IsBuiltInPluginAvailable("builtin:agents-md"));
         host.Manager.RefreshPluginEnablement();
+        Assert.True(host.Manager.IsBuiltInPluginAvailable("builtin:agents-md"));
         var reenabled = await host.Manager.GetSystemPromptsAsync(context, (JsonElement?)null, deadline.Token);
         Assert.Contains(reenabled, static entry => entry.Source == "builtin:agents-md");
     }

@@ -554,7 +554,7 @@ internal sealed partial class PluginHostManager
         if (!_contributionsEnabled) return null;
         lock (_gate)
         {
-            return _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId)?.UiForm;
+            return GetUiFormTemplateLock(pluginId);
         }
     }
 
@@ -1425,7 +1425,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             if (!_contributionsEnabled || _lifetime.IsCancellationRequested) return [];
-            return _contributions.ActiveDescriptors.Where(item => IsPluginActiveLock(item.Id))
+            return PublishedDescriptorsLock()
                 .SelectMany(item => item.Extensions)
                 .Where(item => item.Kind == SandboxProfileContributionKind.Instance.KindName)
                 .Select(item => SandboxProfileContributionKind.Parse(item.Data)).ToArray();
@@ -1440,7 +1440,7 @@ internal sealed partial class PluginHostManager
         {
             if (_contributionsEnabled == enabled) return;
             _contributionsEnabled = enabled;
-            _contributions.RefreshEnablementLock(ActiveDescriptorsLock());
+            _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
         }
         BumpGenerationEpoch();
         _skillCatalog?.SetPluginContributionsEnabled(enabled);
@@ -1468,7 +1468,7 @@ internal sealed partial class PluginHostManager
         }
 
         ContributionFrameInput? frame;
-        lock (_gate) frame = _contributions.RefreshEnablementLock(ActiveDescriptorsLock());
+        lock (_gate) frame = _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
         if (frame is not null)
             _contributions.OnRegistryFrame(frame);
         BumpGenerationEpoch();
@@ -1488,6 +1488,10 @@ internal sealed partial class PluginHostManager
     {
         lock (_gate) return IsPluginDisabledLock(pluginId);
     }
+
+    private bool IsPluginActiveLock(PluginDescriptor descriptor) =>
+        !IsApprovalBlockedLock(descriptor.Id) &&
+        (!descriptor.IsBuiltIn || Volatile.Read(ref _pluginEnabledResolver)?.Invoke(descriptor.Id) != false);
 
     private bool IsPluginActiveLock(string pluginId) =>
         !IsApprovalBlockedLock(pluginId) && !IsPluginDisabledLock(pluginId);
@@ -1862,8 +1866,11 @@ internal sealed partial class PluginHostManager
         }
     }
 
-    private IEnumerable<PluginDescriptor> ActiveDescriptorsLock() =>
-        _contributionsEnabled ? _descriptors.Where(item => IsPluginActiveLock(item.Id)) : [];
+    private IEnumerable<PluginDescriptor> PublishedDescriptorsLock() =>
+        _contributions.ActiveDescriptors.Where(IsPluginActiveLock);
+
+    private IEnumerable<PluginDescriptor> DescriptorsForPublicationLock() =>
+        _contributionsEnabled ? _descriptors.Where(IsPluginActiveLock) : [];
 
     private void ReconcileDescriptorsLock() =>
         _contributions.ReconcileDescriptorsLock(_descriptors.Where(item => !IsApprovalBlockedLock(item.Id)),
@@ -2308,7 +2315,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             _httpGateway = payload.HttpGateway;
-            frame = _contributions.ApplyRegistryLock(payload, ActiveDescriptorsLock(), IsApprovalBlockedLock);
+            frame = _contributions.ApplyRegistryLock(payload, DescriptorsForPublicationLock(), IsApprovalBlockedLock);
         }
 
         _logger.LogInformation(

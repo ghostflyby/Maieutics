@@ -19,9 +19,7 @@ This short note tracks the optional refinements intentionally deferred from the 
 - **Current state**: [storage_pool.ts](../deno/maieutics-plugin-host/storage_pool.ts) intentionally retains its own bounded worker router rather than adopting `actor-runtime/pool.ts`, because SQLite storage requires strict per-plugin worker affinity (one worker per database at a time) and explicit receipt acknowledgements to separate router-owned failures from worker-owned operations on crash.
 - **Deferred refinement**: Revisit only if `actor-runtime/pool.ts` adds generic keyed-affinity routing and receipt/in-flight crash semantics without introducing Maieutics domain coupling into `actor-runtime/`.
 
-## 4. Remaining `PluginHostManager` Read-Path & Surface Cleanup
+## 4. Plugin Discovery and Process Supervision
 
-- **Current state**: `PluginHostManager.cs` now delegates connections, capability dispatch, approval state, file watching/reloads, and contribution orchestration to dedicated coordinators, while two read paths still inspect `_descriptors` directly (`PluginHostManager.Views.cs` `UiForm` lookup and `PluginHostManager.SystemPrompts.cs` descriptor presence/enumeration checks) and `PluginHostManager.cs` still hosts discovery, process supervision, and host-config generation.
-- **Deferred refinement**:
-  - Route the remaining `Views.cs` and `SystemPrompts.cs` read paths through `ContributionCoordinator.ActiveDescriptors` so every contribution read observes the same reconciled snapshot.
-  - Extract plugin discovery/materialization or process supervision out of `PluginHostManager.cs` only when upcoming plugin features (such as external agent adapters or distribution) require independent testing or ownership boundaries.
+- **Current state**: UI form lookup, system prompt provider discovery and built-in availability checks use the ordered `ContributionCoordinator.ActiveDescriptors` snapshot under the host gate. Live approval and enablement checks can withdraw a contribution immediately. Once removed from the snapshot, a plugin becomes visible again only after reconciliation republishes it. The discovery list remains the source for rebuilding that snapshot and for management diagnostics.
+- **Deferred refinement**: Extract plugin discovery/materialization or process supervision out of `PluginHostManager.cs` only when upcoming plugin features (such as external agent adapters or distribution) require independent testing or ownership boundaries.

@@ -12,6 +12,11 @@ internal sealed partial class PluginHostManager
     private static bool IsApprovedState(PluginApprovalState state) =>
         state is PluginApprovalState.Approved or PluginApprovalState.BuiltIn;
 
+    private PluginUiFormDefinition? GetUiFormTemplateLock(string pluginId) =>
+        IsApprovedState(_approvals.StateLock(pluginId))
+            ? PublishedDescriptorsLock().FirstOrDefault(item => item.Id == pluginId)?.UiForm
+            : null;
+
     private sealed class PluginView(string plugin, string owner, string fingerprint, long stamp)
     {
         internal string Plugin { get; } = plugin;
@@ -48,8 +53,7 @@ internal sealed partial class PluginHostManager
         lock (_gate)
         {
             if (!_contributionsEnabled || _lifetime.IsCancellationRequested ||
-                !IsApprovedState(_approvals.StateLock(plugin)) ||
-                _descriptors.FirstOrDefault(item => item.Id == plugin)?.UiForm is not { Error: null } form ||
+                GetUiFormTemplateLock(plugin) is not { Error: null } form ||
                 _approvals.FingerprintLock(plugin) is not { } fingerprint)
                 throw new PluginViewException("The approved form is unavailable.");
             var owner = form.Scope == "workspace"

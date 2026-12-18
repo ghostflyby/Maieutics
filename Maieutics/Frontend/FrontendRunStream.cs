@@ -918,6 +918,8 @@ internal static class FrontendErrors
     internal const string CommandError = "command_error";
     internal const string ConfigurationError = "agent_configuration_error";
     internal const string InputTooLarge = "agent_input_too_large";
+    internal const string SubmissionTooLarge = "submission_too_large";
+    internal const string SubmissionDenied = "submission_denied";
     internal const string QueueFull = "queue_full";
     internal const string ItemRunning = "item_running";
     internal const string SkillUnknown = "skill_unknown";

@@ -19,6 +19,8 @@ public sealed record AgentSessionOptions
     internal Func<AgentPromptComposeRequest, CancellationToken, Task<ImmutableArray<string>>>? ComposeInstructions { get; init; }
     internal AgentLifecycleHook? Lifecycle { get; init; }
     internal AgentToolPreInvokeHook? ToolPreInvoke { get; init; }
+    internal AgentTurnStopHook? TurnStop { get; init; }
+    internal AgentToolPostInvokeTransformHook? ToolPostInvokeTransform { get; init; }
     internal Func<AgentCompactionComposeRequest, CancellationToken, Task<string>>? ComposeCompactionInstructions { get; init; }
     internal AIFunction? SessionTitleTool { get; init; }
 
@@ -56,6 +58,9 @@ public sealed record AgentSessionOptions
 
     /// <summary>Gets the maximum number of model round trips in one turn.</summary>
     public int MaxModelIterationsPerTurn { get; init; } = 24;
+
+    /// <summary>Gets the maximum number of TurnStop verification continuations within one turn.</summary>
+    public int MaxTurnStopContinuations { get; init; } = 2;
 
     /// <summary>Gets the maximum wall-clock duration of one turn, or zero when unlimited.</summary>
     public TimeSpan MaxTurnDuration { get; init; } = TimeSpan.Zero;
@@ -117,6 +122,9 @@ public sealed record AgentSessionOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxInputCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxResponseCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxModelIterationsPerTurn, 1);
+        if (MaxTurnStopContinuations is < 0 or > 5)
+            throw new ArgumentOutOfRangeException(nameof(MaxTurnStopContinuations), MaxTurnStopContinuations,
+                "TurnStop continuations must be between 0 and 5.");
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxTurnDuration, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolCallsPerTurn, 1);
         if (MaxBuiltinToolCalls is { } limit)

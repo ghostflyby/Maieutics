@@ -29,7 +29,9 @@ internal static class FrontendTranscriptMapper
             if (part is not null) parts.Add(part);
         }
 
-        return new FrontendMessage(ToRole(message.Role), parts);
+        return new FrontendMessage(
+            AgentTranscriptCodec.IsContinuationFeedback(message) ? "system" : ToRole(message.Role),
+            parts);
     }
 
     internal static FrontendProgressContent ToProgressContent(AIContent content)

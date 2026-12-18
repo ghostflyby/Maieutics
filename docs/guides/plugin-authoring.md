@@ -162,6 +162,88 @@ const edit = defineTool({
 })
 ```
 
+## Prompt templates and submission governance
+
+Static `PromptTemplate` entries define slash macros under `/name`. Interpolation
+supports only declared `{{argument}}` placeholders and never evaluates
+expressions. A worker `PromptTemplate` provider receives the name, arguments,
+session, workspace root, and resolved settings, and returns the expanded text.
+
+```json
+{
+  "extensions": {
+    "PromptTemplate": [
+      {
+        "name": "review-pr",
+        "description": "Review a branch.",
+        "arguments": [{ "name": "base", "default": "main" }],
+        "template": "Review changes against {{base}}."
+      }
+    ]
+  },
+  "inspections": {
+    "agentHooks": { "main": ["UserPromptSubmit", "TurnStop"] },
+    "userInputRead": true,
+    "assistantOutputRead": true
+  }
+}
+```
+
+`UserPromptSubmit` runs once per logical submission before admission and may
+`allow` with optional `additionalUserContext` or `deny` with a bounded reason.
+Raw `text` is present only with `inspections.userInputRead` or
+`inspections.contentReadAll`.
+
+`TurnStop` verifies a finished assistant response and may return `accept` or
+`continue` with bounded feedback. Continuations stay inside the same run and
+share its model-iteration, tool-call, response-size, and duration budgets;
+`MaxTurnStopContinuations` defaults to two and is capped at five. Raw
+`assistantText` is present only with `inspections.assistantOutputRead` or
+`inspections.contentReadAll`.
+
+`AgentToolPostInvoke` stays observational unless the manifest grants both
+`inspections.contentReadAll` and `inspections.toolResultTransform`. Transform
+hooks run before oversized results spill to the object store and return
+`{ action: "keep" }` or `{ action: "replace", result }`. Declare
+`"toolResultTransformFailurePolicy": "failClosed"` to withhold output with a
+bounded stub when a required transform fails or times out (the default
+`failOpen` keeps the previous valid envelope).
+
+```ts
+import { defineExtensionPoint } from "@maieutics/plugin-sdk"
+
+export const verify = defineExtensionPoint("TurnStop", ({ toolsInvoked }) =>
+  toolsInvoked.includes("run_tests")
+    ? { decision: "accept" }
+    : { decision: "continue", feedback: "Run the tests before finishing." }
+)
+```
+
+## Plugin settings
+
+Declare a bounded JSON Schema in `settingsSchema` and configure values under
+`Maieutics:Plugins:Settings:<pluginId>`. Schema defaults, enums, numeric bounds,
+array items, `additionalProperties`, and `writeOnly` masking are supported.
+Legacy `Prompts.Contributors.<pluginId>.Options` values merge over plugin
+settings before validation. Resolved `options` reach system, compaction, and
+title contributors, prompt templates, submission and stop hooks, tool hooks,
+and tool-result transforms. `writeOnly` properties are delivered to the plugin
+but omitted from management snapshots and diagnostics.
+
+```json
+{
+  "settingsSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "strictMode": { "type": "boolean", "default": false },
+      "maxRetries": { "type": "integer", "minimum": 0, "maximum": 3, "default": 1 },
+      "apiToken": { "type": "string", "writeOnly": true }
+    }
+  }
+}
+```
+
 ## Protecting instruction files
 
 Declare `InstructionSurface` patterns to extend the files that require an

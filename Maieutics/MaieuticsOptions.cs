@@ -96,7 +96,17 @@ public sealed class MaieuticsPluginsOptions
     /// <summary>Limits for <c>model.complete</c>.</summary>
     public MaieuticsModelCompleteOptions ModelComplete { get; set; } = new();
 
-    internal void Validate() => ModelComplete.Validate();
+    /// <summary>Per-plugin declarative settings, keyed by plugin id.</summary>
+    public Dictionary<string, JsonElement> Settings { get; internal set; } = new(StringComparer.Ordinal);
+
+    internal Dictionary<string, Dictionary<string, string>> ConfigurationOverrides { get; set; } =
+        new(StringComparer.Ordinal);
+
+    internal void Validate()
+    {
+        foreach (var id in Settings.Keys) ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ModelComplete.Validate();
+    }
 }
 
 /// <summary>Kernel limits for plugin auxiliary model completions.</summary>
@@ -218,6 +228,8 @@ public sealed class MaieuticsPromptContributorOptions
 
     /// <summary>The raw <c>Options</c> object forwarded to contributors and plugin hooks.</summary>
     internal JsonElement? RawOptions { get; set; }
+
+    internal JsonElement? RawSourceOptions { get; set; }
 
     internal void Validate(string id)
     {
@@ -402,6 +414,8 @@ public sealed class MaieuticsAgentOptions
 
     public int MaxModelIterationsPerTurn { get; set; } = 24;
 
+    public int MaxTurnStopContinuations { get; set; } = 2;
+
     public TimeSpan MaxTurnDuration { get; set; } = TimeSpan.Zero;
 
     public int MaxToolCallsPerTurn { get; set; } = 48;
@@ -445,6 +459,9 @@ public sealed class MaieuticsAgentOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxInputCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxResponseCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxModelIterationsPerTurn, 1);
+        if (MaxTurnStopContinuations is < 0 or > 5)
+            throw new ArgumentOutOfRangeException(nameof(MaxTurnStopContinuations), MaxTurnStopContinuations,
+                "MaxTurnStopContinuations must be between 0 and 5.");
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxTurnDuration, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolCallsPerTurn, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxToolArgumentsBytes, 1);

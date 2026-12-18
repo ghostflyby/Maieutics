@@ -87,9 +87,11 @@ internal sealed partial class ReplControlHost
         }
 
         SubagentProfileDefinition? profile = null;
+        string? selectedProfileName = null;
         if (request.Profile is { } requestedProfile)
         {
             var profileName = requestedProfile.Trim();
+            selectedProfileName = profileName;
             profile = profileName.Length == 0
                 ? null
                 : _orchestration.Profiles?.Invoke()?.Resolve(profileName);
@@ -108,6 +110,7 @@ internal sealed partial class ReplControlHost
 
         var spec = new AgentSubagentSpec
         {
+            Profile = selectedProfileName,
             Instructions = CombineProfileInstructions(profile?.Instructions, request.Instructions),
             Input = request.Input,
             Tools = request.Tools,

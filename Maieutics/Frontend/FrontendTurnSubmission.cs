@@ -22,17 +22,55 @@ internal sealed record FrontendTurnSubmission
         Input = input;
     }
 
+    internal string SubmissionId { get; } = Guid.NewGuid().ToString("N");
+
     internal string Text { get; }
     internal FrontendStructuredInput? Input { get; }
 
-    internal static FrontendTurnSubmission Create(string? text, FrontendStructuredInput? input)
+    private readonly SemaphoreSlim _prepareGate = new(1, 1);
+    private long _preparedEpoch = long.MinValue;
+    private string? _preparedSessionId;
+    private PreparedSubmission? _prepared;
+
+    internal async Task<PreparedSubmission> GetOrPrepareAsync(
+        long generationEpoch,
+        string sessionId,
+        Func<CancellationToken, Task<PreparedSubmission>> prepare,
+        CancellationToken cancellationToken)
     {
+        await _prepareGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_prepared is not null && _preparedEpoch == generationEpoch && _preparedSessionId == sessionId)
+                return _prepared;
+            var prepared = await prepare(cancellationToken).ConfigureAwait(false);
+            _prepared = prepared;
+            _preparedEpoch = generationEpoch;
+            _preparedSessionId = sessionId;
+            return prepared;
+        }
+        finally
+        {
+            _prepareGate.Release();
+        }
+    }
+
+    internal static FrontendTurnSubmission Create(
+        string? text,
+        FrontendStructuredInput? input,
+        int? maxCharacters = null)
+    {
+        var maximum = Math.Max(maxCharacters ?? MaxCharacters, MaxCharacters);
+        if (maximum <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxCharacters), "The input limit must be positive.");
         if ((text is null) == (input is null))
             throw Invalid("Supply exactly one of text or input.");
         if (input is null)
         {
             if (string.IsNullOrWhiteSpace(text)) throw Invalid("The turn text must not be empty.");
-            CheckSize(text.Length);
+            CheckSize(text.Length, maximum, maxCharacters is null
+                ? FrontendErrors.InputTooLarge
+                : FrontendErrors.SubmissionTooLarge);
             return new FrontendTurnSubmission(text, null);
         }
 
@@ -85,18 +123,27 @@ internal sealed record FrontendTurnSubmission
                 default:
                     throw Invalid("A selected context reference is invalid.");
             }
-            CheckSize(characters);
+            CheckSize(characters, maximum, maxCharacters is null
+                ? FrontendErrors.InputTooLarge
+                : FrontendErrors.SubmissionTooLarge);
         }
-        CheckSize(characters);
+        CheckSize(characters, maximum, maxCharacters is null
+            ? FrontendErrors.InputTooLarge
+            : FrontendErrors.SubmissionTooLarge);
         return new FrontendTurnSubmission(authored, new FrontendStructuredInput(authored, captured.ToImmutable()));
     }
 
-    private static void CheckSize(long characters)
+    private static void CheckSize(long characters, int maximum, string code)
     {
-        if (characters > MaxCharacters)
-            throw new FrontendFailureException(FrontendErrors.InputTooLarge,
-                $"The submission must be at most {MaxCharacters} characters before expansion.");
+        if (characters > maximum)
+            throw new FrontendFailureException(code,
+                $"The submission must be at most {maximum} characters before expansion.");
     }
 
     private static FrontendFailureException Invalid(string message) => new(FrontendErrors.InvalidRequest, message);
 }
+
+internal sealed record PreparedSubmission(
+    AgentTurn Turn,
+    string? TemplateName,
+    int AttachmentCount);

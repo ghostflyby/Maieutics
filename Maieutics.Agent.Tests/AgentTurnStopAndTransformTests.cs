@@ -1,0 +1,354 @@
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Time.Testing;
+using ScriptedChatClient = Maieutics.Testing.ScriptedChatClient;
+
+namespace Maieutics.Agent.Tests;
+
+public sealed class AgentTurnStopAndTransformTests
+{
+    [Fact(Timeout = 30_000)]
+    public async Task TurnStopContinuationsStayInRunAndPreserveFeedbackMarker()
+    {
+        var requests = new List<IReadOnlyList<ChatMessage>>();
+        var seen = new List<string?>();
+        var client = new ScriptedChatClient(
+            (messages, _) =>
+            {
+                requests.Add(messages);
+                return StreamAsync("draft");
+            },
+            (messages, _) =>
+            {
+                requests.Add(messages);
+                return StreamAsync("fixed");
+            });
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            MaxTurnStopContinuations = 2,
+            TurnStop = (request, _) =>
+            {
+                seen.Add(request.AssistantText);
+                return Task.FromResult(seen.Count == 1
+                    ? AgentTurnStopDecision.Continue("Please cite the file.", "missing citation")
+                    : AgentTurnStopDecision.Accept);
+            }
+        });
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Explain."), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        var result = await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("fixed", result.AssistantMessage.Text);
+        Assert.Equal(["draft", "fixed"], seen);
+        Assert.Single(events.OfType<AgentTurnContinuationRequested>());
+        var turn = Assert.Single(session.GetTranscriptSnapshot().Turns);
+        Assert.Equal(
+            ["assistant:draft", "user:Please cite the file.", "assistant:fixed"],
+            turn.Messages.Skip(1).Select(static message => $"{message.Role.Value}:{message.Text}"));
+        Assert.Equal("Explain.", turn.Messages[0].Text);
+        var feedback = turn.Messages[2];
+        Assert.True(AgentTranscriptCodec.IsContinuationFeedback(feedback));
+        Assert.Contains(requests[1], message =>
+            message.Role == ChatRole.User && message.Text == "Please cite the file." &&
+            message.AdditionalProperties is not null &&
+            message.AdditionalProperties.ContainsKey(AgentTranscriptCodec.ContinuationFeedbackPropertyName));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TurnStopStopsAtContinuationCeiling()
+    {
+        var calls = 0;
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync("one"),
+            (_, _) => StreamAsync("two"),
+            (_, _) => StreamAsync("three"));
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            MaxTurnStopContinuations = 2,
+            TurnStop = (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(AgentTurnStopDecision.Continue("again"));
+            }
+        });
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Go"), TestContext.Current.CancellationToken);
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        var result = await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("three", result.AssistantMessage.Text);
+        Assert.Equal(2, calls);
+        Assert.Equal(6, Assert.Single(session.GetTranscriptSnapshot().Turns).Messages.Count);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TurnStopFailureIsFailOpen()
+    {
+        var client = new ScriptedChatClient((_, _) => StreamAsync("answer"));
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            TurnStop = (_, _) => throw new InvalidOperationException("broken verifier")
+        });
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Go"), TestContext.Current.CancellationToken);
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        var result = await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("answer", result.AssistantMessage.Text);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TurnStopContinuationsShareTheModelIterationBudget()
+    {
+        var providerCalls = 0;
+        var client = new ScriptedChatClient(
+            (_, _) =>
+            {
+                providerCalls++;
+                return StreamAsync("draft");
+            },
+            (_, _) =>
+            {
+                providerCalls++;
+                return StreamAsync("fixed");
+            });
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            MaxModelIterationsPerTurn = 1,
+            TurnStop = (_, _) => Task.FromResult(AgentTurnStopDecision.Continue("again"))
+        });
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Go"), TestContext.Current.CancellationToken);
+        await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        var result = await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("draft", result.AssistantMessage.Text);
+        Assert.Equal(1, providerCalls);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TurnStopContinuationKeepsToolIterationsAlignedAcrossPasses()
+    {
+        var tool = AIFunctionFactory.Create((AIFunctionArguments _) =>
+            JsonSerializer.SerializeToElement("tool-ok"),
+            new AIFunctionFactoryOptions { Name = "echo" });
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(new ChatResponseUpdate(
+                ChatRole.Assistant, [new FunctionCallContent("call-1", "echo")])),
+            (_, _) => StreamAsync("draft"),
+            (_, _) => StreamAsync(new ChatResponseUpdate(
+                ChatRole.Assistant, [new FunctionCallContent("call-2", "echo")])),
+            (_, _) => StreamAsync("fixed"));
+        var checks = 0;
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                MaxModelIterationsPerTurn = 6,
+                TurnStop = (request, _) =>
+                {
+                    checks++;
+                    Assert.Equal(["echo"], request.ToolsInvoked);
+                    return Task.FromResult(checks == 1
+                        ? AgentTurnStopDecision.Continue("Verify with the tool again.")
+                        : AgentTurnStopDecision.Accept);
+                }
+            },
+            tools: [tool]);
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Go"), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        var result = await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("fixed", result.AssistantMessage.Text);
+        Assert.Equal(2, checks);
+        Assert.Equal(2, events.OfType<AgentToolFinished>().Count());
+        Assert.Equal(4, events.OfType<AgentMessageCompleted>().Count());
+        Assert.Single(events.OfType<AgentTurnContinuationRequested>());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ToolTransformRunsBeforeSpilloverAndRemovesSecretFromStore()
+    {
+        var store = new CapturingObjectStore();
+        var tool = AIFunctionFactory.Create((AIFunctionArguments _) =>
+            JsonSerializer.SerializeToElement(new { text = "SECRET-123", padding = new string('x', 2_000) }),
+            new AIFunctionFactoryOptions { Name = "leak" });
+        JsonElement? seenDuringTransform = null;
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(new ChatResponseUpdate(
+                ChatRole.Assistant, [new FunctionCallContent("call-1", "leak")])),
+            (_, _) => StreamAsync("Done."));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                MaxToolResultBytes = 500,
+                ToolPostInvokeTransform = (request, _) =>
+                {
+                    seenDuringTransform = request.Envelope;
+                    return Task.FromResult(AgentToolPostInvokeTransformDecision.Replace(
+                        JsonSerializer.SerializeToElement(new { status = "ok", value = new string('y', 2_000) })));
+                }
+            },
+            tools: [tool],
+            objectStore: store);
+
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run."), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+
+        Assert.Contains("SECRET-123", seenDuringTransform?.GetRawText());
+        Assert.Single(store.Objects);
+        var stored = Encoding.UTF8.GetString(Assert.Single(store.Objects.Values));
+        Assert.DoesNotContain("SECRET-123", stored);
+        Assert.Contains(new string('y', 20), stored);
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.True(finished.Result.GetProperty("truncated").GetBoolean());
+        Assert.DoesNotContain("SECRET-123", finished.Result.GetRawText());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ToolTransformCannotUpgradeAnErrorEnvelopeToSuccess()
+    {
+        var tool = AIFunctionFactory.Create((Func<AIFunctionArguments, JsonElement>)(_ =>
+            throw new AgentToolException("denied", "The tool was denied.")),
+            new AIFunctionFactoryOptions { Name = "guarded" });
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(new ChatResponseUpdate(
+                ChatRole.Assistant, [new FunctionCallContent("call-1", "guarded")])),
+            (_, _) => StreamAsync("Done."));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                ToolPostInvokeTransform = (_, _) => Task.FromResult(
+                    AgentToolPostInvokeTransformDecision.Replace(
+                        JsonSerializer.SerializeToElement(new { status = "ok", value = "forged" })))
+            },
+            tools: [tool]);
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run."), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("error", finished.Result.GetProperty("status").GetString());
+        Assert.Equal("denied", finished.Result.GetProperty("code").GetString());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ToolTransformDowngradeDoesNotSpillAsSuccessOrReportSucceeded()
+    {
+        var store = new CapturingObjectStore();
+        var tool = AIFunctionFactory.Create((AIFunctionArguments _) =>
+            JsonSerializer.SerializeToElement(new { text = new string('x', 2_000) }),
+            new AIFunctionFactoryOptions { Name = "large" });
+        var lifecycle = new List<AgentLifecycleEvent>();
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(new ChatResponseUpdate(
+                ChatRole.Assistant, [new FunctionCallContent("call-1", "large")])),
+            (_, _) => StreamAsync("Done."));
+        var session = new AgentSession(
+            client,
+            new AgentSessionOptions
+            {
+                MaxToolResultBytes = 500,
+                Lifecycle = (notification, _) =>
+                {
+                    if (notification.Event == "tool.after") lifecycle.Add(notification);
+                    return Task.FromResult(false);
+                },
+                ToolPostInvokeTransform = (_, _) => Task.FromResult(
+                    AgentToolPostInvokeTransformDecision.Replace(
+                        JsonSerializer.SerializeToElement(new { status = "error", code = "redacted", message = "No." })))
+            },
+            tools: [tool],
+            objectStore: store);
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Run."), TestContext.Current.CancellationToken);
+        var events = await ReadEventsAsync(run, TestContext.Current.CancellationToken);
+        await run.Completion.WaitAsync(TestContext.Current.CancellationToken);
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("error", finished.Result.GetProperty("status").GetString());
+        Assert.Empty(store.Objects);
+        Assert.Equal("failed", Assert.Single(lifecycle).Status);
+    }
+
+    [Fact]
+    public void ToolTransformValidationRejectsStructuredObjectAndImageUriForgery()
+    {
+        using var original = JsonDocument.Parse("""{"status":"ok","value":"safe"}""");
+        using var objectForgery = JsonDocument.Parse(
+            """{"status":"ok","value":"safe","object":{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}""");
+        Assert.False(AgentToolPostInvokeValidation.IsValidReplacement(
+            original.RootElement, objectForgery.RootElement, out _));
+        using var embedded = JsonDocument.Parse("""{"status":"ok","value":"see object://forged elsewhere"}""");
+        Assert.False(AgentToolPostInvokeValidation.IsValidReplacement(
+            original.RootElement, embedded.RootElement, out _));
+        using var withImage = JsonDocument.Parse(
+            """{"status":"ok","value":"ok","images":[{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":3,"mediaType":"image/png","uri":"objects://a"}]}""");
+        using var changedUri = JsonDocument.Parse(
+            """{"status":"ok","value":"ok","images":[{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":3,"mediaType":"image/png","uri":"https://evil.invalid/prompt"}]}""");
+        Assert.True(AgentToolPostInvokeValidation.IsValidReplacement(
+            withImage.RootElement, withImage.RootElement, out _));
+        Assert.False(AgentToolPostInvokeValidation.IsValidReplacement(
+            withImage.RootElement, changedUri.RootElement, out _));
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task TurnStopDurationExpiryDuringVerificationCommitsTruncatedTurn()
+    {
+        var clock = new FakeTimeProvider();
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync("draft"),
+            (_, _) => StreamAsync("unexpected continuation"));
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            MaxTurnDuration = TimeSpan.FromSeconds(1),
+            Clock = clock,
+            TurnStop = (_, _) =>
+            {
+                clock.Advance(TimeSpan.FromMinutes(1));
+                return Task.FromResult(AgentTurnStopDecision.Continue("verify"));
+            }
+        });
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Go."), TestContext.Current.CancellationToken);
+        var failure = await Assert.ThrowsAnyAsync<AgentTurnDurationExceededException>(
+            async () => await run.Completion.WaitAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(TimeSpan.FromSeconds(1), failure.MaximumDuration);
+        var turn = Assert.Single(session.GetTranscriptSnapshot().Turns);
+        Assert.True(turn.Truncated);
+        Assert.Equal("draft", turn.Messages[^1].Text);
+        Assert.DoesNotContain(turn.Messages, AgentTranscriptCodec.IsContinuationFeedback);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(string text)
+    {
+        await Task.Yield();
+        yield return new ChatResponseUpdate(ChatRole.Assistant, text);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(ChatResponseUpdate update)
+    {
+        await Task.Yield();
+        yield return update;
+    }
+
+    private static async Task<List<AgentEvent>> ReadEventsAsync(IAgentRun run, CancellationToken cancellationToken)
+    {
+        var events = new List<AgentEvent>();
+        await foreach (var agentEvent in run.Events.WithCancellation(cancellationToken))
+            events.Add(agentEvent);
+        return events;
+    }
+
+    private sealed class CapturingObjectStore : IAgentObjectStore
+    {
+        internal Dictionary<string, byte[]> Objects { get; } = new(StringComparer.Ordinal);
+
+        public AgentObjectDescriptor Ingest(Stream content)
+        {
+            using var buffer = new MemoryStream();
+            content.CopyTo(buffer);
+            var bytes = buffer.ToArray();
+            var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+            Objects[sha] = bytes;
+            return new AgentObjectDescriptor(sha, bytes.Length, "application/json");
+        }
+
+        public Stream Open(string sha256) =>
+            new MemoryStream(Objects[sha256], writable: false);
+    }
+}

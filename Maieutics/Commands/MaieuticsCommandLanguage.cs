@@ -38,6 +38,7 @@ internal static class MaieuticsCommandLanguage
     internal const string Compact = "compact";
     internal const string Fork = "fork";
     internal const string List = "list";
+    internal const string Review = "review";
     internal const string Revoke = "revoke";
     internal const string Use = "use";
     internal const string Reset = "reset";
@@ -70,7 +71,7 @@ internal static class MaieuticsCommandLanguage
     private static readonly string[] McpCommandMatches = [List];
     private static readonly string[] ModelCommandMatches = [Current, List, Use, Reset, Available];
     private static readonly string[] PermissionsCommandMatches = [Current, Allow, Deny, Clear];
-    private static readonly string[] PluginCommandMatches = [Approve, List, Revoke];
+    private static readonly string[] PluginCommandMatches = [Approve, List, Review, Revoke];
     private static readonly string[] SessionCommandMatches = [Compact, Current, Fork, Gc, List, New, Rename, Repair, Resume];
     private static readonly string[] WorkspaceCommandMatches = [Current, Open, Close];
 

@@ -76,6 +76,12 @@ internal static class AgentEventFrameMapper
                 RunId: providerNotice.RunId.Value.ToString("N"),
                 Sequence: providerNotice.Sequence,
                 Message: providerNotice.Message),
+            AgentTurnContinuationRequested continuation => new FrontendEventFrame(
+                "provider.notice",
+                RunId: continuation.RunId.Value.ToString("N"),
+                Sequence: continuation.Sequence,
+                Message: continuation.Feedback,
+                Reason: continuation.Reason),
             _ => null
         };
     }

@@ -235,7 +235,17 @@ internal sealed class MaieuticsCommandExecutor(
         if (arguments.Length == 2 ||
             (arguments.Length == 3 &&
              string.Equals(arguments[2], MaieuticsCommandLanguage.List, StringComparison.OrdinalIgnoreCase)))
-            return RenderPluginList(pluginHosts.ListPluginApprovals());
+            return RenderPluginList(pluginHosts.ListPluginApprovals(), pluginHosts);
+
+        if (arguments.Length == 4 &&
+            string.Equals(arguments[2], MaieuticsCommandLanguage.Review, StringComparison.OrdinalIgnoreCase))
+        {
+            var review = pluginHosts.ReviewDeclaration(arguments[3]) ??
+                         throw new MaieuticsCommandException(
+                             MaieuticsCommandException.CommandError,
+                             $"No discovered plugin has id '{arguments[3]}'.");
+            return RenderPluginReview(review);
+        }
 
         if (arguments.Length == 4 &&
             (string.Equals(arguments[2], MaieuticsCommandLanguage.Approve, StringComparison.OrdinalIgnoreCase) ||
@@ -259,10 +269,12 @@ internal sealed class MaieuticsCommandExecutor(
 
         throw new MaieuticsCommandException(
             MaieuticsCommandException.CommandError,
-            "Unknown plugin command; expected list, approve <id>, or revoke <id>.");
+            "Unknown plugin command; expected list, review <id>, approve <id>, or revoke <id>.");
     }
 
-    private static string RenderPluginList(IReadOnlyList<PluginApprovalInfo> plugins)
+    private static string RenderPluginList(
+        IReadOnlyList<PluginApprovalInfo> plugins,
+        PluginHostManager pluginHosts)
     {
         if (plugins.Count == 0) return "### Plugins\n\nNo plugins are discovered.";
 
@@ -286,6 +298,18 @@ internal sealed class MaieuticsCommandExecutor(
                     .Append(MarkdownText.CodeSpan(plugin.RequestedFingerprint[..8]));
 
             output.AppendLine();
+            if (pluginHosts.ReviewDeclaration(plugin.PluginId) is { } review)
+            {
+                var observations = review.Proposed
+                    .Where(static item => item.Kind is "observation" or "toolResultTransformFailurePolicy")
+                    .Select(static item => item.Kind == "observation" ? item.Name : item.Value ?? item.Name)
+                    .ToArray();
+                if (observations.Length > 0)
+                    output.Append("  - inspections: ")
+                        .Append(MarkdownText.PlainText(string.Join(", ", observations)))
+                        .AppendLine();
+            }
+
             switch (plugin.State)
             {
                 case PluginApprovalState.PendingApproval:
@@ -309,6 +333,47 @@ internal sealed class MaieuticsCommandExecutor(
         }
 
         return output.ToString();
+    }
+
+    private static string RenderPluginReview(PluginDeclarationReview review)
+    {
+        var output = new StringBuilder("### Plugin review\n\n");
+        output.Append("- Plugin: ")
+            .Append(MarkdownText.CodeSpan(review.Id))
+            .Append(" (")
+            .Append(MarkdownText.PlainText(review.Name))
+            .AppendLine(")")
+            .Append("- State: ")
+            .Append(MarkdownText.CodeSpan(StateName(review.State)))
+            .AppendLine()
+            .Append("- Proposed fingerprint: ")
+            .Append(MarkdownText.CodeSpan(review.Fingerprint))
+            .AppendLine()
+            .Append("- Approved fingerprint: ")
+            .Append(review.ApprovedFingerprint is { Length: > 0 } approved
+                ? MarkdownText.CodeSpan(approved)
+                : "none")
+            .AppendLine()
+            .AppendLine()
+            .AppendLine("#### Proposed declarations");
+        RenderReviewItems(output, review.Proposed);
+        output.AppendLine().AppendLine("#### Approved declarations");
+        if (review.Approved is { Length: > 0 } items) RenderReviewItems(output, items);
+        else output.AppendLine("No approved declaration record exists.");
+        return output.ToString();
+    }
+
+    private static void RenderReviewItems(StringBuilder output, IReadOnlyList<PluginDeclarationReviewItem> items)
+    {
+        foreach (var item in items)
+            output.Append("- ")
+                .Append(MarkdownText.CodeSpan(item.Kind))
+                .Append(' ')
+                .Append(MarkdownText.CodeSpan(item.Name))
+                .Append(item.Value is { Length: > 0 } value
+                    ? " — " + MarkdownText.PlainText(value)
+                    : string.Empty)
+                .AppendLine();
     }
 
     private string ExecutePromptsCommand(string[] arguments, AgentSessionId? session)

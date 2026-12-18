@@ -1,4 +1,4 @@
-import type { PluginsResponse, SessionProfile } from "./frontendProtocol.ts";
+import type { PluginsResponse, PluginStatus, SessionProfile } from "./frontendProtocol.ts";
 
 export interface ManagementSnapshot {
   configurationVersion: number;
@@ -22,7 +22,7 @@ export interface ManagementSnapshot {
     denies: number;
   }[];
   pluginHostState: string;
-  plugins: { id: string; name: string; state: string; workers: number }[];
+  plugins: PluginStatus[];
   sandbox?: SandboxStatus;
   prompts?: PromptOrchestration;
   subagentProfiles?: {
@@ -261,7 +261,7 @@ export function managementClient(
       request<void>(`${session}/approvals/${encodeURIComponent(id)}`, signal, "DELETE"),
     sandbox: () => request<SandboxStatus>("/v1/sandbox/status", signal),
     setPluginsEnabled: (enabled: boolean) =>
-      request<{ id: string; name: string; state: string; workers: number }[]>(
+      request<PluginStatus[]>(
         "/v1/plugins/enabled",
         signal,
         "PUT",

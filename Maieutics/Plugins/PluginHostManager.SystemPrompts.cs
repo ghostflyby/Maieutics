@@ -206,7 +206,7 @@ internal sealed partial class PluginHostManager
             }
             if (!valid) continue;
             var request = JsonSerializer.SerializeToElement(
-                CreateSystemPromptPayload(context, optionsAccessor?.Invoke(descriptor.Id)),
+                CreateSystemPromptPayload(context, ResolveOptions(descriptor.Id, optionsAccessor)),
                 ReplControlJsonContext.Default.SystemPromptInvokePayload);
             foreach (var providerDeclaration in providers)
             {

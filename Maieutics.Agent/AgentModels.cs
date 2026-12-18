@@ -567,6 +567,40 @@ public sealed record AgentTurnTruncated : AgentEvent
     }
 }
 
+/// <summary>Reports that a TurnStop verification hook requested another in-run model pass.</summary>
+public sealed record AgentTurnContinuationRequested : AgentEvent
+{
+    /// <summary>Initializes a continuation notification.</summary>
+    public AgentTurnContinuationRequested(
+        AgentRunId runId,
+        long sequence,
+        int continuationAttempt,
+        int maxContinuations,
+        string feedback,
+        string? reason = null) : base(runId, sequence)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(continuationAttempt, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxContinuations, 0);
+        ArgumentNullException.ThrowIfNull(feedback);
+        ContinuationAttempt = continuationAttempt;
+        MaxContinuations = maxContinuations;
+        Feedback = feedback;
+        Reason = reason;
+    }
+
+    /// <summary>Gets the one-based continuation attempt about to run.</summary>
+    public int ContinuationAttempt { get; }
+
+    /// <summary>Gets the configured maximum number of continuations.</summary>
+    public int MaxContinuations { get; }
+
+    /// <summary>Gets the bounded verification feedback driving the continuation.</summary>
+    public string Feedback { get; }
+
+    /// <summary>Gets the optional bounded hook reason describing why the continuation was requested.</summary>
+    public string? Reason { get; }
+}
+
 /// <summary>Describes one model discovered from a provider API endpoint.</summary>
 public sealed record AgentModelDescriptor
 {

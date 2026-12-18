@@ -173,7 +173,8 @@ internal sealed record FrontendApprovalScope(string Kind, string Value);
 internal sealed record FrontendProject(string Name, string Path, string State);
 internal sealed record FrontendMcpStatus(string Id, string Transport, string State, int AvailableTools, int TotalTools);
 internal sealed record FrontendPermissionStatus(string Kind, bool AllowAll, bool DenyAll, int Allows, int Denies);
-internal sealed record FrontendPluginStatus(string Id, string Name, string State, int Workers);
+internal sealed record FrontendPluginStatus(string Id, string Name, string State, int Workers,
+    JsonElement? SettingsSchema = null, JsonElement? Settings = null);
 internal sealed record FrontendDeclarationItem(string Kind, string Name, string? Value);
 internal sealed record FrontendPluginDeclaration(string Id, string Name, string State, string Fingerprint,
     string? ApprovedFingerprint, FrontendDeclarationItem[] Proposed, FrontendDeclarationItem[]? Approved);
@@ -983,12 +984,24 @@ internal sealed record FrontendPromptArgument(
     [property: JsonPropertyName("description")]
     string? Description,
     [property: JsonPropertyName("required")]
-    bool Required);
+    bool Required,
+    [property: JsonPropertyName("default")]
+    string? Default = null);
+
+/// <summary>One declarative prompt template exposed by an active plugin.</summary>
+internal sealed record FrontendPromptTemplateInfo(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("description")]
+    string Description,
+    [property: JsonPropertyName("arguments")]
+    FrontendPromptArgument[] Arguments);
 
 /// <summary>The <c>GET /v1/prompts</c> answer: prompts of every live server generation.</summary>
 internal sealed record FrontendPromptList(
     [property: JsonPropertyName("prompts")]
-    FrontendPromptInfo[] Prompts);
+    FrontendPromptInfo[] Prompts,
+    [property: JsonPropertyName("templates")]
+    FrontendPromptTemplateInfo[]? Templates = null);
 
 /// <summary>Source-generated JSON binding for the frontend wire (NativeAOT path).</summary>
 [JsonSourceGenerationOptions(
@@ -1006,6 +1019,7 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendRendererReady))]
 [JsonSerializable(typeof(FrontendSkillList))]
 [JsonSerializable(typeof(FrontendPromptList))]
+[JsonSerializable(typeof(FrontendPromptTemplateInfo[]))]
 [JsonSerializable(typeof(FrontendSessionInfo))]
 [JsonSerializable(typeof(FrontendPlanState))]
 [JsonSerializable(typeof(FrontendPlanStep))]

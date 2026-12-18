@@ -1216,7 +1216,12 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
 {
     public FrontendPluginStatus[] GetStatus() => manager.ContributionsEnabled
         ? manager.ListPluginApprovals().Take(256)
-            .Select(plugin => new FrontendPluginStatus(plugin.PluginId, plugin.Name, plugin.State.ToString(), plugin.WorkerCount))
+            .Select(plugin =>
+            {
+                var (schema, settings) = manager.DescribePluginSettings(plugin.PluginId);
+                return new FrontendPluginStatus(
+                    plugin.PluginId, plugin.Name, plugin.State.ToString(), plugin.WorkerCount, schema, settings);
+            })
             .ToArray()
         : [];
 

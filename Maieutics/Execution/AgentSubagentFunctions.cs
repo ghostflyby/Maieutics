@@ -95,6 +95,7 @@ internal sealed class AgentSubagentFunctions
             handle = await spawner.StartChildAsync(
                     new AgentSubagentSpec
                     {
+                        Profile = string.IsNullOrWhiteSpace(profile) ? null : profile.Trim(),
                         Instructions = CombineInstructions(resolvedProfile?.Instructions, instructions),
                         Input = input,
                         Tools = tools,

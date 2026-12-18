@@ -88,7 +88,7 @@ internal sealed partial class PluginHostManager
                     context.LatestAnswer,
                     context.CurrentTitle,
                     context.Profile,
-                    optionsAccessor?.Invoke(descriptor.Id) ?? EmptyOptions),
+                    ResolveOptions(descriptor.Id, optionsAccessor)),
                 SessionTitleJsonContext.Default.SessionTitleInvokePayload);
             if (await _invocations.InvokeDeclaredAsync(descriptor, registration, request, budget.Token,
                     SessionTitleContributionKind.CollectionWaitBudget).ConfigureAwait(false) is not { } outcome)

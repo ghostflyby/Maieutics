@@ -17,6 +17,7 @@ Jupyter libraries were extracted to the standalone JupyterSharp repository and a
 - [Plugin Companion Capabilities and Agent Extension Surfaces](plugin-capabilities-and-agent-extensions.md) — companion capability APIs (`model.complete`, `session.read`, `memory.read`/`memory.write`), declarative subagent role presets (`SubagentProfile`), extensible history compaction (`CompactionPrompt` / `builtin:compaction`), pluginized session titling (`SessionTitle` / `builtin:session-title`), and monotonic tool-policy/scoped-approval extensions
 - [Actor Runtime & Host Refactoring](actor-and-host-refactoring.md) — unified trusted JS bidirectional Actor bridge (Deno host/workers and VS Code Extension Host ↔ Webview), split `@maieutics/plugin-sdk` modules with shared `SyncMailbox` and `createRpcProxy`, and decomposed `PluginHostManager` coordinators
 - [Future JS Actor Boundaries](future-js-actor-boundaries.md) — untrusted-peer `actor-runtime` admission and quota architecture (`peerLimits`, `DEFAULT_PEER_LIMITS`, `PeerGuard`, unified native port and mux channel budgets, bounded frame/buffer decoding) and original reserved-boundary notes
+- [Agent Hooks, User Submission Plane, and Loop Governance](agent-hooks-and-loop-governance.md) — unified content-access permission matrix, `PromptTemplate` & idempotent `UserPromptSubmit`, in-run `TurnStop` verification state machine, expanded `SessionLifecycle` events, pre-spillover `AgentToolPostInvoke` output sanitization, and typed `settingsSchema` / `Maieutics:Plugins:Settings` plumbing
 
 ## Frontend
 

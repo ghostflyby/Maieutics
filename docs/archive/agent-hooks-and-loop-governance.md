@@ -1,8 +1,8 @@
 # Agent Hooks, User Submission Plane, and Loop Governance
 
-This document defines the first wave of the next Maieutics extensibility roadmap: completing the Agent lifecycle hook architecture, adding a dedicated user-submission plane, introducing a bounded completion verification gate, and unifying plugin configuration schemas. It builds on [Prompt Orchestration](archive/prompt-orchestration.md) and [Plugin Companion Capabilities and Agent Extension Surfaces](archive/plugin-capabilities-and-agent-extensions.md).
+This document records the architecture for the Agent lifecycle hook plane, user-submission plane, bounded completion verification gate, and unified plugin configuration schemas. It builds on [Prompt Orchestration](prompt-orchestration.md) and [Plugin Companion Capabilities and Agent Extension Surfaces](plugin-capabilities-and-agent-extensions.md). Deferred UI, protocol, and test follow-ups are tracked in [Agent Hooks & Loop Governance Follow-Ups](../agent-hooks-and-loop-governance-follow-ups.md).
 
-**Recommended implementation order**: **1 of 3** (foundational). Both [External Agent Plugin and Declarative Asset Compatibility](external-agent-plugin-compatibility.md) and [Inline Tool Presenters and Assistant Artifact Rendering](inline-tool-and-artifact-rendering.md) build on the `PromptTemplate`, `UserPromptSubmit`, `TurnStop`, lifecycle events, and `settingsSchema` contracts introduced here.
+**Recommended implementation order**: **1 of 3** (foundational). Both [External Agent Plugin and Declarative Asset Compatibility](../external-agent-plugin-compatibility.md) and [Inline Tool Presenters and Assistant Artifact Rendering](../inline-tool-and-artifact-rendering.md) build on the `PromptTemplate`, `UserPromptSubmit`, `TurnStop`, lifecycle events, and `settingsSchema` contracts introduced here.
 
 ---
 
@@ -27,7 +27,7 @@ Every hook, presenter, or extension surface that reads conversation or tool cont
 | Assistant reply text / artifact source (`TurnStop.assistantText`, `ArtifactPresenter` fenced/MIME source) | `assistantOutputRead: true` (or `contentReadAll: true`) | `TurnStop` omits `assistantText` (receives only `toolsInvoked` and metadata); `ArtifactPresenter` is rejected |
 | Mutating tool result envelopes (`AgentToolPostInvoke` output sanitization/redaction) | `contentReadAll: true` **and** `toolResultTransform: true` | Hook stays observational; return value is ignored |
 
-No extension point may bypass this matrix. [External Agent Plugin and Declarative Asset Compatibility](external-agent-plugin-compatibility.md) and [Inline Tool Presenters and Assistant Artifact Rendering](inline-tool-and-artifact-rendering.md) reuse these exact grants.
+No extension point may bypass this matrix. [External Agent Plugin and Declarative Asset Compatibility](../external-agent-plugin-compatibility.md) and [Inline Tool Presenters and Assistant Artifact Rendering](../inline-tool-and-artifact-rendering.md) reuse these exact grants.
 
 ### Kernel Invariants That Stay in C#
 

@@ -602,10 +602,7 @@ internal sealed partial class PluginHostManager
     }
 
     private static string? ActorRequesterExportName(PluginDescriptor descriptor) =>
-        descriptor.Workers
-            .OrderBy(worker => worker.ExportName, StringComparer.Ordinal)
-            .Select(worker => worker.ExportName)
-            .FirstOrDefault();
+        descriptor.Workers.Count == 1 ? descriptor.Workers[0].ExportName : null;
 
     private Dictionary<string, long> SsrFragmentLifecyclesLock(PluginDescriptor descriptor)
     {

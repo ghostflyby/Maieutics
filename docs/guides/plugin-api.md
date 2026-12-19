@@ -232,6 +232,8 @@ declaration, fragment, active plugin generation and permitted targets (the plugi
 its approved direct dependencies). The grant stays in the renderer adapter; the
 `/v1/plugins/{pluginId}/actor-calls` route requires it in addition to frontend authentication. It
 is revoked when the render ends and becomes stale on reload, disablement or approval withdrawal.
+A single-worker plugin uses that worker as the requester; a multi-worker plugin has no implicit
+Actor requester and remains unavailable until an explicit, approved requester declaration exists.
 Actor calls are bounded by the render budget and the mount lifetime; cancellation is cooperative
 and an accepted method cannot be undone. Retrying an unknown Actor outcome can repeat side
 effects, so persistent mutations should use a business-level idempotency key.

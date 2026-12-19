@@ -347,28 +347,40 @@ Deno.test("release: owner releaseRef broadcasts — peers die immediately", asyn
 });
 
 Deno.test("liveness: a terminated holder's refs are released (owner-pull detection)", async () => {
-  // Deterministic dead-holder simulation: the owner PULLS heartbeats over one
-  // channel per worker pair, so terminating the holder worker (no dispose frame)
-  // stops the pongs and the owner releases its refs after the timeout.
-  const owner = await spawnRefActor();
-  await owner.disposedCount(); // warm up: routeable refId prefix
-  await owner.setLiveness(50, 250); // fast params for the test
-  const ref = await owner.registerNamed("zombie") as RemoteRef<CounterRef>;
+  const worker = new Worker(REF_WORKER_URL, { type: "module" });
+  const owner = await spawn<typeof RefWorkerModule.rpc>(worker, { codecs: [remoteRefCodec] });
+  const released = Promise.withResolvers<void>();
+  const onMessage = (event: MessageEvent) => {
+    if (event.data?.type === "__holder-dead") released.resolve();
+  };
+  worker.addEventListener("message", onMessage);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await owner.disposedCount();
+    await owner.setLiveness(50, 250);
+    const ref = await owner.registerNamed("zombie") as RemoteRef<CounterRef>;
+    const holder = await spawnHolder();
+    try {
+      await holder.holdRef(ref);
+      assertEquals(await holder.callHeld(0), 1);
+      assertEquals(await owner.holderChannelsFor("zombie"), 2);
+    } finally {
+      await holder.dispose();
+    }
 
-  const holder = await spawnHolder();
-  await holder.holdRef(ref);
-  assertEquals(await holder.callHeld(0), 1); // holder acquired (pair created)
-  // Two owner-side channels serve the object: the main thread's and the holder's.
-  assertEquals(await owner.holderChannelsFor("zombie"), 2);
-
-  // The holder worker is terminated hard: no dispose frame, pongs stop, and
-  // the owner's liveness sweep releases its ref channel after the timeout.
-  await holder.dispose();
-
-  // The holder's channel must be released by the liveness sweep; the main
-  // thread's own channel (this test still holds `ref`) stays open.
-  await waitFor2(async () => (await owner.holderChannelsFor("zombie")) === 1);
-  await owner.dispose();
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Dead holder cleanup timed out")), 3_000);
+    });
+    await Promise.race([released.promise, deadline]);
+    assertEquals(await Promise.race([owner.holderChannelsFor("zombie"), deadline]), 1);
+    // Keep the main proxy reachable through the sweep and verify which channel survived.
+    assertEquals(await Promise.race([ref.get(), deadline]), 1);
+    await ref.dispose();
+  } finally {
+    clearTimeout(timer);
+    worker.removeEventListener("message", onMessage);
+    await owner.dispose();
+  }
 });
 
 Deno.test("liveness: killing one holder leaves other holders of the same ref alive", async () => {

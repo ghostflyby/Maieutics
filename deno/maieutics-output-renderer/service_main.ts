@@ -9,7 +9,10 @@ async function main(): Promise<void> {
   using renderer = await createOutputRenderer();
   const server = Deno.serve(
     { hostname: "127.0.0.1", port: 0, onListen() {} },
-    createRenderHandler(renderer, nonce),
+    createRenderHandler(renderer, nonce, {
+      actorBaseUrl: new URL(callback).origin,
+      hostToken: token,
+    }),
   );
   try {
     const ready = await fetch(callback, {

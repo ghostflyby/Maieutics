@@ -55,7 +55,11 @@ interface DependencyStub {
 }
 
 const stubs = new Map<string, DependencyStub>();
-const acquiring = new Map<string, (port: MessagePort) => void>();
+interface PendingAcquire {
+  accept(port: MessagePort): void;
+  reject(reason: Error): void;
+}
+const acquiring = new Map<string, PendingAcquire>();
 
 registerControlHandler("__ref-acquired", ({ refId, port }) => {
   if (!port) return;
@@ -71,7 +75,29 @@ registerControlHandler("__ref-acquired", ({ refId, port }) => {
     return;
   }
   acquiring.delete(refId);
-  bind(port);
+  bind.accept(port);
+});
+
+registerControlHandler("__ref-denied", (frame) => {
+  const refId = frame.refId;
+  const code = (frame as { code?: unknown }).code;
+  if (typeof refId !== "string") return;
+  const bind = acquiring.get(refId);
+  if (!bind) return;
+  acquiring.delete(refId);
+  bind.reject(
+    new Error(
+      code === "actor_forbidden"
+        ? "Actor access is not approved for this plugin."
+        : code === "actor_not_found"
+        ? "The requested actor is not available."
+        : code === "actor_start_failed"
+        ? "The requested actor owner could not be started."
+        : code === "actor_unavailable"
+        ? "The requested actor owner is unavailable."
+        : "Actor acquire was denied.",
+    ),
+  );
 });
 
 export function invalidateDependencyStubs(specifier: string): void {
@@ -119,7 +145,30 @@ export function createDependencyStub(
   const cacheKey = surfaceName === undefined ? specifier : `${specifier}\u0000${surfaceName}`;
   const existing = stubs.get(cacheKey);
   if (existing) return existing.surface;
+  return buildDependencyStub(specifier, surfaceName, cacheKey);
+}
 
+/**
+ * A caller-owned dependency surface for one bounded operation. Unlike the cached
+ * stubs, its reference is released by `dispose()` and is not shared with other
+ * callers. The host bridge uses it so a lookup does not pin the owner forever.
+ */
+export function createTemporaryDependencyStub(specifier: string, surfaceName?: string): {
+  readonly surface: RemoteActor<Record<string, unknown>>;
+  dispose(): Promise<void>;
+} {
+  const surface = buildDependencyStub(specifier, surfaceName, undefined);
+  return {
+    surface,
+    dispose: () => (surface as unknown as { dispose(): Promise<void> }).dispose(),
+  };
+}
+
+function buildDependencyStub(
+  specifier: string,
+  surfaceName: string | undefined,
+  cacheKey: string | undefined,
+): RemoteActor<Record<string, unknown>> {
   type Reference = ReturnType<typeof createRefRpc>;
   let reference: Reference | undefined;
   let pending: PromiseWithResolvers<Reference> | undefined;
@@ -139,22 +188,28 @@ export function createDependencyStub(
     const request = pending = Promise.withResolvers<Reference>();
     const worker = encodeURIComponent(getWorkerId() ?? "w?");
     refId = `dependency:${worker}:${++dependencyCallCount}:${specifier}`;
-    acquiring.set(refId, (port) => {
-      const channel = connectChannel(port);
-      try {
-        const registry = getActiveRegistry() ?? new PayloadCodecRegistry();
-        // registerChannel closes rejected channels before throwing, leaving no
-        // opportunity to tell the owner that its reference was abandoned.
-        if (registry.closed) throw new Error("Actor codec registry is closed");
-        registry.registerChannel(channel);
-        reference = createRefRpc(channel, registry);
-        request.resolve(reference);
-      } catch (error) {
-        releaseRefChannel(channel, error);
-        notifyRefReleased(specifier);
-        request.reject(error);
-      }
-      pending = undefined;
+    acquiring.set(refId, {
+      accept(port) {
+        const channel = connectChannel(port);
+        try {
+          const registry = getActiveRegistry() ?? new PayloadCodecRegistry();
+          // registerChannel closes rejected channels before throwing, leaving no
+          // opportunity to tell the owner that its reference was abandoned.
+          if (registry.closed) throw new Error("Actor codec registry is closed");
+          registry.registerChannel(channel);
+          reference = createRefRpc(channel, registry);
+          request.resolve(reference);
+        } catch (error) {
+          releaseRefChannel(channel, error);
+          notifyRefReleased(specifier);
+          request.reject(error);
+        }
+        pending = undefined;
+      },
+      reject(reason) {
+        pending = undefined;
+        request.reject(reason);
+      },
     });
     try {
       postAcquireActor(specifier, refId, surfaceName);
@@ -178,7 +233,7 @@ export function createDependencyStub(
         return () => {
           if (!disposed) {
             disposed = true;
-            stubs.delete(cacheKey);
+            if (cacheKey !== undefined) stubs.delete(cacheKey);
             if (reference) notifyRefReleased(specifier);
             invalidate(new Error("Dependency reference disposed"));
           }
@@ -216,7 +271,7 @@ export function createDependencyStub(
       return undefined;
     },
   });
-  stubs.set(cacheKey, { surface, invalidate });
+  if (cacheKey !== undefined) stubs.set(cacheKey, { surface, invalidate });
   return surface;
 }
 

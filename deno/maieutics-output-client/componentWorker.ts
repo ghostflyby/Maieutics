@@ -1,5 +1,10 @@
 import { componentFetch } from "./componentFetch.ts";
 import * as Vue from "vue";
+import {
+  ACTOR_PROXY_BRAND,
+  actorErrorFromPayload,
+  assertActorArguments,
+} from "../maieutics-plugin-sdk/actor_json.ts";
 
 type Handler = (event: Record<string, unknown>) => unknown;
 type Command = readonly unknown[];
@@ -276,6 +281,78 @@ async function compile(code: string) {
   }
 }
 
+function createImportActor(port: MessagePort | undefined) {
+  if (port === undefined) {
+    return () =>
+      new Proxy({} as Record<string, (...args: unknown[]) => Promise<never>>, {
+        get(_target, property) {
+          if (property === ACTOR_PROXY_BRAND) return true;
+          if (property === "then") return undefined;
+          if (typeof property !== "string") return undefined;
+          return () => Promise.reject(new Error("actor_access_unavailable"));
+        },
+      });
+  }
+  let nextId = 0;
+  const pending = new Map<
+    number,
+    { resolve(value: unknown): void; reject(reason: Error): void }
+  >();
+  port.onmessage = (event) => {
+    const message = event.data as
+      | { id?: unknown; value?: unknown; error?: unknown }
+      | null;
+    if (
+      message === null || typeof message !== "object" || typeof message.id !== "number" ||
+      !pending.has(message.id)
+    ) return;
+    const entry = pending.get(message.id);
+    pending.delete(message.id);
+    if (entry === undefined) return;
+    if (message.error !== undefined) entry.reject(actorErrorFromPayload(message.error));
+    else entry.resolve(message.value);
+  };
+  port.start();
+  return (actorSpecifier: unknown) => {
+    if (typeof actorSpecifier !== "string") throw new Error("invalid_actor_specifier");
+    const separator = actorSpecifier.lastIndexOf("#");
+    if (separator <= 0 || separator === actorSpecifier.length - 1) {
+      throw new Error("invalid_actor_specifier");
+    }
+    const specifier = actorSpecifier.slice(0, separator);
+    const actor = actorSpecifier.slice(separator + 1);
+    return new Proxy({} as Record<string, (...args: unknown[]) => Promise<unknown>>, {
+      get(_target, property) {
+        if (property === ACTOR_PROXY_BRAND) return true;
+        if (property === "then") return undefined;
+        if (typeof property !== "string") return undefined;
+        return (...args: unknown[]) => {
+          try {
+            assertActorArguments(args);
+          } catch (error) {
+            return Promise.reject(error);
+          }
+          if (pending.size >= 8) {
+            return Promise.reject(
+              actorErrorFromPayload({ code: "actor_call_limit" }, "actor_call_limit"),
+            );
+          }
+          return new Promise((resolve, reject) => {
+            const id = ++nextId;
+            pending.set(id, { resolve, reject });
+            try {
+              port.postMessage({ type: "call", id, specifier, actor, method: property, args });
+            } catch (error) {
+              pending.delete(id);
+              reject(error instanceof Error ? error : new Error("actor_call_failed"));
+            }
+          });
+        };
+      },
+    });
+  };
+}
+
 scope.onmessage = async (event: MessageEvent) => {
   if (failed) return;
   const message = event.data;
@@ -293,6 +370,10 @@ scope.onmessage = async (event: MessageEvent) => {
         workerVue,
         Object.freeze({
           context: Object.freeze(message.context ?? {}),
+          onReplyServerOnce: () => {},
+          importActor: createImportActor(
+            message.actorPort instanceof MessagePort ? message.actorPort : undefined,
+          ),
           useFetch: () => {
             if (!Vue.getCurrentInstance()) throw new Error("plugin_fetch_requires_setup");
             const owner = new AbortController();

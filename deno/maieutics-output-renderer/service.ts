@@ -2,11 +2,27 @@ import { VueComponentError } from "./vueComponent.ts";
 import { captureTemplate, TemplateInputError } from "./template.ts";
 import { timingSafeEqual } from "node:crypto";
 import { type OutputRenderer, OutputRenderingError } from "./mod.ts";
+import type { SsrActorAccess } from "./vueSsr.ts";
+import {
+  actorErrorFromPayload,
+  assertActorArguments,
+  decodeActorResult,
+} from "../maieutics-plugin-sdk/actor_json.ts";
 
 export const MaximumRequestBytes = 2 * 1024 * 1024;
 
+export interface RendererHostAccess {
+  readonly actorBaseUrl: string;
+  readonly hostToken: string;
+  readonly fetch?: typeof globalThis.fetch;
+}
+
 /** Authenticated, request/reply rendering API for the supervised internal child. */
-export function createRenderHandler(renderer: OutputRenderer, credential: string) {
+export function createRenderHandler(
+  renderer: OutputRenderer,
+  credential: string,
+  hostAccess?: RendererHostAccess,
+) {
   const expected = new TextEncoder().encode(`Bearer ${credential}`);
   return async (request: Request): Promise<Response> => {
     const supplied = new TextEncoder().encode(request.headers.get("authorization") ?? "");
@@ -60,18 +76,64 @@ export function createRenderHandler(renderer: OutputRenderer, credential: string
         ((body.progressive || body.compileOnly) && path !== "/v1/assistant") ||
         (body.compileOnly && !body.progressive)
       ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      const replyId = body.replyId;
+      const replyOnce = body.replyOnce;
+      const replyPath = path === "/v1/assistant" ||
+        (path === "/v1/vue" && body.actorPluginId !== undefined);
+      if (
+        replyId !== undefined &&
+        (!replyPath || typeof replyId !== "string" ||
+          !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(replyId))
+      ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      if (
+        replyOnce !== undefined &&
+        (!replyPath || replyId === undefined || !Array.isArray(replyOnce) ||
+          replyOnce.length > 512 ||
+          replyOnce.some((key) =>
+            typeof key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(key)
+          ) || new Set(replyOnce).size !== replyOnce.length)
+      ) return Response.json({ code: "invalid_request" }, { status: 400 });
       const vue = body.vue as { version?: number; format?: string } | undefined;
       if (
         path === "/v1/vue" &&
         (typeof vue !== "object" || vue === null || vue.version !== 1 ||
           !["markdown", "sfc"].includes(vue.format ?? ""))
       ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      const actorPluginId = body.actorPluginId;
+      const actorGrant = body.actorGrant;
+      if (
+        actorPluginId !== undefined &&
+        (path !== "/v1/vue" || typeof actorPluginId !== "string" ||
+          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(actorPluginId))
+      ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      if (
+        actorGrant !== undefined &&
+        (typeof actorGrant !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(actorGrant))
+      ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      if ((actorPluginId === undefined) !== (actorGrant === undefined)) {
+        return Response.json({ code: "invalid_request" }, { status: 400 });
+      }
+      if (actorPluginId !== undefined && hostAccess === undefined) {
+        return Response.json({ code: "invalid_request" }, { status: 400 });
+      }
+      const actorAccess = actorPluginId === undefined ? undefined : createActorAccess(
+        actorPluginId as string,
+        hostAccess!.actorBaseUrl,
+        hostAccess!.hostToken,
+        actorGrant as string,
+        hostAccess!.fetch ?? globalThis.fetch,
+        request.signal,
+      );
+      const replyContext = replyId === undefined
+        ? undefined
+        : { id: replyId as string, completed: (replyOnce ?? []) as string[] };
       const output = path === "/v1/assistant"
         ? await renderer.renderAssistant(
           body.documentId,
           body.source,
           request.signal,
           body.progressive ? { compileOnly: body.compileOnly === true } : undefined,
+          replyContext,
         )
         : path === "/v1/vue"
         ? await renderer.renderVue(
@@ -79,6 +141,8 @@ export function createRenderHandler(renderer: OutputRenderer, credential: string
           body.source,
           vue?.format as "markdown" | "sfc",
           request.signal,
+          actorAccess,
+          replyContext,
         )
         : path === "/v1/template"
         ? await renderer.renderTemplate(
@@ -94,6 +158,7 @@ export function createRenderHandler(renderer: OutputRenderer, credential: string
         html: output.html,
         renderedSource: output.renderedSource,
         diagnostics: output.diagnostics,
+        ...(output.replyOnceExecuted?.length ? { replyOnce: output.replyOnceExecuted } : {}),
         css: output.vue?.css,
         vue: output.vue
           ? {
@@ -121,6 +186,7 @@ export function createRenderHandler(renderer: OutputRenderer, credential: string
         return Response.json({
           code: error.code,
           diagnostics: error.diagnostics,
+          ...(error.replyOnceExecuted?.length ? { replyOnce: error.replyOnceExecuted } : {}),
         }, {
           status: error.code.startsWith("component_") ? 503 : 400,
         });
@@ -131,5 +197,53 @@ export function createRenderHandler(renderer: OutputRenderer, credential: string
       // The request and document text can contain secrets. Only a fixed code crosses this boundary.
       return Response.json({ code: "render_failed" }, { status: 503 });
     }
+  };
+}
+
+function createActorAccess(
+  pluginId: string,
+  baseUrl: string,
+  hostToken: string,
+  grantToken: string,
+  fetchImpl: typeof globalThis.fetch,
+  signal: AbortSignal,
+): SsrActorAccess {
+  const url = new URL(
+    `/v1/plugins/${encodeURIComponent(pluginId)}/actor-calls`,
+    baseUrl,
+  );
+  return {
+    async call(request, requestSignal) {
+      assertActorArguments(request.args);
+      const callSignal = requestSignal === undefined
+        ? signal
+        : AbortSignal.any([signal, requestSignal]);
+      const response = await fetchImpl(url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${hostToken}`,
+          "x-maieutics-actor-grant": grantToken,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          specifier: request.specifier,
+          actor: request.actor,
+          method: request.method,
+          args: request.args,
+        }),
+        signal: callSignal,
+      });
+      if (!response.ok) {
+        let failure: unknown;
+        try {
+          failure = await response.json();
+        } catch {
+          // Keep the fixed failure text when the host did not return JSON.
+        }
+        throw actorErrorFromPayload(failure);
+      }
+      const result = await response.json() as { value?: unknown };
+      return decodeActorResult(result.value);
+    },
   };
 }

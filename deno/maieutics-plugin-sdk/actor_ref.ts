@@ -51,9 +51,11 @@ import {
   setMainAcquire,
   triggerAcquire,
 } from "./actor-runtime/codec.ts";
+import { assertActorArguments, assertActorResultValue } from "./actor_json.ts";
 
 export const ACTOR_CODEC_TAG = "maieutics/actor";
 export const ACTOR_BRAND = Symbol.for("maieutics/actor/v1/surface");
+export const COMPONENT_ACTOR_JSON_SURFACE = "maieutics.component-actor-json/v1";
 const REF_TOKEN_BRAND = Symbol.for("maieutics/actor/v1/ref-token");
 /** Brand on received reference proxies (pending or materialized). */
 export const REF_PROXY_BRAND = Symbol.for("maieutics/actor/v1/ref-proxy");
@@ -217,6 +219,22 @@ export function flattenSurface(
     }
   }
   return flat;
+}
+
+function componentActorJsonSurface(
+  surface: Record<string, unknown>,
+): Record<string, (...args: unknown[]) => unknown> {
+  const flat = flattenSurface(surface);
+  const wrapped: Record<string, (...args: unknown[]) => unknown> = {};
+  for (const name of Object.keys(flat)) {
+    wrapped[name] = async (...args: unknown[]) => {
+      assertActorArguments(args);
+      const value = await flat[name](...args);
+      assertActorResultValue(value);
+      return value;
+    };
+  }
+  return wrapped;
 }
 
 /** Flatten one actor surface under a fixed export name (used by the serve path). */
@@ -445,6 +463,8 @@ interface PendingEntry {
   specifier?: string;
   /** The registered surface name (a service's internal `__svc:` name). */
   name?: string;
+  /** Terminal acquire failure; keeping the entry lets later calls reject the same way. */
+  failure?: Error;
 }
 
 const pendingByRefId = new Map<string, PendingEntry>();
@@ -490,6 +510,7 @@ function createPendingProxy(
       if (prop === "then") return undefined;
       if (typeof prop === "string") {
         return (...args: unknown[]) => {
+          if (entry.failure) return Promise.reject(entry.failure);
           if (entry.real) {
             return (entry.real as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)
               [prop](...args);
@@ -526,6 +547,10 @@ function disposePending(entry: PendingEntry): Promise<void> {
 }
 
 function materialize(entry: PendingEntry, port: MessagePort): void {
+  if (entry.failure) {
+    port.close();
+    return;
+  }
   if (entry.real) {
     port.close();
     return;
@@ -554,6 +579,28 @@ registerControlHandler("__ref-acquired", (frame: ControlFrame) => {
     return;
   }
   materialize(entry, frame.port);
+});
+
+registerControlHandler("__ref-denied", (frame: ControlFrame) => {
+  const refId = frame.refId;
+  if (typeof refId !== "string") return;
+  const entry = pendingByRefId.get(refId);
+  if (!entry) return;
+  const code = (frame as { code?: unknown }).code;
+  entry.failure = code === "actor_forbidden"
+    ? new Error("Actor access is not approved for this plugin.")
+    : code === "actor_not_found"
+    ? new Error("The requested actor is not available.")
+    : code === "actor_start_failed"
+    ? new Error("The requested actor owner could not be started.")
+    : code === "actor_unavailable"
+    ? new Error("The requested actor owner is unavailable.")
+    : new Error("Actor acquire was denied.");
+  const calls = entry.calls;
+  entry.calls = [];
+  for (const call of calls) {
+    call.reject(entry.failure);
+  }
 });
 
 // —— Codec entry point ——
@@ -725,7 +772,8 @@ registerControlHandler("__serve-ref", (frame: ControlFrame) => {
   const specifier = acquire.specifier;
   if (typeof specifier !== "string") return;
   const name = typeof acquire.name === "string" ? acquire.name : undefined;
-  const found = findSurfaceBySpecifier(specifier, name);
+  const jsonMode = name === COMPONENT_ACTOR_JSON_SURFACE;
+  const found = findSurfaceBySpecifier(specifier, jsonMode ? undefined : name);
   if (found === undefined) {
     frame.port.close();
     return;
@@ -740,7 +788,9 @@ registerControlHandler("__serve-ref", (frame: ControlFrame) => {
     // so all of a worker's actor surfaces are reachable, not just the first
     // matching one. A service surface (internal `__svc:` name) is served as a
     // bare method set, matching the Remote<T> proxy's direct method calls.
-    const api = name !== undefined
+    const api = jsonMode
+      ? componentActorJsonSurface(namespaceSurface)
+      : name !== undefined
       ? (name.startsWith("__svc:")
         ? flattenSurface(found.surface as Record<string, unknown>)
         : flattenActorSurface(found.name, found.surface))

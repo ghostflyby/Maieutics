@@ -49,7 +49,19 @@ rely on undeclared names or future replies. Incomplete trailing templates wait w
 component remains interactive. Template-only updates preserve client setup and state. A script
 rewrite starts a new scope. Setup runs for initial SSR and client hydration, so use deterministic
 initial state and clean up owned effects/listeners. Older frontends wait for reply completion.
-Only imports from 'vue' are supported. Full VitePress site features, external components,
+For a reply-scoped effect that must run only during SSR, import `onReplyServerOnce` from
+'@maieutics/output-client' and call it in setup with a stable key and a callback. The host records
+the key against the reply; the first SSR that executes it runs the callback, and later SSR passes for
+that reply skip it. Assistant replies and each plugin principal have separate completion scopes.
+Each completion is reported as soon as the callback finishes; if rendering later fails or times
+out, the host still records the reported completion. Explicit request cancellation or a worker
+exit before a completion is reported can repeat that callback on retry. Completed-key records are kept for the lifetime of the rendering host process;
+they are not persisted across host restarts and are not a durable transaction log. Do not use
+this hook for irreversible external side effects. Client rendering never calls the callback. Use this
+for host-facing effects, not for state that client hydration must reproduce. Only approved plugin
+fragments receive grant-scoped Actor access through `importActor`; Actor methods accept and return
+JSON values, resolve an omitted result as `undefined`, and preserve an explicit `null`. Only imports from 'vue' and the explicit presentation
+helpers from '@maieutics/output-client' are supported. Full VitePress site features, external components,
 filesystem includes, useData(), async setup/Suspense are unavailable. For browser-only child UI, use `<ClientOnly>...</ClientOnly>`.
 SSR leaves its default slot empty, then the browser displays it after mount. The parent setup
 still runs during SSR. Move DOM work into a child, onMounted, or a guarded browser branch.

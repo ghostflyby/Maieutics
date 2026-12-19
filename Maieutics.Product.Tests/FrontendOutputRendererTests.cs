@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Maieutics.DenoRepl;
@@ -436,6 +437,300 @@ public sealed class FrontendOutputRendererTests
             FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         Assert.Equal(0, harness.SessionService.DescribeSession().Turns);
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task ReplyServerOnceHooksUseTheHostLedgerAndIgnoreClientSuppliedKeys()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await FrontendHarness.StartAsync(budget.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        const string source = "<script setup>\nimport { ref } from 'vue';\nimport { onReplyServerOnce } from '@maieutics/output-client';\nconst count = ref(0);\nonReplyServerOnce('task-intent', async () => { await Promise.resolve(); count.value++; });\n</script>\n\n<p>Reply {{ count }}</p>";
+        using var firstResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
+            new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1"),
+            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
+        var first = await firstResponse.Content.ReadFromJsonAsync(
+            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            ?? throw new InvalidOperationException("Missing first reply snapshot.");
+        Assert.Equal(new[] { "task-intent" }, first.ReplyOnce);
+        Assert.Contains("Reply 1", first.Html);
+        using var repeatedResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
+            new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1",
+                ReplyOnce: new[] { "task-intent" }),
+            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.OK, repeatedResponse.StatusCode);
+        var repeated = await repeatedResponse.Content.ReadFromJsonAsync(
+            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            ?? throw new InvalidOperationException("Missing repeated reply snapshot.");
+        Assert.Null(repeated.ReplyOnce);
+        Assert.Contains("Reply 0", repeated.Html);
+        using var forgedResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
+            new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply2",
+                ReplyOnce: new[] { "task-intent" }),
+            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.OK, forgedResponse.StatusCode);
+        var forged = await forgedResponse.Content.ReadFromJsonAsync(
+            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            ?? throw new InvalidOperationException("Missing forged reply snapshot.");
+        Assert.Equal(new[] { "task-intent" }, forged.ReplyOnce);
+        Assert.Contains("Reply 1", forged.Html);
+        for (var index = 0; index < 512; index++)
+        {
+            using var filler = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
+                new FrontendRenderMarkdown(1, "filler", "plain filler", ReplyId: $"filler-{index}"),
+                FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            Assert.Equal(HttpStatusCode.OK, filler.StatusCode);
+        }
+        using var afterFillers = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
+            new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1"),
+            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.OK, afterFillers.StatusCode);
+        var unchanged = await afterFillers.Content.ReadFromJsonAsync(
+            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            ?? throw new InvalidOperationException("Missing post-retention reply snapshot.");
+        Assert.Null(unchanged.ReplyOnce);
+        Assert.Contains("Reply 0", unchanged.Html);
+        using var invalid = await harness.Client.PostAsJsonAsync("/v1/render/markdown",
+            new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1"),
+            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task FailedRenderStillRecordsCompletedReplyHooksInTheHostLedger()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await FrontendHarness.StartAsync(budget.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        const string failingSource = """
+            <script setup>
+            import { ref } from 'vue';
+            import { onReplyServerOnce } from '@maieutics/output-client';
+            const count = ref(0);
+            const boom = () => { throw new Error('boom'); };
+            onReplyServerOnce('load', async () => { await Promise.resolve(); count.value++; });
+            </script>
+            <template><p>{{ boom() }}</p></template>
+            """;
+        var failure = await Assert.ThrowsAsync<FrontendFailureException>(() =>
+            harness.OutputRenderer.RenderAsync(
+                new FrontendRenderMarkdown(
+                    1,
+                    "reply-failure",
+                    failingSource,
+                    Vue: new FrontendVueRequest(1, "sfc"),
+                    ReplyId: "reply-failure",
+                    ActorPluginId: "scope-provider",
+                    ActorGrant: "test-grant"),
+                budget.Token,
+                vue: true,
+                allowActor: true));
+        Assert.Equal("render_unavailable", failure.Code);
+
+        const string fixedSource = """
+            <script setup>
+            import { ref } from 'vue';
+            import { onReplyServerOnce } from '@maieutics/output-client';
+            const count = ref(0);
+            onReplyServerOnce('load', async () => { await Promise.resolve(); count.value++; });
+            </script>
+            <template><p>{{ count }}</p></template>
+            """;
+        var repeated = await harness.OutputRenderer.RenderAsync(
+            new FrontendRenderMarkdown(
+                1,
+                "reply-failure-fixed",
+                fixedSource,
+                Vue: new FrontendVueRequest(1, "sfc"),
+                ReplyId: "reply-failure",
+                ActorPluginId: "scope-provider",
+                ActorGrant: "test-grant"),
+            budget.Token,
+            vue: true,
+            allowActor: true);
+        Assert.Null(repeated.ReplyOnce);
+        Assert.Contains(">0</p>", repeated.Html);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task ReplyOnceLedgerSeparatesPluginScopesFromAssistantReplies()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await FrontendHarness.StartAsync(budget.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        const string source = """
+            <script setup>
+            import { ref } from 'vue';
+            import { onReplyServerOnce } from '@maieutics/output-client';
+            const count = ref(0);
+            onReplyServerOnce('load', async () => { await Promise.resolve(); count.value++; });
+            </script>
+            <template><p>Reply {{ count }}</p></template>
+            """;
+        const string replyId = "shared-reply-scope";
+        var firstPlugin = await harness.OutputRenderer.RenderAsync(
+            new FrontendRenderMarkdown(
+                1,
+                "scope-first",
+                source,
+                Vue: new FrontendVueRequest(1, "sfc"),
+                ReplyId: replyId,
+                ActorPluginId: "plugin-first",
+                ActorGrant: "test-grant"),
+            budget.Token, vue: true, allowActor: true);
+        Assert.Equal(new[] { "load" }, firstPlugin.ReplyOnce);
+        Assert.Contains("Reply 1", firstPlugin.Html);
+
+        var secondPlugin = await harness.OutputRenderer.RenderAsync(
+            new FrontendRenderMarkdown(
+                1,
+                "scope-second",
+                source,
+                Vue: new FrontendVueRequest(1, "sfc"),
+                ReplyId: replyId,
+                ActorPluginId: "plugin-second",
+                ActorGrant: "test-grant"),
+            budget.Token, vue: true, allowActor: true);
+        Assert.Equal(new[] { "load" }, secondPlugin.ReplyOnce);
+        Assert.Contains("Reply 1", secondPlugin.Html);
+
+        var assistant = await harness.OutputRenderer.RenderAsync(
+            new FrontendRenderMarkdown(1, "scope-assistant", source, ReplyId: replyId),
+            budget.Token, assistant: true);
+        Assert.Equal(new[] { "load" }, assistant.ReplyOnce);
+        Assert.Contains("Reply 1", assistant.Html);
+
+        var repeatedFirst = await harness.OutputRenderer.RenderAsync(
+            new FrontendRenderMarkdown(
+                1,
+                "scope-first-repeat",
+                source,
+                Vue: new FrontendVueRequest(1, "sfc"),
+                ReplyId: replyId,
+                ActorPluginId: "plugin-first",
+                ActorGrant: "test-grant"),
+            budget.Token, vue: true, allowActor: true);
+        Assert.Null(repeatedFirst.ReplyOnce);
+        Assert.Contains("Reply 0", repeatedFirst.Html);
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task ReplyOnceLedgerDropsReplyStatesWithoutCompletedKeys()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(110));
+        await using var harness = await FrontendHarness.StartAsync(budget.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        for (var index = 0; index < 512; index++)
+        {
+            await harness.OutputRenderer.RenderAsync(
+                new FrontendRenderMarkdown(1, "empty-reply", "plain", ReplyId: $"empty-{index}"),
+                budget.Token, assistant: true);
+        }
+        var field = typeof(FrontendOutputRenderer).GetField(
+            "_replyOnceLedger", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        var ledger = Assert.IsType<ReplyOnceLedger>(field.GetValue(harness.OutputRenderer));
+        Assert.Equal(0, ledger.EntryCount);
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task ReplyOnceCapacityIsRejectedBeforeItCanCorruptTheLedger()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(110));
+        await using var harness = await FrontendHarness.StartAsync(budget.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        static string GroupSource(string prefix, int count)
+        {
+            var hooks = string.Join("\n", Enumerable.Range(0, count).Select(index =>
+                $"onReplyServerOnce('{prefix}{index}', async () => {{ count.value++; }});"));
+            return $$"""
+                <script setup>
+                import { ref } from 'vue';
+                import { onReplyServerOnce } from '@maieutics/output-client';
+                const count = ref(0);
+                {{hooks}}
+                </script>
+                <template><p>{{ count }}</p></template>
+                """;
+        }
+        const string replyId = "capacity-reply";
+        for (var group = 0; group < 8; group++)
+        {
+            var result = await harness.OutputRenderer.RenderAsync(
+                new FrontendRenderMarkdown(
+                    1,
+                    "capacity-render",
+                    GroupSource($"g{group}-", 64),
+                    Vue: new FrontendVueRequest(1, "sfc"),
+                    ReplyId: replyId,
+                    ActorPluginId: "capacity-plugin",
+                    ActorGrant: "test-grant"),
+                budget.Token, vue: true, allowActor: true);
+            Assert.Equal(64, result.ReplyOnce?.Length);
+        }
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var failure = await Assert.ThrowsAsync<FrontendFailureException>(() =>
+                harness.OutputRenderer.RenderAsync(
+                    new FrontendRenderMarkdown(
+                        1,
+                        "capacity-render",
+                        GroupSource("overflow-", 1),
+                        Vue: new FrontendVueRequest(1, "sfc"),
+                        ReplyId: replyId,
+                        ActorPluginId: "capacity-plugin",
+                        ActorGrant: "test-grant"),
+                    budget.Token, vue: true, allowActor: true));
+            Assert.Equal("render_unavailable", failure.Code);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task SameReplyWaitersCountAgainstAdmissionAndReleaseCleanly()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await FrontendHarness.StartAsync(deadline.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        const string source = """
+            <script setup>
+            import { onServerPrefetch } from 'vue';
+            onServerPrefetch(() => new Promise(() => {}));
+            </script><template><p>waiting</p></template>
+            """;
+        FrontendRenderMarkdown Request() => new(
+            1,
+            "admission-render",
+            source,
+            Vue: new FrontendVueRequest(1, "sfc"),
+            ReplyId: "admission-reply",
+            ActorPluginId: "admission-plugin",
+            ActorGrant: "test-grant");
+        using var callers = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var admitted = Enumerable.Range(0, 8)
+            .Select(_ => harness.OutputRenderer.RenderAsync(Request(), callers.Token, vue: true, allowActor: true))
+            .ToArray();
+        var busy = await Assert.ThrowsAsync<FrontendFailureException>(() =>
+            harness.OutputRenderer.RenderAsync(Request(), deadline.Token, vue: true, allowActor: true));
+        Assert.Equal("render_busy", busy.Code);
+
+        await callers.CancelAsync();
+        foreach (var task in admitted)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        var ledgerField = typeof(FrontendOutputRenderer).GetField(
+            "_replyOnceLedger", BindingFlags.Instance | BindingFlags.NonPublic);
+        var ledger = Assert.IsType<ReplyOnceLedger>(ledgerField?.GetValue(harness.OutputRenderer));
+        Assert.Equal(0, ledger.EntryCount);
+        var requestsField = typeof(FrontendOutputRenderer).GetField(
+            "_requests", BindingFlags.Instance | BindingFlags.NonPublic);
+        var requests = Assert.IsType<SemaphoreSlim>(requestsField?.GetValue(harness.OutputRenderer));
+        Assert.Equal(4, requests.CurrentCount);
     }
 
     private sealed class RendererLogger : ILogger<FrontendOutputRenderer>

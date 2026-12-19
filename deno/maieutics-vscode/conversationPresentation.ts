@@ -28,7 +28,16 @@ export class ConversationPresentation {
     this.uploads = new AttachmentUploads(options);
     this.rendering = new OutputRenderingBridge({
       writeClipboard: options.writeClipboard,
-      render: async (documentId, text, cancellation, template, vue, assistant, progressive) => {
+      render: async (
+        documentId,
+        text,
+        cancellation,
+        template,
+        vue,
+        assistant,
+        progressive,
+        replyId,
+      ) => {
         const signal = AbortSignal.any([cancellation, options.signal]);
         const client = await waitForStartup(options.client(), signal);
         const capabilities = await client.capabilities(signal);
@@ -46,6 +55,7 @@ export class ConversationPresentation {
           assistant && capabilities.rendering.assistantVersion === 1 &&
             (!progressive?.streaming || capabilities.rendering.progressiveVersion === 1),
           capabilities.rendering.progressiveVersion === 1 ? progressive : undefined,
+          replyId,
         );
       },
       post: (message) => options.actors.postView("presentation", message as OutputResponse),

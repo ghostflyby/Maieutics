@@ -259,6 +259,12 @@ internal sealed record FrontendPluginSurfaceEntry(
     IReadOnlyList<string>? Slots = null,
     bool HasSubmitTool = false);
 
+/// <summary>One host-authenticated SSR module supplied for an approved plugin.</summary>
+internal sealed record FrontendPluginSsrFragment(string Name, string Source);
+
+/// <summary>One kernel-issued render permit for an approved SSR fragment.</summary>
+internal sealed record FrontendPluginSsrFragmentGrant(string Token, string Name, string Source);
+
 /// <summary>The gateway entrance as Frontend may consume it (ADR 0038 stage 4). The
 /// gateway seam is wired on the host side; the frontend consumes it through the
 /// composed <c>GetHttpGateway</c> surface, so the carried fields are part of the
@@ -282,6 +288,34 @@ internal interface IFrontendPluginSurface
 
     /// <summary>Every discovered plugin's surface entry, approval state included.</summary>
     IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces();
+
+    /// <summary>Reads one declared SSR module for an approved, enabled plugin.</summary>
+    Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
+        string pluginId,
+        string fragmentName,
+        CancellationToken cancellationToken) =>
+        Task.FromResult<FrontendPluginSsrFragment?>(null);
+
+    /// <summary>Resolves and permits one fragment render, binding its Actor authority.</summary>
+    Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
+        string pluginId,
+        string fragmentName,
+        CancellationToken cancellationToken) =>
+        Task.FromResult<FrontendPluginSsrFragmentGrant?>(null);
+
+    /// <summary>Revokes the fragment permit when its render ends.</summary>
+    ValueTask RevokeSsrFragmentGrantAsync(string token) => ValueTask.CompletedTask;
+
+    /// <summary>Performs one JSON-shaped actor call under a fragment grant.</summary>
+    Task<JsonElement?> InvokePluginActorAsync(
+        string grantToken,
+        string routePluginId,
+        string specifier,
+        string actor,
+        string method,
+        JsonElement? args,
+        CancellationToken cancellationToken) =>
+        throw new FrontendFailureException("actor_unavailable", "Plugin actor access is unavailable.");
 
     /// <summary>Publishes the plugin's declarative form into the live session's comm plane.</summary>
     ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken);

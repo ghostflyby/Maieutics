@@ -1164,6 +1164,18 @@ export class PluginHost {
     if (key === undefined) {
       return;
     }
+    const requesterHandle = [...this.#workers.values()].find((handle) =>
+      handle.worker === requester
+    );
+    const ownerHandle = this.#workers.get(key);
+    if (
+      requesterHandle === undefined || ownerHandle === undefined ||
+      (requesterHandle.plugin.id !== ownerHandle.plugin.id &&
+        !(requesterHandle.plugin.dependencies ?? []).includes(ownerHandle.plugin.id))
+    ) {
+      requester.postMessage({ type: "__ref-denied", refId, code: "actor_forbidden" });
+      return;
+    }
     try {
       await this.#ensureStarted(key);
     } catch (error: unknown) {

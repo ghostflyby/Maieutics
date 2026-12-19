@@ -170,6 +170,26 @@ const literal='import.meta.env.SSR';
   }
 });
 
+Deno.test("reply server hooks run in SSR and honor completed reply keys", async () => {
+  const component = compileVueComponent(
+    "replyonce",
+    `<script setup>
+import { ref } from 'vue';
+import { onReplyServerOnce } from '@maieutics/output-client';
+const count = ref(0);
+onReplyServerOnce('init', async () => { await Promise.resolve(); count.value++; });
+</script><template><p>Reply {{ count }}</p></template>`,
+  );
+  using pool = new VueWorkerPool();
+  const first = await pool.renderDetailed(component, { id: "reply1", completed: [] });
+  assertEquals(first.replyOnceExecuted, ["init"]);
+  assertStringIncludes(first.html, "Reply 1");
+  const second = await pool.renderDetailed(component, { id: "reply1", completed: ["init"] });
+  assertEquals(second.replyOnceExecuted, []);
+  assertStringIncludes(second.html, "Reply 0");
+  await assertRejects(() => pool.render(component), VueComponentError);
+});
+
 Deno.test("concurrent SSR isolates globals, cancellation and waiting documents", async () => {
   using pool = new VueWorkerPool();
   const base = compileVueComponent("isolate", CounterSfc);

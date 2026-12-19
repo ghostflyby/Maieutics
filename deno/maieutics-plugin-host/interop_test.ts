@@ -1207,6 +1207,7 @@ Deno.test("a service reference forwarded to a third worker keeps its routing ide
       handler: () => ({ action: "continue" as const }),
     });
     `,
+    ["definer"],
   );
 
   const mid = writePlugin(
@@ -1244,5 +1245,75 @@ Deno.test("a service reference forwarded to a third worker keeps its routing ide
     assertEquals(value.hello, "fwd-hi");
   } finally {
     host.dispose();
+  }
+});
+
+Deno.test("same-plugin actor lookup works while an undeclared dependency is denied", async () => {
+  const root = Deno.makeTempDirSync();
+  const self = writePlugin(
+    root,
+    "self",
+    `${sdkImport()}
+    import { defineDependency } from ${JSON.stringify(SDK_URL)};
+    export const math = defineActor({
+      double(n: number): number { return n * 2; },
+    });
+    const own = defineDependency("@maieutics/self/main") as unknown as {
+      math: { double(n: number): Promise<number> };
+    };
+    export const pre = defineHostExtensionPoint("ToolPreInvoke", {
+      handler: async () => ({
+        action: "continue" as const,
+        note: String(await own.math.double(21)),
+      }),
+    });
+    `,
+  );
+  const dep = writePlugin(
+    root,
+    "dep",
+    `${sdkImport()}
+    export const math = defineActor({
+      double(n: number): number { return n * 2; },
+    });
+    `,
+  );
+  const denied = writePlugin(
+    root,
+    "denied",
+    `${sdkImport()}
+    import { defineDependency } from ${JSON.stringify(SDK_URL)};
+    const other = defineDependency("@maieutics/dep/main") as unknown as {
+      math: { double(n: number): Promise<number> };
+    };
+    export const pre = defineHostExtensionPoint("ToolPreInvoke", {
+      handler: async () => {
+        try {
+          return { action: "continue" as const, note: String(await other.math.double(21)) };
+        } catch (error) {
+          return { action: "continue" as const, note: (error as Error).message };
+        }
+      },
+    });
+    `,
+  );
+  const host = new PluginHost({
+    sdkUrl: SDK_URL,
+    workerEntryUrl: WORKER_ENTRY_URL,
+    plugins: [pluginConfig(self), pluginConfig(dep), pluginConfig(denied)],
+  });
+  try {
+    await host.startAll();
+    const own = await host.invoke("self", "./main", "ToolPreInvoke", {}) as {
+      note?: string;
+    };
+    assertEquals(own.note, "42");
+    const deniedValue = await host.invoke("denied", "./main", "ToolPreInvoke", {}) as {
+      note?: string;
+    };
+    assertEquals(deniedValue.note, "Actor access is not approved for this plugin.");
+  } finally {
+    host.dispose();
+    Deno.removeSync(root, { recursive: true });
   }
 });

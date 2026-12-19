@@ -7,6 +7,8 @@ export interface Output {
   readonly kind: "turn" | "assistant" | "vue" | "template";
   readonly value: unknown;
   readonly metadata?: unknown;
+  /** Host-owned reply identity for SSR-only reply-scoped hooks. */
+  readonly replyId?: string;
 }
 
 /** Context for an optional host Markdown renderer; cancellation must stop pending preparation. */
@@ -25,6 +27,7 @@ export type OutputMessage =
     readonly documentId: string;
     readonly requestId: string;
     readonly text: string;
+    readonly replyId?: string;
     readonly template?: unknown;
     readonly vue?: { readonly version: 1; readonly format: "markdown" | "sfc" };
     readonly assistant?: true;

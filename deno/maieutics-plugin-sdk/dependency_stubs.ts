@@ -55,7 +55,11 @@ interface DependencyStub {
 }
 
 const stubs = new Map<string, DependencyStub>();
-const acquiring = new Map<string, (port: MessagePort) => void>();
+interface PendingAcquire {
+  accept(port: MessagePort): void;
+  reject(reason: Error): void;
+}
+const acquiring = new Map<string, PendingAcquire>();
 
 registerControlHandler("__ref-acquired", ({ refId, port }) => {
   if (!port) return;
@@ -71,7 +75,23 @@ registerControlHandler("__ref-acquired", ({ refId, port }) => {
     return;
   }
   acquiring.delete(refId);
-  bind(port);
+  bind.accept(port);
+});
+
+registerControlHandler("__ref-denied", (frame) => {
+  const refId = frame.refId;
+  const code = (frame as { code?: unknown }).code;
+  if (typeof refId !== "string") return;
+  const bind = acquiring.get(refId);
+  if (!bind) return;
+  acquiring.delete(refId);
+  bind.reject(
+    new Error(
+      code === "actor_forbidden"
+        ? "Actor access is not approved for this plugin."
+        : "Actor acquire was denied.",
+    ),
+  );
 });
 
 export function invalidateDependencyStubs(specifier: string): void {
@@ -139,22 +159,28 @@ export function createDependencyStub(
     const request = pending = Promise.withResolvers<Reference>();
     const worker = encodeURIComponent(getWorkerId() ?? "w?");
     refId = `dependency:${worker}:${++dependencyCallCount}:${specifier}`;
-    acquiring.set(refId, (port) => {
-      const channel = connectChannel(port);
-      try {
-        const registry = getActiveRegistry() ?? new PayloadCodecRegistry();
-        // registerChannel closes rejected channels before throwing, leaving no
-        // opportunity to tell the owner that its reference was abandoned.
-        if (registry.closed) throw new Error("Actor codec registry is closed");
-        registry.registerChannel(channel);
-        reference = createRefRpc(channel, registry);
-        request.resolve(reference);
-      } catch (error) {
-        releaseRefChannel(channel, error);
-        notifyRefReleased(specifier);
-        request.reject(error);
-      }
-      pending = undefined;
+    acquiring.set(refId, {
+      accept(port) {
+        const channel = connectChannel(port);
+        try {
+          const registry = getActiveRegistry() ?? new PayloadCodecRegistry();
+          // registerChannel closes rejected channels before throwing, leaving no
+          // opportunity to tell the owner that its reference was abandoned.
+          if (registry.closed) throw new Error("Actor codec registry is closed");
+          registry.registerChannel(channel);
+          reference = createRefRpc(channel, registry);
+          request.resolve(reference);
+        } catch (error) {
+          releaseRefChannel(channel, error);
+          notifyRefReleased(specifier);
+          request.reject(error);
+        }
+        pending = undefined;
+      },
+      reject(reason) {
+        pending = undefined;
+        request.reject(reason);
+      },
     });
     try {
       postAcquireActor(specifier, refId, surfaceName);

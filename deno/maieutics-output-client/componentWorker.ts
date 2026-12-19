@@ -293,6 +293,7 @@ scope.onmessage = async (event: MessageEvent) => {
         workerVue,
         Object.freeze({
           context: Object.freeze(message.context ?? {}),
+          onReplyServerOnce: () => {},
           useFetch: () => {
             if (!Vue.getCurrentInstance()) throw new Error("plugin_fetch_requires_setup");
             const owner = new AbortController();

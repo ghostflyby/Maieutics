@@ -46,7 +46,7 @@ export class BrowserPresentation {
     };
     this.bridge = new OutputRenderingBridge({
       writeClipboard: (text) => navigator.clipboard.writeText(text),
-      render: async (id, source, cancellation, template, vue, assistant, progressive) => {
+      render: async (id, source, cancellation, template, vue, assistant, progressive, replyId) => {
         const signal = AbortSignal.any([cancellation, this.lifetime.signal]);
         this.capabilities ??= connection.request<Capabilities>(
           "/v1/agent/capabilities",
@@ -71,6 +71,7 @@ export class BrowserPresentation {
           assistant && capabilities.rendering.assistantVersion === 1 &&
             (!progressive?.streaming || capabilities.rendering.progressiveVersion === 1),
           capabilities.rendering.progressiveVersion === 1 ? progressive : undefined,
+          replyId,
         );
       },
       post: (message) => this.surfaces.receive(message),

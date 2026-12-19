@@ -39,6 +39,12 @@ internal sealed class FrontendOutputRenderer(
     private Task? _shutdown;
     private int _queued;
     private bool _closed;
+    private readonly Lock _replyOnceLock = new();
+    private readonly Dictionary<string, ReplyOnceState> _replyOnceStates = new(StringComparer.Ordinal);
+    private readonly Queue<string> _replyOnceOrder = new();
+    private const int MaximumReplyOnceReplies = 512;
+    private const int MaximumReplyOnceKeys = 512;
+    private const int MaximumReplyOnceExecuted = 64;
     private static readonly Lazy<(string Version, string Css)> Styles = new(() =>
     {
         using var stream = OpenResource("styles.css");
@@ -109,6 +115,18 @@ internal sealed class FrontendOutputRenderer(
             throw new FrontendFailureException("invalid_request", "Invalid Vue component request.");
         if ((request.Progressive is true && !assistant) || (request.CompileOnly is true && request.Progressive is not true))
             throw new FrontendFailureException("invalid_request", "Invalid progressive rendering request.");
+        if (request.ReplyId is not null &&
+            (!assistant || request.ReplyId is not { Length: > 0 and <= 64 } ||
+             !char.IsAsciiLetterOrDigit(request.ReplyId[0]) ||
+             request.ReplyId.Any(character =>
+                 !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_')))
+            throw new FrontendFailureException("invalid_request", "Invalid reply identity.");
+        if (request.ReplyId is null && request.ReplyOnce is not null)
+            throw new FrontendFailureException("invalid_request", "Reply hooks require a reply identity.");
+        ReplyOnceLease? replyLease = request.ReplyId is { } replyId
+            ? await EnterReplyOnceAsync(replyId, cancellationToken).ConfigureAwait(false)
+            : null;
+        using var lease = replyLease;
         var lifetime = Admit();
         var entered = false;
         Generation? generation = null;
@@ -139,7 +157,9 @@ internal sealed class FrontendOutputRenderer(
             var endpoint = assistant ? "assistant" : vue ? "vue" : template ? "template" : "markdown";
             using var message = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/v1/{endpoint}");
             message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", generation.Nonce);
-            message.Content = JsonContent.Create(request, FrontendJsonContext.Default.FrontendRenderMarkdown);
+            message.Content = JsonContent.Create(
+                replyLease is null ? request : request with { ReplyOnce = replyLease.Completed() },
+                FrontendJsonContext.Default.FrontendRenderMarkdown);
             using var response = await _http.SendAsync(message, requestLifetime.Token).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.BadRequest)
             {
@@ -165,6 +185,17 @@ internal sealed class FrontendOutputRenderer(
                  progressiveComponent.RenderCode is not { Length: <= 400_000 } ||
                  result.RenderedSource is null || !request.Source.StartsWith(result.RenderedSource, StringComparison.Ordinal)))
                 throw Unavailable();
+            if (replyLease is not null && result.ReplyOnce is { Length: > 0 } executed)
+            {
+                if (executed.Length > MaximumReplyOnceExecuted ||
+                    executed.Any(static key =>
+                        key.Length is 0 or > 64 || !char.IsAsciiLetterOrDigit(key[0]) ||
+                        key.Any(character =>
+                            !char.IsAsciiLetterOrDigit(character) &&
+                            character is not '.' and not '_' and not ':' and not '-')))
+                    throw Unavailable();
+                replyLease.Record(executed);
+            }
             var styles = Styles.Value;
             var scoped = component ? result.Css : string.Empty;
             return result with
@@ -432,6 +463,84 @@ internal sealed class FrontendOutputRenderer(
                 _requests.Dispose();
                 _lifetime.Dispose();
             }
+        }
+    }
+
+    private async Task<ReplyOnceLease> EnterReplyOnceAsync(
+        string replyId, CancellationToken cancellationToken)
+    {
+        ReplyOnceState state;
+        lock (_replyOnceLock)
+        {
+            if (!_replyOnceStates.TryGetValue(replyId, out state!))
+            {
+                state = new ReplyOnceState();
+                _replyOnceStates.Add(replyId, state);
+                _replyOnceOrder.Enqueue(replyId);
+            }
+            state.Users++;
+            TrimReplyOnceLocked();
+        }
+        try
+        {
+            await state.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_replyOnceLock) state.Users--;
+            throw;
+        }
+        return new ReplyOnceLease(this, state);
+    }
+
+    private void ReleaseReplyOnceReference(ReplyOnceState state)
+    {
+        lock (_replyOnceLock) state.Users--;
+    }
+
+    private void TrimReplyOnceLocked()
+    {
+        var attempts = _replyOnceOrder.Count;
+        while (_replyOnceStates.Count > MaximumReplyOnceReplies && attempts-- > 0)
+        {
+            var oldest = _replyOnceOrder.Dequeue();
+            if (!_replyOnceStates.TryGetValue(oldest, out var state)) continue;
+            if (state.Users > 0)
+            {
+                _replyOnceOrder.Enqueue(oldest);
+                continue;
+            }
+            _replyOnceStates.Remove(oldest);
+        }
+    }
+
+    private sealed class ReplyOnceState
+    {
+        internal readonly SemaphoreSlim Gate = new(1, 1);
+        internal readonly HashSet<string> Completed = new(StringComparer.Ordinal);
+        internal int Users;
+    }
+
+    private sealed class ReplyOnceLease(FrontendOutputRenderer owner, ReplyOnceState state) : IDisposable
+    {
+        private int _disposed;
+
+        internal string[] Completed() => [.. state.Completed];
+
+        internal void Record(IEnumerable<string> keys)
+        {
+            foreach (var key in keys)
+            {
+                state.Completed.Add(key);
+                if (state.Completed.Count > MaximumReplyOnceKeys) throw Unavailable();
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            state.Gate.Release();
+            owner.ReleaseReplyOnceReference(state);
         }
     }
 

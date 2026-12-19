@@ -33,6 +33,7 @@ interface RenderRequest {
   requestId: string;
   documentId: string;
   text: string;
+  replyId?: string;
   template?: TemplateContext;
   vue?: VueRequest;
   assistant?: boolean;
@@ -50,6 +51,7 @@ interface OutputRenderingOptions {
     vue?: VueRequest,
     assistant?: boolean,
     progressive?: { compileOnly: boolean; streaming: boolean },
+    replyId?: string,
   ): Promise<RenderedMarkdown | undefined>;
   writeClipboard?(text: string): Promise<void>;
   post(message: unknown): Promise<unknown>;
@@ -162,6 +164,11 @@ export class OutputRenderingBridge {
       value.text.length > 200_000 ||
       !/^[a-z][a-z\d_-]{0,63}$/i.test(value.documentId)
     ) return;
+    if (
+      value.replyId !== undefined &&
+      (value.assistant !== true || typeof value.replyId !== "string" ||
+        !/^[a-z\d][a-z\d_-]{0,63}$/i.test(value.replyId))
+    ) return;
     if (value.template !== undefined) {
       if (typeof value.template !== "object" || value.template === null) return;
       const template = value.template as Partial<TemplateContext>;
@@ -264,6 +271,7 @@ export class OutputRenderingBridge {
               streaming: request.streaming === true,
             }
             : undefined,
+          request.replyId,
         );
       } catch (error) {
         if (error instanceof FrontendError) failureDiagnostics = error.diagnostics;

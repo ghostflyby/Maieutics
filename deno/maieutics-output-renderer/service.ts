@@ -60,6 +60,21 @@ export function createRenderHandler(renderer: OutputRenderer, credential: string
         ((body.progressive || body.compileOnly) && path !== "/v1/assistant") ||
         (body.compileOnly && !body.progressive)
       ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      const replyId = body.replyId;
+      const replyOnce = body.replyOnce;
+      if (
+        replyId !== undefined &&
+        (path !== "/v1/assistant" || typeof replyId !== "string" ||
+          !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(replyId))
+      ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      if (
+        replyOnce !== undefined &&
+        (path !== "/v1/assistant" || replyId === undefined || !Array.isArray(replyOnce) ||
+          replyOnce.length > 512 ||
+          replyOnce.some((key) =>
+            typeof key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(key)
+          ) || new Set(replyOnce).size !== replyOnce.length)
+      ) return Response.json({ code: "invalid_request" }, { status: 400 });
       const vue = body.vue as { version?: number; format?: string } | undefined;
       if (
         path === "/v1/vue" &&
@@ -72,6 +87,9 @@ export function createRenderHandler(renderer: OutputRenderer, credential: string
           body.source,
           request.signal,
           body.progressive ? { compileOnly: body.compileOnly === true } : undefined,
+          replyId === undefined
+            ? undefined
+            : { id: replyId as string, completed: (replyOnce ?? []) as string[] },
         )
         : path === "/v1/vue"
         ? await renderer.renderVue(
@@ -94,6 +112,7 @@ export function createRenderHandler(renderer: OutputRenderer, credential: string
         html: output.html,
         renderedSource: output.renderedSource,
         diagnostics: output.diagnostics,
+        ...(output.replyOnceExecuted?.length ? { replyOnce: output.replyOnceExecuted } : {}),
         css: output.vue?.css,
         vue: output.vue
           ? {

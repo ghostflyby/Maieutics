@@ -190,6 +190,8 @@ export const editDoc = defineTool({
 - **Reactive collections**: `collection`, `provide`, `unprovide`, `snapshot`, `subscribe`, `values`, `providerCount`, `markCollectionStream`.
 - **Reactivity primitives**: `ref`, `shallowRef`, `reactive`, `shallowReactive`, `readonly`, `shallowReadonly`, `computed`, `watch`, `effectScope`, `onScopeDispose`.
 
+Actor acquisition is checked by plugin principal: actors owned by the requesting plugin are always allowed, while actors owned by another plugin require that plugin in the requester's declared `dependencies`. The dependency list is part of the plugin approval fingerprint.
+
 ---
 
 ## 6. Host configuration (`maieutics.json`)

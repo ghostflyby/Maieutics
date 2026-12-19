@@ -10,7 +10,7 @@ import {
   compileVueComponent,
   VueComponentError,
 } from "./vueComponent.ts";
-import { VueWorkerPool } from "./vueSsr.ts";
+import { type ReplyOnceContext, VueWorkerPool } from "./vueSsr.ts";
 import { installCodeFences } from "./codeFences.ts";
 import { installDiagnostics, type RenderDiagnostic } from "./diagnostics.ts";
 import { installMath } from "./math.ts";
@@ -28,6 +28,7 @@ export interface RenderedOutput {
   readonly vue?: CompiledVueComponent;
   readonly renderedSource?: string;
   readonly diagnostics?: readonly RenderDiagnostic[];
+  readonly replyOnceExecuted?: readonly string[];
 }
 
 /** Heading metadata collected by the same plugin family as VitePress. */
@@ -52,6 +53,7 @@ export interface OutputRenderer extends Disposable {
     source: string,
     signal?: AbortSignal,
     progressive?: { compileOnly: boolean },
+    reply?: ReplyOnceContext,
   ): Promise<RenderedOutput>;
   renderVue(
     documentId: string,
@@ -338,6 +340,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       frontmatter?: Record<string, unknown>,
       diagnostics?: RenderDiagnostic[],
       scriptLine?: number,
+      reply?: ReplyOnceContext,
     ): Promise<RenderedOutput> => {
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
@@ -358,15 +361,16 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       const active = signal
         ? AbortSignal.any([signal, componentLifetime.signal])
         : componentLifetime.signal;
-      const html = await workers.render(component, active);
+      const result = await workers.renderDetailed(component, reply, active);
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
       return {
         documentId,
-        html,
+        html: result.html,
         headings: [],
         vue: component,
         diagnostics: diagnostics ?? markdown?.diagnostics,
+        ...(result.replyOnceExecuted.length ? { replyOnceExecuted: result.replyOnceExecuted } : {}),
       };
     };
     return await Promise.resolve<OutputRenderer>({
@@ -378,7 +382,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         });
       },
       renderVue,
-      async renderAssistant(documentId, source, signal, progressive) {
+      async renderAssistant(documentId, source, signal, progressive, reply) {
         if (progressive) {
           signal?.throwIfAborted();
           if (disposed) throw new OutputRenderingError("disposed");
@@ -412,19 +416,23 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
               candidate = candidate.slice(0, boundary);
               continue;
             }
-            const html = progressive.compileOnly ? "" : await workers.render(
+            const result = progressive.compileOnly ? undefined : await workers.renderDetailed(
               component,
+              reply,
               signal
                 ? AbortSignal.any([signal, componentLifetime.signal])
                 : componentLifetime.signal,
             );
             return {
               documentId,
-              html,
+              html: result?.html ?? "",
               headings: [],
               renderedSource: candidate,
               diagnostics,
               vue: progressive.compileOnly ? { ...component, code: "" } : component,
+              ...(result?.replyOnceExecuted.length
+                ? { replyOnceExecuted: result.replyOnceExecuted }
+                : {}),
             };
           }
           throw new VueComponentError("invalid_component");
@@ -452,6 +460,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
             prepared.frontmatter,
             prepared.diagnostics,
             prepared.scriptLine,
+            reply,
           )
           : await render(documentId, source, signal);
       },

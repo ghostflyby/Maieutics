@@ -348,6 +348,18 @@ includes it. MSBuild tracks sources and generated outputs; source tests check sc
 self-containment and the CSS budget, and CI runs the offline SSR smoke. No new runtime permissions
 or dependencies are required.
 
+## Reply-scoped SSR hooks
+
+Live assistant components may import `onReplyServerOnce` from `@maieutics/output-client`. Calling it
+from setup with a stable key and callback registers an SSR-only reply effect. The host supplies the
+canonical reply identity and the keys already completed for that reply; the first SSR pass that has
+not completed a key awaits the callback before rendering, and the result reports the newly completed
+keys back to the host. Later SSR passes with that key completed skip the callback, and client setup
+receives a no-op registration. The host owns the once record; the renderer service keeps no reply
+state between requests. A missing reply context makes the hook fail instead of silently running
+unowned. The effect is not a way to recreate hydration state: client setup cannot observe a
+server-only callback or its result.
+
 ## Client-only regions and SSR target flag
 
 `<ClientOnly>` (also `client-only`) is a locally registered component in each compiled live output.

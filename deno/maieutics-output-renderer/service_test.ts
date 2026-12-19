@@ -158,3 +158,47 @@ Deno.test("assistant responses expose client-target code while SSR keeps its tar
   assertEquals("ssrCode" in body.vue, false);
   assertEquals(body.vue.code.includes("const stage=true"), false);
 });
+
+Deno.test("assistant SSR reply-once hooks are scoped to the reply and report completed keys", async () => {
+  using renderer = await createOutputRenderer();
+  const handler = createRenderHandler(renderer, "secret");
+  const source = `<script setup>
+import { ref } from 'vue';
+import { onReplyServerOnce } from '@maieutics/output-client';
+const count = ref(0);
+onReplyServerOnce('task-intent', async () => { await Promise.resolve(); count.value++; });
+</script>
+
+<template><p>Reply {{ count }}</p></template>`;
+  const request = (body: Record<string, unknown>) =>
+    new Request("http://localhost/v1/assistant", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({ version: 1, documentId: "replydoc", source, ...body }),
+    });
+  const first = await (await handler(request({ replyId: "reply1" }))).json();
+  assertEquals(first.replyOnce, ["task-intent"]);
+  assertStringIncludes(first.html, "Reply 1");
+  const second = await (await handler(request({
+    replyId: "reply1",
+    replyOnce: ["task-intent"],
+  }))).json();
+  assertEquals(second.replyOnce, undefined);
+  assertStringIncludes(second.html, "Reply 0");
+  const wrongEndpoint = await handler(
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "replydoc",
+        source,
+        vue: { version: 1, format: "sfc" },
+        replyId: "reply1",
+      }),
+    }),
+  );
+  assertEquals(wrongEndpoint.status, 400);
+  assertEquals((await handler(request({ replyOnce: ["task-intent"] }))).status, 400);
+  assertEquals((await handler(request({ replyId: "reply1", replyOnce: "bad" }))).status, 400);
+});

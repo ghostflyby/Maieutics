@@ -90,6 +90,7 @@ export class BrowserConnection {
     vue?: VueRequest,
     assistant = false,
     progressive?: { compileOnly: boolean },
+    replyId?: string,
   ): Promise<RenderedMarkdown> {
     const endpoint = assistant ? "assistant" : vue ? "vue" : template ? "template" : "markdown";
     const body = await this.request(`/v1/render/${endpoint}`, signal, "POST", {
@@ -100,6 +101,7 @@ export class BrowserConnection {
       ...(template ? { template } : {}),
       ...(vue ? { vue } : {}),
       ...(progressive ? { progressive: true, compileOnly: progressive.compileOnly } : {}),
+      ...(replyId ? { replyId } : {}),
     });
     return readRenderedMarkdown(
       await this.#styles.expand(body, (path, token) => this.request(path, token), signal),

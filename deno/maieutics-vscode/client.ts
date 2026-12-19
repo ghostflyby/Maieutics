@@ -243,6 +243,7 @@ export class FrontendClient {
     vue?: VueRequest,
     assistant = false,
     progressive?: { compileOnly: boolean },
+    replyId?: string,
   ): Promise<RenderedMarkdown> {
     const body = await this.post<unknown>(
       assistant
@@ -260,6 +261,7 @@ export class FrontendClient {
         ...(template ? { template } : {}),
         ...(vue ? { vue } : {}),
         ...(progressive ? { progressive: true, compileOnly: progressive.compileOnly } : {}),
+        ...(replyId ? { replyId } : {}),
       },
       signal,
     );

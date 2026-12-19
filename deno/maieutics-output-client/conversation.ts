@@ -140,7 +140,16 @@ export function createConversationSurfaces(
             plain.textContent = String(value);
             element.replaceChildren(plain);
           } else if (family === "output") {
-            await renderer.render({ id, kind, value }, element, signal);
+            await renderer.render(
+              {
+                id,
+                kind,
+                value,
+                ...(kind === "assistant" ? { replyId: entry.interactionId } : {}),
+              },
+              element,
+              signal,
+            );
           }
           if (!closed && current === generation && !signal.aborted) {
             await options.resources?.render(

@@ -3,6 +3,17 @@ import { type CompiledVueComponent, VueComponentError } from "./vueComponent.ts"
 
 const workerUrl = new URL("data:application/javascript," + encodeURIComponent(vueWorkerSource));
 
+/** Host-owned reply identity and hooks already applied for that reply. */
+export interface ReplyOnceContext {
+  readonly id: string;
+  readonly completed: readonly string[];
+}
+
+export interface VueSSRResult {
+  readonly html: string;
+  readonly replyOnceExecuted: readonly string[];
+}
+
 function spawn(): Worker {
   return new Worker(workerUrl, { type: "module", deno: { permissions: "none" } });
 }
@@ -15,6 +26,14 @@ export class VueWorkerPool implements Disposable {
   #active = 0;
 
   async render(component: CompiledVueComponent, signal?: AbortSignal): Promise<string> {
+    return (await this.renderDetailed(component, undefined, signal)).html;
+  }
+
+  async renderDetailed(
+    component: CompiledVueComponent,
+    reply?: ReplyOnceContext,
+    signal?: AbortSignal,
+  ): Promise<VueSSRResult> {
     const lifetime = this.#lifetime.signal;
     const active = signal ? AbortSignal.any([lifetime, signal]) : lifetime;
     active.throwIfAborted();
@@ -34,7 +53,7 @@ export class VueWorkerPool implements Disposable {
     this.#active++;
     try {
       const worker = this.#idle.pop() ?? spawn();
-      return await evaluate(worker, component, active);
+      return await evaluate(worker, component, reply, active);
     } finally {
       this.#active--;
       for (const wake of this.#waiting) wake();
@@ -64,19 +83,20 @@ export function renderVueComponent(
   signal?: AbortSignal,
 ): Promise<string> {
   if (signal?.aborted) return Promise.reject(signal.reason);
-  return evaluate(spawn(), component, signal);
+  return evaluate(spawn(), component, undefined, signal).then((result) => result.html);
 }
 
 async function evaluate(
   worker: Worker,
   component: CompiledVueComponent,
+  reply?: ReplyOnceContext,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<VueSSRResult> {
   const channel = new MessageChannel();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
   try {
-    return await new Promise<string>((resolve, reject) => {
+    return await new Promise<VueSSRResult>((resolve, reject) => {
       abort = () => {
         worker.terminate();
         channel.port1.close();
@@ -93,13 +113,22 @@ async function evaluate(
         reject(new VueComponentError("component_failed"));
       };
       channel.port1.onmessage = ({ data }) => {
-        if (typeof data?.html === "string" && data.html.length <= 4_000_000) resolve(data.html);
+        const executed = data?.replyOnce === undefined ? [] : data.replyOnce;
+        if (
+          typeof data?.html === "string" && data.html.length <= 4_000_000 &&
+          Array.isArray(executed) && executed.length <= 64 &&
+          executed.every((key) =>
+            typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(key)
+          )
+        ) resolve({ html: data.html, replyOnceExecuted: executed });
         else reject(new VueComponentError("component_failed"));
       };
       timer = setTimeout(() => reject(new VueComponentError("component_timeout")), 5000);
-      worker.postMessage({ code: component.ssrCode ?? component.code, port: channel.port2 }, [
-        channel.port2,
-      ]);
+      worker.postMessage({
+        code: component.ssrCode ?? component.code,
+        port: channel.port2,
+        ...(reply ? { reply: { id: reply.id, completed: [...reply.completed] } } : {}),
+      }, [channel.port2]);
     });
   } finally {
     if (timer !== undefined) clearTimeout(timer);

@@ -688,6 +688,7 @@ export function createRenderer(
             ...(request.vue ? { vue: request.vue } : {}),
             ...(request.assistant ? { assistant: true } : {}),
             ...(request.progressive ? { progressive: true } : {}),
+            ...(request.replyId ? { replyId: request.replyId } : {}),
           });
         }, { signal: state.lifetime.signal });
         notice.append(label, retry);
@@ -900,6 +901,7 @@ export function createRenderer(
       }
 
       const payload = output.value;
+      const replyId = typeof output.replyId === "string" ? output.replyId : undefined;
       const assistant = output.kind === "assistant";
       const isVue = output.kind === "vue";
       const vue = isVue && payload?.version === 1 && ["markdown", "sfc"].includes(payload.format)
@@ -1043,6 +1045,7 @@ export function createRenderer(
             signal,
             fallback,
             outputId: output.id,
+            replyId,
             documentId,
             revision,
             node: target,
@@ -1070,6 +1073,7 @@ export function createRenderer(
               ...(assistant ? { assistant: true } : {}),
               ...(request.progressive ? { progressive: true } : {}),
               ...(streaming ? { streaming: true } : {}),
+              ...(replyId ? { replyId } : {}),
             },
           });
         }

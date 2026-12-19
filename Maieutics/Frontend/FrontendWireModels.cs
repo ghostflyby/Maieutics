@@ -396,7 +396,7 @@ internal sealed record FrontendViewFrame(string Type, FrontendViewPage? Page = n
 internal sealed record FrontendRenderingCapability(int Version, int? TemplateVersion = null, int? VueVersion = null, int? AssistantVersion = null, int? ProgressiveVersion = null);
 
 /// <summary>A stateless display request; it does not submit a turn or change canonical history.</summary>
-internal sealed record FrontendRenderMarkdown(int Version, string? DocumentId, string? Source, FrontendTemplateContext? Template = null, FrontendVueRequest? Vue = null, bool? Progressive = null, bool? CompileOnly = null, bool? ExternalStyles = null);
+internal sealed record FrontendRenderMarkdown(int Version, string? DocumentId, string? Source, FrontendTemplateContext? Template = null, FrontendVueRequest? Vue = null, bool? Progressive = null, bool? CompileOnly = null, bool? ExternalStyles = null, string? ReplyId = null, string[]? ReplyOnce = null);
 
 /// <summary>Explicit selection of a live Vue-in-Markdown or SFC component runtime.</summary>
 internal sealed record FrontendVueRequest(int Version, string? Format);
@@ -414,7 +414,7 @@ internal sealed record FrontendTemplateBinding(string? Name, string? State, Json
 internal sealed record FrontendTemplateExpression(string State, string[] Dependencies, string? Code = null);
 
 /// <summary>Derived HTML, host-scoped CSS and optional live component metadata for the requested identity.</summary>
-internal sealed record FrontendRenderedMarkdown(int Version, string? DocumentId, string? Html, string? Css = null, FrontendTemplateExpression[]? Expressions = null, FrontendVueComponent? Vue = null, string? RenderedSource = null, FrontendRenderDiagnostic[]? Diagnostics = null, string? StyleVersion = null);
+internal sealed record FrontendRenderedMarkdown(int Version, string? DocumentId, string? Html, string? Css = null, FrontendTemplateExpression[]? Expressions = null, FrontendVueComponent? Vue = null, string? RenderedSource = null, FrontendRenderDiagnostic[]? Diagnostics = null, string? StyleVersion = null, string[]? ReplyOnce = null);
 
 internal sealed record FrontendRenderStyles(string Css);
 

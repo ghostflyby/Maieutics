@@ -149,19 +149,12 @@ Deno.test("an in-flight invocation pins its worker until the call settles", asyn
 
 Deno.test("an acquired Actor channel pins its provider until the holder releases it", async () => {
   await using fixture = new LifecycleFixture();
-  const provider = fixture.plugin(
-    "channel-provider",
+  const plugin = fixture.plugin(
+    "channel-owner",
     `
-    import { defineActor } from ${JSON.stringify(SDK_URL)};
+    import { capabilities, defineActor, defineDependency } from ${JSON.stringify(SDK_URL)};
     export const math = defineActor({ double: (value) => value * 2 });
-  `,
-  );
-  // No declared dependency: the provider's only reference is the acquired channel.
-  const holder = fixture.plugin(
-    "channel-holder",
-    `
-    import { capabilities, defineDependency } from ${JSON.stringify(SDK_URL)};
-    const remote = defineDependency(${JSON.stringify(provider.workers[0].specifier)});
+    const remote = defineDependency("@maieutics/channel-owner/main");
     export const hook = defineExtensionPoint("ToolPreInvoke", {
       async handler({ hold }) {
         await hold(await remote.math.double(21));
@@ -172,15 +165,15 @@ Deno.test("an acquired Actor channel pins its provider until the holder releases
         return { action: "pass" };
       },
     });
-  `,
+    `,
   );
-  const host = fixture.start([provider, holder]);
+  const host = fixture.start([plugin]);
   host.setCapabilityCaller(() => Promise.resolve({ status: "ok", value: null }));
   await host.startAll();
 
   const opened = Promise.withResolvers<number>();
   const release = Promise.withResolvers<void>();
-  const call = host.invoke("channel-holder", "./main", "ToolPreInvoke", {
+  const call = host.invoke("channel-owner", "./main", "ToolPreInvoke", {
     hold: (value: number) => {
       opened.resolve(value);
       return release.promise;
@@ -194,7 +187,7 @@ Deno.test("an acquired Actor channel pins its provider until the holder releases
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("Actor channel did not acquire or release")), 15_000);
   });
-  const providerState = () => host.states().find(({ pluginId }) => pluginId === provider.id)?.state;
+  const providerState = () => host.states().find(({ pluginId }) => pluginId === plugin.id)?.state;
   let settled = false;
   try {
     assertEquals(

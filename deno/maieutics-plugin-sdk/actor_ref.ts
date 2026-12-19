@@ -556,6 +556,19 @@ registerControlHandler("__ref-acquired", (frame: ControlFrame) => {
   materialize(entry, frame.port);
 });
 
+registerControlHandler("__ref-denied", (frame: ControlFrame) => {
+  const refId = frame.refId;
+  if (typeof refId !== "string") return;
+  const entry = pendingByRefId.get(refId);
+  if (!entry) return;
+  pendingByRefId.delete(refId);
+  const calls = entry.calls;
+  entry.calls = [];
+  for (const call of calls) {
+    call.reject(new Error("Actor access is not approved for this plugin."));
+  }
+});
+
 // —— Codec entry point ——
 
 export const actorRefCodec: Codec<RemoteActor<object>> = {

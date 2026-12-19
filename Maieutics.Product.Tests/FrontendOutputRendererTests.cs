@@ -438,6 +438,49 @@ public sealed class FrontendOutputRendererTests
         Assert.Equal(0, harness.SessionService.DescribeSession().Turns);
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task ReplyServerOnceHooksUseTheHostLedgerAndIgnoreClientSuppliedKeys()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await FrontendHarness.StartAsync(budget.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        const string source = "<script setup>\nimport { ref } from 'vue';\nimport { onReplyServerOnce } from '@maieutics/output-client';\nconst count = ref(0);\nonReplyServerOnce('task-intent', async () => { await Promise.resolve(); count.value++; });\n</script>\n\n<p>Reply {{ count }}</p>";
+        using var firstResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
+            new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1"),
+            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
+        var first = await firstResponse.Content.ReadFromJsonAsync(
+            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            ?? throw new InvalidOperationException("Missing first reply snapshot.");
+        Assert.Equal(new[] { "task-intent" }, first.ReplyOnce);
+        Assert.Contains("Reply 1", first.Html);
+        using var repeatedResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
+            new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1",
+                ReplyOnce: new[] { "task-intent" }),
+            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.OK, repeatedResponse.StatusCode);
+        var repeated = await repeatedResponse.Content.ReadFromJsonAsync(
+            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            ?? throw new InvalidOperationException("Missing repeated reply snapshot.");
+        Assert.Null(repeated.ReplyOnce);
+        Assert.Contains("Reply 0", repeated.Html);
+        using var forgedResponse = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
+            new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply2",
+                ReplyOnce: new[] { "task-intent" }),
+            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.OK, forgedResponse.StatusCode);
+        var forged = await forgedResponse.Content.ReadFromJsonAsync(
+            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            ?? throw new InvalidOperationException("Missing forged reply snapshot.");
+        Assert.Equal(new[] { "task-intent" }, forged.ReplyOnce);
+        Assert.Contains("Reply 1", forged.Html);
+        using var invalid = await harness.Client.PostAsJsonAsync("/v1/render/markdown",
+            new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1"),
+            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    }
+
     private sealed class RendererLogger : ILogger<FrontendOutputRenderer>
     {
         internal ConcurrentQueue<(LogLevel Level, string Text)> Records { get; } = new();

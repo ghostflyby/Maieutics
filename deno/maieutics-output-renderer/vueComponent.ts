@@ -41,9 +41,12 @@ function moduleBody(source: string, ssr = false): string {
         const bindings = node.specifiers.map((item) => {
           if (
             item.type !== "ImportSpecifier" || item.imported.type !== "Identifier" ||
-            item.imported.name !== "useFetch"
+            !["useFetch", "onReplyServerOnce"].includes(item.imported.name)
           ) {
             throw new VueComponentError("unsupported_import");
+          }
+          if (item.imported.name === "onReplyServerOnce") {
+            return `const ${item.local.name}=typeof Maieutics!=="undefined"&&typeof Maieutics.onReplyServerOnce==="function"?Maieutics.onReplyServerOnce:()=>{};`;
           }
           // SSR may acquire the interface, but never receives a plugin transport.
           return `const ${item.local.name}=typeof Maieutics!=="undefined"?Maieutics.useFetch:()=>()=>Promise.reject(new Error("plugin_fetch_unavailable"));`;

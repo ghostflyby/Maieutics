@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using Maieutics.Control;
 using Maieutics.DenoExecution;
@@ -110,6 +112,13 @@ internal readonly record struct ExtensionCallOutcome(
         return new ExtensionCallOutcome(true, null, code, message);
     }
 }
+
+internal sealed record ActorResultEnvelope(
+    [property: JsonPropertyName("kind")] string? Kind,
+    [property: JsonPropertyName("value")] JsonElement Value = default);
+
+[JsonSerializable(typeof(ActorResultEnvelope))]
+internal sealed partial class PluginActorJsonContext : JsonSerializerContext;
 
 /// <summary>Outcome of a <c>host.repl.derive</c> instruction. <see cref="Spawned"/> means the host
 /// reported <c>host.repl.spawned</c> (pid + broker policy registered); <see cref="Failed"/> means
@@ -264,6 +273,8 @@ internal sealed partial class PluginHostManager
     }
 
     private readonly Dictionary<string, IReadOnlyList<string>> _capabilityGrants =
+        new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PluginSsrFragmentGrant> _ssrFragmentGrants =
         new(StringComparer.Ordinal);
 
     /// <summary>Dependency-topological plugin id order from the last discovery
@@ -498,7 +509,24 @@ internal sealed partial class PluginHostManager
         PluginUiFormDefinition? Form,
         string? PageUrl);
 
-    internal sealed record PluginSsrFragmentSource(string Name, string Source);
+    internal sealed record PluginSsrFragmentSource(
+        string Name,
+        string Source,
+        string Fingerprint,
+        long GenerationEpoch,
+        string? RequesterExportName,
+        string[] Targets);
+
+    internal sealed record PluginSsrFragmentGrant(
+        string Token,
+        string PluginId,
+        string FragmentName,
+        string Source,
+        string Fingerprint,
+        long GenerationEpoch,
+        string? RequesterExportName,
+        string[] Targets,
+        DateTimeOffset ExpiresAt);
 
     /// <summary>Reads one declared SSR module for an approved, enabled plugin. Returns null
     /// for unknown names, unapproved plugins, non-file entries, and oversized sources.</summary>
@@ -510,12 +538,21 @@ internal sealed partial class PluginHostManager
         if (!_contributionsEnabled) return null;
         PluginDescriptor? descriptor;
         PluginApprovalState state;
+        string? fingerprint;
+        long generationEpoch;
+        string[] targets;
+        string? requesterExportName;
         lock (_gate)
         {
             descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
             state = _approvals.StateLock(pluginId);
+            fingerprint = _approvals.FingerprintLock(pluginId);
+            generationEpoch = GenerationEpoch;
+            targets = descriptor is null ? [] : SsrFragmentTargetsLock(descriptor);
+            requesterExportName = descriptor is null ? null : ActorRequesterExportName(descriptor);
         }
-        if (descriptor is null || state is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn))
+        if (descriptor is null || state is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn) ||
+            fingerprint is null)
             return null;
         var fragment = descriptor.SsrFragments.FirstOrDefault(candidate => candidate.Name == fragmentName);
         if (fragment is null) return null;
@@ -526,7 +563,17 @@ internal sealed partial class PluginHostManager
             var information = new FileInfo(uri.LocalPath);
             if (!information.Exists || information.Length > 512_000) return null;
             var source = await File.ReadAllTextAsync(uri.LocalPath, cancellationToken).ConfigureAwait(false);
-            return new PluginSsrFragmentSource(fragment.Name, source);
+            lock (_gate)
+            {
+                var current = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+                if (current is null || !ReferenceEquals(current, descriptor) ||
+                    GenerationEpoch != generationEpoch ||
+                    state != _approvals.StateLock(pluginId) ||
+                    !string.Equals(_approvals.FingerprintLock(pluginId), fingerprint, StringComparison.Ordinal))
+                    return null;
+            }
+            return new PluginSsrFragmentSource(
+                fragment.Name, source, fingerprint, generationEpoch, requesterExportName, targets);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or UriFormatException)
         {
@@ -534,50 +581,171 @@ internal sealed partial class PluginHostManager
         }
     }
 
+    private string[] SsrFragmentTargetsLock(PluginDescriptor descriptor)
+    {
+        var targets = new HashSet<string>(StringComparer.Ordinal);
+        static void Add(PluginDescriptor candidate, HashSet<string> targets)
+        {
+            foreach (var worker in candidate.Workers)
+                targets.Add($"{candidate.Name}/{worker.ExportName}");
+        }
+        Add(descriptor, targets);
+        var dependencies = descriptor.Dependencies.ToHashSet(StringComparer.Ordinal);
+        foreach (var candidate in _descriptors)
+        {
+            if (dependencies.Contains(candidate.Id) && IsPluginActiveLock(candidate))
+                Add(candidate, targets);
+        }
+        return [.. targets.Order(StringComparer.Ordinal)];
+    }
+
+    private static string? ActorRequesterExportName(PluginDescriptor descriptor) =>
+        descriptor.Workers
+            .OrderBy(worker => worker.ExportName, StringComparer.Ordinal)
+            .Select(worker => worker.ExportName)
+            .FirstOrDefault();
+
+    /// <summary>Issues one kernel-owned, short-lived grant for an approved SSR fragment.</summary>
+    internal async Task<PluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
+        string pluginId,
+        string fragmentName,
+        CancellationToken cancellationToken)
+    {
+        var source = await GetSsrFragmentAsync(pluginId, fragmentName, cancellationToken)
+            .ConfigureAwait(false);
+        if (source is null) return null;
+        var now = _timeProvider.GetUtcNow();
+        foreach (var existing in _ssrFragmentGrants)
+        {
+            if (existing.Value.ExpiresAt <= now)
+                _ssrFragmentGrants.TryRemove(existing.Key, out _);
+        }
+        while (true)
+        {
+            var grant = new PluginSsrFragmentGrant(
+                Convert.ToHexString(RandomNumberGenerator.GetBytes(24)),
+                pluginId,
+                fragmentName,
+                source.Source,
+                source.Fingerprint,
+                source.GenerationEpoch,
+                source.RequesterExportName,
+                source.Targets,
+                now.AddMinutes(2));
+            if (_ssrFragmentGrants.TryAdd(grant.Token, grant)) return grant;
+        }
+    }
+
+    internal void RevokeSsrFragmentGrant(string token) => _ssrFragmentGrants.TryRemove(token, out _);
+
+    private bool TryValidateSsrFragmentGrant(
+        string token,
+        string routePluginId,
+        out PluginSsrFragmentGrant grant)
+    {
+        grant = null!;
+        if (!_ssrFragmentGrants.TryGetValue(token, out var found)) return false;
+        if (found.ExpiresAt <= _timeProvider.GetUtcNow() ||
+            !string.Equals(found.PluginId, routePluginId, StringComparison.Ordinal))
+        {
+            _ssrFragmentGrants.TryRemove(token, out _);
+            return false;
+        }
+        bool valid;
+        lock (_gate)
+        {
+            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == routePluginId);
+            valid = _contributionsEnabled && descriptor is not null && IsPluginActiveLock(descriptor) &&
+                GenerationEpoch == found.GenerationEpoch &&
+                descriptor.SsrFragments.Any(fragment => fragment.Name == found.FragmentName) &&
+                string.Equals(_approvals.FingerprintLock(routePluginId), found.Fingerprint,
+                    StringComparison.Ordinal);
+        }
+        if (!valid)
+        {
+            _ssrFragmentGrants.TryRemove(token, out _);
+            return false;
+        }
+        grant = found;
+        return true;
+    }
+
     /// <summary>Performs one JSON-shaped actor call through a worker of the requesting
     /// plugin, so the host can resolve actors without bypassing the plugin's dependency
     /// permissions or its worker lifecycle.</summary>
     internal async Task<ExtensionCallOutcome> InvokeActorAsync(
-        string requesterPluginId,
+        string grantToken,
+        string routePluginId,
         string specifier,
         string actor,
         string method,
         JsonElement? args,
         CancellationToken cancellationToken)
     {
+        if (!TryValidateSsrFragmentGrant(grantToken, routePluginId, out var grant))
+            return ExtensionCallOutcome.Error("actor_grant_invalid", "Actor access grant is unavailable.");
         if (specifier.Length is 0 or > 512 || actor.Length is 0 or > 128 || method.Length is 0 or > 128)
             return ExtensionCallOutcome.Error("invalid_actor_call", "Invalid actor call.");
-        if (args is { ValueKind: not JsonValueKind.Array })
+        if (args is { ValueKind: not JsonValueKind.Array } ||
+            (args is { } argumentArray && argumentArray.GetArrayLength() > 64))
             return ExtensionCallOutcome.Error("invalid_actor_call", "Actor call arguments must be an array.");
-
-        string? workerExportName = null;
-        lock (_gate)
-        {
-            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == requesterPluginId);
-            if (_contributionsEnabled && !_approvals.IsApprovalBlockedLock(requesterPluginId))
-                workerExportName = descriptor?.Workers.FirstOrDefault()?.ExportName;
-        }
-        if (workerExportName is null)
+        if (!grant.Targets.Contains(specifier, StringComparer.Ordinal))
+            return ExtensionCallOutcome.Error("actor_forbidden", "The Actor target is not permitted by this grant.");
+        if (grant.RequesterExportName is not { Length: > 0 } workerExportName)
             return ExtensionCallOutcome.Error("actor_unavailable", "The requesting plugin has no actor-capable worker.");
 
         var arguments = args is null
             ? new JsonArray()
             : JsonNode.Parse(args.Value.GetRawText()) as JsonArray ?? new JsonArray();
+        var callId = Guid.NewGuid().ToString("N");
         var payload = new JsonObject
         {
             ["specifier"] = specifier,
             ["actor"] = actor,
             ["method"] = method,
             ["args"] = arguments,
+            ["callId"] = callId,
         };
         using var request = JsonDocument.Parse(payload.ToJsonString());
-        return await InvokeExtensionPointAsync(
-            requesterPluginId,
+        var outcome = await InvokeExtensionPointAsync(
+            grant.PluginId,
             workerExportName,
             "__maieuticsActorCall",
             request.RootElement.Clone(),
             cancellationToken,
-            TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            TimeSpan.FromSeconds(30),
+            callId).ConfigureAwait(false);
+        if (outcome.IsError) return outcome;
+        if (!TryValidateSsrFragmentGrant(grantToken, routePluginId, out _))
+            return ExtensionCallOutcome.Error("actor_grant_invalid", "Actor access grant is unavailable.");
+        if (outcome.Value is not { ValueKind: JsonValueKind.Object } envelope ||
+            !IsValidActorResultEnvelope(envelope))
+            return ExtensionCallOutcome.Error(
+                "actor_result_encoding",
+                "The Actor result could not be decoded.");
+        return outcome;
+    }
+
+    private static bool IsValidActorResultEnvelope(JsonElement value)
+    {
+        ActorResultEnvelope? envelope;
+        try
+        {
+            envelope = JsonSerializer.Deserialize(
+                value.GetRawText(),
+                PluginActorJsonContext.Default.ActorResultEnvelope);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+        if (envelope is null) return false;
+        return envelope.Kind switch
+        {
+            "void" => envelope.Value.ValueKind == JsonValueKind.Undefined,
+            "value" => envelope.Value.ValueKind != JsonValueKind.Undefined,
+            _ => false,
+        };
     }
 
     /// <summary>Snapshots every discovered plugin's surface entry. Gateway page URLs

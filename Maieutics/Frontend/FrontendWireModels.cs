@@ -396,7 +396,7 @@ internal sealed record FrontendViewFrame(string Type, FrontendViewPage? Page = n
 internal sealed record FrontendRenderingCapability(int Version, int? TemplateVersion = null, int? VueVersion = null, int? AssistantVersion = null, int? ProgressiveVersion = null);
 
 /// <summary>A stateless display request; it does not submit a turn or change canonical history.</summary>
-internal sealed record FrontendRenderMarkdown(int Version, string? DocumentId, string? Source, FrontendTemplateContext? Template = null, FrontendVueRequest? Vue = null, bool? Progressive = null, bool? CompileOnly = null, bool? ExternalStyles = null, string? ReplyId = null, string[]? ReplyOnce = null, string? ActorPluginId = null);
+internal sealed record FrontendRenderMarkdown(int Version, string? DocumentId, string? Source, FrontendTemplateContext? Template = null, FrontendVueRequest? Vue = null, bool? Progressive = null, bool? CompileOnly = null, bool? ExternalStyles = null, string? ReplyId = null, string[]? ReplyOnce = null, string? ActorPluginId = null, string? ActorGrant = null);
 
 /// <summary>Explicit selection of a live Vue-in-Markdown or SFC component runtime.</summary>
 internal sealed record FrontendVueRequest(int Version, string? Format);

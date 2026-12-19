@@ -1,5 +1,6 @@
 import { vueWorkerSource } from "./dist/build/vue_worker_source.js";
 import { type CompiledVueComponent, VueComponentError } from "./vueComponent.ts";
+import { assertActorArguments } from "../maieutics-plugin-sdk/actor_json.ts";
 
 const workerUrl = new URL("data:application/javascript," + encodeURIComponent(vueWorkerSource));
 
@@ -21,7 +22,7 @@ export interface SsrActorAccess {
     readonly actor: string;
     readonly method: string;
     readonly args: readonly unknown[];
-  }): Promise<unknown>;
+  }, signal?: AbortSignal): Promise<unknown>;
 }
 
 function spawn(): Worker {
@@ -115,72 +116,125 @@ async function evaluate(
 ): Promise<VueSSRResult> {
   const channel = new MessageChannel();
   const actorChannel = actor === undefined ? undefined : new MessageChannel();
+  const evaluation = new AbortController();
+  const actorSignal = signal ? AbortSignal.any([evaluation.signal, signal]) : evaluation.signal;
+  const actorCalls = new Set<Promise<void>>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
   try {
     return await new Promise<VueSSRResult>((resolve, reject) => {
       const executed = new Set<string>();
-      abort = () => {
+      let settled = false;
+      const finish = (action: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        evaluation.abort();
         worker.terminate();
-        channel.port1.close();
-        channel.port2.close();
-        reject(signal?.reason ?? new DOMException("Cancelled", "AbortError"));
+        action();
       };
+      abort = () =>
+        finish(() => reject(signal?.reason ?? new DOMException("Cancelled", "AbortError")));
+      if (signal?.aborted) {
+        abort();
+        return;
+      }
       signal?.addEventListener("abort", abort, { once: true });
       let unexpected = 0;
       worker.onmessage = () => {
         if (++unexpected > 4) {
-          reject(new VueComponentError("component_failed", undefined, [...executed]));
+          finish(() => reject(new VueComponentError("component_failed", undefined, [...executed])));
         }
       };
       worker.onerror = (event) => {
         event.preventDefault();
-        reject(new VueComponentError("component_failed", undefined, [...executed]));
+        finish(() => reject(new VueComponentError("component_failed", undefined, [...executed])));
       };
       channel.port1.onmessage = ({ data }) => {
+        if (settled) return;
         const keys = data?.replyOnce === undefined ? [] : validReplyOnceKeys(data.replyOnce);
         if (keys === undefined) {
-          reject(new VueComponentError("component_failed", undefined, [...executed]));
+          finish(() => reject(new VueComponentError("component_failed", undefined, [...executed])));
           return;
         }
         for (const key of keys) executed.add(key);
         if (executed.size > 64) {
-          reject(new VueComponentError("component_failed", undefined, [...executed]));
+          finish(() => reject(new VueComponentError("component_failed", undefined, [...executed])));
           return;
         }
         if (data?.type === "reply-once") return;
         if (typeof data?.html === "string" && data.html.length <= 4_000_000) {
-          resolve({ html: data.html, replyOnceExecuted: [...executed] });
-        } else reject(new VueComponentError("component_failed", undefined, [...executed]));
+          finish(() => resolve({ html: data.html, replyOnceExecuted: [...executed] }));
+        } else {
+          finish(() => reject(new VueComponentError("component_failed", undefined, [...executed])));
+        }
       };
       if (actorChannel !== undefined && actor !== undefined) {
+        const actorPending = new Set<number>();
         actorChannel.port1.onmessage = ({ data }) => {
+          if (settled) return;
           if (
             data === null || typeof data !== "object" || typeof data.id !== "number" ||
-            typeof data.specifier !== "string" || typeof data.actor !== "string" ||
-            typeof data.method !== "string" || !Array.isArray(data.args) || data.args.length > 64
+            !Number.isSafeInteger(data.id)
           ) return;
-          Promise.resolve()
+          const requestId = data.id as number;
+          const reject = (message: string) =>
+            actorChannel.port1.postMessage({ id: requestId, error: message });
+          if (
+            typeof data.specifier !== "string" || typeof data.actor !== "string" ||
+            typeof data.method !== "string" || !Array.isArray(data.args)
+          ) {
+            reject("invalid_actor_call");
+            return;
+          }
+          if (actorPending.has(requestId) || actorPending.size >= 8) {
+            reject("actor_call_limit");
+            return;
+          }
+          try {
+            assertActorArguments(data.args);
+          } catch (error) {
+            reject(error instanceof Error ? error.message : "invalid_actor_call");
+            return;
+          }
+          actorPending.add(requestId);
+          const operation = Promise.resolve()
             .then(() =>
-              actor.call({
-                specifier: data.specifier,
-                actor: data.actor,
-                method: data.method,
-                args: data.args,
-              })
+              actor.call(
+                {
+                  specifier: data.specifier,
+                  actor: data.actor,
+                  method: data.method,
+                  args: data.args,
+                },
+                actorSignal,
+              )
             )
             .then(
-              (value) => actorChannel.port1.postMessage({ id: data.id, value }),
-              (error: unknown) =>
-                actorChannel.port1.postMessage({
-                  id: data.id,
-                  error: error instanceof Error ? error.message : "actor_call_failed",
-                }),
-            );
+              (value) => {
+                if (!evaluation.signal.aborted) {
+                  actorChannel.port1.postMessage({ id: requestId, value });
+                }
+              },
+              (error: unknown) => {
+                if (!evaluation.signal.aborted) {
+                  actorChannel.port1.postMessage({
+                    id: requestId,
+                    error: error instanceof Error ? error.message : "actor_call_failed",
+                  });
+                }
+              },
+            )
+            .finally(() => actorPending.delete(requestId));
+          actorCalls.add(operation);
+          void operation.catch(() => {});
         };
       }
       timer = setTimeout(
-        () => reject(new VueComponentError("component_timeout", undefined, [...executed])),
+        () =>
+          finish(() =>
+            reject(new VueComponentError("component_timeout", undefined, [...executed]))
+          ),
         5000,
       );
       worker.postMessage(
@@ -196,6 +250,13 @@ async function evaluate(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     if (abort) signal?.removeEventListener("abort", abort);
+    evaluation.abort();
+    if (actorCalls.size > 0) {
+      await Promise.race([
+        Promise.allSettled([...actorCalls]),
+        new Promise<void>((resolve) => setTimeout(resolve, 100)),
+      ]);
+    }
     channel.port1.close();
     channel.port2.close();
     actorChannel?.port1.close();

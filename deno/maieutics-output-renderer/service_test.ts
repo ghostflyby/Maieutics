@@ -98,7 +98,12 @@ Deno.test("Vue evaluation requires the explicit endpoint and a valid versioned m
 
 Deno.test("plugin-scoped Vue render gets an actor access closure backed by the host route", async () => {
   using renderer = await createOutputRenderer();
-  const calls: Array<{ url: URL; authorization: string | null; body: unknown }> = [];
+  const calls: Array<{
+    url: URL;
+    authorization: string | null;
+    grant: string | null;
+    body: unknown;
+  }> = [];
   const fetchImpl: typeof fetch = (input, init) => {
     const url = new URL(
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
@@ -106,9 +111,10 @@ Deno.test("plugin-scoped Vue render gets an actor access closure backed by the h
     calls.push({
       url,
       authorization: new Headers(init?.headers).get("authorization"),
+      grant: new Headers(init?.headers).get("x-maieutics-actor-grant"),
       body: JSON.parse(String(init?.body)),
     });
-    return Promise.resolve(Response.json({ value: 84 }));
+    return Promise.resolve(Response.json({ value: { kind: "value", value: 84 } }));
   };
   const handler = createRenderHandler(renderer, "secret", {
     actorBaseUrl: "http://host.invalid",
@@ -132,6 +138,7 @@ onReplyServerOnce('load', async () => { value.value = String(await ui.double(21)
         source,
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
+        actorGrant: "test-grant",
         replyId: "reply-actor",
         replyOnce: [],
       }),
@@ -144,6 +151,7 @@ onReplyServerOnce('load', async () => { value.value = String(await ui.double(21)
   assertEquals(calls.length, 1);
   assertEquals(calls[0].url.pathname, "/v1/plugins/demo/actor-calls");
   assertEquals(calls[0].authorization, "Bearer host-token");
+  assertEquals(calls[0].grant, "test-grant");
   assertEquals(calls[0].body, {
     specifier: "@acme/demo",
     actor: "ui",
@@ -160,6 +168,7 @@ onReplyServerOnce('load', async () => { value.value = String(await ui.double(21)
         source,
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
+        actorGrant: "test-grant",
         replyId: "reply-actor",
         replyOnce: ["load"],
       }),
@@ -180,7 +189,7 @@ Deno.test("completed reply hooks are reported when template rendering fails", as
     hostToken: "host-token",
     fetch: () => {
       actorCalls++;
-      return Promise.resolve(Response.json({ value: 84 }));
+      return Promise.resolve(Response.json({ value: { kind: "value", value: 84 } }));
     },
   });
   const source = `<script setup>
@@ -201,6 +210,7 @@ onReplyServerOnce('load', async () => { await ui.double(21); count.value++; });
         source,
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
+        actorGrant: "test-grant",
         replyId: "reply-failure",
         replyOnce,
       }),
@@ -217,12 +227,82 @@ onReplyServerOnce('load', async () => { await ui.double(21); count.value++; });
   assertEquals(actorCalls, 1);
 });
 
+Deno.test("plugin-scoped Vue render preserves tagged Actor result values", async () => {
+  using renderer = await createOutputRenderer();
+  const methods: string[] = [];
+  const fetchImpl: typeof fetch = (_input, init) => {
+    const method = (JSON.parse(String(init?.body)) as { method: string }).method;
+    methods.push(method);
+    const result = method === "nothing"
+      ? { kind: "void" }
+      : method === "explicit"
+      ? { kind: "value", value: null }
+      : method === "falsy"
+      ? { kind: "value", value: false }
+      : method === "zero"
+      ? { kind: "value", value: 0 }
+      : method === "empty"
+      ? { kind: "value", value: "" }
+      : method === "nested"
+      ? { kind: "value", value: { value: null } }
+      : { kind: "value", value: { kind: "own" } };
+    return Promise.resolve(Response.json({ value: result }));
+  };
+  const handler = createRenderHandler(renderer, "secret", {
+    actorBaseUrl: "http://host.invalid",
+    hostToken: "host-token",
+    fetch: fetchImpl,
+  });
+  const source = `<script setup>
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const summary = ref('pending');
+const card = importActor('@acme/demo#card');
+onReplyServerOnce('load', async () => {
+  const nothing = await card.nothing();
+  const explicit = await card.explicit();
+  let invalidRejected = false;
+  try { await card.invalid(() => 1); } catch { invalidRejected = true; }
+  summary.value = [
+    nothing === undefined,
+    explicit === null,
+    (await card.falsy()) === false,
+    (await card.zero()) === 0,
+    (await card.empty()) === '',
+    (await card.nested()).value === null,
+    (await card.own()).kind === 'own',
+    invalidRejected,
+  ].join(',');
+});
+</script><template><p>{{ summary }}</p></template>`;
+  const response = await handler(
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "actor-values",
+        source,
+        vue: { version: 1, format: "sfc" },
+        actorPluginId: "demo",
+        actorGrant: "test-grant",
+        replyId: "reply-values",
+        replyOnce: [],
+      }),
+    }),
+  );
+  const payload = await response.json();
+  assertEquals(response.status, 200);
+  assertStringIncludes(payload.html, "true,true,true,true,true,true,true,true");
+  assertEquals(methods, ["nothing", "explicit", "falsy", "zero", "empty", "nested", "own"]);
+});
+
 Deno.test("a full reply-once set refuses another hook before adding a key", async () => {
   using renderer = await createOutputRenderer();
   const handler = createRenderHandler(renderer, "secret", {
     actorBaseUrl: "http://host.invalid",
     hostToken: "host-token",
-    fetch: () => Promise.resolve(Response.json({ value: 84 })),
+    fetch: () => Promise.resolve(Response.json({ value: { kind: "value", value: 84 } })),
   });
   const completed = Array.from({ length: 512 }, (_, index) => `k${index}`);
   const source = `<script setup>
@@ -241,6 +321,7 @@ onReplyServerOnce('overflow', async () => { count.value++; });
         source,
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
+        actorGrant: "test-grant",
         replyId: "reply-capacity",
         replyOnce: completed,
       }),
@@ -258,7 +339,7 @@ Deno.test("nested components cannot exceed the per-render reply-once limit", asy
   const handler = createRenderHandler(renderer, "secret", {
     actorBaseUrl: "http://host.invalid",
     hostToken: "host-token",
-    fetch: () => Promise.resolve(Response.json({ value: 84 })),
+    fetch: () => Promise.resolve(Response.json({ value: { kind: "value", value: 84 } })),
   });
   const source = (parentHooks: number) =>
     `<script setup>
@@ -286,6 +367,7 @@ const Child = defineComponent({
         source: source(parentHooks),
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
+        actorGrant: "test-grant",
         replyId: "reply-nested",
         replyOnce,
       }),
@@ -315,7 +397,7 @@ Deno.test("completed reply hooks are reported when SSR times out", async () => {
     hostToken: "host-token",
     fetch: () => {
       actorCalls++;
-      return Promise.resolve(Response.json({ value: 84 }));
+      return Promise.resolve(Response.json({ value: { kind: "value", value: 84 } }));
     },
   });
   const source = (hang: boolean) =>
@@ -337,6 +419,7 @@ ${hang ? "onServerPrefetch(() => new Promise(() => {}));" : ""}
         source: source(hang),
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
+        actorGrant: "test-grant",
         replyId: "reply-timeout",
         replyOnce,
       }),
@@ -354,6 +437,50 @@ ${hang ? "onServerPrefetch(() => new Promise(() => {}));" : ""}
   assertEquals(retryPayload.replyOnce, undefined);
   assertStringIncludes(retryPayload.html, ">0</p>");
   assertEquals(actorCalls, 1);
+});
+
+Deno.test("SSR timeout aborts its outgoing Actor call", async () => {
+  using renderer = await createOutputRenderer();
+  let aborted = false;
+  const handler = createRenderHandler(renderer, "secret", {
+    actorBaseUrl: "http://host.invalid",
+    hostToken: "host-token",
+    fetch: (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+      }),
+  });
+  const source = `<script setup>
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const value = ref('waiting');
+const ui = importActor('@acme/demo#ui');
+onReplyServerOnce('load', async () => { value.value = String(await ui.hold()); });
+</script><template><p>{{ value }}</p></template>`;
+  const response = await handler(
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "actor-timeout",
+        source,
+        vue: { version: 1, format: "sfc" },
+        actorPluginId: "demo",
+        actorGrant: "test-grant",
+        replyId: "reply-actor-timeout",
+        replyOnce: [],
+      }),
+    }),
+  );
+  const payload = await response.json();
+  assertEquals(response.status, 503);
+  assertEquals(payload.code, "component_timeout");
+  assertEquals(aborted, true);
 });
 
 Deno.test("sealed assistant API derives component metadata without changing the passive endpoint", async () => {

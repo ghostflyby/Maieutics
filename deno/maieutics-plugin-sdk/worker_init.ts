@@ -1,4 +1,5 @@
 import { finishCall, installCancelListener, startCall } from "./callCancellation.ts";
+import { assertActorArguments, encodeActorResult } from "./actor_json.ts";
 import {
   ACTOR_BRAND,
   actorRefCodec,
@@ -249,18 +250,30 @@ async function initialize(entryUrl: string): Promise<void> {
   // call under that worker's own plugin identity and dependency permissions.
   servingApi["__maieuticsActorCall"] = async (request: unknown) => {
     if (!request || typeof request !== "object") throw new TypeError("invalid_actor_call");
-    const { specifier, actor, method, args } = request as {
+    const { specifier, actor, method, args, callId } = request as {
       specifier?: unknown;
       actor?: unknown;
       method?: unknown;
       args?: unknown;
+      callId?: unknown;
     };
     if (
       typeof specifier !== "string" || typeof actor !== "string" || typeof method !== "string" ||
-      !Array.isArray(args) || actor.length === 0 || method.length === 0
+      !Array.isArray(args) || actor.length === 0 || method.length === 0 ||
+      typeof callId !== "string" || callId.length === 0 || callId.length > 128
     ) throw new TypeError("invalid_actor_call");
-    const temporary = createTemporaryDependencyStub(specifier);
+    assertActorArguments(args);
+    const { signal } = startCall(callId);
+    let temporary: ReturnType<typeof createTemporaryDependencyStub> | undefined;
+    const abort = () => {
+      const current = temporary;
+      if (current !== undefined) void current.dispose().catch(() => {});
+    };
+    signal.addEventListener("abort", abort, { once: true });
     try {
+      signal.throwIfAborted();
+      temporary = createTemporaryDependencyStub(specifier);
+      signal.throwIfAborted();
       const surface = temporary.surface as unknown as Record<
         string,
         Record<string, (...parameters: unknown[]) => unknown>
@@ -268,11 +281,15 @@ async function initialize(entryUrl: string): Promise<void> {
       const member = surface[actor];
       const call = member?.[method];
       if (typeof call !== "function") throw new Error("Actor method is unavailable.");
-      const encoded = JSON.stringify(await call(...args));
-      if (encoded === undefined) throw new Error("Actor result is not JSON-serializable.");
-      return JSON.parse(encoded);
+      const result = await call(...args);
+      signal.throwIfAborted();
+      return encodeActorResult(result);
     } finally {
-      await temporary.dispose();
+      signal.removeEventListener("abort", abort);
+      const current = temporary;
+      temporary = undefined;
+      if (current !== undefined) await current.dispose();
+      finishCall(callId);
     }
   };
   scopePostMessage({

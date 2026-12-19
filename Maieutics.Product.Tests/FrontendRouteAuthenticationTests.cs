@@ -44,14 +44,22 @@ public sealed class FrontendRouteAuthenticationTests
             string fragmentName,
             CancellationToken cancellationToken) =>
             Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName ? Fragment : null);
+        public Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
+            string pluginId,
+            string fragmentName,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName && Fragment is { } fragment
+                ? new FrontendPluginSsrFragmentGrant("test-grant", fragment.Name, fragment.Source)
+                : null);
         public Task<JsonElement?> InvokePluginActorAsync(
-            string requesterPluginId,
+            string grantToken,
+            string routePluginId,
             string specifier,
             string actor,
             string method,
             JsonElement? args,
             CancellationToken cancellationToken) =>
-            Task.FromResult(requesterPluginId == "demo" ? ActorValue : null);
+            Task.FromResult(grantToken == "test-grant" && routePluginId == "demo" ? ActorValue : null);
         public ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }
@@ -88,6 +96,7 @@ public sealed class FrontendRouteAuthenticationTests
         await using var fixture = await FrontendFixture.StartAsync(TestContext.Current.CancellationToken, surface);
         using var client = fixture.Client;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        client.DefaultRequestHeaders.Add(PluginFragmentRenderer.ActorGrantHeader, "test-grant");
         using var response = await client.PostAsJsonAsync(
             "/v1/plugins/demo/actor-calls",
             new { specifier = "@acme/demo", actor = "ui", method = "double", args = new[] { 21 } },
@@ -97,6 +106,25 @@ public sealed class FrontendRouteAuthenticationTests
             84,
             (await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
             .GetProperty("value").GetInt32());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PluginActorRouteRequiresAFragmentGrant()
+    {
+        await using var fixture = await FrontendFixture.StartAsync(
+            TestContext.Current.CancellationToken,
+            new PageSurface("http://127.0.0.1:1/") { ActorValue = JsonSerializer.SerializeToElement(84) });
+        using var client = fixture.Client;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        using var response = await client.PostAsJsonAsync(
+            "/v1/plugins/demo/actor-calls",
+            new { specifier = "@acme/demo", actor = "ui", method = "double", args = new[] { 21 } },
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(
+            "actor_grant_required",
+            (await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+            .GetProperty("code").GetString());
     }
 
     [Fact(Timeout = 60_000)]

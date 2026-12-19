@@ -58,7 +58,9 @@ out, the host still records the reported completion. Explicit request cancellati
 exit before a completion is reported can repeat that callback on retry. Completed-key records are kept for the lifetime of the rendering host process;
 they are not persisted across host restarts and are not a durable transaction log. Do not use
 this hook for irreversible external side effects. Client rendering never calls the callback. Use this
-for host-facing effects, not for state that client hydration must reproduce. Only imports from 'vue' and the explicit presentation
+for host-facing effects, not for state that client hydration must reproduce. Only approved plugin
+fragments receive grant-scoped Actor access through `importActor`; Actor methods accept and return
+JSON values, resolve an omitted result as `undefined`, and preserve an explicit `null`. Only imports from 'vue' and the explicit presentation
 helpers from '@maieutics/output-client' are supported. Full VitePress site features, external components,
 filesystem includes, useData(), async setup/Suspense are unavailable. For browser-only child UI, use `<ClientOnly>...</ClientOnly>`.
 SSR leaves its default slot empty, then the browser displays it after mount. The parent setup

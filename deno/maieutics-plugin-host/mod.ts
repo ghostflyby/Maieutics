@@ -301,10 +301,17 @@ async function main(): Promise<void> {
           });
         }).catch((error: Error) => {
           const errorCode = (error as Error & { code?: unknown }).code;
+          const actorErrorCode = payload.extensionPoint === "__maieuticsActorCall"
+            ? error.name === "ActorArgumentError"
+              ? "actor_invalid_argument"
+              : error.name === "ActorResultEncodingError"
+              ? "actor_result_encoding"
+              : undefined
+            : undefined;
           const code = typeof errorCode === "string" &&
               KNOWN_CAPABILITY_ERROR_CODES.has(errorCode)
             ? errorCode
-            : "host_invoke_failed";
+            : actorErrorCode ?? "host_invoke_failed";
           busHolder.bus!.send({
             type: "host.invokeError",
             payload: { code, message: error.message },

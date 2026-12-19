@@ -590,7 +590,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             if (_pluginSurface is null)
                 throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
+            var grant = context.Request.Headers[PluginFragmentRenderer.ActorGrantHeader].ToString();
+            if (grant.Length is 0 or > 256)
+                throw new FrontendFailureException(
+                    "actor_grant_required",
+                    "Actor access requires an active fragment grant.");
             var value = await _pluginSurface.InvokePluginActorAsync(
+                grant,
                 pluginId,
                 request.Specifier,
                 request.Actor,
@@ -624,20 +630,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 fragmentName.Any(character =>
                     !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '-'))
                 throw new FrontendFailureException(FrontendErrors.NotFound, "SSR fragment unavailable.");
-            var fragment = await _pluginSurface.GetSsrFragmentAsync(
+            var renderer = _outputRenderer ?? throw new FrontendFailureException(
+                "render_unavailable", "This server does not expose component rendering.");
+            var output = await new PluginFragmentRenderer(_pluginSurface, renderer).RenderAsync(
                 pluginId,
                 fragmentName,
+                options?.ReplyId,
                 context.RequestAborted).ConfigureAwait(false);
-            if (fragment is null)
-                throw new FrontendFailureException(FrontendErrors.NotFound, "SSR fragment unavailable.");
-            var output = await (_outputRenderer ?? throw new FrontendFailureException(
-                    "render_unavailable", "This server does not expose component rendering."))
-                .RenderPluginFragmentAsync(
-                    pluginId,
-                    fragment.Source,
-                    options?.ReplyId,
-                    context.RequestAborted)
-                .ConfigureAwait(false);
             return Results.Json(output, FrontendJsonContext.Default.FrontendRenderedMarkdown);
         }).ConfigureAwait(false);
     }
@@ -2840,6 +2839,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             FrontendErrors.NotFound or "request_not_pending" or "resource_not_found" or
                 "workspace_checkpoint_not_found" => StatusCodes.Status404NotFound,
             "not_recipient" or "task_forbidden" or FrontendErrors.SubmissionDenied
+                => StatusCodes.Status403Forbidden,
+            "actor_grant_required" or "actor_grant_invalid" or "actor_forbidden"
                 => StatusCodes.Status403Forbidden,
             "resource_invalid_uri" => StatusCodes.Status400BadRequest,
             "task_cancel_failed" => StatusCodes.Status502BadGateway,

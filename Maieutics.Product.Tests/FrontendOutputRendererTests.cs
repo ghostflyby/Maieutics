@@ -523,7 +523,8 @@ public sealed class FrontendOutputRendererTests
                     failingSource,
                     Vue: new FrontendVueRequest(1, "sfc"),
                     ReplyId: "reply-failure",
-                    ActorPluginId: "scope-provider"),
+                    ActorPluginId: "scope-provider",
+                    ActorGrant: "test-grant"),
                 budget.Token,
                 vue: true,
                 allowActor: true));
@@ -545,7 +546,8 @@ public sealed class FrontendOutputRendererTests
                 fixedSource,
                 Vue: new FrontendVueRequest(1, "sfc"),
                 ReplyId: "reply-failure",
-                ActorPluginId: "scope-provider"),
+                ActorPluginId: "scope-provider",
+                ActorGrant: "test-grant"),
             budget.Token,
             vue: true,
             allowActor: true);
@@ -577,7 +579,8 @@ public sealed class FrontendOutputRendererTests
                 source,
                 Vue: new FrontendVueRequest(1, "sfc"),
                 ReplyId: replyId,
-                ActorPluginId: "plugin-first"),
+                ActorPluginId: "plugin-first",
+                ActorGrant: "test-grant"),
             budget.Token, vue: true, allowActor: true);
         Assert.Equal(new[] { "load" }, firstPlugin.ReplyOnce);
         Assert.Contains("Reply 1", firstPlugin.Html);
@@ -589,7 +592,8 @@ public sealed class FrontendOutputRendererTests
                 source,
                 Vue: new FrontendVueRequest(1, "sfc"),
                 ReplyId: replyId,
-                ActorPluginId: "plugin-second"),
+                ActorPluginId: "plugin-second",
+                ActorGrant: "test-grant"),
             budget.Token, vue: true, allowActor: true);
         Assert.Equal(new[] { "load" }, secondPlugin.ReplyOnce);
         Assert.Contains("Reply 1", secondPlugin.Html);
@@ -607,7 +611,8 @@ public sealed class FrontendOutputRendererTests
                 source,
                 Vue: new FrontendVueRequest(1, "sfc"),
                 ReplyId: replyId,
-                ActorPluginId: "plugin-first"),
+                ActorPluginId: "plugin-first",
+                ActorGrant: "test-grant"),
             budget.Token, vue: true, allowActor: true);
         Assert.Null(repeatedFirst.ReplyOnce);
         Assert.Contains("Reply 0", repeatedFirst.Html);
@@ -627,10 +632,10 @@ public sealed class FrontendOutputRendererTests
                 budget.Token, assistant: true);
         }
         var field = typeof(FrontendOutputRenderer).GetField(
-            "_replyOnceStates", BindingFlags.Instance | BindingFlags.NonPublic);
+            "_replyOnceLedger", BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.NotNull(field);
-        var states = Assert.IsAssignableFrom<System.Collections.IDictionary>(field.GetValue(harness.OutputRenderer));
-        Assert.Empty(states);
+        var ledger = Assert.IsType<ReplyOnceLedger>(field.GetValue(harness.OutputRenderer));
+        Assert.Equal(0, ledger.EntryCount);
     }
 
     [Fact(Timeout = 120_000)]
@@ -664,7 +669,8 @@ public sealed class FrontendOutputRendererTests
                     GroupSource($"g{group}-", 64),
                     Vue: new FrontendVueRequest(1, "sfc"),
                     ReplyId: replyId,
-                    ActorPluginId: "capacity-plugin"),
+                    ActorPluginId: "capacity-plugin",
+                    ActorGrant: "test-grant"),
                 budget.Token, vue: true, allowActor: true);
             Assert.Equal(64, result.ReplyOnce?.Length);
         }
@@ -678,10 +684,53 @@ public sealed class FrontendOutputRendererTests
                         GroupSource("overflow-", 1),
                         Vue: new FrontendVueRequest(1, "sfc"),
                         ReplyId: replyId,
-                        ActorPluginId: "capacity-plugin"),
+                        ActorPluginId: "capacity-plugin",
+                        ActorGrant: "test-grant"),
                     budget.Token, vue: true, allowActor: true));
             Assert.Equal("render_unavailable", failure.Code);
         }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task SameReplyWaitersCountAgainstAdmissionAndReleaseCleanly()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await FrontendHarness.StartAsync(deadline.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        const string source = """
+            <script setup>
+            import { onServerPrefetch } from 'vue';
+            onServerPrefetch(() => new Promise(() => {}));
+            </script><template><p>waiting</p></template>
+            """;
+        FrontendRenderMarkdown Request() => new(
+            1,
+            "admission-render",
+            source,
+            Vue: new FrontendVueRequest(1, "sfc"),
+            ReplyId: "admission-reply",
+            ActorPluginId: "admission-plugin",
+            ActorGrant: "test-grant");
+        using var callers = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var admitted = Enumerable.Range(0, 8)
+            .Select(_ => harness.OutputRenderer.RenderAsync(Request(), callers.Token, vue: true, allowActor: true))
+            .ToArray();
+        var busy = await Assert.ThrowsAsync<FrontendFailureException>(() =>
+            harness.OutputRenderer.RenderAsync(Request(), deadline.Token, vue: true, allowActor: true));
+        Assert.Equal("render_busy", busy.Code);
+
+        await callers.CancelAsync();
+        foreach (var task in admitted)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        var ledgerField = typeof(FrontendOutputRenderer).GetField(
+            "_replyOnceLedger", BindingFlags.Instance | BindingFlags.NonPublic);
+        var ledger = Assert.IsType<ReplyOnceLedger>(ledgerField?.GetValue(harness.OutputRenderer));
+        Assert.Equal(0, ledger.EntryCount);
+        var requestsField = typeof(FrontendOutputRenderer).GetField(
+            "_requests", BindingFlags.Instance | BindingFlags.NonPublic);
+        var requests = Assert.IsType<SemaphoreSlim>(requestsField?.GetValue(harness.OutputRenderer));
+        Assert.Equal(4, requests.CurrentCount);
     }
 
     private sealed class RendererLogger : ILogger<FrontendOutputRenderer>

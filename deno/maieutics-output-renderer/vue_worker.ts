@@ -1,6 +1,7 @@
 /// <reference lib="deno.worker" />
 import * as Vue from "vue";
 import { renderToString } from "vue/server-renderer";
+import { ACTOR_PROXY_BRAND, assertActorArguments } from "../maieutics-plugin-sdk/actor_json.ts";
 
 // The reply port stays in this module's lexical scope; component code receives only Vue and Maieutics helpers.
 const request = await new Promise<{
@@ -19,6 +20,7 @@ const replyOnceExecuted: string[] = [];
 function unavailableActor(): Record<string, (...args: unknown[]) => Promise<never>> {
   return new Proxy({} as Record<string, (...args: unknown[]) => Promise<never>>, {
     get(_target, property) {
+      if (property === ACTOR_PROXY_BRAND) return true;
       if (property === "then") return undefined;
       if (typeof property !== "string") return undefined;
       return () => Promise.reject(new Error("actor_access_unavailable"));
@@ -57,10 +59,17 @@ function createImportActor(port: MessagePort | undefined) {
     const actor = actorSpecifier.slice(separator + 1);
     return new Proxy({} as Record<string, (...args: unknown[]) => Promise<unknown>>, {
       get(_target, property) {
+        if (property === ACTOR_PROXY_BRAND) return true;
         if (property === "then") return undefined;
         if (typeof property !== "string") return undefined;
-        return (...args: unknown[]) =>
-          new Promise((resolve, reject) => {
+        return (...args: unknown[]) => {
+          try {
+            assertActorArguments(args);
+          } catch (error) {
+            return Promise.reject(error);
+          }
+          if (pending.size >= 8) return Promise.reject(new Error("actor_call_limit"));
+          return new Promise((resolve, reject) => {
             const id = ++nextId;
             pending.set(id, { resolve, reject });
             try {
@@ -70,6 +79,7 @@ function createImportActor(port: MessagePort | undefined) {
               reject(error instanceof Error ? error : new Error("actor_call_failed"));
             }
           });
+        };
       },
     });
   };

@@ -130,6 +130,103 @@ Deno.test("Vue contributions preserve startup transitions before remote attachme
   }
 });
 
+Deno.test("cancelling an Actor bridge call aborts its pending dispatch", async () => {
+  const root = Deno.makeTempDirSync();
+  const plugin = writePlugin(
+    root,
+    "cancel-actor",
+    `${sdkImport()}
+    export const slow = defineActor({
+      hold(): Promise<never> { return new Promise(() => {}); },
+      double(n: number): number { return n * 2; },
+    });
+    `,
+  );
+  const host = new PluginHost({
+    sdkUrl: SDK_URL,
+    workerEntryUrl: WORKER_ENTRY_URL,
+    plugins: [pluginConfig(plugin)],
+  });
+  try {
+    await host.startAll();
+    const call = host.invoke("cancel-actor", "./main", "__maieuticsActorCall", {
+      specifier: "@maieutics/cancel-actor/main",
+      actor: "slow",
+      method: "hold",
+      args: [],
+      callId: "cancel-1",
+    });
+    host.cancelInvoke("cancel-actor", "./main", "cancel-1");
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        assertRejects(() => call, Error),
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(
+            () => reject(new Error("Actor cancellation did not settle.")),
+            5000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(deadline);
+    }
+    assertEquals(
+      host.states().find((state) => state.pluginId === "cancel-actor")?.state,
+      "running",
+    );
+    const recovered = await host.invoke("cancel-actor", "./main", "__maieuticsActorCall", {
+      specifier: "@maieutics/cancel-actor/main",
+      actor: "slow",
+      method: "double",
+      args: [21],
+      callId: "cancel-2",
+    });
+    assertEquals(recovered, { kind: "value", value: 42 });
+  } finally {
+    host.dispose();
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test("Actor bridge reports void, null and unsupported result outcomes", async () => {
+  const root = Deno.makeTempDirSync();
+  const plugin = writePlugin(
+    root,
+    "actor-results",
+    `${sdkImport()}
+    export const odd = defineActor({
+      nothing() {},
+      explicit() { return null; },
+      bad() { return () => {}; },
+    });
+    `,
+  );
+  const host = new PluginHost({
+    sdkUrl: SDK_URL,
+    workerEntryUrl: WORKER_ENTRY_URL,
+    plugins: [pluginConfig(plugin)],
+  });
+  const invoke = (method: string, callId: string) =>
+    host.invoke("actor-results", "./main", "__maieuticsActorCall", {
+      specifier: "@maieutics/actor-results/main",
+      actor: "odd",
+      method,
+      args: [],
+      callId,
+    });
+  try {
+    await host.startAll();
+    assertEquals(await invoke("nothing", "result-1"), { kind: "void" });
+    assertEquals(await invoke("explicit", "result-2"), { kind: "value", value: null });
+    const error = await assertRejects(() => invoke("bad", "result-3"), Error);
+    assertEquals(error.name, "ActorResultEncodingError");
+  } finally {
+    host.dispose();
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
 /** Polls the definer's collection snapshot until `predicate` holds or the timeout elapses. */
 async function waitForCollectionSnapshot(
   host: PluginHost,
@@ -1317,8 +1414,9 @@ Deno.test("same-plugin actor lookup works while an undeclared dependency is deni
       actor: "math",
       method: "double",
       args: [21],
+      callId: "actor-call-1",
     });
-    assertEquals(bridged, 42);
+    assertEquals(bridged, { kind: "value", value: 42 });
     await assertRejects(
       () =>
         host.invoke("denied", "./main", "__maieuticsActorCall", {
@@ -1326,6 +1424,7 @@ Deno.test("same-plugin actor lookup works while an undeclared dependency is deni
           actor: "math",
           method: "double",
           args: [21],
+          callId: "actor-call-2",
         }),
       Error,
       "Actor access is not approved for this plugin.",
@@ -1337,6 +1436,7 @@ Deno.test("same-plugin actor lookup works while an undeclared dependency is deni
           actor: "math",
           method: "double",
           args: [21],
+          callId: "actor-call-3",
         }),
       Error,
       "The requested actor is not available.",

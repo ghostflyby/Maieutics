@@ -16,8 +16,17 @@ export declare function onReplyServerOnce(
   callback: () => void | Promise<void>,
 ): void;
 
+type ComponentActor<T extends object> = {
+  [K in keyof T]: T[K] extends (...args: infer A) => infer R
+    ? R extends AsyncIterable<unknown> ? never
+    : (...args: A) => Promise<Awaited<R>>
+    : never;
+};
+
 /** Virtual component import linked by the output compiler: host-issued actor lookup. */
-export declare function importActor<T extends object>(actorSpecifier: string): T;
+export declare function importActor<T extends object>(
+  actorSpecifier: string,
+): ComponentActor<T>;
 
 export {
   type ComponentActorAccess,

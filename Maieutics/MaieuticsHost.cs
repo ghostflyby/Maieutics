@@ -1326,8 +1326,27 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
         return fragment is null ? null : new FrontendPluginSsrFragment(fragment.Name, fragment.Source);
     }
 
+    public async Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
+        string pluginId,
+        string fragmentName,
+        CancellationToken cancellationToken)
+    {
+        var grant = await manager.AcquireSsrFragmentGrantAsync(pluginId, fragmentName, cancellationToken)
+            .ConfigureAwait(false);
+        return grant is null
+            ? null
+            : new FrontendPluginSsrFragmentGrant(grant.Token, grant.FragmentName, grant.Source);
+    }
+
+    public ValueTask RevokeSsrFragmentGrantAsync(string token)
+    {
+        manager.RevokeSsrFragmentGrant(token);
+        return ValueTask.CompletedTask;
+    }
+
     public async Task<JsonElement?> InvokePluginActorAsync(
-        string requesterPluginId,
+        string grantToken,
+        string routePluginId,
         string specifier,
         string actor,
         string method,
@@ -1335,7 +1354,8 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
         CancellationToken cancellationToken)
     {
         var outcome = await manager.InvokeActorAsync(
-            requesterPluginId,
+            grantToken,
+            routePluginId,
             specifier,
             actor,
             method,

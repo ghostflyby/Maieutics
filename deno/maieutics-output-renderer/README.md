@@ -369,6 +369,14 @@ lifetime and is not persisted across restarts. A missing reply context makes the
 of silently running unowned. The effect is not a way to recreate hydration state: client setup
 cannot observe a server-only callback or its result.
 
+An approved fragment render receives Actor access only through a short-lived kernel-issued grant.
+Actor methods accept and return JSON values; an omitted result resolves to `undefined` while an
+explicit `null` is preserved. The supervisor creates one AbortController per evaluation, linked to
+caller cancellation, pool disposal and the five-second worker deadline, and passes its signal to
+every host fetch. Timeout aborts outgoing Actor calls and preserves reply-hook completions already
+reported. Explicit cancellation or a worker exit before a completion is reported can repeat an Actor
+mutation on retry; use a business-level idempotency key for persistent effects.
+
 ## Client-only regions and SSR target flag
 
 `<ClientOnly>` (also `client-only`) is a locally registered component in each compiled live output.

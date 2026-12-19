@@ -39,9 +39,7 @@ internal sealed class FrontendOutputRenderer(
     private Task? _shutdown;
     private int _queued;
     private bool _closed;
-    private readonly Lock _replyOnceLock = new();
-    private readonly Dictionary<ReplyOnceKey, ReplyOnceState> _replyOnceStates = new();
-    private const int MaximumReplyOnceKeys = 512;
+    private readonly ReplyOnceLedger _replyOnceLedger = new();
     private const int MaximumReplyOnceExecuted = 64;
     private static readonly Lazy<(string Version, string Css)> Styles = new(() =>
     {
@@ -128,15 +126,14 @@ internal sealed class FrontendOutputRenderer(
              request.ActorPluginId.Any(character =>
                  !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '_' and not '-')))
             throw new FrontendFailureException("invalid_request", "Invalid actor access scope.");
-        ReplyOnceLease? replyLease = request.ReplyId is { } replyId
-            ? await EnterReplyOnceAsync(
-                new ReplyOnceKey(
-                    replyId,
-                    request.ActorPluginId is { } pluginId ? $"plugin:{pluginId}" : "assistant"),
-                cancellationToken).ConfigureAwait(false)
-            : null;
-        using var lease = replyLease;
+        if (request.ActorPluginId is null
+                ? request.ActorGrant is not null
+                : request.ActorGrant is not { Length: > 0 and <= 256 } ||
+                  request.ActorGrant.Any(character =>
+                      !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
+            throw new FrontendFailureException("invalid_request", "Invalid actor access grant.");
         var lifetime = Admit();
+        ReplyOnceLease? replyLease = null;
         var entered = false;
         Generation? generation = null;
         try
@@ -144,6 +141,14 @@ internal sealed class FrontendOutputRenderer(
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var operation = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken, lifetime, budget.Token);
+            if (request.ReplyId is { } replyId)
+            {
+                var scope = request.ActorPluginId is { } pluginId
+                    ? $"plugin:{pluginId}"
+                    : "assistant";
+                replyLease = await _replyOnceLedger.AcquireAsync(
+                    new ReplyOnceKey(replyId, scope), operation.Token).ConfigureAwait(false);
+            }
             await _requests.WaitAsync(operation.Token).ConfigureAwait(false);
             entered = true;
             await _startup.WaitAsync(operation.Token).ConfigureAwait(false);
@@ -229,6 +234,7 @@ internal sealed class FrontendOutputRenderer(
         finally
         {
             if (entered) _requests.Release();
+            replyLease?.Dispose();
             lock (_stateGate)
             {
                 if (--_queued == 0 && _closed) _drained.TrySetResult();
@@ -253,6 +259,7 @@ internal sealed class FrontendOutputRenderer(
         string pluginId,
         string source,
         string? replyId,
+        string grantToken,
         CancellationToken cancellationToken) =>
         RenderAsync(
             new FrontendRenderMarkdown(
@@ -261,6 +268,7 @@ internal sealed class FrontendOutputRenderer(
                 source,
                 Vue: new FrontendVueRequest(1, "sfc"),
                 ActorPluginId: pluginId,
+                ActorGrant: grantToken,
                 ReplyId: replyId),
             cancellationToken,
             vue: true,
@@ -503,79 +511,6 @@ internal sealed class FrontendOutputRenderer(
                 _requests.Dispose();
                 _lifetime.Dispose();
             }
-        }
-    }
-
-    private async Task<ReplyOnceLease> EnterReplyOnceAsync(
-        ReplyOnceKey key, CancellationToken cancellationToken)
-    {
-        ReplyOnceState state;
-        lock (_replyOnceLock)
-        {
-            if (!_replyOnceStates.TryGetValue(key, out state!))
-            {
-                state = new ReplyOnceState();
-                _replyOnceStates.Add(key, state);
-            }
-            state.Users++;
-        }
-        try
-        {
-            await state.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            ReleaseReplyOnceReference(key, state);
-            throw;
-        }
-        return new ReplyOnceLease(this, key, state);
-    }
-
-    private void ReleaseReplyOnceReference(ReplyOnceKey key, ReplyOnceState state)
-    {
-        lock (_replyOnceLock)
-        {
-            state.Users--;
-            if (state.Users <= 0 && state.Completed.Count == 0 &&
-                _replyOnceStates.TryGetValue(key, out var current) && ReferenceEquals(current, state))
-                _replyOnceStates.Remove(key);
-        }
-    }
-
-    private readonly record struct ReplyOnceKey(string ReplyId, string Scope);
-
-    private sealed class ReplyOnceState
-    {
-        internal readonly SemaphoreSlim Gate = new(1, 1);
-        internal readonly HashSet<string> Completed = new(StringComparer.Ordinal);
-        internal int Users;
-    }
-
-    private sealed class ReplyOnceLease(
-        FrontendOutputRenderer owner,
-        ReplyOnceKey key,
-        ReplyOnceState state) : IDisposable
-    {
-        private int _disposed;
-
-        internal string[] Completed() => [.. state.Completed];
-
-        internal void Record(IEnumerable<string> keys)
-        {
-            var additions = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var completedKey in keys)
-            {
-                if (!state.Completed.Contains(completedKey)) additions.Add(completedKey);
-            }
-            if (state.Completed.Count + additions.Count > MaximumReplyOnceKeys) throw Unavailable();
-            foreach (var item in additions) state.Completed.Add(item);
-        }
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            state.Gate.Release();
-            owner.ReleaseReplyOnceReference(key, state);
         }
     }
 

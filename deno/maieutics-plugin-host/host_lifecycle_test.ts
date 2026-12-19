@@ -356,8 +356,9 @@ Deno.test("the host actor bridge releases its temporary actor reference", async 
     actor: "math",
     method: "double",
     args: [21],
+    callId: "bridge-call",
   });
-  assertEquals(value, 42);
+  assertEquals(value, { kind: "value", value: 42 });
   const at = Date.now();
   await host.reclaimIdleWorkers(at);
   await host.reclaimIdleWorkers(at + IDLE_GRACE);

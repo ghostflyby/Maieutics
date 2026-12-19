@@ -3,6 +3,7 @@ import { captureTemplate, TemplateInputError } from "./template.ts";
 import { timingSafeEqual } from "node:crypto";
 import { type OutputRenderer, OutputRenderingError } from "./mod.ts";
 import type { SsrActorAccess } from "./vueSsr.ts";
+import { assertActorArguments, decodeActorResult } from "../maieutics-plugin-sdk/actor_json.ts";
 
 export const MaximumRequestBytes = 2 * 1024 * 1024;
 
@@ -95,11 +96,19 @@ export function createRenderHandler(
           !["markdown", "sfc"].includes(vue.format ?? ""))
       ) return Response.json({ code: "invalid_request" }, { status: 400 });
       const actorPluginId = body.actorPluginId;
+      const actorGrant = body.actorGrant;
       if (
         actorPluginId !== undefined &&
         (path !== "/v1/vue" || typeof actorPluginId !== "string" ||
           !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(actorPluginId))
       ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      if (
+        actorGrant !== undefined &&
+        (typeof actorGrant !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(actorGrant))
+      ) return Response.json({ code: "invalid_request" }, { status: 400 });
+      if ((actorPluginId === undefined) !== (actorGrant === undefined)) {
+        return Response.json({ code: "invalid_request" }, { status: 400 });
+      }
       if (actorPluginId !== undefined && hostAccess === undefined) {
         return Response.json({ code: "invalid_request" }, { status: 400 });
       }
@@ -107,6 +116,7 @@ export function createRenderHandler(
         actorPluginId as string,
         hostAccess!.actorBaseUrl,
         hostAccess!.hostToken,
+        actorGrant as string,
         hostAccess!.fetch ?? globalThis.fetch,
         request.signal,
       );
@@ -190,6 +200,7 @@ function createActorAccess(
   pluginId: string,
   baseUrl: string,
   hostToken: string,
+  grantToken: string,
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
 ): SsrActorAccess {
@@ -198,11 +209,16 @@ function createActorAccess(
     baseUrl,
   );
   return {
-    async call(request) {
+    async call(request, requestSignal) {
+      assertActorArguments(request.args);
+      const callSignal = requestSignal === undefined
+        ? signal
+        : AbortSignal.any([signal, requestSignal]);
       const response = await fetchImpl(url, {
         method: "POST",
         headers: {
           authorization: `Bearer ${hostToken}`,
+          "x-maieutics-actor-grant": grantToken,
           "content-type": "application/json",
         },
         body: JSON.stringify({
@@ -211,7 +227,7 @@ function createActorAccess(
           method: request.method,
           args: request.args,
         }),
-        signal,
+        signal: callSignal,
       });
       if (!response.ok) {
         let message = "actor_call_failed";
@@ -224,7 +240,7 @@ function createActorAccess(
         throw new Error(message);
       }
       const result = await response.json() as { value?: unknown };
-      return result.value;
+      return decodeActorResult(result.value);
     },
   };
 }

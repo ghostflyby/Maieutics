@@ -219,6 +219,21 @@ replies keep a separate scope. A callback that completes before rendering fails 
 A browser plugin host that creates a plugin-scoped `ComponentGrant` can pass
 `ComponentGrant.actor`; ordinary conversation mounts create no such grant.
 
+Actor methods take and return JSON values only. A method with no return value resolves to
+`undefined`; an explicit `null`, `false`, `0`, empty strings and nested values are preserved.
+Functions, Actor references, streams, cyclic values and non-finite numbers are rejected before
+dispatch or result encoding, and the hook does not record a completion for a rejected call.
+`importActor<typeof pluginUi>(...)` projects callable members to asynchronous methods.
+
+Fragment rendering requires a short-lived kernel-issued grant bound to the approved plugin
+declaration, fragment, active plugin generation and permitted targets (the plugin's own workers and
+its approved direct dependencies). The grant stays in the renderer adapter; the
+`/v1/plugins/{pluginId}/actor-calls` route requires it in addition to frontend authentication. It
+is revoked when the render ends and becomes stale on reload, disablement or approval withdrawal.
+Actor calls are bounded by the render budget and the mount lifetime; cancellation is cooperative
+and an accepted method cannot be undone. Retrying an unknown Actor outcome can repeat side
+effects, so persistent mutations should use a business-level idempotency key.
+
 ---
 
 ## 6. Host configuration (`maieutics.json`)

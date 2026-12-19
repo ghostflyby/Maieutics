@@ -1,5 +1,6 @@
 import { componentFetch } from "./componentFetch.ts";
 import * as Vue from "vue";
+import { ACTOR_PROXY_BRAND, assertActorArguments } from "../maieutics-plugin-sdk/actor_json.ts";
 
 type Handler = (event: Record<string, unknown>) => unknown;
 type Command = readonly unknown[];
@@ -281,6 +282,7 @@ function createImportActor(port: MessagePort | undefined) {
     return () =>
       new Proxy({} as Record<string, (...args: unknown[]) => Promise<never>>, {
         get(_target, property) {
+          if (property === ACTOR_PROXY_BRAND) return true;
           if (property === "then") return undefined;
           if (typeof property !== "string") return undefined;
           return () => Promise.reject(new Error("actor_access_unavailable"));
@@ -317,10 +319,17 @@ function createImportActor(port: MessagePort | undefined) {
     const actor = actorSpecifier.slice(separator + 1);
     return new Proxy({} as Record<string, (...args: unknown[]) => Promise<unknown>>, {
       get(_target, property) {
+        if (property === ACTOR_PROXY_BRAND) return true;
         if (property === "then") return undefined;
         if (typeof property !== "string") return undefined;
-        return (...args: unknown[]) =>
-          new Promise((resolve, reject) => {
+        return (...args: unknown[]) => {
+          try {
+            assertActorArguments(args);
+          } catch (error) {
+            return Promise.reject(error);
+          }
+          if (pending.size >= 8) return Promise.reject(new Error("actor_call_limit"));
+          return new Promise((resolve, reject) => {
             const id = ++nextId;
             pending.set(id, { resolve, reject });
             try {
@@ -330,6 +339,7 @@ function createImportActor(port: MessagePort | undefined) {
               reject(error instanceof Error ? error : new Error("actor_call_failed"));
             }
           });
+        };
       },
     });
   };

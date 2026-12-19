@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 import { serveComponentFetch } from "./componentFetch.ts";
+import { assertActorArguments, decodeActorResult } from "../maieutics-plugin-sdk/actor_json.ts";
 import type { PluginHttpClient, VueIslandDisposer } from "./types.d.ts";
 
 /** Only the host selects a plugin mount and the context shared with it. */
@@ -18,7 +19,7 @@ export interface ComponentActorAccess {
     readonly actor: string;
     readonly method: string;
     readonly args: readonly unknown[];
-  }): Promise<unknown>;
+  }, signal?: AbortSignal): Promise<unknown>;
 }
 
 export interface ComponentChannel {
@@ -291,15 +292,32 @@ export class ProtectedComponents {
       const actorGrant = grant?.actor;
       const channel = actorGrant === undefined ? undefined : new MessageChannel();
       if (channel !== undefined && actorGrant !== undefined) {
+        const actorPending = new Set<number>();
         channel.port1.onmessage = (event) => {
           const value = event.data;
+          if (!record(value) || !Number.isSafeInteger(value.id)) return;
+          const requestId = value.id as number;
+          const reject = (message: string) =>
+            channel.port1.postMessage({ id: requestId, error: message });
           if (
-            !record(value) || !Number.isSafeInteger(value.id) ||
             typeof value.specifier !== "string" ||
             typeof value.actor !== "string" || typeof value.method !== "string" ||
-            !Array.isArray(value.args) || value.args.length > 64
-          ) return;
-          const requestId = value.id as number;
+            !Array.isArray(value.args)
+          ) {
+            reject("invalid_actor_call");
+            return;
+          }
+          if (actorPending.has(requestId) || actorPending.size >= 8) {
+            reject("actor_call_limit");
+            return;
+          }
+          try {
+            assertActorArguments(value.args);
+          } catch (error) {
+            reject(error instanceof Error ? error.message : "invalid_actor_call");
+            return;
+          }
+          actorPending.add(requestId);
           const actorRequest = {
             specifier: value.specifier as string,
             actor: value.actor as string,
@@ -307,7 +325,8 @@ export class ProtectedComponents {
             args: value.args as unknown[],
           };
           Promise.resolve()
-            .then(() => actorGrant.call(actorRequest))
+            .then(() => actorGrant.call(actorRequest, eventLifetime.signal))
+            .then(decodeActorResult)
             .then(
               (result) => channel.port1.postMessage({ id: requestId, value: result }),
               (error: unknown) =>
@@ -315,7 +334,8 @@ export class ProtectedComponents {
                   id: requestId,
                   error: error instanceof Error ? error.message : "actor_call_failed",
                 }),
-            );
+            )
+            .finally(() => actorPending.delete(requestId));
         };
       }
       actorChannel = channel;

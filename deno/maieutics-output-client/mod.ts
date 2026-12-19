@@ -9,7 +9,11 @@ import {
 
 export const renderSubagents: typeof import("./types.d.ts").renderSubagents = renderSubagentsMarkup;
 export const renderTurn: typeof import("./types.d.ts").renderTurn = renderTurnMarkup;
-export { type ComponentGrant, ProtectedComponents } from "./protectedComponent.ts";
+export {
+  type ComponentActorAccess,
+  type ComponentGrant,
+  ProtectedComponents,
+} from "./protectedComponent.ts";
 export { mountVueIsland, vueUpdatesComplete } from "./vueIslands.ts";
 export { createFormRenderer } from "./forms.ts";
 export { formatOutputMessage } from "./localization.ts";

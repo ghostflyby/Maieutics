@@ -29,6 +29,10 @@ internal static class PluginDeclarationFingerprint
         items.AddRange(descriptor.Workers.Select(worker => new PluginDeclarationReviewItem(
             "entrypoint", worker.ExportName, SafeAddress(worker.EntryUrl))));
         items.AddRange(descriptor.Dependencies.Select(name => new PluginDeclarationReviewItem("dependency", name)));
+        items.AddRange(descriptor.SsrFragments
+            .OrderBy(fragment => fragment.Name, StringComparer.Ordinal)
+            .Select(fragment => new PluginDeclarationReviewItem(
+                "ssrFragment", fragment.Name, SafeAddress(fragment.EntryUrl))));
         items.AddRange(descriptor.Capabilities.Select(name => new PluginDeclarationReviewItem("capability", name)));
         items.AddRange(descriptor.Extensions.Select(entry => new PluginDeclarationReviewItem(
             "extension", entry.Kind, Digest(CanonicalJson(entry.Data)))));
@@ -166,6 +170,18 @@ internal static class PluginDeclarationFingerprint
         {
             Add(worker.ExportName);
             Add(worker.EntryUrl);
+        }
+
+        if (descriptor.SsrFragments.Count > 0)
+        {
+            Add("ssrFragments");
+            foreach (var fragment in descriptor.SsrFragments
+                         .OrderBy(fragment => fragment.Name, StringComparer.Ordinal)
+                         .ThenBy(fragment => fragment.EntryUrl, StringComparer.Ordinal))
+            {
+                Add(fragment.Name);
+                Add(fragment.EntryUrl);
+            }
         }
 
         Add(";");

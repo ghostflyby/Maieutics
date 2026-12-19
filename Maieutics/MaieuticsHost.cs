@@ -1316,6 +1316,36 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
         ];
     }
 
+    public async Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
+        string pluginId,
+        string fragmentName,
+        CancellationToken cancellationToken)
+    {
+        var fragment = await manager.GetSsrFragmentAsync(pluginId, fragmentName, cancellationToken)
+            .ConfigureAwait(false);
+        return fragment is null ? null : new FrontendPluginSsrFragment(fragment.Name, fragment.Source);
+    }
+
+    public async Task<JsonElement?> InvokePluginActorAsync(
+        string requesterPluginId,
+        string specifier,
+        string actor,
+        string method,
+        JsonElement? args,
+        CancellationToken cancellationToken)
+    {
+        var outcome = await manager.InvokeActorAsync(
+            requesterPluginId,
+            specifier,
+            actor,
+            method,
+            args,
+            cancellationToken).ConfigureAwait(false);
+        if (outcome.IsError)
+            throw new FrontendFailureException(outcome.Code, outcome.Message);
+        return outcome.Value;
+    }
+
     public async Task<FrontendPluginViewResponse> ChangeViewAsync(string pluginId, string sessionId, string? workspace,
         FrontendPluginViewRequest request, CancellationToken cancellationToken)
     {

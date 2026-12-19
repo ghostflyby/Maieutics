@@ -348,6 +348,12 @@ includes it. MSBuild tracks sources and generated outputs; source tests check sc
 self-containment and the CSS budget, and CI runs the offline SSR smoke. No new runtime permissions
 or dependencies are required.
 
+Live components may also import `importActor` from `@maieutics/output-client`. When the render
+carries a host-issued actor scope (plugin SSR fragments), the returned typed proxy sends each
+method call through the renderer service to the host actor route; the host resolves identity and
+permissions from the fragment's plugin principal. Without that scope every actor call rejects
+with `actor_access_unavailable`. Actor arguments and results cross the host route as JSON.
+
 ## Reply-scoped SSR hooks
 
 Live assistant components may import `onReplyServerOnce` from `@maieutics/output-client`. Calling it

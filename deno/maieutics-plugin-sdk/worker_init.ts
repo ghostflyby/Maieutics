@@ -243,6 +243,32 @@ async function initialize(entryUrl: string): Promise<void> {
     // next dependency call re-acquires from the restarted worker.
     invalidateDependencyStubs(specifier);
   };
+  // Host-side actor bridge. The host has no dependency-stub channel of its own, so
+  // it asks a worker of the requesting plugin to perform one JSON-shaped actor
+  // call under that worker's own plugin identity and dependency permissions.
+  servingApi["__maieuticsActorCall"] = async (request: unknown) => {
+    if (!request || typeof request !== "object") throw new TypeError("invalid_actor_call");
+    const { specifier, actor, method, args } = request as {
+      specifier?: unknown;
+      actor?: unknown;
+      method?: unknown;
+      args?: unknown;
+    };
+    if (
+      typeof specifier !== "string" || typeof actor !== "string" || typeof method !== "string" ||
+      !Array.isArray(args) || actor.length === 0 || method.length === 0
+    ) throw new TypeError("invalid_actor_call");
+    const surface = createDependencyStub(specifier) as unknown as Record<
+      string,
+      Record<string, (...parameters: unknown[]) => unknown>
+    >;
+    const member = surface[actor];
+    const call = member?.[method];
+    if (typeof call !== "function") throw new Error("Actor method is unavailable.");
+    const encoded = JSON.stringify(await call(...args));
+    if (encoded === undefined) throw new Error("Actor result is not JSON-serializable.");
+    return JSON.parse(encoded);
+  };
   scopePostMessage({
     type: "ready",
     specifier: ownSpecifier(),

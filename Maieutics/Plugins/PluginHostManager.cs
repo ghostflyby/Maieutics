@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Maieutics.Control;
 using Maieutics.DenoExecution;
@@ -496,6 +497,88 @@ internal sealed partial class PluginHostManager
         PluginApprovalState ApprovalState,
         PluginUiFormDefinition? Form,
         string? PageUrl);
+
+    internal sealed record PluginSsrFragmentSource(string Name, string Source);
+
+    /// <summary>Reads one declared SSR module for an approved, enabled plugin. Returns null
+    /// for unknown names, unapproved plugins, non-file entries, and oversized sources.</summary>
+    internal async Task<PluginSsrFragmentSource?> GetSsrFragmentAsync(
+        string pluginId,
+        string fragmentName,
+        CancellationToken cancellationToken)
+    {
+        if (!_contributionsEnabled) return null;
+        PluginDescriptor? descriptor;
+        PluginApprovalState state;
+        lock (_gate)
+        {
+            descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
+            state = _approvals.StateLock(pluginId);
+        }
+        if (descriptor is null || state is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn))
+            return null;
+        var fragment = descriptor.SsrFragments.FirstOrDefault(candidate => candidate.Name == fragmentName);
+        if (fragment is null) return null;
+        try
+        {
+            var uri = new Uri(fragment.EntryUrl, UriKind.Absolute);
+            if (!uri.IsFile) return null;
+            var information = new FileInfo(uri.LocalPath);
+            if (!information.Exists || information.Length > 512_000) return null;
+            var source = await File.ReadAllTextAsync(uri.LocalPath, cancellationToken).ConfigureAwait(false);
+            return new PluginSsrFragmentSource(fragment.Name, source);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or UriFormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Performs one JSON-shaped actor call through a worker of the requesting
+    /// plugin, so the host can resolve actors without bypassing the plugin's dependency
+    /// permissions or its worker lifecycle.</summary>
+    internal async Task<ExtensionCallOutcome> InvokeActorAsync(
+        string requesterPluginId,
+        string specifier,
+        string actor,
+        string method,
+        JsonElement? args,
+        CancellationToken cancellationToken)
+    {
+        if (specifier.Length is 0 or > 512 || actor.Length is 0 or > 128 || method.Length is 0 or > 128)
+            return ExtensionCallOutcome.Error("invalid_actor_call", "Invalid actor call.");
+        if (args is { ValueKind: not JsonValueKind.Array })
+            return ExtensionCallOutcome.Error("invalid_actor_call", "Actor call arguments must be an array.");
+
+        string? workerExportName = null;
+        lock (_gate)
+        {
+            var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == requesterPluginId);
+            if (_contributionsEnabled && !_approvals.IsApprovalBlockedLock(requesterPluginId))
+                workerExportName = descriptor?.Workers.FirstOrDefault()?.ExportName;
+        }
+        if (workerExportName is null)
+            return ExtensionCallOutcome.Error("actor_unavailable", "The requesting plugin has no actor-capable worker.");
+
+        var arguments = args is null
+            ? new JsonArray()
+            : JsonNode.Parse(args.Value.GetRawText()) as JsonArray ?? new JsonArray();
+        var payload = new JsonObject
+        {
+            ["specifier"] = specifier,
+            ["actor"] = actor,
+            ["method"] = method,
+            ["args"] = arguments,
+        };
+        using var request = JsonDocument.Parse(payload.ToJsonString());
+        return await InvokeExtensionPointAsync(
+            requesterPluginId,
+            workerExportName,
+            "__maieuticsActorCall",
+            request.RootElement.Clone(),
+            cancellationToken,
+            TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+    }
 
     /// <summary>Snapshots every discovered plugin's surface entry. Gateway page URLs
     /// are composed only for approved plugins with a live mount; blocked plugins

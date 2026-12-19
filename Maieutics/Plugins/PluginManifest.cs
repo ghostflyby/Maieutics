@@ -47,9 +47,15 @@ internal sealed record PluginDescriptor(
     internal PluginSettingsSchema? SettingsSchema { get; init; }
 
     internal bool InspectionsTurnStopSubagents { get; init; }
+
+    /// <summary>Host-served SSR modules declared in the manifest's `ssrFragments` map.</summary>
+    internal IReadOnlyList<PluginSsrFragmentDescriptor> SsrFragments { get; init; } = [];
 }
 
 internal sealed record AgentHookGrant(string ExportName, string Point);
+
+/// <summary>One named SSR module inside the plugin root exposed through the host.</summary>
+internal sealed record PluginSsrFragmentDescriptor(string Name, string EntryUrl);
 
 /// <summary>One declarative extension entry from the manifest's `extensions` section:
 /// a kernel-known kind plus the raw data the kind's kernel interpreter consumes.
@@ -365,6 +371,16 @@ internal static class PluginManifest
             error = exception.Message;
             return false;
         }
+        IReadOnlyList<PluginSsrFragmentDescriptor> ssrFragments;
+        try
+        {
+            ssrFragments = ReadSsrFragments(pluginManifest.SsrFragments, directory);
+        }
+        catch (JsonException exception)
+        {
+            error = $"Invalid 'ssrFragments' section: {exception.Message}";
+            return false;
+        }
         var permissions = ReadPermissions(ReadPackagePermissions(directory));
         var isolation = pluginManifest.Isolation;
         var dependencies = pluginManifest.Dependencies ?? [];
@@ -556,7 +572,8 @@ internal static class PluginManifest
             InspectionsToolResultTransform = toolResultTransform,
             ToolResultTransformFailurePolicy = failurePolicy,
             SettingsSchema = settingsSchema,
-            InspectionsTurnStopSubagents = turnStopSubagents
+            InspectionsTurnStopSubagents = turnStopSubagents,
+            SsrFragments = ssrFragments
         };
         error = string.Empty;
         return true;
@@ -569,6 +586,53 @@ internal static class PluginManifest
         if (element.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
         value = element.GetBoolean();
         return true;
+    }
+
+    private static IReadOnlyList<PluginSsrFragmentDescriptor> ReadSsrFragments(
+        JsonElement? section,
+        string directory)
+    {
+        if (section is not { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } value)
+            return [];
+        if (value.ValueKind != JsonValueKind.Object)
+            throw new JsonException("expected an object mapping fragment names to module paths.");
+
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var fragments = new List<PluginSsrFragmentDescriptor>();
+        foreach (var fragment in value.EnumerateObject())
+        {
+            if (fragments.Count >= 64)
+                throw new JsonException("a plugin may declare at most 64 SSR fragments.");
+            if (fragment.Name.Length is 0 or > 64 || !char.IsAsciiLetterLower(fragment.Name[0]) ||
+                fragment.Name.Any(character =>
+                    !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '-'))
+                throw new JsonException($"invalid SSR fragment name '{fragment.Name}'.");
+            if (!seen.Add(fragment.Name))
+                throw new JsonException($"duplicate SSR fragment name '{fragment.Name}'.");
+            if (fragment.Value.ValueKind != JsonValueKind.String)
+                throw new JsonException($"SSR fragment '{fragment.Name}' must be a module path string.");
+            var modulePath = fragment.Value.GetString();
+            if (string.IsNullOrWhiteSpace(modulePath) || modulePath.Length > 512)
+                throw new JsonException($"SSR fragment '{fragment.Name}' has an invalid module path.");
+
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(Path.Combine(root, modulePath));
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                throw new JsonException($"SSR fragment '{fragment.Name}' has an invalid module path.");
+            }
+            if (!IsWithinRoot(fullPath, root))
+                throw new JsonException($"SSR fragment '{fragment.Name}' escapes the plugin root.");
+
+            fragments.Add(new PluginSsrFragmentDescriptor(
+                fragment.Name,
+                new Uri(fullPath).AbsoluteUri));
+        }
+        return fragments;
     }
 
     /// <summary>Reads the manifest's `entrypoints` section. The top-level key is the
@@ -1036,6 +1100,7 @@ internal sealed partial class PluginManifestJsonContext : JsonSerializerContext;
 /// data paths), dependencies, isolation.</summary>
 internal sealed record MaieuticsManifestFile(
     JsonElement? Entrypoints = null,
+    JsonElement? SsrFragments = null,
     IReadOnlyList<string>? Dependencies = null,
     string? Isolation = null,
     IReadOnlyList<string>? Capabilities = null,

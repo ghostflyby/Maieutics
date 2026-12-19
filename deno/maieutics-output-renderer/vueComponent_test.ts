@@ -190,6 +190,34 @@ onReplyServerOnce('init', async () => { await Promise.resolve(); count.value++; 
   await assertRejects(() => pool.render(component), VueComponentError);
 });
 
+Deno.test("importActor delegates typed actor methods to the host access scope", async () => {
+  const component = compileVueComponent(
+    "actorimport",
+    `<script setup>
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const result = ref('idle');
+const card = importActor('@acme/card#card');
+onReplyServerOnce('load', async () => { result.value = String(await card.double(21)); });
+</script><template><p>{{ result }}</p></template>`,
+  );
+  using pool = new VueWorkerPool();
+  const calls: unknown[] = [];
+  const result = await pool.renderDetailed(component, { id: "actor1", completed: [] }, undefined, {
+    call: (request) => {
+      calls.push(request);
+      return Promise.resolve((request.args[0] as number) * 2);
+    },
+  });
+  assertEquals(calls, [{
+    specifier: "@acme/card",
+    actor: "card",
+    method: "double",
+    args: [21],
+  }]);
+  assertStringIncludes(result.html, ">42</p>");
+});
+
 Deno.test("concurrent SSR isolates globals, cancellation and waiting documents", async () => {
   using pool = new VueWorkerPool();
   const base = compileVueComponent("isolate", CounterSfc);

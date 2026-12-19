@@ -14,6 +14,16 @@ export interface VueSSRResult {
   readonly replyOnceExecuted: readonly string[];
 }
 
+/** One host-issued actor lookup scope for an SSR document. */
+export interface SsrActorAccess {
+  call(request: {
+    readonly specifier: string;
+    readonly actor: string;
+    readonly method: string;
+    readonly args: readonly unknown[];
+  }): Promise<unknown>;
+}
+
 function spawn(): Worker {
   return new Worker(workerUrl, { type: "module", deno: { permissions: "none" } });
 }
@@ -33,6 +43,7 @@ export class VueWorkerPool implements Disposable {
     component: CompiledVueComponent,
     reply?: ReplyOnceContext,
     signal?: AbortSignal,
+    actor?: SsrActorAccess,
   ): Promise<VueSSRResult> {
     const lifetime = this.#lifetime.signal;
     const active = signal ? AbortSignal.any([lifetime, signal]) : lifetime;
@@ -53,7 +64,7 @@ export class VueWorkerPool implements Disposable {
     this.#active++;
     try {
       const worker = this.#idle.pop() ?? spawn();
-      return await evaluate(worker, component, reply, active);
+      return await evaluate(worker, component, reply, active, actor);
     } finally {
       this.#active--;
       for (const wake of this.#waiting) wake();
@@ -81,9 +92,10 @@ export class VueWorkerPool implements Disposable {
 export function renderVueComponent(
   component: CompiledVueComponent,
   signal?: AbortSignal,
+  actor?: SsrActorAccess,
 ): Promise<string> {
   if (signal?.aborted) return Promise.reject(signal.reason);
-  return evaluate(spawn(), component, undefined, signal).then((result) => result.html);
+  return evaluate(spawn(), component, undefined, signal, actor).then((result) => result.html);
 }
 
 async function evaluate(
@@ -91,8 +103,10 @@ async function evaluate(
   component: CompiledVueComponent,
   reply?: ReplyOnceContext,
   signal?: AbortSignal,
+  actor?: SsrActorAccess,
 ): Promise<VueSSRResult> {
   const channel = new MessageChannel();
+  const actorChannel = actor === undefined ? undefined : new MessageChannel();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
   try {
@@ -123,18 +137,50 @@ async function evaluate(
         ) resolve({ html: data.html, replyOnceExecuted: executed });
         else reject(new VueComponentError("component_failed"));
       };
+      if (actorChannel !== undefined && actor !== undefined) {
+        actorChannel.port1.onmessage = ({ data }) => {
+          if (
+            data === null || typeof data !== "object" || typeof data.id !== "number" ||
+            typeof data.specifier !== "string" || typeof data.actor !== "string" ||
+            typeof data.method !== "string" || !Array.isArray(data.args) || data.args.length > 64
+          ) return;
+          Promise.resolve()
+            .then(() =>
+              actor.call({
+                specifier: data.specifier,
+                actor: data.actor,
+                method: data.method,
+                args: data.args,
+              })
+            )
+            .then(
+              (value) => actorChannel.port1.postMessage({ id: data.id, value }),
+              (error: unknown) =>
+                actorChannel.port1.postMessage({
+                  id: data.id,
+                  error: error instanceof Error ? error.message : "actor_call_failed",
+                }),
+            );
+        };
+      }
       timer = setTimeout(() => reject(new VueComponentError("component_timeout")), 5000);
-      worker.postMessage({
-        code: component.ssrCode ?? component.code,
-        port: channel.port2,
-        ...(reply ? { reply: { id: reply.id, completed: [...reply.completed] } } : {}),
-      }, [channel.port2]);
+      worker.postMessage(
+        {
+          code: component.ssrCode ?? component.code,
+          port: channel.port2,
+          ...(reply ? { reply: { id: reply.id, completed: [...reply.completed] } } : {}),
+          ...(actorChannel === undefined ? {} : { actorPort: actorChannel.port2 }),
+        },
+        actorChannel === undefined ? [channel.port2] : [channel.port2, actorChannel.port2],
+      );
     });
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     if (abort) signal?.removeEventListener("abort", abort);
     channel.port1.close();
     channel.port2.close();
+    actorChannel?.port1.close();
+    actorChannel?.port2.close();
     worker.onmessage = null;
     worker.onerror = null;
     worker.terminate();

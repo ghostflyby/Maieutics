@@ -8,10 +8,21 @@ export interface ComponentGrant {
   readonly http: PluginHttpClient;
   readonly sessionId?: string;
   readonly theme?: "light" | "dark" | "high-contrast";
+  readonly actor?: ComponentActorAccess;
+}
+
+/** Host-issued actor lookup scope for one plugin component mount. */
+export interface ComponentActorAccess {
+  call(request: {
+    readonly specifier: string;
+    readonly actor: string;
+    readonly method: string;
+    readonly args: readonly unknown[];
+  }): Promise<unknown>;
 }
 
 export interface ComponentChannel {
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
   terminate(): void;
   onmessage: ((event: MessageEvent) => void) | null;
   onmessageerror: ((event: MessageEvent) => void) | null;
@@ -182,6 +193,7 @@ export class ProtectedComponents {
     let eventLifetime = new AbortController();
     let deadline: ReturnType<typeof setTimeout> | undefined,
       heartbeat: ReturnType<typeof setInterval> | undefined;
+    let actorChannel: MessageChannel | undefined;
     const pending = new Map<number, { resolve(): void; reject(error: Error): void }>();
     const stopWorker = () => {
       generation++;
@@ -190,6 +202,9 @@ export class ProtectedComponents {
       clearTimeout(deadline);
       clearInterval(heartbeat);
       eventLifetime.abort();
+      actorChannel?.port1.close();
+      actorChannel?.port2.close();
+      actorChannel = undefined;
       for (const entry of pending.values()) entry.reject(new Error("component_stopped"));
       pending.clear();
       nodes.clear();
@@ -248,7 +263,7 @@ export class ProtectedComponents {
       }, { signal: joined });
       container.append(notice, retry);
     };
-    const request = (value: Record<string, unknown>) => {
+    const request = (value: Record<string, unknown>, transfer?: Transferable[]) => {
       if (!worker || joined.aborted) return Promise.reject(new Error("component_closed"));
       if (pending.size >= 64) {
         fail();
@@ -258,7 +273,7 @@ export class ProtectedComponents {
       const result = Promise.withResolvers<void>();
       pending.set(id, result);
       if (pending.size === 1) deadline = setTimeout(fail, 1500);
-      worker.postMessage({ ...value, id, version: 1 });
+      worker.postMessage({ ...value, id, version: 1 }, transfer);
       return result.promise;
     };
     const start = async () => {
@@ -273,6 +288,37 @@ export class ProtectedComponents {
       eventLifetime = new AbortController();
       worker = this.open();
       const serve = serveComponentFetch(grant?.http, eventLifetime.signal);
+      const actorGrant = grant?.actor;
+      const channel = actorGrant === undefined ? undefined : new MessageChannel();
+      if (channel !== undefined && actorGrant !== undefined) {
+        channel.port1.onmessage = (event) => {
+          const value = event.data;
+          if (
+            !record(value) || !Number.isSafeInteger(value.id) ||
+            typeof value.specifier !== "string" ||
+            typeof value.actor !== "string" || typeof value.method !== "string" ||
+            !Array.isArray(value.args) || value.args.length > 64
+          ) return;
+          const requestId = value.id as number;
+          const actorRequest = {
+            specifier: value.specifier as string,
+            actor: value.actor as string,
+            method: value.method as string,
+            args: value.args as unknown[],
+          };
+          Promise.resolve()
+            .then(() => actorGrant.call(actorRequest))
+            .then(
+              (result) => channel.port1.postMessage({ id: requestId, value: result }),
+              (error: unknown) =>
+                channel.port1.postMessage({
+                  id: requestId,
+                  error: error instanceof Error ? error.message : "actor_call_failed",
+                }),
+            );
+        };
+      }
+      actorChannel = channel;
       worker.onerror = (event) => {
         event.preventDefault();
         fail();
@@ -420,12 +466,16 @@ export class ProtectedComponents {
           fail();
         }
       };
-      await request({
-        type: "mount",
-        code,
-        setupKey: progressive?.setupKey,
-        context: grant && { sessionId: grant.sessionId, theme: grant.theme },
-      });
+      await request(
+        {
+          type: "mount",
+          code,
+          setupKey: progressive?.setupKey,
+          context: grant && { sessionId: grant.sessionId, theme: grant.theme },
+          ...(channel === undefined ? {} : { actorPort: channel.port2 }),
+        },
+        channel === undefined ? undefined : [channel.port2],
+      );
       if (current !== generation || joined.aborted) return;
       heartbeat = setInterval(() => {
         messageCount = 0;

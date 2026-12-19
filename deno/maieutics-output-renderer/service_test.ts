@@ -96,6 +96,59 @@ Deno.test("Vue evaluation requires the explicit endpoint and a valid versioned m
   }
 });
 
+Deno.test("plugin-scoped Vue render gets an actor access closure backed by the host route", async () => {
+  using renderer = await createOutputRenderer();
+  const calls: Array<{ url: URL; authorization: string | null; body: unknown }> = [];
+  const fetchImpl: typeof fetch = (input, init) => {
+    const url = new URL(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
+    calls.push({
+      url,
+      authorization: new Headers(init?.headers).get("authorization"),
+      body: JSON.parse(String(init?.body)),
+    });
+    return Promise.resolve(Response.json({ value: 84 }));
+  };
+  const handler = createRenderHandler(renderer, "secret", {
+    actorBaseUrl: "http://host.invalid",
+    hostToken: "host-token",
+    fetch: fetchImpl,
+  });
+  const source = `<script setup>
+import { ref, onServerPrefetch } from 'vue';
+import { importActor } from '@maieutics/output-client';
+const value = ref('waiting');
+const ui = importActor('@acme/demo#ui');
+onServerPrefetch(async () => { value.value = String(await ui.double(21)); });
+</script><template><p>{{ value }}</p></template>`;
+  const response = await handler(
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "actor-scope",
+        source,
+        vue: { version: 1, format: "sfc" },
+        actorPluginId: "demo",
+      }),
+    }),
+  );
+  const payload = await response.json();
+  assertEquals(response.status, 200);
+  assertStringIncludes(payload.html, "84");
+  assertEquals(calls.length, 1);
+  assertEquals(calls[0].url.pathname, "/v1/plugins/demo/actor-calls");
+  assertEquals(calls[0].authorization, "Bearer host-token");
+  assertEquals(calls[0].body, {
+    specifier: "@acme/demo",
+    actor: "ui",
+    method: "double",
+    args: [21],
+  });
+});
+
 Deno.test("sealed assistant API derives component metadata without changing the passive endpoint", async () => {
   using renderer = await createOutputRenderer();
   const handler = createRenderHandler(renderer, "secret");

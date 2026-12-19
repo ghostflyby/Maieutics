@@ -94,6 +94,94 @@ public sealed class PluginHostInvokeTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task ActorBridgeSendsHostInvokeThroughTheRequesterWorker()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The simulated host attaches over a Unix-socket Kestrel harness.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(Deadline);
+        var pluginsRoot = Path.Combine(Path.GetTempPath(), $"mc-actor-bridge-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(pluginsRoot);
+        try
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(pluginsRoot, "deno.json"),
+                """
+                {
+                  "name": "@maieutics/probe",
+                  "version": "0.1.0",
+                  "exports": { "./main": "./mod.ts" },
+                  "permissions": { "default": { "read": ["./"] } }
+                }
+                """,
+                deadline.Token);
+            await File.WriteAllTextAsync(
+                Path.Combine(pluginsRoot, "maieutics.json"),
+                """
+                {
+                  "isolation": "auto",
+                  "entrypoints": { "worker": { "main": ["./mod.ts"] } },
+                  "ssrFragments": { "card": "./card.vue" }
+                }
+                """,
+                deadline.Token);
+            await File.WriteAllTextAsync(Path.Combine(pluginsRoot, "mod.ts"), "export {};", deadline.Token);
+            await File.WriteAllTextAsync(
+                Path.Combine(pluginsRoot, "card.vue"),
+                "<template><p>card</p></template>",
+                deadline.Token);
+
+            await using var harness = await CreateHarnessAsync(
+                pluginsRoot,
+                deadline.Token,
+                approvalsPath: PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot));
+            var pluginId = Path.GetFileName(pluginsRoot);
+            var fragment = await harness.Manager.GetSsrFragmentAsync(pluginId, "card", deadline.Token);
+            Assert.NotNull(fragment);
+            Assert.Equal("<template><p>card</p></template>", fragment.Source);
+            var args = JsonDocument.Parse("[21]").RootElement.Clone();
+            var call = harness.Manager.InvokeActorAsync(
+                pluginId,
+                "@maieutics/probe/main",
+                "math",
+                "double",
+                args,
+                deadline.Token);
+            if (call.IsCompleted)
+            {
+                var early = await call;
+                Assert.Fail($"actor bridge stopped before host.invoke: {early.Code}: {early.Message}");
+            }
+
+            var sent = await harness.Host.ReadSentAsync(deadline.Token);
+            var envelope = JsonSerializer.Deserialize(sent, ReplControlJsonContext.Default.ReplEnvelope)!;
+            Assert.Equal(ReplMessageType.HostInvoke, envelope.Type);
+            var payload = JsonSerializer.Deserialize(
+                envelope.Payload?.GetRawText() ?? string.Empty,
+                ReplControlJsonContext.Default.HostInvokePayload)!;
+            Assert.Equal(pluginId, payload.PluginId);
+            Assert.Equal("main", payload.ExportName);
+            Assert.Equal("__maieuticsActorCall", payload.ExtensionPoint);
+            Assert.Equal("@maieutics/probe/main", payload.Request!.Value.GetProperty("specifier").GetString());
+            Assert.Equal("math", payload.Request.Value.GetProperty("actor").GetString());
+            Assert.Equal("double", payload.Request.Value.GetProperty("method").GetString());
+            Assert.Equal(21, payload.Request.Value.GetProperty("args")[0].GetInt32());
+
+            harness.Manager.HandleHostMessage(
+                "{\"version\":1,\"type\":\"host.invokeResult\",\"correlationId\":\"" + envelope.CorrelationId +
+                "\",\"payload\":{\"value\":42}}");
+            var outcome = await call;
+            Assert.False(outcome.IsError, outcome.Message);
+            Assert.Equal(42, outcome.Value?.GetInt32());
+        }
+        finally
+        {
+            if (Directory.Exists(pluginsRoot)) Directory.Delete(pluginsRoot, recursive: true);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task InvokeErrorResponseCompletesWithTheTypedFailure()
     {
         if (OperatingSystem.IsWindows())

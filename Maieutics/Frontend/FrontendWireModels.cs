@@ -396,7 +396,7 @@ internal sealed record FrontendViewFrame(string Type, FrontendViewPage? Page = n
 internal sealed record FrontendRenderingCapability(int Version, int? TemplateVersion = null, int? VueVersion = null, int? AssistantVersion = null, int? ProgressiveVersion = null);
 
 /// <summary>A stateless display request; it does not submit a turn or change canonical history.</summary>
-internal sealed record FrontendRenderMarkdown(int Version, string? DocumentId, string? Source, FrontendTemplateContext? Template = null, FrontendVueRequest? Vue = null, bool? Progressive = null, bool? CompileOnly = null, bool? ExternalStyles = null, string? ReplyId = null, string[]? ReplyOnce = null);
+internal sealed record FrontendRenderMarkdown(int Version, string? DocumentId, string? Source, FrontendTemplateContext? Template = null, FrontendVueRequest? Vue = null, bool? Progressive = null, bool? CompileOnly = null, bool? ExternalStyles = null, string? ReplyId = null, string[]? ReplyOnce = null, string? ActorPluginId = null);
 
 /// <summary>Explicit selection of a live Vue-in-Markdown or SFC component runtime.</summary>
 internal sealed record FrontendVueRequest(int Version, string? Format);
@@ -1122,6 +1122,8 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendPluginInfo))]
 [JsonSerializable(typeof(FrontendPluginViewRequest))]
 [JsonSerializable(typeof(FrontendPluginViewResponse))]
+[JsonSerializable(typeof(FrontendPluginActorCall))]
+[JsonSerializable(typeof(FrontendPluginActorResult))]
 [JsonSerializable(typeof(FrontendPluginsResponse))]
 [JsonSerializable(typeof(FrontendPluginFormPublished))]
 [JsonSerializable(typeof(FrontendTranscript))]
@@ -1149,6 +1151,9 @@ internal sealed record FrontendPluginInfo(
 
 internal sealed record FrontendPluginViewRequest(string Action, string? ViewId = null, JsonElement? Values = null);
 internal sealed record FrontendPluginViewResponse(string ViewId, string State, JsonElement? Result = null);
+
+internal sealed record FrontendPluginActorCall(string Specifier, string Actor, string Method, JsonElement? Args = null);
+internal sealed record FrontendPluginActorResult(JsonElement? Value = null);
 
 /// <summary>The plugins surface snapshot (ADR 0038 stage 4).</summary>
 internal sealed record FrontendPluginsResponse(

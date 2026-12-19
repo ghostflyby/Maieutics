@@ -10,7 +10,7 @@ import {
   compileVueComponent,
   VueComponentError,
 } from "./vueComponent.ts";
-import { type ReplyOnceContext, VueWorkerPool } from "./vueSsr.ts";
+import { type ReplyOnceContext, type SsrActorAccess, VueWorkerPool } from "./vueSsr.ts";
 import { installCodeFences } from "./codeFences.ts";
 import { installDiagnostics, type RenderDiagnostic } from "./diagnostics.ts";
 import { installMath } from "./math.ts";
@@ -60,6 +60,7 @@ export interface OutputRenderer extends Disposable {
     source: string,
     format: "markdown" | "sfc",
     signal?: AbortSignal,
+    actor?: SsrActorAccess,
   ): Promise<RenderedOutput>;
 }
 
@@ -336,6 +337,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       source: string,
       format: "markdown" | "sfc",
       signal?: AbortSignal,
+      actor?: SsrActorAccess,
       prepared?: string,
       frontmatter?: Record<string, unknown>,
       diagnostics?: RenderDiagnostic[],
@@ -361,7 +363,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       const active = signal
         ? AbortSignal.any([signal, componentLifetime.signal])
         : componentLifetime.signal;
-      const result = await workers.renderDetailed(component, reply, active);
+      const result = await workers.renderDetailed(component, reply, active, actor);
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
       return {
@@ -456,6 +458,7 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
             source,
             "markdown",
             signal,
+            undefined,
             prepared.source,
             prepared.frontmatter,
             prepared.diagnostics,

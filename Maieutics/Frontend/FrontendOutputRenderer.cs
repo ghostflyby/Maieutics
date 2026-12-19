@@ -102,7 +102,8 @@ internal sealed class FrontendOutputRenderer(
     }
 
     internal async Task<FrontendRenderedMarkdown> RenderAsync(
-        FrontendRenderMarkdown request, CancellationToken cancellationToken, bool template = false, bool vue = false, bool assistant = false)
+        FrontendRenderMarkdown request, CancellationToken cancellationToken, bool template = false, bool vue = false, bool assistant = false,
+        bool allowActor = false)
     {
         if (request.Version != 1 || request.DocumentId is not { Length: > 0 and <= 64 } ||
             !char.IsAsciiLetter(request.DocumentId[0]) ||
@@ -123,6 +124,11 @@ internal sealed class FrontendOutputRenderer(
             throw new FrontendFailureException("invalid_request", "Invalid reply identity.");
         if (request.ReplyId is null && request.ReplyOnce is not null)
             throw new FrontendFailureException("invalid_request", "Reply hooks require a reply identity.");
+        if (request.ActorPluginId is not null &&
+            (!vue || assistant || !allowActor || request.ActorPluginId is not { Length: > 0 and <= 128 } ||
+             request.ActorPluginId.Any(character =>
+                 !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '_' and not '-')))
+            throw new FrontendFailureException("invalid_request", "Invalid actor access scope.");
         ReplyOnceLease? replyLease = request.ReplyId is { } replyId
             ? await EnterReplyOnceAsync(replyId, cancellationToken).ConfigureAwait(false)
             : null;
@@ -225,6 +231,21 @@ internal sealed class FrontendOutputRenderer(
             }
         }
     }
+
+    internal Task<FrontendRenderedMarkdown> RenderPluginFragmentAsync(
+        string pluginId,
+        string source,
+        CancellationToken cancellationToken) =>
+        RenderAsync(
+            new FrontendRenderMarkdown(
+                1,
+                "plugin-ssr-fragment",
+                source,
+                Vue: new FrontendVueRequest(1, "sfc"),
+                ActorPluginId: pluginId),
+            cancellationToken,
+            vue: true,
+            allowActor: true);
 
     private async Task<Generation> AcquireGenerationAsync(CancellationToken cancellationToken)
     {

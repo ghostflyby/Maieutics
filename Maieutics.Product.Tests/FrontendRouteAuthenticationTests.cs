@@ -34,11 +34,69 @@ public sealed class FrontendRouteAuthenticationTests
     private sealed class PageSurface(string url) : IFrontendPluginSurface
     {
         public bool Approved { get; set; } = true;
+        public FrontendPluginSsrFragment? Fragment { get; set; }
+        public JsonElement? ActorValue { get; set; }
         public FrontendPluginGateway? GetHttpGateway() => null;
         public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces() =>
             [new("demo", "Demo", Approved ? "Approved" : "PendingApproval", null, null, url)];
+        public Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
+            string pluginId,
+            string fragmentName,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName ? Fragment : null);
+        public Task<JsonElement?> InvokePluginActorAsync(
+            string requesterPluginId,
+            string specifier,
+            string actor,
+            string method,
+            JsonElement? args,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(requesterPluginId == "demo" ? ActorValue : null);
         public ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PluginSsrFragmentRouteRequiresAuthenticationAndServesDeclaredSource()
+    {
+        var surface = new PageSurface("http://127.0.0.1:1/")
+        {
+            Fragment = new FrontendPluginSsrFragment("card", "export default 1;"),
+        };
+        await using var fixture = await FrontendFixture.StartAsync(TestContext.Current.CancellationToken, surface);
+        using var client = fixture.Client;
+        using var anonymous = await client.GetAsync("/v1/plugins/demo/ssr-fragments/card", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        using var response = await client.GetAsync(
+            "/v1/plugins/demo/ssr-fragments/card",
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/plain", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("export default 1;", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PluginActorRouteReturnsTheHostInvocationValue()
+    {
+        var surface = new PageSurface("http://127.0.0.1:1/")
+        {
+            ActorValue = JsonSerializer.SerializeToElement(84),
+        };
+        await using var fixture = await FrontendFixture.StartAsync(TestContext.Current.CancellationToken, surface);
+        using var client = fixture.Client;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        using var response = await client.PostAsJsonAsync(
+            "/v1/plugins/demo/actor-calls",
+            new { specifier = "@acme/demo", actor = "ui", method = "double", args = new[] { 21 } },
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(
+            84,
+            (await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+            .GetProperty("value").GetInt32());
     }
 
     [Fact(Timeout = 60_000)]

@@ -642,7 +642,7 @@ export class PluginHost {
         `Plugin worker '${pluginId}/${exportName}' is not running (state ${handle.state}).`,
       );
     }
-    if (!handle.extensionPoints.has(extensionPoint)) {
+    if (extensionPoint !== "__maieuticsActorCall" && !handle.extensionPoints.has(extensionPoint)) {
       throw new Error(
         `Extension point '${extensionPoint}' is not registered by '${pluginId}/${exportName}'.`,
       );

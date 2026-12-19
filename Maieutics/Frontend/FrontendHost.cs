@@ -418,6 +418,11 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                         FrontendJsonContext.Default.FrontendGitStatus)));
         }
         frontend.MapGet("/v1/plugins", HandlePlugins);
+        frontend.MapGet("/v1/plugins/{pluginId}/ssr-fragments/{fragmentName}", HandlePluginSsrFragment);
+        frontend.MapPost(
+            "/v1/plugins/{pluginId}/ssr-fragments/{fragmentName}/render",
+            HandlePluginSsrFragmentRender);
+        frontend.MapPost("/v1/plugins/{pluginId}/actor-calls", HandlePluginActorCall);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/plugins/{pluginId}/views", HandlePluginView);
         endpoints.MapMethods("/plugin-ui/{pluginId}/{**path}", ["GET", "HEAD"], HandlePluginUi)
             .WithMetadata(new PluginUiRoute());
@@ -556,6 +561,72 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         return Results.Json(
             new FrontendPluginsResponse(plugins),
             FrontendJsonContext.Default.FrontendPluginsResponse);
+    }
+
+    private async Task<IResult> HandlePluginSsrFragment(
+        HttpContext context,
+        string pluginId,
+        string fragmentName,
+        CancellationToken cancellationToken)
+    {
+        if (_pluginSurface is null || fragmentName.Length is 0 or > 64 ||
+            !char.IsAsciiLetterLower(fragmentName[0]) ||
+            fragmentName.Any(character =>
+                !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '-'))
+            return Results.NotFound();
+        var fragment = await _pluginSurface.GetSsrFragmentAsync(pluginId, fragmentName, cancellationToken)
+            .ConfigureAwait(false);
+        if (fragment is null) return Results.NotFound();
+        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Text(fragment.Source, "text/plain; charset=utf-8");
+    }
+
+    private async Task HandlePluginActorCall(HttpContext context, string pluginId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPluginActorCall);
+        if (request is null) return;
+        await GuardAsync(context, async () =>
+        {
+            if (_pluginSurface is null)
+                throw new FrontendFailureException(FrontendErrors.NotFound, "Plugin unavailable.");
+            var value = await _pluginSurface.InvokePluginActorAsync(
+                pluginId,
+                request.Specifier,
+                request.Actor,
+                request.Method,
+                request.Args,
+                context.RequestAborted).ConfigureAwait(false);
+            return Results.Json(
+                new FrontendPluginActorResult(value),
+                FrontendJsonContext.Default.FrontendPluginActorResult);
+        }).ConfigureAwait(false);
+    }
+
+    private async Task HandlePluginSsrFragmentRender(
+        HttpContext context,
+        string pluginId,
+        string fragmentName)
+    {
+        await GuardAsync(context, async () =>
+        {
+            if (_pluginSurface is null || fragmentName.Length is 0 or > 64 ||
+                !char.IsAsciiLetterLower(fragmentName[0]) ||
+                fragmentName.Any(character =>
+                    !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '-'))
+                throw new FrontendFailureException(FrontendErrors.NotFound, "SSR fragment unavailable.");
+            var fragment = await _pluginSurface.GetSsrFragmentAsync(
+                pluginId,
+                fragmentName,
+                context.RequestAborted).ConfigureAwait(false);
+            if (fragment is null)
+                throw new FrontendFailureException(FrontendErrors.NotFound, "SSR fragment unavailable.");
+            var output = await (_outputRenderer ?? throw new FrontendFailureException(
+                    "render_unavailable", "This server does not expose component rendering."))
+                .RenderPluginFragmentAsync(pluginId, fragment.Source, context.RequestAborted)
+                .ConfigureAwait(false);
+            return Results.Json(output, FrontendJsonContext.Default.FrontendRenderedMarkdown);
+        }).ConfigureAwait(false);
     }
 
     /// <summary>Publishes one plugin's declarative form into the live session's comm

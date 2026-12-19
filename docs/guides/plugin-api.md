@@ -13,7 +13,7 @@ This reference documents the complete public plugin contract supported by the Ma
 
 A Maieutics plugin is a directory containing a `maieutics.json` manifest and an optional `deno.json` package file.
 
-- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `capabilities`, `extensions`, `inspections`, `settingsSchema`, `toolResultTransformFailurePolicy`, `triggers`, `dependencies`, and `isolation`.
+- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `ssrFragments`, `capabilities`, `extensions`, `inspections`, `settingsSchema`, `toolResultTransformFailurePolicy`, `triggers`, `dependencies`, and `isolation`.
 - **`deno.json`** (package metadata and Deno runtime permissions): declares `name`, `imports`, and `permissions.default` (`env`, `net`, `read`, `write`, `run`, `ffi`, `sys`, `import`). Exports in `deno.json` never start workers; only `maieutics.json` entrypoints do.
 - **Namespace**: Third-party plugin directory names cannot use the reserved `builtin:` prefix. Built-in plugins materialized by the kernel carry `builtin:<id>` identifiers (`builtin:agents-md`, `builtin:output-target`, `builtin:compaction`, `builtin:session-title`, `builtin:subagent-profiles`).
 - **Approval & fingerprinting**: Every non-empty declaration enters `PluginDeclarationFingerprint`. Third-party plugins start in `PendingApproval` until approved via `%plugin approve <id>` (or the management UI). Any change to entrypoints, capabilities, extensions, inspections, settingsSchema, toolResultTransformFailurePolicy, MCP servers, or Deno permissions changes the fingerprint and requires re-approval. Use `%plugin list`, `%plugin review <id>`, and `%plugin revoke <id>` to inspect or withdraw access.
@@ -66,6 +66,9 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
     "additionalProperties": false
   },
   "dependencies": [],
+  "ssrFragments": {
+    "card": "./ui/card.vue"
+  },
   "isolation": "worker",
   "triggers": []
 }
@@ -88,6 +91,7 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
 | `toolResultTransformFailurePolicy` | `"failOpen" \| "failClosed"` | Per-plugin transform failure handling. `failOpen` (default) keeps the last valid envelope; `failClosed` replaces output with a bounded status-preserving withheld envelope. |
 | `settingsSchema` | `object` | Optional bounded JSON Schema subset for declarative plugin settings: object/array/string/number/integer/boolean/null, properties, required, additionalProperties, items, default, enum, minimum, maximum, maxLength, description, title, writeOnly. Defaults fill missing keys, invalid settings fall back with diagnostics, and `writeOnly` values stay available to the worker but are masked from management/status snapshots. |
 | `dependencies` | `string[]` | Declared plugin package dependencies for cross-plugin Actor/service interop. |
+| `ssrFragments` | `Record<string, string>` | Named SSR Vue components at plugin-root-relative paths. The host exposes only declared files, for approved plugins, and includes the declaration in the approval fingerprint. |
 | `isolation` | `string` | Worker isolation mode. |
 | `triggers` | `object[]` | Declarative activation triggers. |
 
@@ -191,6 +195,25 @@ export const editDoc = defineTool({
 - **Reactivity primitives**: `ref`, `shallowRef`, `reactive`, `shallowReactive`, `readonly`, `shallowReadonly`, `computed`, `watch`, `effectScope`, `onScopeDispose`.
 
 Actor acquisition is checked by plugin principal: actors owned by the requesting plugin are always allowed, while actors owned by another plugin require that plugin in the requester's declared `dependencies`. The dependency list is part of the plugin approval fingerprint.
+
+Declared `ssrFragments` are served only to authenticated frontend requests:
+`GET /v1/plugins/{pluginId}/ssr-fragments/{fragmentName}` returns the declared source and
+`POST /v1/plugins/{pluginId}/ssr-fragments/{fragmentName}/render` returns a rendered
+`FrontendRenderedMarkdown` response for an approved, enabled plugin. That render receives a
+host-issued `importActor` closure. An SSR
+component imports it from `@maieutics/output-client` and names an actor as
+`"<module specifier>#<actor export>"`:
+
+```ts
+import { importActor } from "@maieutics/output-client";
+
+const ui = importActor<typeof pluginUi>("@acme/my-plugin/main#pluginUi");
+const card = await ui.loadCard("demo");
+```
+
+The actor surface resolves under the fragment's plugin principal through the worker host bridge;
+components cannot pass a plugin id. A browser plugin component gets the same capability through
+`ComponentGrant.actor` when the host supplies it.
 
 ---
 

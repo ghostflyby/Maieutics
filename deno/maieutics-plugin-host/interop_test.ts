@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertNotEquals } from "@std/assert";
+import { assert, assertEquals, assertNotEquals, assertRejects } from "@std/assert";
 import { type PluginConfig, PluginHost } from "./host.ts";
 
 const SDK_URL = new URL("../maieutics-plugin-sdk/entry.ts", import.meta.url).href;
@@ -1312,6 +1312,24 @@ Deno.test("same-plugin actor lookup works while an undeclared dependency is deni
       note?: string;
     };
     assertEquals(deniedValue.note, "Actor access is not approved for this plugin.");
+    const bridged = await host.invoke("self", "./main", "__maieuticsActorCall", {
+      specifier: "@maieutics/self/main",
+      actor: "math",
+      method: "double",
+      args: [21],
+    });
+    assertEquals(bridged, 42);
+    await assertRejects(
+      () =>
+        host.invoke("denied", "./main", "__maieuticsActorCall", {
+          specifier: "@maieutics/dep/main",
+          actor: "math",
+          method: "double",
+          args: [21],
+        }),
+      Error,
+      "Actor access is not approved for this plugin.",
+    );
   } finally {
     host.dispose();
     Deno.removeSync(root, { recursive: true });

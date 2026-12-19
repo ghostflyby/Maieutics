@@ -253,6 +253,109 @@ onReplyServerOnce('overflow', async () => { count.value++; });
   assertEquals((await second.json()).code, "component_failed");
 });
 
+Deno.test("nested components cannot exceed the per-render reply-once limit", async () => {
+  using renderer = await createOutputRenderer();
+  const handler = createRenderHandler(renderer, "secret", {
+    actorBaseUrl: "http://host.invalid",
+    hostToken: "host-token",
+    fetch: () => Promise.resolve(Response.json({ value: 84 })),
+  });
+  const source = (parentHooks: number) =>
+    `<script setup>
+import { defineComponent, h, ref } from 'vue';
+import { onReplyServerOnce } from '@maieutics/output-client';
+const count = ref(0);
+for (let index = 0; index < ${parentHooks}; index++) {
+  onReplyServerOnce('parent-' + index, async () => { count.value++; });
+}
+const Child = defineComponent({
+  setup() {
+    const child = ref(0);
+    onReplyServerOnce('child', async () => { child.value++; });
+    return () => h('span', 'child ' + child.value);
+  },
+});
+</script><template><p>parent {{ count }}</p><Child /></template>`;
+  const request = (parentHooks: number, replyOnce: string[]) =>
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "reply-nested",
+        source: source(parentHooks),
+        vue: { version: 1, format: "sfc" },
+        actorPluginId: "demo",
+        replyId: "reply-nested",
+        replyOnce,
+      }),
+    });
+  const allowed = await handler(request(63, []));
+  const allowedPayload = await allowed.json();
+  assertEquals(allowed.status, 200);
+  assertEquals(allowedPayload.replyOnce.length, 64);
+
+  const overflow = await handler(request(64, []));
+  const overflowPayload = await overflow.json();
+  assertEquals(overflow.status, 503);
+  assertEquals(overflowPayload.replyOnce.length, 64);
+  assertStringIncludes(overflowPayload.replyOnce[0], "parent-");
+
+  const retry = await handler(request(64, overflowPayload.replyOnce));
+  const retryPayload = await retry.json();
+  assertEquals(retry.status, 200);
+  assertEquals(retryPayload.replyOnce, ["child"]);
+});
+
+Deno.test("completed reply hooks are reported when SSR times out", async () => {
+  using renderer = await createOutputRenderer();
+  let actorCalls = 0;
+  const handler = createRenderHandler(renderer, "secret", {
+    actorBaseUrl: "http://host.invalid",
+    hostToken: "host-token",
+    fetch: () => {
+      actorCalls++;
+      return Promise.resolve(Response.json({ value: 84 }));
+    },
+  });
+  const source = (hang: boolean) =>
+    `<script setup>
+import { ref, onServerPrefetch } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const count = ref(0);
+const ui = importActor('@acme/demo#ui');
+onReplyServerOnce('load', async () => { await ui.double(21); count.value++; });
+${hang ? "onServerPrefetch(() => new Promise(() => {}));" : ""}
+</script><template><p>{{ count }}</p></template>`;
+  const request = (hang: boolean, replyOnce: string[]) =>
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "reply-timeout",
+        source: source(hang),
+        vue: { version: 1, format: "sfc" },
+        actorPluginId: "demo",
+        replyId: "reply-timeout",
+        replyOnce,
+      }),
+    });
+  const first = await handler(request(true, []));
+  const firstPayload = await first.json();
+  assertEquals(first.status, 503);
+  assertEquals(firstPayload.code, "component_timeout");
+  assertEquals(firstPayload.replyOnce, ["load"]);
+  assertEquals(actorCalls, 1);
+
+  const retry = await handler(request(false, ["load"]));
+  const retryPayload = await retry.json();
+  assertEquals(retry.status, 200);
+  assertEquals(retryPayload.replyOnce, undefined);
+  assertStringIncludes(retryPayload.html, ">0</p>");
+  assertEquals(actorCalls, 1);
+});
+
 Deno.test("sealed assistant API derives component metadata without changing the passive endpoint", async () => {
   using renderer = await createOutputRenderer();
   const handler = createRenderHandler(renderer, "secret");

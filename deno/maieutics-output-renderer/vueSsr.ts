@@ -119,6 +119,7 @@ async function evaluate(
   let abort: (() => void) | undefined;
   try {
     return await new Promise<VueSSRResult>((resolve, reject) => {
+      const executed = new Set<string>();
       abort = () => {
         worker.terminate();
         channel.port1.close();
@@ -128,21 +129,29 @@ async function evaluate(
       signal?.addEventListener("abort", abort, { once: true });
       let unexpected = 0;
       worker.onmessage = () => {
-        if (++unexpected > 4) reject(new VueComponentError("component_failed"));
+        if (++unexpected > 4) {
+          reject(new VueComponentError("component_failed", undefined, [...executed]));
+        }
       };
       worker.onerror = (event) => {
         event.preventDefault();
-        reject(new VueComponentError("component_failed"));
+        reject(new VueComponentError("component_failed", undefined, [...executed]));
       };
       channel.port1.onmessage = ({ data }) => {
-        const executed = data?.replyOnce === undefined ? [] : validReplyOnceKeys(data.replyOnce);
-        if (
-          typeof data?.html === "string" && data.html.length <= 4_000_000 &&
-          executed !== undefined
-        ) resolve({ html: data.html, replyOnceExecuted: executed });
-        else {
-          reject(new VueComponentError("component_failed", undefined, executed ?? []));
+        const keys = data?.replyOnce === undefined ? [] : validReplyOnceKeys(data.replyOnce);
+        if (keys === undefined) {
+          reject(new VueComponentError("component_failed", undefined, [...executed]));
+          return;
         }
+        for (const key of keys) executed.add(key);
+        if (executed.size > 64) {
+          reject(new VueComponentError("component_failed", undefined, [...executed]));
+          return;
+        }
+        if (data?.type === "reply-once") return;
+        if (typeof data?.html === "string" && data.html.length <= 4_000_000) {
+          resolve({ html: data.html, replyOnceExecuted: [...executed] });
+        } else reject(new VueComponentError("component_failed", undefined, [...executed]));
       };
       if (actorChannel !== undefined && actor !== undefined) {
         actorChannel.port1.onmessage = ({ data }) => {
@@ -170,7 +179,10 @@ async function evaluate(
             );
         };
       }
-      timer = setTimeout(() => reject(new VueComponentError("component_timeout")), 5000);
+      timer = setTimeout(
+        () => reject(new VueComponentError("component_timeout", undefined, [...executed])),
+        5000,
+      );
       worker.postMessage(
         {
           code: component.ssrCode ?? component.code,

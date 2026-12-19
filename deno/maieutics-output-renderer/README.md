@@ -359,14 +359,15 @@ permissions from the fragment's plugin principal. Without that scope every actor
 Live assistant components may import `onReplyServerOnce` from `@maieutics/output-client`. Calling it
 from setup with a stable key and callback registers an SSR-only reply effect. The host supplies the
 canonical reply identity and the keys already completed for that reply; the first SSR pass that has
-not completed a key awaits the callback before rendering, and the result reports the newly completed
-keys back to the host even when rendering later fails. Completion keys are scoped per assistant
-reply and per plugin principal. Later SSR passes with that key completed skip the callback, and
-client setup receives a no-op registration. The host owns the once record; the renderer service
-keeps no reply state between requests. The record lives for the host process lifetime and is not
-persisted across restarts. A missing reply context makes the hook fail instead of silently running
-unowned. The effect is not a way to recreate hydration state: client setup cannot observe a
-server-only callback or its result.
+not completed a key awaits the callback before rendering, and each completed key is reported to the
+host incrementally, including when rendering later fails or times out. Explicit request cancellation
+or a worker exit before a completion is reported can repeat that callback on retry. Completion keys
+are scoped per assistant reply and per plugin principal. Later SSR passes with that key completed
+skip the callback, and client setup receives a no-op registration. The host owns the once record;
+the renderer service keeps no reply state between requests. The record lives for the host process
+lifetime and is not persisted across restarts. A missing reply context makes the hook fail instead
+of silently running unowned. The effect is not a way to recreate hydration state: client setup
+cannot observe a server-only callback or its result.
 
 ## Client-only regions and SSR target flag
 

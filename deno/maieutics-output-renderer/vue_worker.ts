@@ -89,7 +89,7 @@ try {
       if (!request.reply) throw new Error("reply_once_unavailable");
       if (!Vue.getCurrentInstance()) throw new Error("reply_once_requires_setup");
       if (completed.has(key) || pending.has(key)) return;
-      if (pending.size >= 64) throw new Error("reply_once_limit");
+      if (pending.size + replyOnceExecuted.length >= 64) throw new Error("reply_once_limit");
       if (completed.size + pending.size >= 512) throw new Error("reply_once_limit");
       pending.add(key);
       Vue.onServerPrefetch(async () => {
@@ -97,6 +97,7 @@ try {
         pending.delete(key);
         replyOnceExecuted.push(key);
         completed.add(key);
+        send({ type: "reply-once", replyOnce: [key] });
       });
     },
     // The SSR worker never receives a plugin transport.

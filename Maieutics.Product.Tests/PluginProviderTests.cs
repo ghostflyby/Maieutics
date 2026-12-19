@@ -32,15 +32,16 @@ public sealed class PluginProviderTests
             SeedApprovals(root.Path, approvals.Path));
         var manager = harness.Manager;
         var id = Path.GetFileName(root.Path);
-        var registry = new StrongBox<ResourceRegistry?>(null);
+        var registryRef = new StrongBox<ResourceRegistry?>(null);
         var provider = new PluginResourceProvider(() => manager,
-            () => registry.Value ?? throw new InvalidOperationException());
-        registry.Value = new ResourceRegistry([provider]);
+            () => registryRef.Value ?? throw new InvalidOperationException());
+        var registry = new ResourceRegistry([provider]);
+        registryRef.Value = registry;
         Assert.Empty(provider.Claims);
         Register(manager, id, 0);
         Assert.Equal("issue", Assert.Single(provider.Claims).Scheme);
         const string uri = "issue://repo/123";
-        Assert.Same(provider, registry.Value?.Resolve(new Uri(uri)));
+        Assert.Same(provider, registry.Resolve(new Uri(uri)));
         var listing = provider.ListAsync(budget.Token);
         var call = await ReadInvokeAsync(harness, "ResourceProvider", budget.Token);
         Reply(manager, call, """{"value":{"resources":[{"uri":"issue://repo/123"},{"uri":"file:///tmp"},{"uri":"other://repo/456"}]}}""");
@@ -65,7 +66,7 @@ public sealed class PluginProviderTests
         Reply(manager, call, """{"value":{"text":"stale"}}""");
         await Assert.ThrowsAsync<ResourceException>(() => reading);
         await manager.RevokeAsync(id, budget.Token);
-        Assert.Null(registry.Value?.Resolve(new Uri(uri)));
+        Assert.Null(registry.Resolve(new Uri(uri)));
     }
 
     [Fact(Timeout = 60_000)]

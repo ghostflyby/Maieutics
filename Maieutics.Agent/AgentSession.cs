@@ -913,9 +913,8 @@ public sealed class AgentSession : IAgentSession
                     AgentTurnStopDecision decision;
                     try
                     {
-                        // Hook delegates can return null at runtime despite their declared contract.
-                        AgentTurnStopDecision? hookDecision = await turnStop(request, loopToken).ConfigureAwait(false);
-                        decision = hookDecision ?? AgentTurnStopDecision.Accept;
+                        decision = await turnStop(request, loopToken).ConfigureAwait(false)
+                            ?? AgentTurnStopDecision.Accept;
                         loopToken.ThrowIfCancellationRequested();
                     }
                     catch (OperationCanceledException) when (
@@ -1657,8 +1656,7 @@ public sealed class AgentSession : IAgentSession
                 AgentToolPostInvokeTransformDecision transformDecision;
                 try
                 {
-                    // Hook delegates can return null at runtime despite their declared contract.
-                    AgentToolPostInvokeTransformDecision? hookDecision = await transform(
+                    transformDecision = await transform(
                         new AgentToolPostInvokeTransformRequest(
                             owner.Id,
                             run.Id,
@@ -1668,8 +1666,7 @@ public sealed class AgentSession : IAgentSession
                             record.Arguments.Clone(),
                             successResult ? "succeeded" : "failed",
                             envelope.Clone()),
-                        cancellationToken).ConfigureAwait(false);
-                    transformDecision = hookDecision ?? AgentToolPostInvokeTransformDecision.Keep;
+                        cancellationToken).ConfigureAwait(false) ?? AgentToolPostInvokeTransformDecision.Keep;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {

@@ -6,39 +6,25 @@ namespace Maieutics.Product.Tests;
 
 internal static class SubagentProfileTestSupport
 {
-    private interface IOverrideRuntime : IMaieuticsRuntimeConfiguration
-    {
-        void Initialize(SubagentProfileOverride[] overrides);
-    }
-
     internal static SubagentProfileRegistry CreateRegistry(
         params SubagentProfileOverride[] overrides)
     {
-        var runtime = DispatchProxy.Create<IOverrideRuntime, OverrideRuntime>();
-        runtime.Initialize(overrides);
+        var runtime = DispatchProxy.Create<IMaieuticsRuntimeConfiguration, OverrideRuntime>();
+        Assert.IsAssignableFrom<OverrideRuntime>(runtime).Overrides = overrides;
         return new SubagentProfileRegistry(() => null, () => runtime);
     }
 
     private class OverrideRuntime : DispatchProxy
     {
-        private IReadOnlyList<SubagentProfileOverride> _overrides = [];
+        internal IReadOnlyList<SubagentProfileOverride> Overrides { get; set; } = [];
 
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        protected override object Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (targetMethod is null)
-                throw new InvalidOperationException("The profile test runtime call is missing a target method.");
-            if (targetMethod.Name == nameof(IOverrideRuntime.Initialize) &&
-                args is [SubagentProfileOverride[] overrides])
-            {
-                _overrides = overrides;
-                return null;
-            }
-
-            if (targetMethod.Name ==
+            if (targetMethod?.Name ==
                 nameof(IMaieuticsRuntimeConfiguration.SnapshotSubagentProfileOverrides))
-                return _overrides;
+                return Overrides;
             throw new NotSupportedException(
-                $"The profile test runtime does not support '{targetMethod.Name}'.");
+                $"The profile test runtime does not support '{targetMethod?.Name}'.");
         }
     }
 }

@@ -382,18 +382,22 @@ public sealed class PluginSettingsAndHookContractTests
         Assert.Equal("echo", payload.GetProperty("toolsInvoked")[0].GetString());
         Reply(harness.Manager, invoke, """{"value":{"decision":"continue","feedback":"Add a test."}}""");
         var decision = await pending;
+        Assert.NotNull(decision);
         Assert.Equal(AgentTurnStopAction.Continue, decision.Action);
         Assert.Equal("Add a test.", decision.Feedback);
 
         var childRequest = request with { RunKind = AgentRunKind.Child };
         var childDecision = await hook(childRequest, budget.Token);
+        Assert.NotNull(childDecision);
         Assert.Equal(AgentTurnStopAction.Accept, childDecision.Action);
 
         var followUp = hook(request with { ContinuationAttempt = 1 }, budget.Token);
         var followUpInvoke = await ReadInvokeAsync(harness, "TurnStop", budget.Token);
         Assert.Equal(1, followUpInvoke.Payload?.GetProperty("request").GetProperty("continuationAttempt").GetInt32());
         Reply(harness.Manager, followUpInvoke, """{"value":{"decision":"accept"}}""");
-        Assert.Equal(AgentTurnStopAction.Accept, (await followUp).Action);
+        var accepted = await followUp;
+        Assert.NotNull(accepted);
+        Assert.Equal(AgentTurnStopAction.Accept, accepted.Action);
     }
 
     [Fact(Timeout = 60_000)]
@@ -424,9 +428,11 @@ public sealed class PluginSettingsAndHookContractTests
         var invoke = await ReadInvokeAsync(harness, "AgentToolPostInvoke", budget.Token);
         var payload = invoke.Payload?.GetProperty("request") ?? throw new InvalidOperationException();
         Assert.Equal("tool.after", payload.GetProperty("event").GetString());
+        Assert.False(payload.TryGetProperty("providerCallId", out _));
         Assert.Equal("SECRET", payload.GetProperty("result").GetProperty("value").GetString());
         Reply(harness.Manager, invoke, "{}", error: true);
         var decision = await pending;
+        Assert.NotNull(decision);
         Assert.Equal(AgentToolPostInvokeTransformAction.Replace, decision.Action);
         var stub = decision.Result ?? throw new InvalidOperationException();
         Assert.Equal("ok", stub.GetProperty("status").GetString());
@@ -440,6 +446,7 @@ public sealed class PluginSettingsAndHookContractTests
         invoke = await ReadInvokeAsync(harness, "AgentToolPostInvoke", budget.Token);
         Reply(harness.Manager, invoke, """{"value":{"action":"replace","result":"[REDACTED]"}}""");
         decision = await pending;
+        Assert.NotNull(decision);
         Assert.Equal(AgentToolPostInvokeTransformAction.Replace, decision.Action);
         stub = decision.Result ?? throw new InvalidOperationException();
         Assert.Equal("ok", stub.GetProperty("status").GetString());

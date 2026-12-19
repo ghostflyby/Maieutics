@@ -29,7 +29,8 @@ public sealed class PluginHostCoordinationTests
         var watcher = new PluginWatcherReloadCoordinator(gate, new Lock(), root.Path, null,
             clock, logger, approvals, [], () =>
             {
-                interrupt.Value?.Invoke();
+                var interruptScan = interrupt.Value ?? throw new InvalidOperationException();
+                interruptScan();
                 scanned.TrySetResult();
                 return false;
             }, (_, _, _) => Task.CompletedTask, () => false, () => Task.CompletedTask, () => null);

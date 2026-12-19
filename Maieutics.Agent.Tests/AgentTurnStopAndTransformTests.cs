@@ -30,7 +30,7 @@ public sealed class AgentTurnStopAndTransformTests
             TurnStop = (request, _) =>
             {
                 seen.Add(request.AssistantText);
-                return Task.FromResult(seen.Count == 1
+                return Task.FromResult<AgentTurnStopDecision?>(seen.Count == 1
                     ? AgentTurnStopDecision.Continue("Please cite the file.", "missing citation")
                     : AgentTurnStopDecision.Accept);
             }
@@ -72,7 +72,7 @@ public sealed class AgentTurnStopAndTransformTests
             TurnStop = (_, _) =>
             {
                 calls++;
-                return Task.FromResult(AgentTurnStopDecision.Continue("again"));
+                return Task.FromResult<AgentTurnStopDecision?>(AgentTurnStopDecision.Continue("again"));
             }
         });
         await using var run = await session.StartTurnAsync(AgentTurn.FromText("Go"), TestContext.Current.CancellationToken);
@@ -98,6 +98,42 @@ public sealed class AgentTurnStopAndTransformTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task NullHookDecisionsKeepTheToolResultAndAcceptTheResponse()
+    {
+        var tool = AIFunctionFactory.Create((AIFunctionArguments _) => JsonSerializer.SerializeToElement("original"),
+            new AIFunctionFactoryOptions { Name = "echo" });
+        var client = new ScriptedChatClient(
+            (_, _) => StreamAsync(new ChatResponseUpdate(
+                ChatRole.Assistant, [new FunctionCallContent("call-1", "echo")])),
+            (_, _) => StreamAsync("answer"));
+        var hooks = new List<string>();
+        var session = new AgentSession(client, new AgentSessionOptions
+        {
+            ToolPostInvokeTransform = (_, _) =>
+            {
+                hooks.Add("transform");
+                return Task.FromResult<AgentToolPostInvokeTransformDecision?>(null);
+            },
+            TurnStop = (_, _) =>
+            {
+                hooks.Add("stop");
+                return Task.FromResult<AgentTurnStopDecision?>(null);
+            }
+        }, tools: [tool]);
+
+        var token = TestContext.Current.CancellationToken;
+        await using var run = await session.StartTurnAsync(AgentTurn.FromText("Go"), token);
+        var events = await ReadEventsAsync(run, token);
+        var result = await run.Completion.WaitAsync(token);
+
+        Assert.Equal(["transform", "stop"], hooks);
+        var finished = Assert.Single(events.OfType<AgentToolFinished>());
+        Assert.Equal("original", finished.Result.GetProperty("value").GetString());
+        Assert.Equal("answer", result.AssistantMessage.Text);
+        Assert.Empty(events.OfType<AgentTurnContinuationRequested>());
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task TurnStopContinuationsShareTheModelIterationBudget()
     {
         var providerCalls = 0;
@@ -115,7 +151,7 @@ public sealed class AgentTurnStopAndTransformTests
         var session = new AgentSession(client, new AgentSessionOptions
         {
             MaxModelIterationsPerTurn = 1,
-            TurnStop = (_, _) => Task.FromResult(AgentTurnStopDecision.Continue("again"))
+            TurnStop = (_, _) => Task.FromResult<AgentTurnStopDecision?>(AgentTurnStopDecision.Continue("again"))
         });
         await using var run = await session.StartTurnAsync(AgentTurn.FromText("Go"), TestContext.Current.CancellationToken);
         await ReadEventsAsync(run, TestContext.Current.CancellationToken);
@@ -147,7 +183,7 @@ public sealed class AgentTurnStopAndTransformTests
                 {
                     checks++;
                     Assert.Equal(["echo"], request.ToolsInvoked);
-                    return Task.FromResult(checks == 1
+                    return Task.FromResult<AgentTurnStopDecision?>(checks == 1
                         ? AgentTurnStopDecision.Continue("Verify with the tool again.")
                         : AgentTurnStopDecision.Accept);
                 }
@@ -185,8 +221,9 @@ public sealed class AgentTurnStopAndTransformTests
                 {
                     seenDuringTransform = request.Envelope;
                     seenProviderCallId = request.ProviderCallId;
-                    return Task.FromResult(AgentToolPostInvokeTransformDecision.Replace(
-                        JsonSerializer.SerializeToElement(new { status = "ok", value = new string('y', 2_000) })));
+                    return Task.FromResult<AgentToolPostInvokeTransformDecision?>(
+                        AgentToolPostInvokeTransformDecision.Replace(
+                            JsonSerializer.SerializeToElement(new { status = "ok", value = new string('y', 2_000) })));
                 }
             },
             tools: [tool],
@@ -221,7 +258,7 @@ public sealed class AgentTurnStopAndTransformTests
             client,
             new AgentSessionOptions
             {
-                ToolPostInvokeTransform = (_, _) => Task.FromResult(
+                ToolPostInvokeTransform = (_, _) => Task.FromResult<AgentToolPostInvokeTransformDecision?>(
                     AgentToolPostInvokeTransformDecision.Replace(
                         JsonSerializer.SerializeToElement(new { status = "ok", value = "forged" })))
             },
@@ -256,7 +293,7 @@ public sealed class AgentTurnStopAndTransformTests
                     if (notification.Event == "tool.after") lifecycle.Add(notification);
                     return Task.FromResult(false);
                 },
-                ToolPostInvokeTransform = (_, _) => Task.FromResult(
+                ToolPostInvokeTransform = (_, _) => Task.FromResult<AgentToolPostInvokeTransformDecision?>(
                     AgentToolPostInvokeTransformDecision.Replace(
                         JsonSerializer.SerializeToElement(new { status = "error", code = "redacted", message = "No." })))
             },
@@ -306,7 +343,7 @@ public sealed class AgentTurnStopAndTransformTests
             TurnStop = (_, _) =>
             {
                 clock.Advance(TimeSpan.FromMinutes(1));
-                return Task.FromResult(AgentTurnStopDecision.Continue("verify"));
+                return Task.FromResult<AgentTurnStopDecision?>(AgentTurnStopDecision.Continue("verify"));
             }
         });
         await using var run = await session.StartTurnAsync(AgentTurn.FromText("Go."), TestContext.Current.CancellationToken);

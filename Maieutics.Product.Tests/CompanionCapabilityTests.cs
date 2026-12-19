@@ -109,7 +109,7 @@ public sealed class CompanionCapabilityTests
             null,
             null,
             NullLogger<MaieuticsAgentSessionManager>.Instance);
-        var capabilities = new PluginSessionCapabilities(manager);
+        var capabilities = CreateSessionCapabilities(manager);
 
         var metadata = capabilities.Execute("plugin-1",
             JsonSerializer.SerializeToElement(new { method = "getMetadata" }));
@@ -187,7 +187,7 @@ public sealed class CompanionCapabilityTests
             family => new SqliteTranscriptStore(
                 SqliteTranscriptStore.FamilyDatabasePath(areaPath, family)),
             NullLogger<MaieuticsAgentSessionManager>.Instance);
-        var capabilities = new PluginSessionCapabilities(manager);
+        var capabilities = CreateSessionCapabilities(manager);
         var metadata = capabilities.Execute("plugin-1",
             JsonSerializer.SerializeToElement(new
             {
@@ -385,7 +385,8 @@ public sealed class CompanionCapabilityTests
             Path.Combine(Path.GetTempPath(), $"mc-profile-registry-{Guid.NewGuid():N}"),
             budget.Token,
             includeBuiltInPlugins: true);
-        var registry = new SubagentProfileRegistry(harness.Manager);
+        var manager = harness.Manager;
+        var registry = new SubagentProfileRegistry(() => manager);
 
         var researcher = registry.Resolve("researcher");
 
@@ -555,6 +556,9 @@ public sealed class CompanionCapabilityTests
             composed);
     }
 
+    private static PluginSessionCapabilities CreateSessionCapabilities(MaieuticsAgentSessionManager manager) =>
+        new(() => manager);
+
     private sealed class FixedCompactionSource(
         IReadOnlyList<CompactionPromptContribution> entries) : ICompactionPromptSource
     {
@@ -567,5 +571,4 @@ public sealed class CompanionCapabilityTests
             return Task.FromResult(entries);
         }
     }
-
 }

@@ -26,7 +26,7 @@ public sealed class ModelCapabilityTests
         var client = new RecordingModelClient();
         client.Stream = _ => Text(new string('x', 33_000));
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
-        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime);
+        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var tracker);
         var capabilities = new PluginModelCapabilities(() => runtime);
         using var transcriptClient = new ScriptedChatClient(
             (_, _) => Text("stored answer"));
@@ -58,7 +58,7 @@ public sealed class ModelCapabilityTests
         Assert.Equal(64, options?.MaxOutputTokens);
         Assert.Equal("be brief", options?.Instructions);
         Assert.Equal("hello", Assert.Single(Assert.Single(client.Requests)).Text);
-        Assert.True(Assert.Single(runtime.GetLeases()).Disposed);
+        Assert.True(Assert.Single(tracker.Leases).Disposed);
         var after = session.GetTranscriptSnapshot();
         Assert.Equal(before.Version, after.Version);
         Assert.Equal(before.Turns.Length, after.Turns.Length);
@@ -86,7 +86,7 @@ public sealed class ModelCapabilityTests
 
         var client = new RecordingModelClient { Stream = Stream };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
-        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime);
+        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var tracker);
         var capabilities = new PluginModelCapabilities(() => runtime);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
@@ -99,8 +99,9 @@ public sealed class ModelCapabilityTests
         Assert.Equal("ok", (await first).GetProperty("text").GetString());
         Assert.Equal("ok", (await capabilities.ExecuteAsync("plugin-1", request, token))
             .GetProperty("text").GetString());
-        Assert.Equal(2, runtime.GetLeases().Count);
-        Assert.All(runtime.GetLeases(), static lease => Assert.True(lease.Disposed));
+        var leases = tracker.Leases;
+        Assert.Equal(2, leases.Count);
+        Assert.All(leases, static lease => Assert.True(lease.Disposed));
     }
 
     [Fact(Timeout = 60_000)]
@@ -121,7 +122,7 @@ public sealed class ModelCapabilityTests
             Stream = Blocked
         };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
-        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime);
+        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var tracker);
         var capabilities = new PluginModelCapabilities(() => runtime);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -130,7 +131,7 @@ public sealed class ModelCapabilityTests
         await cancellation.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
-        Assert.True(Assert.Single(runtime.GetLeases()).Disposed);
+        Assert.True(Assert.Single(tracker.Leases).Disposed);
         client.Stream = _ => Text("ok");
         Assert.Equal("ok", (await capabilities.ExecuteAsync("plugin-1", request, token))
             .GetProperty("text").GetString());
@@ -152,14 +153,14 @@ public sealed class ModelCapabilityTests
             Stream = Blocked
         };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token, timeoutSeconds: 1);
-        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime);
+        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var tracker);
         var capabilities = new PluginModelCapabilities(() => runtime);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
         var timeout = await Assert.ThrowsAsync<PluginCapabilityException>(() =>
             capabilities.ExecuteAsync("plugin-1", request, token));
         Assert.Equal("model_timeout", timeout.Code);
-        Assert.True(Assert.Single(runtime.GetLeases()).Disposed);
+        Assert.True(Assert.Single(tracker.Leases).Disposed);
         client.Stream = _ => Text("ok");
         Assert.Equal("ok", (await capabilities.ExecuteAsync("plugin-1", request, token))
             .GetProperty("text").GetString());
@@ -179,14 +180,14 @@ public sealed class ModelCapabilityTests
 
         var client = new RecordingModelClient { Stream = _ => Failure() };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
-        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime);
+        var runtime = LeaseTrackingRuntime.Create(fixture.Runtime, out var tracker);
         var capabilities = new PluginModelCapabilities(() => runtime);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
         var failure = await Assert.ThrowsAsync<PluginCapabilityException>(() =>
             capabilities.ExecuteAsync("plugin-1", request, token));
         Assert.Equal("model_unavailable", failure.Code);
-        Assert.True(Assert.Single(runtime.GetLeases()).Disposed);
+        Assert.True(Assert.Single(tracker.Leases).Disposed);
     }
 
     [Fact(Timeout = 120_000)]
@@ -419,44 +420,30 @@ public sealed class ModelCapabilityTests
         }
     }
 
-    private interface ITrackingRuntime : IMaieuticsRuntimeConfiguration
-    {
-        void Initialize(IMaieuticsRuntimeConfiguration inner);
-        IReadOnlyList<TrackingLease> GetLeases();
-    }
-
     private class LeaseTrackingRuntime : DispatchProxy
     {
         private readonly Lock _gate = new();
         private readonly List<TrackingLease> _leases = [];
         private IMaieuticsRuntimeConfiguration? _inner;
 
-        internal IReadOnlyList<TrackingLease> GetLeases()
+        internal IReadOnlyList<TrackingLease> Leases
         {
-            lock (_gate) return [.. _leases];
+            get { lock (_gate) return [.. _leases]; }
         }
 
-        internal static ITrackingRuntime Create(IMaieuticsRuntimeConfiguration inner)
+        internal static IMaieuticsRuntimeConfiguration Create(
+            IMaieuticsRuntimeConfiguration inner,
+            out LeaseTrackingRuntime tracker)
         {
-            var proxy = DispatchProxy.Create<ITrackingRuntime, LeaseTrackingRuntime>();
-            proxy.Initialize(inner);
+            var proxy = DispatchProxy.Create<IMaieuticsRuntimeConfiguration, LeaseTrackingRuntime>();
+            tracker = Assert.IsAssignableFrom<LeaseTrackingRuntime>(proxy);
+            tracker._inner = inner;
             return proxy;
         }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (targetMethod is null)
-                throw new InvalidOperationException("The lease-tracking runtime call is missing a target method.");
-            if (targetMethod.Name == nameof(ITrackingRuntime.Initialize) &&
-                args is [IMaieuticsRuntimeConfiguration initializer])
-            {
-                _inner = initializer;
-                return null;
-            }
-
-            if (targetMethod.Name == nameof(ITrackingRuntime.GetLeases))
-                return GetLeases();
-            if (_inner is not { } inner)
+            if (targetMethod is null || _inner is not { } inner)
                 throw new InvalidOperationException("The lease-tracking runtime is not initialized.");
             if (targetMethod.Name == nameof(IAgentRunProfileProvider.AcquireAsync))
             {

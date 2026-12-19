@@ -1299,7 +1299,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     owner,
                     terminalId,
                     request.Text,
-                    new TerminalSnapshotRequest(Full: true),
+                    TerminalSnapshotRequest.Viewer,
                     context.RequestAborted).ConfigureAwait(false);
                 var info = terminals.Find(owner, terminalId)?.GetSnapshot() ?? throw TerminalMissing(terminalId);
                 return Results.Json(
@@ -1326,13 +1326,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             var terminals = RequireTerminals();
             try
             {
+                var terminal = terminals.Find(owner, terminalId) ?? throw TerminalMissing(terminalId);
                 var result = await terminals.InterruptAsync(
                     owner,
-                    new TerminalSnapshotRequest(Full: true),
+                    TerminalSnapshotRequest.Viewer,
                     terminalId,
                     context.RequestAborted).ConfigureAwait(false);
-                var info = terminals.Find(owner, terminalId)?.GetSnapshot() ??
-                           new TerminalInfo(terminalId, result.Settled ? "completed" : "idle", "persistent", null);
+                var info = terminal.GetSnapshot();
                 return Results.Json(
                     ProjectTerminalFrame("terminal.frame", info, result.Frame),
                     FrontendJsonContext.Default.FrontendTerminalFrame);

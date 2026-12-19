@@ -56,7 +56,7 @@ internal sealed class TerminalOptions
 /// <summary>One parsed input line awaiting execution against the session's terminal.</summary>
 internal abstract record TerminalInputOperation(int Line);
 
-/// <summary>A raw <c>t </c> line written as UTF-8 with no escape processing.</summary>
+/// <summary>A UTF-8 payload including the trailing carriage return for a submit operation.</summary>
 internal sealed record TerminalTextOperation(int Line, string Text) : TerminalInputOperation(Line);
 
 /// <summary>A <c>k </c> line whose keys are encoded at write time against the live terminal mode.</summary>
@@ -66,11 +66,14 @@ internal sealed record TerminalKeysOperation(int Line, IReadOnlyList<TerminalKey
 internal sealed record TerminalInputBatch(IReadOnlyList<TerminalInputOperation> Operations, int LineCount);
 
 /// <summary>Controls how a frame is produced for a snapshot-style call.</summary>
-internal sealed record TerminalSnapshotRequest(bool? Full = null, int? MaxCharacters = null);
+internal sealed record TerminalSnapshotRequest(bool? Full = null, int? MaxCharacters = null, bool TrackBaseline = true)
+{
+    internal static TerminalSnapshotRequest Viewer { get; } = new(Full: true, TrackBaseline: false);
+}
 
 internal enum TerminalSessionKind
 {
-    /// <summary>An interactive shell with an undefined completion; the session survives until closed.</summary>
+    /// <summary>An interactive process whose final screen remains available until closed.</summary>
     Persistent,
 
     /// <summary>A single command run with a deadline; the session completes when the child exits.</summary>
@@ -93,7 +96,10 @@ internal sealed record TerminalInfo(
     string SessionId,
     string State,
     string Kind,
-    int? ExitCode);
+    int? ExitCode,
+    string Program,
+    long Version,
+    bool AlternateBuffer);
 
 /// <summary>The live state of one one-shot terminal session as a task resource handle
 /// (ADR 0028): timed-out one-shots stay readable at their task URI until closed.</summary>
@@ -107,15 +113,24 @@ internal sealed record TerminalTaskHandle(
     string State,
     int? ExitCode);
 
-/// <summary>The result of <c>terminal_close</c>: no payload, the session is gone.</summary>
-internal sealed record TerminalCloseResult;
+internal sealed record TerminalCloseResult(string State, int? ExitCode, int? TerminationSignal);
+
+internal sealed record TerminalLaunchInfo(
+    string WorkingDirectory,
+    int MaxSessions,
+    bool Sandboxed,
+    bool? HostRead,
+    bool? NetworkAllowed,
+    string[]? WriteGrants,
+    bool? HasWriteDenials,
+    string? TemporaryDirectory);
 
 /// <summary>
 ///     The cursor as a deterministic row/column address plus a small content window so the model can
 ///     locate the insertion gap by sight instead of arithmetic. The window is unique within its row
 ///     when <see cref="Unambiguous"/> is true; otherwise the caller falls back to <see cref="Column"/>.
-///     <see cref="Style"/> and <see cref="Blink"/> reflect the program's cursor shape (DECSCUSR): vim
-///     uses a block cursor in normal mode and a bar cursor in insert mode.
+///     <see cref="Style"/> and <see cref="Blink"/> reflect the program's cursor shape (DECSCUSR).
+///     Applications choose the shape independently of their editing mode.
 /// </summary>
 internal sealed record TerminalCursor(
     int Row,
@@ -139,14 +154,18 @@ internal sealed record TerminalFrame(
     IReadOnlyList<TerminalScreenRow> Lines,
     bool Full,
     bool Truncated,
-    int OmittedCharacters);
+    int OmittedCharacters,
+    long? BaseVersion,
+    bool BracketedPaste,
+    TerminalLaunchInfo? Launch);
 
 internal sealed record TerminalSnapshotResult(
+    string State,
     int? ExitCode,
+    bool Settled,
     TerminalFrame Frame);
 
-/// <summary>The outcome of one one-shot command call. <c>Running</c> carries the session handle to poll
-/// and its task resource URI (ADR 0028); <c>Completed</c> carries the exit code and the final frame.</summary>
+/// <summary>The initial interactive screen or a one-shot result with a task URI when retained.</summary>
 internal sealed record TerminalRunResult(
     string SessionId,
     string State,
@@ -159,13 +178,19 @@ internal sealed record TerminalInputResult(
     int ExecutedLines,
     int? FailedLine,
     bool Settled,
-    TerminalFrame Frame);
+    TerminalFrame Frame,
+    string State,
+    int? ExitCode);
 
 internal sealed record TerminalPasteResult(
     bool Bracketed,
     bool Settled,
-    TerminalFrame Frame);
+    TerminalFrame Frame,
+    string State,
+    int? ExitCode);
 
 internal sealed record TerminalInterruptResult(
     bool Settled,
-    TerminalFrame Frame);
+    TerminalFrame Frame,
+    string State,
+    int? ExitCode);

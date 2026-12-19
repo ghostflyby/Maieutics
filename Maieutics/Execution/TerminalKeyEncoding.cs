@@ -64,6 +64,9 @@ internal sealed record TerminalKey(int? Count, TerminalKeySpec Spec);
 internal static class TerminalInputBatchParser
 {
     private const string TextPrefix = "t ";
+    private const string SubmitPrefix = "x ";
+    private const string KeyHint = "Use 't i' for literal i or 'k <C-i>' for Ctrl+i. " +
+        "Named keys include <CR>, <Esc>, <Tab>, <BS>, <Del>, <Ins>, <Space>, arrows, <Home>, <End>, <PageUp>, <PageDown> and <F1> through <F12>.";
     private const string KeyPrefix = "k ";
 
     private static readonly IReadOnlyDictionary<string, TerminalKeyName> SpecialKeyNames =
@@ -143,7 +146,7 @@ internal static class TerminalInputBatchParser
     internal static TerminalInputBatch Parse(string input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        // A trailing newline is a common model habit; treat it as an empty final line rather than an error.
+        input = input.Replace("\r\n", "\n", StringComparison.Ordinal);
         var normalized = input.EndsWith('\n') ? input[..^1] : input;
         var lines = normalized.Split('\n');
         var operations = new List<TerminalInputOperation>(lines.Length);
@@ -151,13 +154,15 @@ internal static class TerminalInputBatchParser
         {
             var lineNumber = index + 1;
             var line = lines[index];
-            if (line.StartsWith(TextPrefix, StringComparison.Ordinal))
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            var submit = line.StartsWith(SubmitPrefix, StringComparison.Ordinal);
+            if (submit || line.StartsWith(TextPrefix, StringComparison.Ordinal))
             {
                 var payload = line[TextPrefix.Length..];
                 if (ContainsForbiddenControl(payload))
                     throw InvalidInput(lineNumber, "text payloads cannot contain control characters other than tab.");
 
-                operations.Add(new TerminalTextOperation(lineNumber, payload));
+                operations.Add(new TerminalTextOperation(lineNumber, submit ? payload + "\r" : payload));
                 continue;
             }
 
@@ -169,9 +174,10 @@ internal static class TerminalInputBatchParser
                 continue;
             }
 
-            throw InvalidInput(lineNumber, "every line must start with 't ' or 'k '.");
+            throw InvalidInput(lineNumber, "use 't ' for text, 'x ' to submit text, or 'k ' for keys.");
         }
 
+        if (operations.Count == 0) throw InvalidInput(1, "provide a 't ', 'x ' or 'k ' operation.");
         return new TerminalInputBatch(operations, lines.Length);
     }
 
@@ -217,7 +223,7 @@ internal static class TerminalInputBatchParser
             }
 
             if (offset >= payload.Length || payload[offset] != '<')
-                throw InvalidInput(lineNumber, "a key token must start with '<'.");
+                throw InvalidInput(lineNumber, "A key token must start with '<'. " + KeyHint);
 
             var end = payload.IndexOf('>', offset + 1);
             if (end < 0)
@@ -265,7 +271,7 @@ internal static class TerminalInputBatchParser
                 throw InvalidInput(lineNumber, $"'{token}' cannot combine control and meta modifiers.");
 
             if ((modifiers & (TerminalKeyModifiers.Control | TerminalKeyModifiers.Alt)) == 0)
-                throw InvalidInput(lineNumber, $"'{token}' is not a known key name.");
+                throw InvalidInput(lineNumber, $"'{token}' is not a known key name. {KeyHint}");
 
             return new TerminalKey(count, new TerminalCharKey(token[0], modifiers));
         }
@@ -280,7 +286,7 @@ internal static class TerminalInputBatchParser
         }
 
         if (!SpecialKeyNames.TryGetValue(token, out var name))
-            throw InvalidInput(lineNumber, $"'{token}' is not a known key name.");
+            throw InvalidInput(lineNumber, $"'{token}' is not a known key name. {KeyHint}");
 
         // C-Space is the conventional name for the NUL control byte; encode it like <C-@> rather than
         // as a modified Space key, which terminals read as an unrelated CSI sequence.
@@ -295,7 +301,7 @@ internal static class TerminalInputBatchParser
     {
         return new AgentToolException(
             "terminal_invalid_input",
-            $"The shell input failed on line {lineNumber}: {reason}");
+            $"Terminal input failed on line {lineNumber}: {reason}");
     }
 
     internal static Key ToXTermKey(TerminalKeyName name)

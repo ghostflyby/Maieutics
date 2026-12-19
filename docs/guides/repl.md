@@ -1,6 +1,6 @@
 ---
 title: Deno REPL
-description: Run TypeScript, call tools, inspect tasks and display results in the Deno REPL.
+description: Run TypeScript, call tools, control terminals, inspect tasks and display results in the Deno REPL.
 maieutics:
   skill: maieutics-repl
   appliesTo:
@@ -35,8 +35,27 @@ Check the available tool schema before supplying arguments.
 
 Use `api.model.spawnSubagent(options)` only for authorized delegation. Track an
 existing task with `api.tasks.get(uri)`. A task reference is awaitable and exposes
-an abort controller. Use `api.terminal.run({ executable, args, timeoutSeconds })` for
-bounded commands and `api.terminal.snapshot(sessionId)` for a running terminal.
+an abort controller.
+
+Use `api.terminal.run({ executable, args, timeoutSeconds })` for a one-shot
+command. The wrapper maps `args` and `timeoutSeconds` to the direct tool's
+`argumentsList` and `timeout`. A timeout can leave a live session. Omit it to
+start an interactive program. Read `skill://maieutics-terminal` for input,
+paste, screen interpretation, sandbox policy and editor examples.
+
+```ts
+const terminal = globalThis.maieutics.terminal
+const shell = await terminal.run({ executable: "/bin/sh" })
+try {
+  const result = await terminal.input(shell.sessionId, "x pwd", { full: true })
+  const screen = result.settled
+    ? result
+    : await terminal.snapshot(shell.sessionId, { afterVersion: result.frame.version, full: true })
+  console.log(screen.frame.lines)
+} finally {
+  await terminal.close(shell.sessionId)
+}
+```
 
 Use explicit executable and argument arrays for `Deno.Command`. With Prefer or
 Require sandboxing, `output()` uses the kernel process policy. Respect a denied

@@ -53,10 +53,13 @@ public sealed class TerminalRegistryTests
         }
     }
 
-    [Fact(Timeout = 10_000)]
-    public async Task TimedOutOneShotStaysRegisteredAsThePollableHandle()
+    [Theory(Timeout = 10_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimedOutOneShotStaysRegisteredAsThePollableHandle(bool printsBeforeTimeout)
     {
         var process = new FakeTerminalProcess();
+        if (printsBeforeTimeout) process.Emit("hello\r\n");
         await using var registry = CreateRegistry(process);
         var owner = AgentSessionId.Create();
 
@@ -70,8 +73,18 @@ public sealed class TerminalRegistryTests
 
         // The child never exits; the deadline turns the run into a pollable handle.
         var result = await runTask;
+        Assert.Equal("running", result.State);
         Assert.False(result.Settled);
+        Assert.False(process.Disposed);
+        Assert.Equal(TerminalTaskResourceSource.ComposeUri(owner, result.SessionId), result.TaskUri);
         Assert.Equal(result.SessionId, Assert.Single(registry.List(owner)).SessionId);
+        if (printsBeforeTimeout)
+        {
+            Assert.Contains(result.Frame.Lines, row => row.Text == "hello");
+            var snapshot = registry.Snapshot(owner, new TerminalSnapshotRequest(), result.SessionId);
+            Assert.True(snapshot.Settled);
+            Assert.Equal("running", snapshot.State);
+        }
 
         await registry.CloseAsync(owner, result.SessionId, TestContext.Current.CancellationToken);
         Assert.Empty(registry.List(owner));
@@ -146,10 +159,32 @@ public sealed class TerminalRegistryTests
         Assert.Matches("^[0-9a-f]{32}$", first.SessionId);
         Assert.NotEqual(first.SessionId, second.SessionId);
         Assert.Equal("idle", first.State);
-        Assert.Equal(2, registry.List(owner).Count());
+        Assert.False(first.Settled);
+        var launch = Assert.IsType<TerminalLaunchInfo>(first.Frame.Launch);
+        Assert.Equal(2, launch.MaxSessions);
+        Assert.False(launch.Sandboxed);
+        var listed = registry.List(owner);
+        Assert.Equal(["sh", "sh"], listed.Select(entry => entry.Program));
 
         Assert.Equal("terminal_session_limit", (await Assert.ThrowsAnyAsync<AgentToolException>(
             async () => { await RunAsync(registry, owner, TestContext.Current.CancellationToken); })).Code);
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task PersistentStartupReturnsEarlyExitAndFinalOutput()
+    {
+        var process = new FakeTerminalProcess();
+        process.Emit("finished\r\n");
+        process.EndOfOutput();
+        process.RaiseExited(12);
+        await using var registry = CreateRegistry(process);
+        var owner = AgentSessionId.Create();
+        var result = await RunAsync(registry, owner, TestContext.Current.CancellationToken);
+        Assert.True(result.Settled);
+        Assert.Equal("completed", result.State);
+        Assert.Equal(12, result.ExitCode);
+        Assert.Contains(result.Frame.Lines, row => row.Text == "finished");
+        Assert.Equal(result.SessionId, Assert.Single(registry.List(owner)).SessionId);
     }
 
     [Fact(Timeout = 10_000)]
@@ -160,9 +195,10 @@ public sealed class TerminalRegistryTests
         var owner = AgentSessionId.Create();
 
         var created = await RunAsync(registry, owner, TestContext.Current.CancellationToken);
+        process.RaiseSignaled(15);
         var closed = await registry.CloseAsync(owner, created.SessionId, TestContext.Current.CancellationToken);
 
-        Assert.Equal(new TerminalCloseResult(), closed);
+        Assert.Equal(new TerminalCloseResult("closed", null, 15), closed);
         Assert.Empty(registry.List(owner));
     }
 

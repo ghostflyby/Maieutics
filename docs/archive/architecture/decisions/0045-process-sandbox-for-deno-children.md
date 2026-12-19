@@ -180,9 +180,11 @@ AppArmor mediation, grants userns to the bwrap binary rather than disabling the 
   kernel's discovery file or an explicitly selected configuration file is removed from a
   writable workspace, later launches fail closed until the path is restored. Restarting
   the kernel republishes the discovery file.
-- **A per-spawn temporary directory** replaces the shared system temp in the writable set
-  (the shared temp stays read-only), so a sandboxed child cannot squat another process's
-  temp paths.
+- **A per-spawn temporary directory** holds files created through the temporary-directory
+  environment variables. Linux keeps its synthetic `/tmp` read-only. On macOS the writable
+  presets also allow commands that use `/tmp` directly. Seatbelt grants the system alias
+  and its physical path `/private/tmp` and applies denials to both spellings. The shared
+  directory is outside launch cleanup.
 
 ## Consequences
 

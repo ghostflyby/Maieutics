@@ -25,6 +25,7 @@ internal sealed class TerminalSession : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly ILogger<TerminalSession> _logger;
     private readonly TerminalOptions _options;
+    private readonly TimeProvider _screenClock;
     private readonly string _workingDirectory;
     private readonly TerminalSessionKind _kind;
     private readonly string _executable;
@@ -48,7 +49,11 @@ internal sealed class TerminalSession : IAsyncDisposable
     private int _rows;
     private int _disposeState;
     private int? _exitCode;
-    private string[]? _lastRowTexts;
+    private int? _terminationSignal;
+    private long _baselineVersion;
+    private long _lastChange;
+    private bool _pumpFailed;
+    private string?[]? _lastRowTexts;
     private TaskCompletionSource _screenChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource _viewChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _screenVersion;
@@ -79,7 +84,8 @@ internal sealed class TerminalSession : IAsyncDisposable
         ILogger<TerminalSession> logger,
         ProcessExecution execution,
         ProcessLaunchPlan.LaunchPlan? launch = null,
-        AgentSessionId? ownerSessionId = null)
+        AgentSessionId? ownerSessionId = null,
+        TimeProvider? screenClock = null)
     {
         SessionId = sessionId;
         IsDefault = isDefault;
@@ -92,6 +98,7 @@ internal sealed class TerminalSession : IAsyncDisposable
         _ownerSessionId = ownerSessionId;
         _launch = launch;
         _options = options;
+        _screenClock = screenClock ?? TimeProvider.System;
         _factory = factory;
         _logger = logger;
         _columns = options.Columns;
@@ -128,8 +135,7 @@ internal sealed class TerminalSession : IAsyncDisposable
 
     internal bool HasExited => _exitCompletion.Task.IsCompleted;
 
-    /// <summary>The number of terminal screen writes the pump has applied; tests wait on it to observe
-    /// emitted output without consuming frame state.</summary>
+    /// <summary>The screen revision after output writes and resizes, independent of snapshot reads.</summary>
     internal long ScreenVersion => Volatile.Read(ref _screenVersion);
 
     /// <summary>The number of state transitions this session has published to view subscribers.
@@ -142,7 +148,7 @@ internal sealed class TerminalSession : IAsyncDisposable
     /// snapshots and viewer frames never consume each other's changed rows.</summary>
     internal TerminalFrame CaptureViewFrame()
     {
-        return CaptureFrame(new TerminalSnapshotRequest(Full: true), trackBaseline: false);
+        return CaptureFrame(TerminalSnapshotRequest.Viewer);
     }
 
     internal async Task WaitForOutputDrainAsync(CancellationToken cancellationToken)
@@ -234,14 +240,10 @@ internal sealed class TerminalSession : IAsyncDisposable
             Volatile.Write(ref _rows, rows);
             _terminal.Resize(columns, rows);
             _lastRowTexts = null;
+            RecordScreenChangeLocked();
         }
 
-        lock (_stateGate)
-        {
-            _stateVersion++;
-        }
-
-        NotifyViewChanged();
+        NotifyScreenChanged();
         return true;
     }
 
@@ -280,14 +282,66 @@ internal sealed class TerminalSession : IAsyncDisposable
 
     internal TerminalInfo GetSnapshot()
     {
+        long version;
+        bool alternateBuffer;
+        lock (_terminalGate)
+        {
+            version = _screenVersion;
+            alternateBuffer = _terminal.IsAlternateBufferActive;
+        }
+
         lock (_stateGate)
         {
-            return new TerminalInfo(
-                SessionId,
-                GetWireStateLocked(),
-                ToWireKind(_kind),
-                _exitCode);
+            return new TerminalInfo(SessionId, GetWireStateLocked(), ToWireKind(_kind), _exitCode,
+                _executable, version, alternateBuffer);
         }
+    }
+
+    internal TerminalCloseResult GetCloseResult()
+    {
+        lock (_stateGate) return new TerminalCloseResult(GetWireStateLocked(), _exitCode, _terminationSignal);
+    }
+
+    private void EnsureLiveLocked()
+    {
+        if (_state == TerminalSessionState.Faulted) throw CreateFaultedException();
+        if (_state == TerminalSessionState.Completed)
+        {
+            var reason = _exitCode is { } code ? $"with code {code}" : $"on signal {_terminationSignal}";
+            throw new AgentToolException("terminal_session_completed",
+                $"Terminal '{SessionId}' exited {reason}. Read its final screen with terminal_snapshot, " +
+                "release it with terminal_close, then start a new session with terminal_run.");
+        }
+
+        ObjectDisposedException.ThrowIf(_state is TerminalSessionState.Closing or TerminalSessionState.Closed, this);
+    }
+
+    private ITerminalProcess BeginInput()
+    {
+        ITerminalProcess process;
+        lock (_stateGate)
+        {
+            ThrowIfDisposed();
+            EnsureLiveLocked();
+            process = _process ?? throw CreateFaultedException();
+            _state = TerminalSessionState.Busy;
+            PublishStateLocked();
+        }
+
+        NotifyViewChanged();
+        return process;
+    }
+
+    private void EndInput()
+    {
+        lock (_stateGate)
+        {
+            if (_state != TerminalSessionState.Busy) return;
+            _state = TerminalSessionState.Idle;
+            PublishStateLocked();
+        }
+
+        NotifyViewChanged();
     }
 
     internal async Task StartAsync(CancellationToken cancellationToken)
@@ -296,19 +350,10 @@ internal sealed class TerminalSession : IAsyncDisposable
         try
         {
             ThrowIfDisposed();
-            var current = GetState();
-            if (current is TerminalSessionState.Idle or TerminalSessionState.Busy) return;
-
-            if (current == TerminalSessionState.Faulted) throw CreateFaultedException();
-            if (current == TerminalSessionState.Completed)
+            lock (_stateGate)
             {
-                // A one-shot session is a one-run object: its single-run bookkeeping
-                // (exitObserved/exitCode/exitCompletion) is spent, so a restart would spawn
-                // a second child whose exit can never be recorded. Reject instead of
-                // corrupting the session — the model's remedy is to start a new session.
-                throw new AgentToolException(
-                    "terminal_session_completed",
-                    $"The one-shot terminal session '{SessionId}' has already completed and cannot be restarted.");
+                EnsureLiveLocked();
+                if (_state is TerminalSessionState.Idle or TerminalSessionState.Busy) return;
             }
 
             SetState(TerminalSessionState.Starting);
@@ -357,7 +402,7 @@ internal sealed class TerminalSession : IAsyncDisposable
                 {
                     _terminal.Reset();
                     _terminal.Resize(_columns, _rows);
-                    _screenVersion = 0;
+                    _lastRowTexts = null;
                     _cursorStyle = CursorStyle.Block;
                     _cursorBlink = false;
                 }
@@ -367,10 +412,7 @@ internal sealed class TerminalSession : IAsyncDisposable
                 if (started.ExitCode is not null || started.TerminationSignal is not null)
                     OnProcessExited(started);
 
-                _lastRowTexts = null;
                 StartPump(started);
-                // The child may have exited while the spawn awaited: a one-shot is then already
-                // completed and a persistent session already faulted; only a live child turns idle.
                 SetStateIdleIfStarting();
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -466,11 +508,8 @@ internal sealed class TerminalSession : IAsyncDisposable
         await _executionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ThrowIfDisposed();
-            if (GetState() == TerminalSessionState.Faulted) throw CreateFaultedException();
-
-            var current = _process ?? throw CreateFaultedException();
-            SetState(TerminalSessionState.Busy);
+            var current = BeginInput();
+            var beforeWrite = ScreenVersion;
             var executedLines = 0;
             int? failedLine = null;
             try
@@ -487,6 +526,8 @@ internal sealed class TerminalSession : IAsyncDisposable
                         using var write = CancellationTokenSource.CreateLinkedTokenSource(
                             cancellationToken,
                             _lifetime.Token);
+                        // Earlier lines in the batch may already have echoed before the submit key.
+                        beforeWrite = ScreenVersion;
                         await current.BaseStream.WriteAsync(bytes, write.Token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
@@ -509,28 +550,17 @@ internal sealed class TerminalSession : IAsyncDisposable
             }
             finally
             {
-                // Only busy executions return to idle; a fault observed mid-execution stays faulted.
-                var changed = false;
-                lock (_stateGate)
-                {
-                    if (_state == TerminalSessionState.Busy)
-                    {
-                        _state = TerminalSessionState.Idle;
-                        PublishStateLocked();
-                        changed = true;
-                    }
-                }
-
-                if (changed) NotifyViewChanged();
+                EndInput();
             }
 
-            var settled = await WaitForSettleAsync(cancellationToken).ConfigureAwait(false);
-            var frame = CaptureFrame(snapshotRequest);
+            var snapshot = await WaitForSnapshotAsync(snapshotRequest, beforeWrite, cancellationToken).ConfigureAwait(false);
             return new TerminalInputResult(
                 executedLines,
                 failedLine,
-                settled,
-                frame);
+                snapshot.Settled,
+                snapshot.Frame,
+                snapshot.State,
+                snapshot.ExitCode);
         }
         finally
         {
@@ -549,17 +579,14 @@ internal sealed class TerminalSession : IAsyncDisposable
         await _executionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ThrowIfDisposed();
-            if (GetState() == TerminalSessionState.Faulted) throw CreateFaultedException();
-
             if (ContainsForbiddenPasteControl(text))
                 throw new AgentToolException(
                     "terminal_invalid_paste",
                     "Pasted text cannot contain an escape byte or control characters other than tab and newlines.");
 
-            var current = _process ?? throw CreateFaultedException();
-            SetState(TerminalSessionState.Busy);
+            var current = BeginInput();
             bool bracketed;
+            long beforeWrite;
             try
             {
                 lock (_terminalGate)
@@ -574,31 +601,21 @@ internal sealed class TerminalSession : IAsyncDisposable
                 using var write = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken,
                     _lifetime.Token);
+                beforeWrite = ScreenVersion;
                 await current.BaseStream.WriteAsync(bytes, write.Token).ConfigureAwait(false);
             }
             finally
             {
-                // Only busy executions return to idle; a fault observed mid-execution stays faulted.
-                var changed = false;
-                lock (_stateGate)
-                {
-                    if (_state == TerminalSessionState.Busy)
-                    {
-                        _state = TerminalSessionState.Idle;
-                        PublishStateLocked();
-                        changed = true;
-                    }
-                }
-
-                if (changed) NotifyViewChanged();
+                EndInput();
             }
 
-            var settled = await WaitForSettleAsync(cancellationToken).ConfigureAwait(false);
-            var frame = CaptureFrame(snapshotRequest);
+            var snapshot = await WaitForSnapshotAsync(snapshotRequest, beforeWrite, cancellationToken).ConfigureAwait(false);
             return new TerminalPasteResult(
                 bracketed,
-                settled,
-                frame);
+                snapshot.Settled,
+                snapshot.Frame,
+                snapshot.State,
+                snapshot.ExitCode);
         }
         finally
         {
@@ -606,16 +623,19 @@ internal sealed class TerminalSession : IAsyncDisposable
         }
     }
 
-    internal TerminalSnapshotResult Snapshot(TerminalSnapshotRequest snapshotRequest)
+    internal TerminalSnapshotResult Snapshot(TerminalSnapshotRequest snapshotRequest, long afterVersion = 0)
     {
         ArgumentNullException.ThrowIfNull(snapshotRequest);
         ThrowIfDisposed();
         var frame = CaptureFrame(snapshotRequest);
         lock (_stateGate)
         {
-            return new TerminalSnapshotResult(
-                _exitCode,
-                frame);
+            var quiet = HasExited
+                ? _outputCompleted.Task.IsCompleted
+                : frame.Version > afterVersion && _screenClock.GetElapsedTime(Volatile.Read(ref _lastChange)) >= QuietPeriod;
+            var settled = quiet && frame.Version == ScreenVersion &&
+                          _state is TerminalSessionState.Idle or TerminalSessionState.Completed;
+            return new TerminalSnapshotResult(GetWireStateLocked(), _exitCode, settled, frame);
         }
     }
 
@@ -645,28 +665,14 @@ internal sealed class TerminalSession : IAsyncDisposable
                 }
                 catch (TimeoutException)
                 {
-                    return new TerminalRunResult(
-                        SessionId,
-                        GetWireState(),
-                        null,
-                        false,
-                        CaptureFrame(snapshotRequest));
+                    var pending = Snapshot(snapshotRequest);
+                    return new TerminalRunResult(SessionId, pending.State, pending.ExitCode, false, pending.Frame);
                 }
 
-                // The child is reaped; let the pump drain the remaining output before capturing the final frame.
+                // The child is reaped. Let the pump drain the remaining output before capturing the final frame.
                 await WaitForOutputDrainAsync(cancellationToken).ConfigureAwait(false);
-                int? completedExitCode;
-                lock (_stateGate)
-                {
-                    completedExitCode = _exitCode;
-                }
-
-                return new TerminalRunResult(
-                    SessionId,
-                    GetWireState(),
-                    completedExitCode,
-                    true,
-                    CaptureFrame(snapshotRequest));
+                var final = Snapshot(snapshotRequest);
+                return new TerminalRunResult(SessionId, final.State, final.ExitCode, final.Settled, final.Frame);
             }
             finally
             {
@@ -721,7 +727,8 @@ internal sealed class TerminalSession : IAsyncDisposable
         {
             // A PTY may be in raw mode. Close the one-shot without writing any input bytes.
             await CloseAsync(cancellationToken).ConfigureAwait(false);
-            return new TerminalInterruptResult(true, CaptureFrame(snapshotRequest));
+            var closed = GetCloseResult();
+            return new TerminalInterruptResult(true, CaptureFrame(snapshotRequest), closed.State, closed.ExitCode);
         }
 
         var batch = new TerminalInputBatch(
@@ -730,7 +737,9 @@ internal sealed class TerminalSession : IAsyncDisposable
         var result = await ExecuteInputAsync(batch, snapshotRequest, cancellationToken).ConfigureAwait(false);
         return new TerminalInterruptResult(
             result.Settled,
-            result.Frame);
+            result.Frame,
+            result.State,
+            result.ExitCode);
     }
 
     private async Task CloseAsync(CancellationToken cancellationToken)
@@ -774,12 +783,13 @@ internal sealed class TerminalSession : IAsyncDisposable
                 lock (_stateGate)
                 {
                     _exitCode ??= current?.ExitCode;
+                    _terminationSignal ??= current?.TerminationSignal;
                     _state = TerminalSessionState.Closed;
                     _exitCompletion.TrySetResult();
                     PublishStateLocked();
                 }
 
-                NotifyViewChanged();
+                NotifyScreenChanged();
             }
             finally
             {
@@ -796,10 +806,7 @@ internal sealed class TerminalSession : IAsyncDisposable
     {
         // Fired on the pty reaper thread; must not block. The reaper event — not stream EOF — is
         // the reliable child-exit signal: the pty read may stay open while a background job still
-        // holds the terminal even though the shell itself exited. A persistent session faults
-        // because its completion is undefined and the shell is gone; a one-shot command completes
-        // by definition. A Unix signal termination has no exit code; the signal is logged and the
-        // snapshot reports completion with a null exit code rather than a synthetic one.
+        // holds the terminal even though the shell itself exited.
         // Exits are ignored for any process the session did not adopt (a spawn that lost its
         // start budget races and is disposed unowned), and observed exactly once across the
         // event path and the post-spawn catch-up replay.
@@ -813,11 +820,9 @@ internal sealed class TerminalSession : IAsyncDisposable
             if (_state == TerminalSessionState.Closed) return;
 
             _exitCode = exited.ExitCode;
+            _terminationSignal = exited.TerminationSignal;
             closing = _state == TerminalSessionState.Closing;
-            if (!closing)
-                _state = _kind == TerminalSessionKind.OneShot
-                    ? TerminalSessionState.Completed
-                    : TerminalSessionState.Faulted;
+            if (!closing && !_pumpFailed) _state = TerminalSessionState.Completed;
 
             _exitCompletion.TrySetResult();
             PublishStateLocked();
@@ -830,8 +835,6 @@ internal sealed class TerminalSession : IAsyncDisposable
                 signal);
 
         NotifyScreenChanged();
-        if (!closing && _kind == TerminalSessionKind.Persistent)
-            _logger.LogWarning("Terminal session {SessionId} child exited unexpectedly.", SessionId);
     }
 
     private byte[] EncodeOperationLocked(TerminalInputOperation operation)
@@ -871,24 +874,26 @@ internal sealed class TerminalSession : IAsyncDisposable
                 lock (_terminalGate)
                 {
                     var charCount = decoder.GetChars(buffer, 0, count, chars, 0);
+                    var alternate = _terminal.IsAlternateBufferActive;
                     _terminal.Write(new string(chars, 0, charCount));
-                    _screenVersion++;
+                    if (_terminal.IsAlternateBufferActive != alternate) _lastRowTexts = null;
+                    RecordScreenChangeLocked();
                 }
 
                 NotifyScreenChanged();
             }
 
-            if (Volatile.Read(ref _disposeState) == 0 &&
-                GetState() is not (TerminalSessionState.Closing or TerminalSessionState.Closed))
+            // PTY EOF can race the reaper. Allow an ordinary exit to arrive before reporting a broken stream.
+            if (_kind == TerminalSessionKind.Persistent && !HasExited && Volatile.Read(ref _disposeState) == 0)
             {
-                if (_kind == TerminalSessionKind.Persistent)
+                try
                 {
-                    // The pty stream ended without a graceful close: the child is gone.
-                    MarkFaulted();
-                    _logger.LogWarning("Terminal session {SessionId} output ended unexpectedly.", SessionId);
+                    await _exitCompletion.Task.WaitAsync(_options.SettleTimeout, cancellationToken).ConfigureAwait(false);
                 }
-
-                // For a one-shot session the Exited handler already recorded the completion.
+                catch (TimeoutException)
+                {
+                    MarkFaulted(pumpFailed: false);
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -896,45 +901,67 @@ internal sealed class TerminalSession : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            MarkFaulted();
+            MarkFaulted(pumpFailed: true);
             _logger.LogWarning(exception, "Terminal session {SessionId} output pump failed.", SessionId);
         }
         finally
         {
             _outputCompleted.TrySetResult();
+            NotifyScreenChanged();
         }
     }
 
-    private async Task<bool> WaitForSettleAsync(CancellationToken cancellationToken)
+    private TimeSpan QuietPeriod => TimeSpan.FromMilliseconds(Math.Min(80, _options.SettleTimeout.TotalMilliseconds / 3));
+
+    private void RecordScreenChangeLocked()
     {
-        var deadline = DateTime.UtcNow + _options.SettleTimeout;
+        Volatile.Write(ref _lastChange, _screenClock.GetTimestamp());
+        Interlocked.Increment(ref _screenVersion);
+    }
+
+    /// <summary>Waits within one budget for a newer screen and a quiet interval. A silent
+    /// startup returns an unsettled frame. Child exit wakes the wait to drain final output.</summary>
+    internal async Task<TerminalSnapshotResult> WaitForSnapshotAsync(
+        TerminalSnapshotRequest request, long afterVersion, CancellationToken cancellationToken)
+    {
+        var started = _screenClock.GetTimestamp();
         while (true)
         {
-            var version = Volatile.Read(ref _screenVersion);
-            var remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero) return false;
+            cancellationToken.ThrowIfCancellationRequested();
+            Task signal;
+            lock (_signalGate) signal = _screenChanged.Task;
+
+            var remaining = _options.SettleTimeout - _screenClock.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero) break;
+            var wait = remaining;
+            if (HasExited)
+            {
+                if (_outputCompleted.Task.IsCompleted) break;
+            }
+            else if (GetState() == TerminalSessionState.Faulted)
+            {
+                break;
+            }
+            else if (ScreenVersion > afterVersion)
+            {
+                var since = Math.Max(started, Volatile.Read(ref _lastChange));
+                var quietRemaining = QuietPeriod - _screenClock.GetElapsedTime(since);
+                if (quietRemaining <= TimeSpan.Zero) break;
+                if (quietRemaining < wait) wait = quietRemaining;
+            }
 
             try
             {
-                await WaitForScreenChangeAsync(remaining, cancellationToken).ConfigureAwait(false);
+                await signal.WaitAsync(TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds)), _screenClock, cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (TimeoutException)
             {
-                // The screen may have changed in the instant the wait timed out; re-check before settling.
-                if (Volatile.Read(ref _screenVersion) == version) return true;
+                // Recheck the timestamp in case output raced the quiet timer.
             }
         }
-    }
 
-    private Task WaitForScreenChangeAsync(TimeSpan timeout, CancellationToken cancellationToken)
-    {
-        Task signal;
-        lock (_signalGate)
-        {
-            signal = _screenChanged.Task;
-        }
-
-        return signal.WaitAsync(timeout, cancellationToken);
+        return Snapshot(request, afterVersion);
     }
 
     private void NotifyScreenChanged()
@@ -960,8 +987,21 @@ internal sealed class TerminalSession : IAsyncDisposable
         }
     }
 
-    private TerminalFrame CaptureFrame(TerminalSnapshotRequest request, bool trackBaseline = true)
+    private TerminalLaunchInfo? DescribeLaunch()
     {
+        if (_launch is not { } launch) return null;
+        var profile = launch.Profile;
+        return new TerminalLaunchInfo(
+            _workingDirectory, _options.MaxSessionsPerAgent, launch.Sandboxed,
+            profile?.HostRead, profile?.NetworkAllowed,
+            profile?.WritablePaths.Distinct(StringComparer.Ordinal).Take(12).ToArray(),
+            profile is null ? null : _policy.For(PermissionKind.Write).DenyAll || profile.WriteDeniedPaths is { Count: > 0 },
+            launch.TemporaryDirectory);
+    }
+
+    private TerminalFrame CaptureFrame(TerminalSnapshotRequest request)
+    {
+        var trackBaseline = request.TrackBaseline;
         var maximumCharacters = request.MaxCharacters ?? _options.MaxSnapshotCharacters;
         lock (_terminalGate)
         {
@@ -970,19 +1010,17 @@ internal sealed class TerminalSession : IAsyncDisposable
             var rows = _terminal.Rows;
             // A viewer frame is a complete redraw and owns no baseline: sharing the model
             // snapshot baseline would make the two consumers advance each other's diffs.
-            var baseline = trackBaseline ? _lastRowTexts ?? new string[rows] : new string[rows];
-            var full = request.Full is true || !trackBaseline || _lastRowTexts is null;
+            var baseline = trackBaseline && request.Full is not true ? _lastRowTexts : null;
             var cursorVisible = buffer.Y >= buffer.YDisp && _terminal.CursorVisible;
             var cursorRow = cursorVisible ? buffer.Y - buffer.YDisp : (int?)null;
-            var rowsChanged = new List<TerminalScreenRow>();
+            var changedCount = 0;
             var characterCount = 0;
             var truncated = false;
             var omitted = 0;
-            // Rows not delivered in a truncated frame keep their previous baseline so the next diff is stable;
-            // rows that are delivered (fully or truncated) update the baseline to exactly what the frame carried.
-            var currentRows = (string[])baseline.Clone();
+            var currentRows = new string?[rows];
             for (var row = 0; row < rows; row++)
             {
+                if (truncated && row != cursorRow) continue;
                 var line = buffer.GetLine(buffer.YDisp + row);
                 var text = line is null
                     ? string.Empty
@@ -992,7 +1030,6 @@ internal sealed class TerminalSession : IAsyncDisposable
                 {
                     // The budget is exhausted: only the cursor row is still delivered, truncated to the
                     // remaining budget (possibly empty), so the frame stays bounded and anchored.
-                    if (row != cursorRow) continue;
                     var remaining = Math.Max(0, maximumCharacters - characterCount);
                     text = text[..Math.Min(text.Length, remaining)];
                 }
@@ -1006,24 +1043,47 @@ internal sealed class TerminalSession : IAsyncDisposable
 
                 currentRows[row] = text;
                 characterCount += text.Length;
-                // A diff frame always carries the cursor row so the cursor's content window stays anchored.
-                if (full || row == cursorRow || !string.Equals(text, baseline[row], StringComparison.Ordinal))
-                    rowsChanged.Add(new TerminalScreenRow(row, text));
+                if (baseline is not null && !string.Equals(text, baseline[row], StringComparison.Ordinal))
+                    changedCount++;
             }
 
-            _lastRowTexts = trackBaseline ? currentRows : _lastRowTexts;
+            // The cursor anchor alone does not count as a change. Round half a screen up for odd heights.
+            var full = baseline is null || changedCount >= (rows + 1) / 2;
+            var lines = new List<TerminalScreenRow>(full ? rows : changedCount + 1);
+            for (var row = 0; row < rows; row++)
+            {
+                if (currentRows[row] is not { } text)
+                {
+                    // Only incremental frames inherit omitted rows from an earlier screen.
+                    if (!full) currentRows[row] = baseline?[row];
+                    continue;
+                }
 
-            var version = Volatile.Read(ref _screenVersion);
+                if (full || row == cursorRow || !string.Equals(text, baseline?[row], StringComparison.Ordinal))
+                    lines.Add(new TerminalScreenRow(row, text));
+            }
+
+            var version = _screenVersion;
+            long? baseVersion = full ? null : _baselineVersion;
+            if (trackBaseline)
+            {
+                _lastRowTexts = currentRows;
+                _baselineVersion = version;
+            }
+
             return new TerminalFrame(
                 version,
                 columns,
                 rows,
                 CaptureCursorLocked(buffer),
                 _terminal.IsAlternateBufferActive,
-                rowsChanged,
+                lines,
                 full,
                 truncated,
-                omitted);
+                omitted,
+                baseVersion,
+                _terminal.BracketedPasteMode,
+                full && trackBaseline ? DescribeLaunch() : null);
         }
     }
 
@@ -1197,8 +1257,7 @@ internal sealed class TerminalSession : IAsyncDisposable
     }
 
     /// <summary>Moves a starting session to idle without regressing a terminal state the
-    /// reaper may have already recorded while the spawn was still awaiting (a one-shot child
-    /// that completed, or a persistent child that faulted, during startup).</summary>
+    /// reaper may have already recorded during startup.</summary>
     private void SetStateIdleIfStarting()
     {
         lock (_stateGate)
@@ -1211,12 +1270,13 @@ internal sealed class TerminalSession : IAsyncDisposable
         NotifyViewChanged();
     }
 
-    private void MarkFaulted()
+    private void MarkFaulted(bool pumpFailed)
     {
         lock (_stateGate)
         {
             if (_state is TerminalSessionState.Completed or TerminalSessionState.Closing or TerminalSessionState.Closed)
                 return;
+            _pumpFailed = pumpFailed;
             _state = TerminalSessionState.Faulted;
             PublishStateLocked();
         }
@@ -1228,7 +1288,7 @@ internal sealed class TerminalSession : IAsyncDisposable
     {
         return new AgentToolException(
             "terminal_faulted",
-            $"The terminal session '{SessionId}' is faulted and requires an explicit restart or close.");
+            $"The terminal session '{SessionId}' lost its PTY. Inspect terminal_snapshot, then use terminal_close and terminal_run.");
     }
 
     private void ThrowIfDisposed()
@@ -1258,14 +1318,6 @@ internal sealed class TerminalSession : IAsyncDisposable
             UnauthorizedAccessException => "The operating system denied access to the shell executable or workspace.",
             _ => "The terminal process could not be started."
         };
-    }
-
-    private string GetWireState()
-    {
-        lock (_stateGate)
-        {
-            return GetWireStateLocked();
-        }
     }
 
     /// <summary>The wire state of the session. A one-shot command reports <c>running</c> while its child is

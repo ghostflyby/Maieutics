@@ -29,66 +29,53 @@ internal sealed class TerminalFunctions
                 (Func<string, AIFunctionArguments, bool?, int?, string?, bool?, CancellationToken, ValueTask<TerminalInputResult>>)
                 InputAsync,
                 "terminal_input",
-                "Sends a batch of input lines to the interactive terminal. Each line is either 't <text>' " +
-                "for raw text (no escape processing) or 'k <keys>' for key sequences in vim notation, for " +
-                "example k <Esc>, k 5<Down>, or k <C-c>. The keys include <CR>, <Esc>, <Tab>, <S-Tab>, <BS>, " +
-                "<Del>, <Ins>, <Space>, <Up>, <Down>, <Left>, <Right>, <Home>, <End>, <PageUp>, <PageDown>, " +
-                "<F1>-<F12>, C-<letter> controls such as <C-c> and <C-d>, <C-Space> (the NUL byte), and " +
-                "M-<letter>/A-<letter> meta keys. To type " +
-                "ordinary characters use 't ' lines; to enter ':' in a vim command, send k <Esc> then t :w " +
-                "then k <CR> separately. Returns the screen rows that changed since the last frame, plus the " +
-                "cursor and whether the program is drawing the alternate screen (vim, less, or a full-screen " +
-                "UI). The first call of a session returns the full screen; pass full=true to force a full snapshot. " +
-                "For IDE-backed builds/tests set saveWorkspace=true to save all workspace documents before " +
-                "sending input; a save failure sends no input."),
+                "Send ordered lines without waiting between them. 't text' sends ordinary UTF-8 input without Enter " +
+                "or paste protection. Consecutive t lines concatenate and may trigger completion. 'x text' adds Enter. " +
+                "Use 'k <Esc>', 'k <CR>', 'k <C-c>' or 'k 5<Down>' for keys. Use terminal_paste for editor text. " +
+                "If settled=false or only the input echoed, use terminal_snapshot with afterVersion=frame.version. " +
+                "See skill://maieutics-terminal for TUI examples."),
             CreateFunction(
                 (Func<string, AIFunctionArguments, string[]?, int?, bool?, int?, bool?, bool, CancellationToken, ValueTask<TerminalRunResult>>)
                 RunAsync,
                 "terminal_run",
-                "Starts a PTY session running an executable with arguments and returns its screen. Without " +
-                "timeout this creates a persistent interactive session (state 'idle'); pass timeout to run " +
-                "the program as a one-shot command. Set outsideSandbox=true to request approval " +
-                "for a command that must run outside the sandbox. Such a command cannot receive terminal input. " +
-                "A one-shot returns state 'completed' with the exitCode and final frame when " +
-                "it finishes in time, or state 'running' with sessionId as a live handle to poll with " +
-                "terminal_snapshot, feed input with terminal_input, interrupt with terminal_interrupt, or " +
-                "close with terminal_close; a running one-shot also returns taskUri, a " +
-                "task://terminal/... resource whose read_text snapshot shows its current status. The " +
-                "one-shot session reports 'completed' after the program exits. For IDE-backed builds/tests set " +
-                "saveWorkspace=true; all workspace documents must save successfully before the process is started."),
+                "Run an executable in the workspace. Pass timeout for a one-shot command. Timeout limits the wait, " +
+                "so a taskUri means the session remains available for inspection and terminal_close. " +
+                "Omit timeout for interactive programs. Check frame.launch for the initial directory, sandbox grants " +
+                "and session limit. If settled=false, request terminal_snapshot with afterVersion=frame.version. " +
+                "Use outsideSandbox with a timeout to request approval for a command without follow-up input. " +
+                "Release retained sessions with terminal_close, including after exit."),
             CreateFunction(
-                (Func<AIFunctionArguments, bool?, int?, string?, CancellationToken, ValueTask<TerminalSnapshotResult>>)
+                (Func<AIFunctionArguments, bool?, int?, string?, long?, CancellationToken, ValueTask<TerminalSnapshotResult>>)
                 SnapshotAsync,
                 "terminal_snapshot",
-                "Returns the current terminal screen as the rows that changed since the last frame. Pass " +
-                "full=true to get the complete screen. Use this after running commands that print more than " +
-                "one screenful, or to re-read the screen after a delay. Requires an existing session: the " +
-                "default session is created by the first terminal_input or terminal_paste."),
+                "Read an existing session, including after exit. Replace the screen on frame.full (first read, resize, " +
+                "buffer switch or at least half the rows changed). Otherwise apply rows to frame.baseVersion. " +
+                "Use full=true to resync. Pass afterVersion to wait briefly for output. " +
+                "An unchanged live screen after waiting returns settled=false. Check state for exit. Cursor shape is a hint."),
             CreateFunction(
                 (Func<string, AIFunctionArguments, bool?, int?, string?, bool?, CancellationToken, ValueTask<TerminalPasteResult>>)
                 PasteAsync,
                 "terminal_paste",
-                "Pastes multi-line text into the terminal. When the running program has enabled bracketed " +
-                "paste (as vim and modern line editors do), the text is wrapped in bracketed-paste markers so " +
-                "it is inserted literally without auto-indent mangling or being treated as key presses. " +
-                "For IDE-backed builds/tests set saveWorkspace=true; save failure sends no pasted text."),
+                "Prefer this for prose, code and multiline text in editors or REPLs. Check frame.bracketedPaste first. " +
+                "Without it the terminal receives raw text and newlines may execute commands. The result reports " +
+                "whether paste markers were used. If output is missing, use terminal_snapshot with afterVersion=frame.version."),
             CreateFunction(
                 (Func<AIFunctionArguments, string?, CancellationToken, ValueTask<TerminalCloseResult>>)CloseAsync,
                 "terminal_close",
-                "Closes a terminal session, gracefully closing the program and then force-killing it if it " +
-                "does not exit. Omit sessionId to close the default session."),
+                "Release a terminal slot and stop any remaining program. Returns state, exitCode or terminationSignal " +
+                "when known. Omit sessionId for the default session."),
             CreateFunction(
                 (Func<AIFunctionArguments, CancellationToken, ValueTask<TerminalInfo[]>>)ListAsync,
                 "terminal_list",
-                "Lists the terminal sessions owned by the current Agent session as an array of session " +
-                "infos, each with sessionId, state, kind, and exitCode."),
+                "List this agent's terminals with sessionId, launch program, kind, state, exitCode, screen version " +
+                "and alternateBuffer. Use terminal_close to release unused sessions."),
             CreateFunction(
                 (Func<AIFunctionArguments, bool?, int?, string?, CancellationToken, ValueTask<TerminalInterruptResult>>)
                 InterruptAsync,
                 "terminal_interrupt",
                 "Interrupts the running foreground program (Ctrl-C). An approved one-shot outside the sandbox " +
-                "is closed without writing input. Returns the screen after the interrupt settles. Requires an existing session; the default session is " +
-                "created by the first terminal_input or terminal_paste.")
+                "is closed without writing input. Requires an existing session. The default session starts " +
+                "on the first terminal_input or terminal_paste.")
         ];
     }
 
@@ -120,16 +107,16 @@ internal sealed class TerminalFunctions
 
     [Description("Sends a batch of input lines to the interactive terminal.")]
     private async ValueTask<TerminalInputResult> InputAsync(
-        [Description("Lines starting with 't ' (raw text) or 'k ' (vim-notation key sequences).")]
+        [Description("Use 't ' for text, 'x ' for text plus Enter, 'k ' for keys. Blank lines are ignored.")]
         string input,
         AIFunctionArguments arguments,
-        [Description("Whether to return the full screen instead of only the changed rows. Defaults to false.")]
+        [Description("Force a full screen. Otherwise the terminal chooses a full frame or changed rows.")]
         bool? full = null,
         [Description("The maximum characters the frame may carry, from 1 through 1048576. Defaults to the session limit.")]
         int? maxCharacters = null,
         [Description("An opaque session ID returned by terminal_run. Omit to use the lazy default session.")]
         string? sessionId = null,
-        [Description("For IDE-backed builds/tests set true: save all dirty workspace documents before starting/sending input. Any save failure prevents execution. Defaults to false.")]
+        [Description("Require a successful IDE workspace save before execution.")]
         bool? saveWorkspace = null,
         CancellationToken cancellationToken = default)
     {
@@ -156,11 +143,11 @@ internal sealed class TerminalFunctions
         string[]? argumentsList = null,
         [Description("The deadline in seconds, from 1 through 600. Omit to create a persistent interactive session.")]
         int? timeout = null,
-        [Description("Whether to return the full screen instead of only the changed rows. Defaults to false.")]
+        [Description("Force a full screen. Otherwise the terminal chooses a full frame or changed rows.")]
         bool? full = null,
         [Description("The maximum characters the frame may carry, from 1 through 1048576. Defaults to the session limit.")]
         int? maxCharacters = null,
-        [Description("For IDE-backed builds/tests set true: save all dirty workspace documents before starting/sending input. Any save failure prevents execution. Defaults to false.")]
+        [Description("Require a successful IDE workspace save before execution.")]
         bool? saveWorkspace = null,
         [Description("Request approval to run outside the sandbox. Requires a one-shot timeout.")]
         bool outsideSandbox = false,
@@ -192,29 +179,27 @@ internal sealed class TerminalFunctions
     }
 
     [Description("Returns the current terminal screen.")]
-    private ValueTask<TerminalSnapshotResult> SnapshotAsync(
+    private async ValueTask<TerminalSnapshotResult> SnapshotAsync(
         AIFunctionArguments arguments,
-        [Description("Whether to return the full screen instead of only the changed rows. Defaults to false.")]
+        [Description("Force a full screen. Otherwise the terminal chooses a full frame or changed rows.")]
         bool? full = null,
         [Description("The maximum characters the frame may carry, from 1 through 1048576. Defaults to the session limit.")]
         int? maxCharacters = null,
         [Description("An opaque session ID returned by terminal_run. Omit to use the default session.")]
         string? sessionId = null,
+        [Description("Wait up to the session settle timeout for a newer frame or exit. Omit for an immediate read.")]
+        long? afterVersion = null,
         CancellationToken cancellationToken = default)
     {
-        try
-        {
-            ValidateSnapshotRequest(maxCharacters);
-            cancellationToken.ThrowIfCancellationRequested();
-            return ValueTask.FromResult(_registry.Snapshot(
-                ProcessExecution.RequireOwner(arguments),
-                new TerminalSnapshotRequest(full, maxCharacters),
-                sessionId));
-        }
-        catch (Exception exception)
-        {
-            return ValueTask.FromException<TerminalSnapshotResult>(exception);
-        }
+        ValidateSnapshotRequest(maxCharacters);
+        if (afterVersion < 0)
+            throw new AgentToolException("terminal_invalid_arguments", "afterVersion must be nonnegative.");
+        cancellationToken.ThrowIfCancellationRequested();
+        var owner = ProcessExecution.RequireOwner(arguments);
+        var request = new TerminalSnapshotRequest(full, maxCharacters);
+        return afterVersion is { } version
+            ? await _registry.WaitForSnapshotAsync(owner, request, sessionId, version, cancellationToken).ConfigureAwait(false)
+            : _registry.Snapshot(owner, request, sessionId);
     }
 
     [Description("Pastes multi-line text into the terminal.")]
@@ -222,13 +207,13 @@ internal sealed class TerminalFunctions
         [Description("The text to paste. May contain newlines; must not contain escape bytes.")]
         string text,
         AIFunctionArguments arguments,
-        [Description("Whether to return the full screen instead of only the changed rows. Defaults to false.")]
+        [Description("Force a full screen. Otherwise the terminal chooses a full frame or changed rows.")]
         bool? full = null,
         [Description("The maximum characters the frame may carry, from 1 through 1048576. Defaults to the session limit.")]
         int? maxCharacters = null,
         [Description("An opaque session ID returned by terminal_run. Omit to use the lazy default session.")]
         string? sessionId = null,
-        [Description("For IDE-backed builds/tests set true: save all dirty workspace documents before starting/sending input. Any save failure prevents execution. Defaults to false.")]
+        [Description("Require a successful IDE workspace save before execution.")]
         bool? saveWorkspace = null,
         CancellationToken cancellationToken = default)
     {
@@ -270,7 +255,7 @@ internal sealed class TerminalFunctions
     [Description("Sends the terminal interrupt byte (Ctrl-C) to the foreground program.")]
     private async ValueTask<TerminalInterruptResult> InterruptAsync(
         AIFunctionArguments arguments,
-        [Description("Whether to return the full screen instead of only the changed rows. Defaults to false.")]
+        [Description("Force a full screen. Otherwise the terminal chooses a full frame or changed rows.")]
         bool? full = null,
         [Description("The maximum characters the frame may carry, from 1 through 1048576. Defaults to the session limit.")]
         int? maxCharacters = null,
@@ -293,6 +278,7 @@ internal sealed class TerminalFunctions
 [JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(int?))]
+[JsonSerializable(typeof(long?))]
 [JsonSerializable(typeof(bool?))]
 [JsonSerializable(typeof(TerminalInfo))]
 [JsonSerializable(typeof(TerminalInfo[]))]

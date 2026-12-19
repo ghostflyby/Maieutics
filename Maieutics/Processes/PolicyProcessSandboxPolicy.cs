@@ -81,6 +81,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             OperatingSystem.IsWindows(), ReadKernelSetting);
         var writableRoots = new List<string>();
         if (_workspaceRoot?.Invoke() is { Length: > 0 } workspaceRoot) writableRoots.Add(workspaceRoot);
+        if (OperatingSystem.IsMacOS()) writableRoots.Add("/tmp");
         if (_trustedProjectRoots?.Invoke() is { } projects) writableRoots.AddRange(projects);
         writableRoots.AddRange(settings.BuildCachePaths.Where(Directory.Exists));
         writableRoots.AddRange(Profiles().SelectMany(item => item.CacheRoots).Where(Directory.Exists));
@@ -194,9 +195,12 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             var argv = OperatingSystem.IsMacOS()
                 ? RenderSeatbelt(launcher, profile, executable, arguments, hasTerminal)
                 : RenderLinuxLaunch(launcher, profile, executable, arguments, temporaryDirectory);
-            return ProcessLaunchPlan.Launch(
-                argv, ProcessEnvironment.CaptureSandbox(policy, temporaryDirectory),
-                sandboxed: true, temporaryDirectory);
+            return new ProcessLaunchPlan.LaunchPlan(
+                argv, ProcessEnvironment.CaptureSandbox(policy, temporaryDirectory, hasTerminal),
+                true, temporaryDirectory)
+            {
+                Profile = profile
+            };
         }
         catch (Exception exception) when (exception is NotSupportedException or IOException or UnauthorizedAccessException)
         {
@@ -259,11 +263,9 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         EffectivePolicy policy, string executable, IReadOnlyList<string> arguments) =>
         new([executable, .. arguments], ProcessEnvironment.Capture(policy), false, null);
 
-    /// <summary>The sandbox scope for one spawn, derived from the session's own policy: the
-    /// child sees exactly the filesystem the session's read/write rules describe — the write
-    /// allows plus a fresh per-spawn temporary directory (the shared system temp stays
-    /// read-only), every read and write denial carried as an explicit sandbox deny rule
-    /// (deny-wins, invariant 20) — and networking only when the net rules carry no denial.</summary>
+    /// <summary>Derives the launch scope from the session policy and the private temporary
+    /// directory. Explicit read and write denials override grants. Networking requires an
+    /// unrestricted grant.</summary>
     internal static SandboxProfile Classify(
         EffectivePolicy policy,
         string executable,
@@ -450,7 +452,14 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             // Keep both spellings, including when an existing ancestor is a symlink but
             // the leaf does not exist yet.
             var physical = ResolveRealPath(lexical) ?? ResolveMissingSandboxPath(lexical);
-            foreach (var spelling in new[] { lexical, physical }.Distinct(StringComparer.Ordinal))
+            var spellings = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var name in new[] { lexical, physical })
+            {
+                spellings.Add(name);
+                if (MacTempAlias(name) is { } alias) spellings.Add(alias);
+                if (OperatingSystem.IsMacOS() && name == "/private") spellings.Add("/tmp");
+            }
+            foreach (var spelling in spellings)
             {
                 var literal = EscapeProfileLiteral(spelling);
                 foreach (var operation in operations)
@@ -458,6 +467,14 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                         .Append("\") (literal \"").Append(literal).Append("\"))");
             }
         }
+    }
+
+    private static string? MacTempAlias(string path)
+    {
+        if (!OperatingSystem.IsMacOS()) return null;
+        if (SandboxContains("/tmp", path)) return "/private" + path;
+        if (SandboxContains("/private/tmp", path)) return path["/private".Length..];
+        return null;
     }
 
     /// <summary>One granted path, in both of its spellings: the lexical path as the process
@@ -471,10 +488,23 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
     private static void AppendPathGrant(StringBuilder builder, string path, bool writable, bool trusted)
     {
         var lexical = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+        var alias = MacTempAlias(lexical);
+        if (alias is not null)
+        {
+            // Only the system prefix may change. Resolve the existing parent even for a future leaf.
+            var expected = SandboxContains("/tmp", lexical) ? alias : lexical;
+            var physical = ResolveRealPath(lexical) ?? ResolveMissingSandboxPath(lexical);
+            if (string.Equals(physical, expected, StringComparison.Ordinal))
+            {
+                AppendSpellingGrant(builder, lexical, writable);
+                AppendSpellingGrant(builder, alias, writable);
+                return;
+            }
+
+            if (!trusted) return;
+        }
+
         var resolved = ResolveRealPath(path) ?? lexical;
-        // The steering guard: a policy-derived grant may only resolve to itself or deeper
-        // inside its own spelling. Anything else means a symlink on the path redirects the
-        // grant elsewhere, and the grant is refused rather than widened.
         if (!trusted &&
             !string.Equals(resolved, lexical, StringComparison.Ordinal) &&
             !resolved.StartsWith(lexical + Path.DirectorySeparatorChar, StringComparison.Ordinal))

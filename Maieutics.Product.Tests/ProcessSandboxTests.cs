@@ -373,6 +373,45 @@ public sealed class ProcessSandboxTests : IDisposable
         Assert.DoesNotContain("(allow file-read* (subpath \"" + link, profileText, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("/tmp")]
+    [InlineData("/private/tmp")]
+    public void SeatbeltTempSubtreesCarryBothSpellingsWithoutFollowingPlantedLinks(string root)
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Skip("The system temp alias is specific to macOS.");
+
+        var name = $"maieutics-{Guid.NewGuid():N}";
+        var directory = Directory.CreateDirectory(Path.Combine(root, name));
+        try
+        {
+            var granted = Directory.CreateDirectory(Path.Combine(directory.FullName, "work")).FullName;
+            var link = Path.Combine(directory.FullName, "link");
+            Directory.CreateSymbolicLink(link, _workspace.Path);
+            var profile = new PolicyProcessSandboxPolicy.SandboxProfile(
+                [granted, link], [granted, link, Path.Combine(link, "future")],
+                [Path.Combine(granted, "private")], TrustedPaths: [], NetworkAllowed: false,
+                WriteDeniedPaths: [Path.Combine(granted, "readonly")]);
+
+            var rules = PolicyProcessSandboxPolicy.BuildSeatbeltProfile(profile);
+            foreach (var prefix in new[] { "/tmp", "/private/tmp" })
+            {
+                var parent = Path.Combine(prefix, name);
+                Assert.Contains($"(allow file-read* (subpath \"{parent}/work\")", rules);
+                Assert.Contains($"(allow file-write* (subpath \"{parent}/work\")", rules);
+                Assert.Contains($"(deny file-read* (subpath \"{parent}/work/private\")", rules);
+                Assert.Contains($"(deny file-write* (subpath \"{parent}/work/readonly\")", rules);
+                Assert.DoesNotContain($"(allow file-write* (subpath \"{parent}\")", rules);
+                Assert.DoesNotContain($"{parent}/link", rules);
+            }
+
+            Assert.DoesNotContain(_workspace.Path, rules);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void TheSeatbeltRendererCarriesTheOriginalArgvAfterTheSeparator()
     {

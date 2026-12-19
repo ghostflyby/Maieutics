@@ -22,6 +22,17 @@ public sealed class ProcessEnvironmentTests
     }
 
     [Fact]
+    public void SandboxedTerminalStateIsPrivateAndRespectsEnvironmentDenials()
+    {
+        var temporary = Path.Combine(Path.GetTempPath(), "terminal");
+        var defaults = ProcessEnvironment.CaptureSandbox(EffectivePolicy.Default, temporary, hasTerminal: true);
+        Assert.Equal(Path.Combine(temporary, "state"), Assert.Contains("XDG_STATE_HOME", defaults));
+        var policy = Build((PermissionKind.Env, new PermissionKindRules { Deny = ["XDG_STATE_HOME"] }));
+        var restricted = ProcessEnvironment.CaptureSandbox(policy, temporary, hasTerminal: true);
+        Assert.DoesNotContain("XDG_STATE_HOME", restricted.Keys);
+    }
+
+    [Fact]
     public void DefaultPolicyYieldsTheDefaultAllowlistWithTermPinned()
     {
         using var scope = new EnvironmentVariableScope(new Dictionary<string, string?>

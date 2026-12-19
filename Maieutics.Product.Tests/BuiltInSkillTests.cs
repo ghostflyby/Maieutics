@@ -17,7 +17,7 @@ public sealed class BuiltInSkillTests
             includeBuiltIns: true);
         var provider = new SkillResourceProvider(catalog);
         Assert.Equal(["maieutics-commands", "maieutics-plugin-authoring", "maieutics-rendering",
-            "maieutics-repl", "maieutics-workspace"], catalog.Current.Skills.Select(skill => skill.Name));
+            "maieutics-repl", "maieutics-terminal", "maieutics-workspace"], catalog.Current.Skills.Select(skill => skill.Name));
         foreach (var guide in catalog.Current.Skills)
         {
             Assert.Null(guide.BodyPath);
@@ -42,10 +42,11 @@ public sealed class BuiltInSkillTests
     public void RunContextControlsTheIndexWithoutInliningTheGuides()
     {
         var snapshot = new SkillCatalogSnapshot(BuiltInSkillSource.Load(), []);
-        var human = SkillPromptComposer.Compose(null, snapshot, new HashSet<string> { "read_text", "repl_execute" },
+        var human = SkillPromptComposer.Compose(null, snapshot, new HashSet<string> { "read_text", "repl_execute", "terminal_run" },
             AgentModelCapabilities.FunctionCalling, AgentOutputTargetKind.Human);
         Assert.NotNull(human);
         Assert.Contains("skill://maieutics-repl", human);
+        Assert.Contains("skill://maieutics-terminal", human);
         Assert.Contains("skill://maieutics-plugin-authoring", human);
         Assert.Contains("skill://maieutics-rendering", human);
         Assert.DoesNotContain("Deno.jupyter.display", human);
@@ -55,6 +56,7 @@ public sealed class BuiltInSkillTests
         Assert.Contains("skill://maieutics-workspace", child);
         Assert.DoesNotContain("skill://maieutics-rendering", child);
         Assert.DoesNotContain("skill://maieutics-repl", child);
+        Assert.DoesNotContain("skill://maieutics-terminal", child);
         Assert.DoesNotContain("skill://maieutics-plugin-authoring", child);
         var withoutTools = SkillPromptComposer.Compose(null, snapshot, target: AgentOutputTargetKind.Human);
         Assert.NotNull(withoutTools);

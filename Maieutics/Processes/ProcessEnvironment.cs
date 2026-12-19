@@ -73,13 +73,18 @@ internal static class ProcessEnvironment
     /// <summary>Points policy-admitted temporary-directory variables at the launch-owned
     /// directory for the Unix sandbox launchers. Values and names denied by the environment
     /// policy are never introduced.</summary>
-    internal static IReadOnlyDictionary<string, string?> CaptureSandbox(EffectivePolicy policy, string temporaryDirectory)
+    internal static IReadOnlyDictionary<string, string?> CaptureSandbox(
+        EffectivePolicy policy, string temporaryDirectory, bool hasTerminal = false)
     {
         var result = new Dictionary<string, string?>(
             Capture(policy), StringComparer.Ordinal);
-        foreach (var name in AllowedNames(policy, []))
+        foreach (var name in AllowedNames(policy, hasTerminal ? ["XDG_STATE_HOME"] : []))
+        {
             if (name is "TMPDIR" or "TMP" or "TEMP")
                 result[name] = temporaryDirectory;
+            else if (hasTerminal && name == "XDG_STATE_HOME")
+                result[name] = Path.Combine(temporaryDirectory, "state");
+        }
         return result;
     }
 

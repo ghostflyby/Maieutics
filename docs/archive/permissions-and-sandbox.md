@@ -27,11 +27,13 @@ Three permission presets govern workspace tools and the process sandbox. The Den
 | **Workspace-Write (Default)** | Read & write `<DataRoot>/workspaces` + mounted `projects/<name>`                              | Sandboxed with writable mounts for `<DataRoot>/workspaces`, mounted `projects/<name>`, and private temp dir | Off in sandbox by default; interactive prompt or explicit grant to enable | Prompt for destructive/high-risk operations (deletes, outside-workspace writes, outside-sandbox commands, destructive MCP/plugin tools)                                                     |
 | **Full-Access**               | Read & write workspace + mounted projects; configured host paths only when explicitly granted | Unsandboxed or full-write sandbox according to platform setting                                             | Allowed by default, subject to explicit deny rules                        | Destructive tools still prompt (`RequireForDestructive` defaults `true`); explicit `ToolApproval:Require` globs and plugin declaration approvals add prompts; read-only tools remain exempt |
 
+On macOS, `WorkspaceWrite` and `FullAccess` also grant sandboxed commands read and write access to `/tmp` (`/private/tmp`). The per-command `TMPDIR` remains private. When environment policy permits, sandboxed terminals use a private `XDG_STATE_HOME` under that directory until the session is released. Direct REPL and workspace file operations retain their own permission baselines.
+
 `WorkspaceWrite` and `FullAccess` permit sandboxed Git commands to update repository metadata. The model file tools protect `.git`. Instruction surfaces such as `AGENTS.md` and `.agents/**` require explicit instruction-surface permission. The Deno REPL applies the derived instruction write policy.
 
 The REPL broker maintains a separate network baseline for every preset, including `FullAccess`. It permits `jsr.io:443` for module loading and the local control transport (the configured loopback endpoint or the Unix socket and `localhost:80`). Other destinations require a separate REPL network grant.
 
-`FullAccess` grants network access to workspace tools, including `web_fetch`, and terminal processes by default. Explicit `net` denials take precedence. Access to a host path outside the workspace and its mounted projects requires an explicit `permissions.json` rule or session allowance.
+`FullAccess` grants network access to workspace tools, including `web_fetch`, and terminal processes by default. Explicit `net` denials take precedence. Access beyond the applicable baseline requires an explicit `permissions.json` rule or session allowance.
 
 ## 3. Unified Tool Approval Classification
 

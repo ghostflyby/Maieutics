@@ -56,6 +56,7 @@ import {
   type EncodeContext,
   getActiveRegistry,
   getActiveTransport,
+  getCodecState,
   openChannel,
   registerControlHandler,
   registerRelease,
@@ -600,6 +601,14 @@ const pendingByRefId = new Map<string, PendingEntry>();
 // still collectable (the dedupe must not pin the GC-release path).
 const identityByRefId = new Map<string, WeakRef<RemoteRef<unknown>>>();
 
+// Proxy identity spans registries, but only the registry that acquired a proxy owns its cleanup.
+const proxyRegistry = new WeakMap<RemoteRef<unknown>, DecodeContext["registry"]>();
+
+function trackProxy(ctx: DecodeContext, proxy: RemoteRef<unknown>): void {
+  const registry = getCodecState(ctx, remoteRefCodec, () => ctx.registry);
+  proxyRegistry.set(proxy, registry);
+}
+
 function createPendingProxy(
   refId: string,
   ctx: DecodeContext,
@@ -644,6 +653,7 @@ function createPendingProxy(
       return undefined;
     },
   });
+  trackProxy(ctx, proxy);
   entry.proxy = proxy;
   pendingByRefId.set(refId, entry);
   return proxy;
@@ -1081,23 +1091,19 @@ export const remoteRefCodec: Codec<RemoteRef<unknown>> = {
     const proxy = createRefProxy(channel, ctx.registry, refId, () => {
       identityByRefId.delete(refId);
     });
+    trackProxy(ctx, proxy);
     identityByRefId.set(refId, new WeakRef(proxy));
     return proxy;
   },
-  onRegistryFail(): void {
-    // failAll: every live entity of this context dies. The module-level
-    // identity table holds exactly the context's entities (pending or direct);
-    // open channels are closed by the registry's failAll() via registerChannel.
-    for (const weakRef of identityByRefId.values()) {
-      weakRef.deref()?.dispose();
+  onRegistryFail(registry: DecodeContext["registry"] | undefined): void {
+    if (!registry) return;
+    for (const [id, weakRef] of identityByRefId) {
+      const proxy = weakRef.deref();
+      if (!proxy) identityByRefId.delete(id);
+      else if (proxyRegistry.get(proxy) === registry) proxy.dispose();
     }
-    identityByRefId.clear();
     for (const entry of pendingByRefId.values()) {
-      for (const c of entry.calls) {
-        c.reject(new Error("Remote ref garbage-collected"));
-      }
-      entry.calls.length = 0;
+      if (entry.registry === registry) entry.proxy.dispose();
     }
-    pendingByRefId.clear();
   },
 };

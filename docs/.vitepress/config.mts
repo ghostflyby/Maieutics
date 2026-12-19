@@ -16,6 +16,7 @@ export default defineConfig({
         text: "Runtime guides",
         items: [
           { text: "Deno REPL", link: "/guides/repl" },
+          { text: "Interactive terminals", link: "/guides/terminal" },
           { text: "Rendering replies", link: "/guides/rendering" },
           { text: "Workspace resources", link: "/guides/workspace" },
           { text: "Management commands", link: "/guides/commands" },

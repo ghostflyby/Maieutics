@@ -5,6 +5,7 @@ using Maieutics.Execution;
 using Maieutics.Permissions;
 using Maieutics.Processes;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Maieutics.Product.Tests;
 
@@ -48,7 +49,8 @@ public sealed class TerminalSessionTests
         TerminalSessionKind kind,
         string executable,
         IReadOnlyList<string> launchArguments,
-        EffectivePolicy policy)
+        EffectivePolicy policy,
+        TimeProvider? screenClock = null)
     {
         var options = TestOptions();
         if (kind == TerminalSessionKind.OneShot) options.SettleTimeout = TimeSpan.FromSeconds(5);
@@ -63,7 +65,8 @@ public sealed class TerminalSessionTests
             options,
             new FakeTerminalProcessFactory(process),
             NullLogger<TerminalSession>.Instance,
-            TestPermissionPolicies.ProcessSandboxOff());
+            TestPermissionPolicies.ProcessSandboxOff(),
+            screenClock: screenClock);
     }
 
     [Fact(Timeout = 10_000)]
@@ -330,19 +333,81 @@ public sealed class TerminalSessionTests
         Assert.Contains(changed.Frame.Lines, row => row.Row == 3); // the new cursor row is included too
     }
 
-    [Fact(Timeout = 10_000)]
-    public async Task AlternateBufferIsReported()
+    [Theory(Timeout = 10_000)]
+    [InlineData(10, 4, false)]
+    [InlineData(10, 5, true)]
+    [InlineData(9, 4, false)]
+    [InlineData(9, 5, true)]
+    public async Task HalfTheViewportTriggersAFullFrame(int height, int changed, bool full)
     {
         var fake = new FakeTerminalProcess();
         await using var session = CreateSession(fake);
-        await session.StartAsync(TestContext.Current.CancellationToken);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        Assert.True(session.TryResize(40, height));
+        var request = new TerminalSnapshotRequest();
+        var first = session.Snapshot(request).Frame;
+        fake.Emit(string.Concat(Enumerable.Repeat("text\r\n", changed)));
+        await session.WaitForScreenVersionAsync(first.Version + 1, token);
 
-        var before = session.ScreenVersion;
-        fake.Emit("\x1b[?1049h");
-        await session.WaitForScreenVersionAsync(before + 1, TestContext.Current.CancellationToken);
+        var frame = session.Snapshot(request).Frame;
+        Assert.Equal(full, frame.Full);
+        if (full) Assert.Null(frame.BaseVersion);
+        else Assert.Equal(first.Version, frame.BaseVersion);
+        Assert.Equal(Enumerable.Range(0, full ? height : changed + 1), frame.Lines.Select(line => line.Row));
 
-        var frame = session.Snapshot(new TerminalSnapshotRequest()).Frame;
-        Assert.True(frame.AlternateBuffer);
+        var next = session.Snapshot(request).Frame;
+        Assert.False(next.Full);
+        Assert.Equal(frame.Version, next.BaseVersion);
+        Assert.Equal(changed, Assert.Single(next.Lines).Row);
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task AutomaticFullFrameHonorsTheBudgetAndDropsOmittedRowsFromTheBaseline()
+    {
+        var fake = new FakeTerminalProcess();
+        await using var session = CreateSession(fake);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        fake.Emit("\x1b[9;1Htail");
+        await session.WaitForScreenVersionAsync(1, token);
+        var first = session.Snapshot(new TerminalSnapshotRequest()).Frame;
+        fake.Emit("\x1b[Ha\r\nb\r\nc\r\nd\r\ne\r\nextra");
+        await session.WaitForScreenVersionAsync(first.Version + 1, token);
+        var limited = session.Snapshot(new TerminalSnapshotRequest(MaxCharacters: 5)).Frame;
+        Assert.True(limited.Full);
+        Assert.True(limited.Truncated);
+        Assert.Null(limited.BaseVersion);
+        Assert.Equal(5, limited.Lines.Sum(line => line.Text.Length));
+        var expanded = session.Snapshot(new TerminalSnapshotRequest()).Frame;
+        Assert.Contains(expanded.Lines, line => line.Text == "tail");
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task SwitchingBuffersResetsOnlyTheNextModelFrameInEitherDirection()
+    {
+        var fake = new FakeTerminalProcess();
+        await using var session = CreateSession(fake);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        var request = new TerminalSnapshotRequest();
+        Assert.False(session.Snapshot(request).Frame.AlternateBuffer);
+
+        foreach (var alternate in new[] { true, false })
+        {
+            var before = session.ScreenVersion;
+            fake.Emit(alternate ? "\x1b[?1049h" : "\x1b[?1049l");
+            await session.WaitForScreenVersionAsync(before + 1, token);
+            Assert.Equal(alternate, session.CaptureViewFrame().AlternateBuffer);
+            var frame = session.Snapshot(request).Frame;
+            Assert.True(frame.Full);
+            Assert.Null(frame.BaseVersion);
+            Assert.Equal(alternate, frame.AlternateBuffer);
+            Assert.Equal(Enumerable.Range(0, frame.Rows), frame.Lines.Select(line => line.Row));
+            var unchanged = session.Snapshot(request).Frame;
+            Assert.False(unchanged.Full);
+            Assert.Equal(frame.Version, unchanged.BaseVersion);
+        }
     }
 
     [Fact(Timeout = 10_000)]
@@ -522,15 +587,161 @@ public sealed class TerminalSessionTests
     }
 
     [Fact(Timeout = 10_000)]
-    public async Task ExitedEventFaultsAnIdleSession()
+    public async Task PersistentExitPreservesTheScreenAndRejectsFurtherWrites()
     {
         var fake = new FakeTerminalProcess();
         await using var session = CreateSession(fake);
-        await session.StartAsync(TestContext.Current.CancellationToken);
-
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        fake.Emit("done\r\n");
         fake.RaiseExited(0);
+        fake.EndOfOutput();
+        await session.WaitForScreenVersionAsync(1, token);
+        var request = new TerminalSnapshotRequest();
+        var final = session.Snapshot(request);
+        Assert.Equal("completed", final.State);
+        Assert.Equal(0, final.ExitCode);
+        Assert.Contains(final.Frame.Lines, row => row.Text == "done");
+        var rejected = await Assert.ThrowsAsync<AgentToolException>(() =>
+            session.ExecuteInputAsync(TerminalInputBatchParser.Parse("x pwd"), request, token));
+        Assert.Equal("terminal_session_completed", rejected.Code);
+        Assert.Contains("terminal_close", rejected.Message);
+        Assert.Contains("terminal_run", rejected.Message);
+        await Assert.ThrowsAsync<AgentToolException>(() => session.PasteAsync("text", request, token));
+        Assert.Empty(fake.HexWrites);
+    }
 
-        await WaitForStateAsync(session, "faulted", TestContext.Current.CancellationToken);
+    [Fact(Timeout = 10_000)]
+    public async Task ReaperConfirmsExitAfterEarlyEof()
+    {
+        var fake = new FakeTerminalProcess();
+        await using var session = CreateSession(fake);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        fake.EndOfOutput();
+        await WaitForStateAsync(session, "faulted", token);
+        fake.RaiseExited(7);
+        Assert.Equal("completed", session.GetSnapshot().State);
+        Assert.Equal(7, session.GetSnapshot().ExitCode);
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task ViewerWritesAndInterruptsLeaveModelChangesUnread()
+    {
+        var fake = new FakeTerminalProcess();
+        await using var session = CreateSession(fake);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        var first = session.Snapshot(new TerminalSnapshotRequest());
+        Assert.Null(first.Frame.BaseVersion);
+        fake.Emit("user output\r\n");
+        await session.WaitForScreenVersionAsync(first.Frame.Version + 1, token);
+        await session.ExecuteInputAsync(TerminalInputBatchParser.Parse("x pwd"), TerminalSnapshotRequest.Viewer, token);
+        await session.InterruptAsync(TerminalSnapshotRequest.Viewer, token);
+        var next = session.Snapshot(new TerminalSnapshotRequest());
+        Assert.Equal(first.Frame.Version, next.Frame.BaseVersion);
+        Assert.Contains(next.Frame.Lines, row => row.Text == "user output");
+        Assert.Equal(["7077640D", "03"], fake.HexWrites);
+    }
+
+    private sealed class ScreenClock : TimeProvider
+    {
+        private readonly FakeTimeProvider _clock = new();
+        private readonly Channel<TimeSpan> _timers = Channel.CreateUnbounded<TimeSpan>();
+
+        public override long TimestampFrequency => _clock.TimestampFrequency;
+        public override long GetTimestamp() => _clock.GetTimestamp();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = _clock.CreateTimer(callback, state, dueTime, period);
+            _timers.Writer.TryWrite(dueTime);
+            return timer;
+        }
+
+        internal ValueTask<TimeSpan> NextTimerAsync(CancellationToken token) => _timers.Reader.ReadAsync(token);
+        internal void Advance(TimeSpan elapsed) => _clock.Advance(elapsed);
+    }
+
+    [Theory(Timeout = 10_000)]
+    [InlineData("input")]
+    [InlineData("paste")]
+    [InlineData("interrupt")]
+    public async Task WritesWaitForFreshOutputEvenAfterAQuietPrompt(string operation)
+    {
+        var clock = new ScreenClock();
+        var fake = new FakeTerminalProcess();
+        var token = TestContext.Current.CancellationToken;
+        await using var session = CreateSession(fake, TerminalSessionKind.Persistent, "sh", [], EffectivePolicy.Default, clock);
+        await session.StartAsync(token);
+        fake.Emit("prompt> ");
+        await session.WaitForScreenVersionAsync(1, token);
+        var budget = TestOptions().SettleTimeout;
+        clock.Advance(budget);
+        var request = new TerminalSnapshotRequest();
+        var prompt = session.Snapshot(request);
+        Assert.True(prompt.Settled);
+
+        var pending = WriteAsync(session, operation, request, token);
+        Assert.Equal(budget, await clock.NextTimerAsync(token));
+        clock.Advance(budget / 2);
+        Assert.False(pending.IsCompleted);
+        fake.Emit("\r\ndone\r\n");
+        var quiet = await clock.NextTimerAsync(token);
+        Assert.True(quiet < budget / 2);
+        clock.Advance(quiet);
+        var result = await pending;
+        Assert.True(result.Settled);
+        Assert.True(result.Frame.Version > prompt.Frame.Version);
+        Assert.Contains(result.Frame.Lines, row => row.Text == "done");
+
+        var silent = WriteAsync(session, operation, request, token);
+        clock.Advance(await clock.NextTimerAsync(token));
+        var unchanged = await silent;
+        Assert.False(unchanged.Settled);
+        Assert.Equal(result.Frame.Version, unchanged.Frame.Version);
+
+        static async Task<(bool Settled, TerminalFrame Frame)> WriteAsync(
+            TerminalSession activeSession,
+            string operation,
+            TerminalSnapshotRequest request,
+            CancellationToken token)
+        {
+            if (operation == "paste")
+            {
+                var paste = await activeSession.PasteAsync("hello", request, token);
+                return (paste.Settled, paste.Frame);
+            }
+
+            if (operation == "interrupt")
+            {
+                var interrupt = await activeSession.InterruptAsync(request, token);
+                return (interrupt.Settled, interrupt.Frame);
+            }
+
+            var input = await activeSession.ExecuteInputAsync(TerminalInputBatchParser.Parse("x pwd"), request, token);
+            return (input.Settled, input.Frame);
+        }
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task VersionWaitObservesBracketedPasteBeforeWriting()
+    {
+        var fake = new FakeTerminalProcess();
+        await using var session = CreateSession(fake, TerminalSessionKind.OneShot, "editor", []);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        var request = new TerminalSnapshotRequest();
+        var wait = session.WaitForSnapshotAsync(request, session.ScreenVersion, token);
+        fake.Emit("\u001b[?2004hready");
+        var screen = await wait;
+        Assert.True(screen.Frame.BracketedPaste);
+        Assert.True(screen.Settled);
+        var pending = session.PasteAsync("a\nb", request, token);
+        fake.Emit("pasted");
+        var paste = await pending;
+        Assert.True(paste.Bracketed);
+        Assert.Equal("1B5B3230307E610A621B5B3230317E", Assert.Single(fake.HexWrites));
     }
 
     [Fact(Timeout = 10_000)]

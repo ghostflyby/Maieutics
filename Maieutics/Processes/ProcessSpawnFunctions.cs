@@ -140,14 +140,10 @@ internal sealed class ProcessSpawnFunctions
                     "An argument contains a NUL character.");
         }
 
-        // The spawn surface's baseline matches the model-tool posture (the workspace root and
-        // every mounted project root are readable and writable): a sandboxed child must at least
-        // resolve its own working directory, and a build tool that cannot write its tree is
-        // useless — configuration denials subtract from the baseline as everywhere else.
         var snapshot = _workspace.Capture();
         var root = snapshot.RootPath;
         var workingDirectory = cwd is null ? root : ResolveAuthorizedWorkingDirectory(cwd, snapshot);
-        var policy = _acquirer.Acquire(WorkspacePermissionSurface.ModelToolBaseline(snapshot, _acquirer.Preset), session);
+        var policy = _acquirer.Acquire(WorkspacePermissionSurface.ProcessBaseline(snapshot, _acquirer.Preset), session);
         var launch = await _execution.PrepareAsync(
             policy, executable, requestedArguments, workingDirectory, "process_spawn", "process_spawn_denied",
             session, outsideSandbox, reviewable: stdinBytes.Length == 0, cancellationToken,

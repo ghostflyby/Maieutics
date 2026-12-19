@@ -146,10 +146,32 @@ public sealed class TerminalRegistryTests
         Assert.Matches("^[0-9a-f]{32}$", first.SessionId);
         Assert.NotEqual(first.SessionId, second.SessionId);
         Assert.Equal("idle", first.State);
-        Assert.Equal(2, registry.List(owner).Count());
+        Assert.False(first.Settled);
+        var launch = Assert.IsType<TerminalLaunchInfo>(first.Frame.Launch);
+        Assert.Equal(2, launch.MaxSessions);
+        Assert.False(launch.Sandboxed);
+        var listed = registry.List(owner);
+        Assert.Equal(["sh", "sh"], listed.Select(entry => entry.Program));
 
         Assert.Equal("terminal_session_limit", (await Assert.ThrowsAnyAsync<AgentToolException>(
             async () => { await RunAsync(registry, owner, TestContext.Current.CancellationToken); })).Code);
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task PersistentStartupReturnsEarlyExitAndFinalOutput()
+    {
+        var process = new FakeTerminalProcess();
+        process.Emit("finished\r\n");
+        process.EndOfOutput();
+        process.RaiseExited(12);
+        await using var registry = CreateRegistry(process);
+        var owner = AgentSessionId.Create();
+        var result = await RunAsync(registry, owner, TestContext.Current.CancellationToken);
+        Assert.True(result.Settled);
+        Assert.Equal("completed", result.State);
+        Assert.Equal(12, result.ExitCode);
+        Assert.Contains(result.Frame.Lines, row => row.Text == "finished");
+        Assert.Equal(result.SessionId, Assert.Single(registry.List(owner)).SessionId);
     }
 
     [Fact(Timeout = 10_000)]
@@ -160,9 +182,10 @@ public sealed class TerminalRegistryTests
         var owner = AgentSessionId.Create();
 
         var created = await RunAsync(registry, owner, TestContext.Current.CancellationToken);
+        process.RaiseSignaled(15);
         var closed = await registry.CloseAsync(owner, created.SessionId, TestContext.Current.CancellationToken);
 
-        Assert.Equal(new TerminalCloseResult(), closed);
+        Assert.Equal(new TerminalCloseResult("closed", null, 15), closed);
         Assert.Empty(registry.List(owner));
     }
 

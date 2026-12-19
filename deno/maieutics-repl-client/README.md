@@ -23,6 +23,10 @@ Validation: `deno task check` and `deno task test`.
 
 ## Deno permissions
 
+Terminal calls use the existing control channel. The kernel applies process sandbox grants to the
+PTY child, including its private temporary directory and policy-admitted `XDG_STATE_HOME`. The REPL
+client needs no additional filesystem or environment access for terminal operations.
+
 Use explicit allowlists when the module runs standalone:
 
 - Unix: `--allow-env=MAIEUTICS_REPL_IPC,MAIEUTICS_REPL_CLIENT,MAIEUTICS_REPL_SESSION`,

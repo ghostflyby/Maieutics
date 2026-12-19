@@ -70,6 +70,28 @@ public sealed class TerminalInputParserTests
     }
 
     [Fact]
+    public void BlankLinesAndCrLfPreservePayloadsAndSourceLineNumbers()
+    {
+        var batch = TerminalInputBatchParser.Parse("\r\nt  hi \r\n \t\r\nx pwd\r\n");
+        Assert.Collection(batch.Operations,
+            item => Assert.Equal(new TerminalTextOperation(2, " hi "), Assert.IsType<TerminalTextOperation>(item)),
+            item => Assert.Equal(new TerminalTextOperation(4, "pwd\r"), Assert.IsType<TerminalTextOperation>(item)));
+        Assert.Throws<AgentToolException>(() => TerminalInputBatchParser.Parse(" \r\n\t\n"));
+        Assert.Throws<AgentToolException>(() => TerminalInputBatchParser.Parse("x a\rb"));
+    }
+
+    [Theory]
+    [InlineData("k i")]
+    [InlineData("k <i>")]
+    public void LiteralKeysSuggestTheTextOperation(string line)
+    {
+        var error = Assert.Throws<AgentToolException>(() => TerminalInputBatchParser.Parse("t a\n\n" + line));
+        Assert.Contains("line 3", error.Message);
+        Assert.Contains("t i", error.Message);
+        Assert.Contains("<C-i>", error.Message);
+    }
+
+    [Fact]
     public void TrailingNewlineDoesNotCreateAnErrorLine()
     {
         var batch = TerminalInputBatchParser.Parse("t hello\n");

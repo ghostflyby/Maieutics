@@ -39,6 +39,8 @@ internal abstract record ProcessLaunchPlan
         bool Sandboxed,
         string? TemporaryDirectory) : ProcessLaunchPlan
     {
+        internal PolicyProcessSandboxPolicy.SandboxProfile? Profile { get; init; }
+
         internal bool AllowsTerminalInput { get; init; } = true;
 
         internal bool RequiresLiveLauncherThread => OperatingSystem.IsLinux() && Sandboxed;

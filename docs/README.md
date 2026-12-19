@@ -5,6 +5,7 @@ Usage guides and Plugin SDK API reference for Maieutics.
 ## Runtime guides
 
 - [Deno REPL](guides/repl.md)
+- [Interactive terminals](guides/terminal.md)
 - [Rendering replies](guides/rendering.md)
 - [Workspace resources](guides/workspace.md)
 - [Management commands](guides/commands.md)

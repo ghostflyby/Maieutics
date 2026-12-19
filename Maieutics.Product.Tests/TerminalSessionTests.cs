@@ -522,15 +522,79 @@ public sealed class TerminalSessionTests
     }
 
     [Fact(Timeout = 10_000)]
-    public async Task ExitedEventFaultsAnIdleSession()
+    public async Task PersistentExitPreservesTheScreenAndRejectsFurtherWrites()
     {
         var fake = new FakeTerminalProcess();
         await using var session = CreateSession(fake);
-        await session.StartAsync(TestContext.Current.CancellationToken);
-
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        fake.Emit("done\r\n");
         fake.RaiseExited(0);
+        fake.EndOfOutput();
+        await session.WaitForScreenVersionAsync(1, token);
+        var request = new TerminalSnapshotRequest();
+        var final = session.Snapshot(request);
+        Assert.Equal("completed", final.State);
+        Assert.Equal(0, final.ExitCode);
+        Assert.Contains(final.Frame.Lines, row => row.Text == "done");
+        var rejected = await Assert.ThrowsAsync<AgentToolException>(() =>
+            session.ExecuteInputAsync(TerminalInputBatchParser.Parse("x pwd"), request, token));
+        Assert.Equal("terminal_session_completed", rejected.Code);
+        Assert.Contains("terminal_close", rejected.Message);
+        Assert.Contains("terminal_run", rejected.Message);
+        await Assert.ThrowsAsync<AgentToolException>(() => session.PasteAsync("text", request, token));
+        Assert.Empty(fake.HexWrites);
+    }
 
-        await WaitForStateAsync(session, "faulted", TestContext.Current.CancellationToken);
+    [Fact(Timeout = 10_000)]
+    public async Task ReaperConfirmsExitAfterEarlyEof()
+    {
+        var fake = new FakeTerminalProcess();
+        await using var session = CreateSession(fake);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        fake.EndOfOutput();
+        await WaitForStateAsync(session, "faulted", token);
+        fake.RaiseExited(7);
+        Assert.Equal("completed", session.GetSnapshot().State);
+        Assert.Equal(7, session.GetSnapshot().ExitCode);
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task ViewerWritesAndInterruptsLeaveModelChangesUnread()
+    {
+        var fake = new FakeTerminalProcess();
+        await using var session = CreateSession(fake);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        var first = session.Snapshot(new TerminalSnapshotRequest());
+        Assert.Null(first.Frame.BaseVersion);
+        fake.Emit("user output\r\n");
+        await session.WaitForScreenVersionAsync(first.Frame.Version + 1, token);
+        await session.ExecuteInputAsync(TerminalInputBatchParser.Parse("x pwd"), TerminalSnapshotRequest.Viewer, token);
+        await session.InterruptAsync(TerminalSnapshotRequest.Viewer, token);
+        var next = session.Snapshot(new TerminalSnapshotRequest());
+        Assert.Equal(first.Frame.Version, next.Frame.BaseVersion);
+        Assert.Contains(next.Frame.Lines, row => row.Text == "user output");
+        Assert.Equal(["7077640D", "03"], fake.HexWrites);
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task VersionWaitObservesBracketedPasteBeforeWriting()
+    {
+        var fake = new FakeTerminalProcess();
+        await using var session = CreateSession(fake, TerminalSessionKind.OneShot, "editor", []);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        var request = new TerminalSnapshotRequest();
+        var wait = session.WaitForSnapshotAsync(request, session.ScreenVersion, token);
+        fake.Emit("\u001b[?2004hready");
+        var screen = await wait;
+        Assert.True(screen.Frame.BracketedPaste);
+        Assert.True(screen.Settled);
+        var paste = await session.PasteAsync("a\nb", request, token);
+        Assert.True(paste.Bracketed);
+        Assert.Equal("1B5B3230307E610A621B5B3230317E", Assert.Single(fake.HexWrites));
     }
 
     [Fact(Timeout = 10_000)]

@@ -69,10 +69,6 @@ internal sealed class TerminalRegistry(
         bool outsideSandbox = false,
         AgentToolContext? run = null)
     {
-        // Without a timeout this starts a persistent session and returns immediately (the terminal_run
-        // creation mode); with a timeout it runs a one-shot command through the deadline path. One-shot
-        // sessions get a Guid id so they never occupy the lazy default slot; persistent sessions from
-        // terminal_run also get a Guid id and are listed like any explicitly created session.
         var kind = timeout.HasValue ? TerminalSessionKind.OneShot : TerminalSessionKind.Persistent;
         var workspaceSnapshot = workspace.Capture();
         var workingDirectory = workspaceSnapshot.RootPath;
@@ -112,11 +108,7 @@ internal sealed class TerminalRegistry(
                 throw;
             }
 
-            // A timed-out one-shot stays registered: the result carries the session id as the
-            // pollable handle and the task URI as its readable snapshot (ADR 0028). A settled
-            // one-shot has exited and captured its result, so nothing else can ever use the
-            // session again — remove it instead of leaking a dead PTY against
-            // MaxSessionsPerAgent.
+            // Retain the handle if the child or its output stream outlives the wait.
             if (result.Settled)
             {
                 await RemoveAndDisposeAsync(ownerSessionId, session).ConfigureAwait(false);
@@ -135,19 +127,15 @@ internal sealed class TerminalRegistry(
         try
         {
             await session.StartAsync(cancellationToken).ConfigureAwait(false);
+            var snapshot = await session.WaitForSnapshotAsync(snapshotRequest, 0, cancellationToken).ConfigureAwait(false);
+            return new TerminalRunResult(session.SessionId, snapshot.State, snapshot.ExitCode,
+                snapshot.Settled, snapshot.Frame);
         }
         catch
         {
             await RemoveAndDisposeAsync(ownerSessionId, session).ConfigureAwait(false);
             throw;
         }
-        var snapshot = session.GetSnapshot();
-        return new TerminalRunResult(
-            snapshot.SessionId,
-            snapshot.State,
-            null,
-            true,
-            session.Snapshot(snapshotRequest).Frame);
     }
 
     /// <summary>Lists every Agent session's timed-out one-shots as task-resource handles
@@ -335,6 +323,12 @@ internal sealed class TerminalRegistry(
         return session.Snapshot(snapshotRequest);
     }
 
+    internal Task<TerminalSnapshotResult> WaitForSnapshotAsync(
+        AgentSessionId ownerSessionId, TerminalSnapshotRequest request, string? sessionId,
+        long afterVersion, CancellationToken cancellationToken) =>
+        GetExisting(ownerSessionId, ResolveSessionId(sessionId))
+            .WaitForSnapshotAsync(request, afterVersion, cancellationToken);
+
     internal async Task<TerminalInterruptResult> InterruptAsync(
         AgentSessionId ownerSessionId,
         TerminalSnapshotRequest snapshotRequest,
@@ -377,7 +371,7 @@ internal sealed class TerminalRegistry(
             Remove(ownerSessionId, resolvedSessionId, session);
         }
 
-        return new TerminalCloseResult();
+        return session.GetCloseResult();
     }
 
     /// <summary>Releases a failed or finished session. Removes its slot under the lock
@@ -444,7 +438,8 @@ internal sealed class TerminalRegistry(
             if (owned.Count >= options.MaxSessionsPerAgent)
                 throw new AgentToolException(
                     "terminal_session_limit",
-                    $"An Agent session may own at most {options.MaxSessionsPerAgent} terminal sessions.");
+                    $"An Agent session may own at most {options.MaxSessionsPerAgent} terminal sessions. " +
+                    "Use terminal_list and release unused sessions with terminal_close.");
 
             var created = new TerminalSession(
                 sessionId,

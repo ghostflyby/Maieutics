@@ -195,9 +195,12 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             var argv = OperatingSystem.IsMacOS()
                 ? RenderSeatbelt(launcher, profile, executable, arguments, hasTerminal)
                 : RenderLinuxLaunch(launcher, profile, executable, arguments, temporaryDirectory);
-            return ProcessLaunchPlan.Launch(
-                argv, ProcessEnvironment.CaptureSandbox(policy, temporaryDirectory),
-                sandboxed: true, temporaryDirectory);
+            return new ProcessLaunchPlan.LaunchPlan(
+                argv, ProcessEnvironment.CaptureSandbox(policy, temporaryDirectory, hasTerminal),
+                true, temporaryDirectory)
+            {
+                Profile = profile
+            };
         }
         catch (Exception exception) when (exception is NotSupportedException or IOException or UnauthorizedAccessException)
         {

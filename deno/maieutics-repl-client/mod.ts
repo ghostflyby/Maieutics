@@ -221,6 +221,18 @@ export interface TerminalRunOptions {
 /** Matches the kernel's TerminalFrame record (camelCase JSON). */
 export interface TerminalFrame {
   version: number;
+  baseVersion?: number;
+  bracketedPaste: boolean;
+  launch?: {
+    workingDirectory: string;
+    maxSessions: number;
+    sandboxed: boolean;
+    hostRead?: boolean;
+    networkAllowed?: boolean;
+    writeGrants?: string[];
+    hasWriteDenials?: boolean;
+    temporaryDirectory?: string;
+  };
   columns: number;
   rows: number;
   cursor: {
@@ -250,7 +262,12 @@ export interface ReplTerminal {
   ): Promise<TerminalInputResultJson>;
   snapshot(
     sessionId?: string,
-    options?: { full?: boolean; maxCharacters?: number; signal?: AbortSignal },
+    options?: {
+      full?: boolean;
+      maxCharacters?: number;
+      afterVersion?: number;
+      signal?: AbortSignal;
+    },
   ): Promise<TerminalSnapshotResultJson>;
   paste(
     sessionId: string,
@@ -264,7 +281,7 @@ export interface ReplTerminal {
   close(
     sessionId?: string,
     options?: { signal?: AbortSignal },
-  ): Promise<Record<string, never>>;
+  ): Promise<TerminalCloseResultJson>;
   list(options?: { signal?: AbortSignal }): Promise<TerminalInfoJson[]>;
 }
 
@@ -280,6 +297,8 @@ export interface TerminalRunResultJson {
 
 /** Matches Maieutics.Execution.TerminalInputResult serialized as camelCase JSON. */
 export interface TerminalInputResultJson {
+  state: string;
+  exitCode?: number;
   executedLines: number;
   failedLine?: number;
   settled: boolean;
@@ -288,12 +307,16 @@ export interface TerminalInputResultJson {
 
 /** Matches Maieutics.Execution.TerminalSnapshotResult serialized as camelCase JSON. */
 export interface TerminalSnapshotResultJson {
+  state: string;
+  settled: boolean;
   exitCode?: number;
   frame: TerminalFrame;
 }
 
 /** Matches Maieutics.Execution.TerminalPasteResult serialized as camelCase JSON. */
 export interface TerminalPasteResultJson {
+  state: string;
+  exitCode?: number;
   bracketed: boolean;
   settled: boolean;
   frame: TerminalFrame;
@@ -301,13 +324,24 @@ export interface TerminalPasteResultJson {
 
 /** Matches Maieutics.Execution.TerminalInterruptResult serialized as camelCase JSON. */
 export interface TerminalInterruptResultJson {
+  state: string;
+  exitCode?: number;
   settled: boolean;
   frame: TerminalFrame;
+}
+
+export interface TerminalCloseResultJson {
+  state: string;
+  exitCode?: number;
+  terminationSignal?: number;
 }
 
 /** Matches Maieutics.Execution.TerminalInfo serialized as camelCase JSON. */
 export interface TerminalInfoJson {
   sessionId: string;
+  program: string;
+  version: number;
+  alternateBuffer: boolean;
   state: string;
   kind: string;
   exitCode?: number;
@@ -1067,6 +1101,7 @@ function createTerminal(tools: ReplTools): ReplTerminal {
     snapshot: (sessionId, options) =>
       invoke("terminal_snapshot", {
         sessionId,
+        ...(options?.afterVersion !== undefined ? { afterVersion: options.afterVersion } : {}),
         ...(options?.full ? { full: true } : {}),
         ...(options?.maxCharacters !== undefined ? { maxCharacters: options.maxCharacters } : {}),
       }, options?.signal) as Promise<TerminalSnapshotResultJson>,
@@ -1079,7 +1114,7 @@ function createTerminal(tools: ReplTools): ReplTerminal {
         TerminalInterruptResultJson
       >,
     close: (sessionId, options) =>
-      invoke("terminal_close", { sessionId }, options?.signal) as Promise<Record<string, never>>,
+      invoke("terminal_close", { sessionId }, options?.signal) as Promise<TerminalCloseResultJson>,
     list: (options) => invoke("terminal_list", {}, options?.signal) as Promise<TerminalInfoJson[]>,
   };
 }

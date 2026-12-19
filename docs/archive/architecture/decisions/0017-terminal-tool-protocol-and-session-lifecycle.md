@@ -42,13 +42,14 @@ owns the emulator; the emulator is the only writer of the screen buffer and is n
 
 ```text
 t <text>
+x <text>
 k <keys>
 ```
 
-- `t <text>` writes the remainder of the line as raw UTF-8 with no escape processing. A payload must not contain any
-  C0 control character other than tab; a newline is the line boundary and never part of a payload. A line that is
-  neither `t ` nor `k ` fails the whole batch before any input is sent. Lines are separated by `\n` only; a trailing
-  newline at the end of `input` is tolerated, but `\r\n` separators are rejected because `\r` is a control byte.
+- `t <text>` writes UTF-8 without Enter or escape processing. Only tab is allowed among C0 controls.
+- `x <text>` appends one carriage return to the same payload. LF and CRLF separate operations.
+  Blank lines are skipped. Errors use the original line numbers. Operations run in order without
+  waiting for output between writes.
 - `k <keys>` writes a sequence of key tokens, each `[count]<name>` with an optional repeat count from 1 through 10000,
   where `name` is a key from the closed vim-notation table (`<CR>`, `<Esc>`, `<Tab>`, `<S-Tab>`, `<BS>`, `<Del>`,
   `<Space>`, `<Up>`, `<Down>`, `<Left>`, `<Right>`, `<Home>`, `<End>`, `<PageUp>`, `<PageDown>`, `<F1>`-`<F12>`), a
@@ -70,9 +71,10 @@ matrix dimensions, the cursor, whether the alternate screen is active, and the v
 for a full frame, the tool returns only the rows that changed since the last frame the session delivered. Frames are
 bounded: the tool enforces a character budget and reports truncation.
 
-After sending input, the tool waits a bounded settle window for the emulator to stop changing before returning the
-frame. A child that keeps producing output (for example an interactive full-screen program) returns the current frame
-when the window ends and reports that it did not settle. The settle window is a tool parameter, not a hidden constant.
+The first interactive frame waits for output. A bounded wait allows the screen to go quiet after
+startup or input. A quiet screen does not imply process completion. Snapshots optionally wait for
+a version newer than `afterVersion`. Diffs refer to `baseVersion` and only model frames advance this
+baseline. Full frames include the initial directory and a summary of sandbox grants.
 
 ## Termination and failure
 
@@ -80,17 +82,17 @@ when the window ends and reports that it did not settle. The settle window is a 
   process group.
 - `terminal_close` and session disposal use the graceful-close ladder: `RequestClose` (SIGHUP / CTRL_CLOSE_EVENT), then
   force kill after a configured grace window, then block until the PTY reaper collects the child.
-- The output pump is the child-exit observer: an unexpected end of the PTY stream marks the session faulted; an
-  expected close does not. `Exited` on the shared reaper thread only signals the pump watcher and never blocks.
-- A faulted session requires an explicit restart, which is not yet exposed; recovery is explicit and no input is ever
-  replayed automatically.
+- The reaper records child exit for both session kinds. A retained session in `completed` state keeps
+  its last screen and rejects further writes. A PTY failure can leave the session `faulted`.
+  Inspect the screen and close the session before starting another one.
+- Closing reports the final state and the exit code or Unix termination signal when available.
 
 ## Security
 
 The shell is privileged code execution, not an untrusted-code sandbox: the same position ADR 0011 takes for Deno. The
 child starts with an allowlisted environment that excludes model-provider credentials (`InheritParentEnvironment =
 false` on the PTY), `TERM=xterm-256color` is set, and the pty environment never inherits the host's secrets. Tool
-arguments and model text are untrusted; every C0 control byte outside `t` is rejected before it reaches the child.
+arguments and model text are untrusted. The input parser validates each payload before writing.
 Sessions are bounded per Agent session and frames are size-bounded.
 
 ## Failure codes
@@ -107,7 +109,8 @@ Sessions are bounded per Agent session and frames are size-bounded.
 | `terminal_session_not_found` | The named session does not exist; reads and control calls never start a session. |
 | `terminal_start_failed` | The PTY child could not be started. |
 | `terminal_close_failed` | The session could not be closed cleanly. |
-| `terminal_faulted` | The session is faulted (child exited unexpectedly) and requires an explicit restart or close. |
+| `terminal_faulted` | The terminal failed to start or lost its PTY. |
+| `terminal_session_completed` | The child exited and cannot receive further input. |
 
 ## Consequences
 

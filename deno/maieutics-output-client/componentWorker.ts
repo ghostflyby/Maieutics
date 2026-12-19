@@ -4,7 +4,7 @@ import {
   ACTOR_PROXY_BRAND,
   actorErrorFromPayload,
   assertActorArguments,
-} from "../maieutics-plugin-sdk/actor_json.ts";
+} from "../maieutics-plugin-sdk/actor_values.ts";
 
 type Handler = (event: Record<string, unknown>) => unknown;
 type Command = readonly unknown[];

@@ -1,6 +1,58 @@
-import { assertEquals, assertStringIncludes } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { createOutputRenderer } from "./mod.ts";
 import { createRenderHandler, MaximumRequestBytes } from "./service.ts";
+import { createBinaryGraphCodec } from "../maieutics-plugin-sdk/actor-runtime/binary_graph.ts";
+import { decodeActorArguments } from "../maieutics-plugin-sdk/actor_values.ts";
+import {
+  ACTOR_CALL_CONTENT_TYPE,
+  ACTOR_CALL_WIRE_TYPE,
+  ACTOR_RESULT_CONTENT_TYPE,
+  ACTOR_RESULT_WIRE_TYPE,
+  ACTOR_WIRE_VERSION,
+  decodeActorWireFrame,
+  encodeActorWireFrame,
+} from "../maieutics-plugin-sdk/actor_wire.ts";
+
+const actorValueCodec = createBinaryGraphCodec();
+
+interface ActorCall {
+  readonly header: Record<string, unknown>;
+  readonly args: unknown[];
+}
+
+function readActorCall(init: RequestInit | undefined): ActorCall {
+  const body = init?.body;
+  assert(body instanceof Uint8Array, "Actor call requests use a binary frame body.");
+  const headers = new Headers(init?.headers);
+  assertEquals(headers.get("content-type"), ACTOR_CALL_CONTENT_TYPE);
+  assertEquals(headers.get("accept"), ACTOR_RESULT_CONTENT_TYPE);
+  const frame = decodeActorWireFrame(body);
+  assertEquals(frame.header.version, ACTOR_WIRE_VERSION);
+  assertEquals(frame.header.type, ACTOR_CALL_WIRE_TYPE);
+  return { header: frame.header, args: decodeActorArguments(frame.payload) };
+}
+
+function actorValueResult(value: unknown): Response {
+  return new Response(
+    encodeActorWireFrame({
+      version: ACTOR_WIRE_VERSION,
+      type: ACTOR_RESULT_WIRE_TYPE,
+      kind: "value",
+    }, actorValueCodec.encode(value)),
+    { headers: { "content-type": ACTOR_RESULT_CONTENT_TYPE } },
+  );
+}
+
+function actorVoidResult(): Response {
+  return new Response(
+    encodeActorWireFrame({
+      version: ACTOR_WIRE_VERSION,
+      type: ACTOR_RESULT_WIRE_TYPE,
+      kind: "void",
+    }),
+    { headers: { "content-type": ACTOR_RESULT_CONTENT_TYPE } },
+  );
+}
 
 Deno.test("internal render API authenticates, validates versions and renders without retaining documents", async () => {
   using renderer = await createOutputRenderer();
@@ -102,19 +154,20 @@ Deno.test("plugin-scoped Vue render gets an actor access closure backed by the h
     url: URL;
     authorization: string | null;
     grant: string | null;
-    body: unknown;
+    call: ActorCall;
   }> = [];
   const fetchImpl: typeof fetch = (input, init) => {
     const url = new URL(
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
     );
+    const call = readActorCall(init);
     calls.push({
       url,
       authorization: new Headers(init?.headers).get("authorization"),
       grant: new Headers(init?.headers).get("x-maieutics-actor-grant"),
-      body: JSON.parse(String(init?.body)),
+      call,
     });
-    return Promise.resolve(Response.json({ value: { kind: "value", value: 84 } }));
+    return Promise.resolve(actorValueResult(84));
   };
   const handler = createRenderHandler(renderer, "secret", {
     actorBaseUrl: "http://host.invalid",
@@ -152,12 +205,11 @@ onReplyServerOnce('load', async () => { value.value = String(await ui.double(21)
   assertEquals(calls[0].url.pathname, "/v1/plugins/demo/actor-calls");
   assertEquals(calls[0].authorization, "Bearer host-token");
   assertEquals(calls[0].grant, "test-grant");
-  assertEquals(calls[0].body, {
-    specifier: "@acme/demo",
-    actor: "ui",
-    method: "double",
-    args: [21],
-  });
+  assertEquals(calls[0].call.header.specifier, "@acme/demo");
+  assertEquals(calls[0].call.header.actor, "ui");
+  assertEquals(calls[0].call.header.method, "double");
+  assertEquals(calls[0].call.header.argumentCount, 1);
+  assertEquals(calls[0].call.args, [21]);
   const repeated = await handler(
     new Request("http://localhost/v1/vue", {
       method: "POST",
@@ -189,7 +241,7 @@ Deno.test("completed reply hooks are reported when template rendering fails", as
     hostToken: "host-token",
     fetch: () => {
       actorCalls++;
-      return Promise.resolve(Response.json({ value: { kind: "value", value: 84 } }));
+      return Promise.resolve(actorValueResult(84));
     },
   });
   const source = `<script setup>
@@ -275,22 +327,17 @@ Deno.test("plugin-scoped Vue render preserves tagged Actor result values", async
   using renderer = await createOutputRenderer();
   const methods: string[] = [];
   const fetchImpl: typeof fetch = (_input, init) => {
-    const method = (JSON.parse(String(init?.body)) as { method: string }).method;
+    const method = readActorCall(init).header.method;
+    assert(typeof method === "string");
     methods.push(method);
-    const result = method === "nothing"
-      ? { kind: "void" }
-      : method === "explicit"
-      ? { kind: "value", value: null }
-      : method === "falsy"
-      ? { kind: "value", value: false }
-      : method === "zero"
-      ? { kind: "value", value: 0 }
-      : method === "empty"
-      ? { kind: "value", value: "" }
-      : method === "nested"
-      ? { kind: "value", value: { value: null } }
-      : { kind: "value", value: { kind: "own" } };
-    return Promise.resolve(Response.json({ value: result }));
+    if (method === "nothing") return Promise.resolve(actorVoidResult());
+    if (method === "explicit") return Promise.resolve(actorValueResult(null));
+    if (method === "falsy") return Promise.resolve(actorValueResult(false));
+    if (method === "zero") return Promise.resolve(actorValueResult(0));
+    if (method === "empty") return Promise.resolve(actorValueResult(""));
+    if (method === "bytes") return Promise.resolve(actorValueResult(new Uint8Array([0, 255, 128])));
+    if (method === "nested") return Promise.resolve(actorValueResult({ value: null }));
+    return Promise.resolve(actorValueResult({ kind: "own" }));
   };
   const handler = createRenderHandler(renderer, "secret", {
     actorBaseUrl: "http://host.invalid",
@@ -313,6 +360,7 @@ onReplyServerOnce('load', async () => {
     (await card.falsy()) === false,
     (await card.zero()) === 0,
     (await card.empty()) === '',
+    (await card.bytes())[1] === 255,
     (await card.nested()).value === null,
     (await card.own()).kind === 'own',
     invalidRejected,
@@ -337,8 +385,17 @@ onReplyServerOnce('load', async () => {
   );
   const payload = await response.json();
   assertEquals(response.status, 200);
-  assertStringIncludes(payload.html, "true,true,true,true,true,true,true,true");
-  assertEquals(methods, ["nothing", "explicit", "falsy", "zero", "empty", "nested", "own"]);
+  assertStringIncludes(payload.html, "true,true,true,true,true,true,true,true,true");
+  assertEquals(methods, [
+    "nothing",
+    "explicit",
+    "falsy",
+    "zero",
+    "empty",
+    "bytes",
+    "nested",
+    "own",
+  ]);
 });
 
 Deno.test("a full reply-once set refuses another hook before adding a key", async () => {
@@ -346,7 +403,7 @@ Deno.test("a full reply-once set refuses another hook before adding a key", asyn
   const handler = createRenderHandler(renderer, "secret", {
     actorBaseUrl: "http://host.invalid",
     hostToken: "host-token",
-    fetch: () => Promise.resolve(Response.json({ value: { kind: "value", value: 84 } })),
+    fetch: () => Promise.resolve(actorValueResult(84)),
   });
   const completed = Array.from({ length: 512 }, (_, index) => `k${index}`);
   const source = `<script setup>
@@ -383,7 +440,7 @@ Deno.test("nested components cannot exceed the per-render reply-once limit", asy
   const handler = createRenderHandler(renderer, "secret", {
     actorBaseUrl: "http://host.invalid",
     hostToken: "host-token",
-    fetch: () => Promise.resolve(Response.json({ value: { kind: "value", value: 84 } })),
+    fetch: () => Promise.resolve(actorValueResult(84)),
   });
   const source = (parentHooks: number) =>
     `<script setup>
@@ -441,7 +498,7 @@ Deno.test("completed reply hooks are reported when SSR times out", async () => {
     hostToken: "host-token",
     fetch: () => {
       actorCalls++;
-      return Promise.resolve(Response.json({ value: { kind: "value", value: 84 } }));
+      return Promise.resolve(actorValueResult(84));
     },
   });
   const source = (hang: boolean) =>

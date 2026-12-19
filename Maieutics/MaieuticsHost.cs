@@ -1344,13 +1344,14 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
         return ValueTask.CompletedTask;
     }
 
-    public async Task<JsonElement?> InvokePluginActorAsync(
+    public async Task<FrontendPluginActorResult> InvokePluginActorAsync(
         string grantToken,
         string routePluginId,
         string specifier,
         string actor,
         string method,
-        JsonElement? args,
+        int argumentCount,
+        byte[] argumentsGraph,
         CancellationToken cancellationToken)
     {
         var outcome = await manager.InvokeActorAsync(
@@ -1359,11 +1360,12 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
             specifier,
             actor,
             method,
-            args,
+            argumentCount,
+            argumentsGraph,
             cancellationToken).ConfigureAwait(false);
         if (outcome.IsError)
             throw new FrontendFailureException(outcome.Code, outcome.Message);
-        return outcome.Value;
+        return new FrontendPluginActorResult(outcome.Kind, outcome.ValueGraph);
     }
 
     public async Task<FrontendPluginViewResponse> ChangeViewAsync(string pluginId, string sessionId, string? workspace,

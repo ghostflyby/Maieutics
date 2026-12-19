@@ -11,6 +11,8 @@ import { ENVELOPE_VERSION, type ReplEnvelope } from "./protocol.ts";
 export interface BusConnection {
   /** Sends an envelope; the current version is stamped automatically. */
   send(envelope: Omit<ReplEnvelope, "version">): void;
+  /** Sends one binary message without a text encoding. */
+  sendBinary(bytes: Uint8Array): void;
   close(): void;
 }
 
@@ -23,6 +25,8 @@ export interface ConnectBusOptions {
   path?: string;
   hello: Omit<ReplEnvelope, "version">;
   onMessage: (envelope: ReplEnvelope) => void;
+  onBinaryMessage?: (bytes: Uint8Array) => void;
+  maxMessageBytes?: number;
   onClose?: () => void;
   onError?: (error: Error) => void;
 }
@@ -39,14 +43,25 @@ export async function connectBus(options: ConnectBusOptions): Promise<BusConnect
     path = "/ws",
     hello,
     onMessage,
+    onBinaryMessage,
+    maxMessageBytes,
     onClose,
     onError,
   } = options;
-  const socket = await connectIpcWebSocket(address, path, credential);
+  const socket = await connectIpcWebSocket(
+    address,
+    path,
+    credential,
+    maxMessageBytes === undefined ? undefined : { maxMessageBytes },
+  );
   socket.onError = (error) => onError?.(error);
   socket.onClose = () => onClose?.();
   socket.onMessage = (data) => {
     if (typeof data !== "string") {
+      if (onBinaryMessage !== undefined) {
+        onBinaryMessage(data);
+        return;
+      }
       onError?.(new Error("The control WebSocket only accepts text messages."));
       return;
     }
@@ -64,6 +79,7 @@ export async function connectBus(options: ConnectBusOptions): Promise<BusConnect
       socket.send(
         JSON.stringify({ version: ENVELOPE_VERSION, ...envelope }),
       ),
+    sendBinary: (bytes) => socket.send(bytes),
     close: () => socket.close(),
   };
   socket.send(JSON.stringify({ version: ENVELOPE_VERSION, ...hello }));

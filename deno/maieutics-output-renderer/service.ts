@@ -5,9 +5,19 @@ import { type OutputRenderer, OutputRenderingError } from "./mod.ts";
 import type { SsrActorAccess } from "./vueSsr.ts";
 import {
   actorErrorFromPayload,
-  assertActorArguments,
-  decodeActorResult,
-} from "../maieutics-plugin-sdk/actor_json.ts";
+  ActorResultDecodingError,
+  decodeActorResultValue,
+  encodeActorArguments,
+} from "../maieutics-plugin-sdk/actor_values.ts";
+import {
+  ACTOR_CALL_CONTENT_TYPE,
+  ACTOR_CALL_WIRE_TYPE,
+  ACTOR_RESULT_CONTENT_TYPE,
+  ACTOR_RESULT_WIRE_TYPE,
+  ACTOR_WIRE_VERSION,
+  decodeActorWireFrame,
+  encodeActorWireFrame,
+} from "../maieutics-plugin-sdk/actor_wire.ts";
 
 export const MaximumRequestBytes = 2 * 1024 * 1024;
 
@@ -214,7 +224,15 @@ function createActorAccess(
   );
   return {
     async call(request, requestSignal) {
-      assertActorArguments(request.args);
+      const argumentsGraph = encodeActorArguments(request.args);
+      const body = encodeActorWireFrame({
+        version: ACTOR_WIRE_VERSION,
+        type: ACTOR_CALL_WIRE_TYPE,
+        specifier: request.specifier,
+        actor: request.actor,
+        method: request.method,
+        argumentCount: request.args.length,
+      }, argumentsGraph);
       const callSignal = requestSignal === undefined
         ? signal
         : AbortSignal.any([signal, requestSignal]);
@@ -223,14 +241,10 @@ function createActorAccess(
         headers: {
           authorization: `Bearer ${hostToken}`,
           "x-maieutics-actor-grant": grantToken,
-          "content-type": "application/json",
+          "content-type": ACTOR_CALL_CONTENT_TYPE,
+          accept: ACTOR_RESULT_CONTENT_TYPE,
         },
-        body: JSON.stringify({
-          specifier: request.specifier,
-          actor: request.actor,
-          method: request.method,
-          args: request.args,
-        }),
+        body,
         signal: callSignal,
       });
       if (!response.ok) {
@@ -242,8 +256,26 @@ function createActorAccess(
         }
         throw actorErrorFromPayload(failure);
       }
-      const result = await response.json() as { value?: unknown };
-      return decodeActorResult(result.value);
+      let frame;
+      try {
+        frame = decodeActorWireFrame(new Uint8Array(await response.arrayBuffer()));
+      } catch {
+        throw new ActorResultDecodingError("The Actor result frame could not be decoded.");
+      }
+      if (
+        frame.header.version !== ACTOR_WIRE_VERSION ||
+        frame.header.type !== ACTOR_RESULT_WIRE_TYPE
+      ) {
+        throw new ActorResultDecodingError("The Actor result frame has an invalid header.");
+      }
+      if (frame.header.kind === "void") {
+        if (frame.payload.length !== 0) {
+          throw new ActorResultDecodingError("A void Actor result cannot carry a value.");
+        }
+        return undefined;
+      }
+      if (frame.header.kind === "value") return decodeActorResultValue(frame.payload);
+      throw new ActorResultDecodingError("The Actor result frame has an invalid kind.");
     },
   };
 }

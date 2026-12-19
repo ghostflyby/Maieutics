@@ -219,9 +219,18 @@ replies keep a separate scope. A callback that completes before rendering fails 
 A browser plugin host that creates a plugin-scoped `ComponentGrant` can pass
 `ComponentGrant.actor`; ordinary conversation mounts create no such grant.
 
-Actor methods take and return JSON values only. A method with no return value resolves to
-`undefined`; an explicit `null`, `false`, `0`, empty strings and nested values are preserved.
-Functions, Actor references, streams, cyclic values and non-finite numbers are rejected before
+Actor arguments and results use the shared bounded binary graph codec on native binary frames.
+The renderer posts an `application/vnd.maieutics.actor-call-v1` body to
+`/v1/plugins/{pluginId}/actor-calls` and receives an `application/vnd.maieutics.actor-result-v1`
+response. The kernel and plugin host exchange `host.actorInvoke` and `host.actorResult` binary
+WebSocket frames. Every frame is a four-byte big-endian header length, a small UTF-8 JSON
+metadata header for routing and correlation, and the binary graph payload. JSON carries no
+values, and there is no Base64 fallback.
+
+The graph includes `Uint8Array`, `ArrayBuffer` and typed views, `Map`, `Set`, `Date`, `RegExp`,
+errors, `BigInt`, cycles and shared references. A result's `kind` distinguishes a method that
+returned no value (`void`, with an empty payload) from an explicit `null` or any other value.
+Functions, symbols, promises, arbitrary class instances and Actor references are rejected before
 dispatch or result encoding, and the hook does not record a completion for a rejected call.
 `importActor<typeof pluginUi>(...)` projects callable members to asynchronous methods. Rejected
 component Actor calls retain a stable `Error.code` such as `actor_grant_invalid`,

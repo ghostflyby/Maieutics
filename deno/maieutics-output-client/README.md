@@ -176,7 +176,9 @@ and VS Code conversation mounts do not create plugin-scoped grants; this is the 
 plugin component host. `ComponentActorAccess.call(request, signal)` returns the kernel's tagged
 Actor result envelope; the component adapter unwraps it once before delivering the value to the
 worker. The signal is aborted when the current mount generation ends. Actor arguments and results
-use the JSON contract, including preserved explicit `null` and `undefined` for omitted results.
+use the bounded binary graph contract on native binary frames; the in-process result envelope is
+delivered by structured clone. Supported values include binary views, maps, sets, dates, cycles and
+shared references. An explicit `null` remains distinct from `undefined` for an omitted result.
 
 An explicitly compiled component uses the virtual import linked by the kernel compiler:
 

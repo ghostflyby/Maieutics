@@ -352,7 +352,9 @@ Live components may also import `importActor` from `@maieutics/output-client`. W
 carries a host-issued actor scope (plugin SSR fragments), the returned typed proxy sends each method
 call through the renderer service to the host actor route; the host resolves identity and
 permissions from the fragment's plugin principal. Without that scope every actor call rejects with
-`actor_access_unavailable`. Actor arguments and results cross the host route as JSON.
+`actor_access_unavailable`. Actor arguments and results cross the host route as bounded binary graph
+values on native binary frames. The frame has a small JSON metadata header for routing and
+correlation only; values never cross JSON and have no Base64 representation.
 
 ## Reply-scoped SSR hooks
 
@@ -370,12 +372,13 @@ of silently running unowned. The effect is not a way to recreate hydration state
 cannot observe a server-only callback or its result.
 
 An approved fragment render receives Actor access only through a short-lived kernel-issued grant.
-Actor methods accept and return JSON values; an omitted result resolves to `undefined` while an
-explicit `null` is preserved. The supervisor creates one AbortController per evaluation, linked to
-caller cancellation, pool disposal and the five-second worker deadline, and passes its signal to
-every host fetch. Timeout aborts outgoing Actor calls and preserves reply-hook completions already
-reported. Explicit cancellation or a worker exit before a completion is reported can repeat an Actor
-mutation on retry; use a business-level idempotency key for persistent effects.
+The binary graph preserves `Uint8Array`, `ArrayBuffer` and typed views, `Map`, `Set`, `Date`,
+`RegExp`, errors, `BigInt`, cycles and shared references. An omitted result resolves to `undefined`
+while an explicit `null` is preserved. The supervisor creates one AbortController per evaluation,
+linked to caller cancellation, pool disposal and the five-second worker deadline, and passes its
+signal to every host fetch. Timeout aborts outgoing Actor calls and preserves reply-hook completions
+already reported. Explicit cancellation or a worker exit before a completion is reported can repeat
+an Actor mutation on retry; use a business-level idempotency key for persistent effects.
 
 ## Client-only regions and SSR target flag
 

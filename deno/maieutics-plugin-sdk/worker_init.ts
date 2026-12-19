@@ -1,11 +1,11 @@
 import { finishCall, installCancelListener, startCall } from "./callCancellation.ts";
-import { assertActorArguments, encodeActorResult } from "./actor_json.ts";
+import { assertActorArguments, encodeActorResult } from "./actor_values.ts";
 import {
   ACTOR_BRAND,
   actorRefCodec,
   clearActorExports,
   clearNamespaceSurface,
-  COMPONENT_ACTOR_JSON_SURFACE,
+  COMPONENT_ACTOR_CONTRACT_SURFACE,
   decodeActorValue,
   flattenSurface,
   registerActorExport,
@@ -247,7 +247,7 @@ async function initialize(entryUrl: string): Promise<void> {
     invalidateDependencyStubs(specifier);
   };
   // Host-side actor bridge. The host has no dependency-stub channel of its own, so
-  // it asks a worker of the requesting plugin to perform one JSON-shaped actor
+  // it asks a worker of the requesting plugin to perform one binary-graph actor
   // call under that worker's own plugin identity and dependency permissions.
   servingApi["__maieuticsActorCall"] = async (request: unknown) => {
     if (!request || typeof request !== "object") throw new TypeError("invalid_actor_call");
@@ -273,7 +273,7 @@ async function initialize(entryUrl: string): Promise<void> {
     signal.addEventListener("abort", abort, { once: true });
     try {
       signal.throwIfAborted();
-      temporary = createTemporaryDependencyStub(specifier, COMPONENT_ACTOR_JSON_SURFACE);
+      temporary = createTemporaryDependencyStub(specifier, COMPONENT_ACTOR_CONTRACT_SURFACE);
       signal.throwIfAborted();
       const surface = temporary.surface as unknown as Record<
         string,

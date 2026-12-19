@@ -9,7 +9,7 @@ worker can resume the same interaction.
 
 | When | Change | Acceptance condition |
 | --- | --- | --- |
-| Before merging | Preserve Actor result semantics across the JSON bridge. | A successful command returning `void` completes its hook. An explicit `null` reaches the caller unchanged. |
+| Before merging | Preserve Actor result semantics across the binary value transport. | A successful command returning `void` completes its hook. An explicit `null` reaches the caller unchanged. |
 | Before merging | Count reply waiters against renderer admission and propagate cancellation through the bridge. | Queue saturation fails promptly. Timeout or shutdown releases the caller, its temporary reference and its admission slot. |
 | Before exposing the Actor route as a stable frontend API | Bind calls to a kernel-issued grant for an approved fragment. | A frontend credential alone cannot select an arbitrary plugin principal for an Actor call. |
 | Before enabling browser plugin mounts | Share the restricted Actor connection implementation between Vue workers. | Both hosts enforce the same limits, cancellation and revocation rules. Ordinary conversation mounts receive no plugin grant. |
@@ -42,48 +42,61 @@ port separate so an Actor result cannot complete a hook.
 
 Keep [plugin HTTP](archive/architecture/decisions/0051-plugin-scoped-http-fetch.md) for
 resource paths, streaming bodies and standard Fetch semantics. Use the Actor bridge for
-named, JSON-compatible methods. Tool execution and approval stay with the
+named, structured Actor methods. Its JSON headers contain only routing, correlation and
+result-kind metadata; Actor values travel as bounded binary graphs on native binary frames.
+Tool execution and approval stay with the
 [presenter action dispatcher design](inline-tool-and-artifact-rendering.md). This proposal
-does not add a generic tool invocation capability, a plugin iframe bridge or a binary relay.
+does not add a generic tool invocation capability, a plugin iframe bridge or an arbitrary
+binary file relay.
 
 ## Changes before merge
 
 ### Preserve successful commands and nullable results
 
 In [worker_init.ts](../deno/maieutics-plugin-sdk/worker_init.ts), a command can finish its
-work and return `undefined`. Serializing that value currently reports a failure after the
-mutation. A second ambiguity arises because `HostInvokeResultPayload.Value` and
-`FrontendPluginActorResult.Value` are nullable and the frontend omits null properties.
-Both cases affect what a caller can safely retry.
+work and return `undefined`. Its transport must distinguish that outcome from an explicit
+`null` and every other returned value through the component adapter. Both cases affect what
+a caller can safely retry.
 
-Use a tagged **Actor result** inside the existing control-bus success payload. The outer
-`value` always contains a non-null object. Preserve that object through the kernel and unwrap
-it once in the component adapter.
+Carry Actor arguments and results as bounded binary graphs on native binary frames, not in
+the control-bus success payload. On the renderer-to-kernel route the request and response are
+binary HTTP bodies; on the kernel-to-plugin-host control channel they are binary WebSocket
+frames. Every frame is a four-byte big-endian header length, a versioned UTF-8 JSON metadata
+header for routing and correlation, and the binary graph payload. Values never cross JSON and
+have no Base64 representation. Structured failures remain JSON messages because they contain
+no Actor value.
+
+An Actor result frame's `kind` distinguishes an omitted return value from every value the
+method actually returned.
 
 | Method outcome | Actor result | Component observes |
 | --- | --- | --- |
-| No return value | `{"kind":"void"}` | Fulfilled promise with `undefined` |
-| Explicit null | `{"kind":"value","value":null}` | Fulfilled promise with `null` |
-| JSON value | `{"kind":"value","value":false}` for example | Original value, including falsy values |
+| No return value | `kind: "void"` and an empty payload | Fulfilled promise with `undefined` |
+| Explicit null | `kind: "value"` and a graph payload encoding `null` | Fulfilled promise with `null` |
+| Supported value | `kind: "value"` and a graph payload encoding `false`, for example | Original value, including falsy values |
 | Method rejected | Existing invocation failure with a stable error code | Rejected promise, no hook completion |
 | Unsupported result after dispatch | Typed result-encoding failure | Unknown effect outcome, no automatic replay |
 
 Change only the Actor bridge. Preserve the common `host.invoke` contract for other extension
-points. Validate the envelope in the kernel with source-generated JSON metadata. If a typed
-DTO is used for the inner value, require its presence for `kind: "value"` and preserve a JSON
-null token. Reject unknown tags and malformed success responses.
+points. Validate frame headers and result kinds in the kernel with source-generated JSON
+metadata. The plugin host decodes and encodes one binary graph value per frame; the kernel
+carries the opaque bytes without a JSON value round trip. Reject unknown kinds, a void result
+with a payload and a value result without one.
 
 In [mod.ts](../deno/maieutics-output-client/mod.ts), project callable members to asynchronous
 methods using `Promise<Awaited<R>>` for supported returns. Keep the documented
-`importActor<typeof pluginUi>(...)` usage. Validate the JSON subset at runtime before dispatch
-and before encoding results. Reject unsupported values such as callbacks, Actor references,
-streams, cycles and non-finite numbers explicitly. Binary resources retain their native paths.
+`importActor<typeof pluginUi>(...)` usage. Validate Actor values with the shared bounded binary
+graph codec before dispatch and before encoding results. The graph includes binary views, maps,
+sets, dates, `BigInt`, cycles and shared references. Reject unsupported values such as
+callbacks, symbols, promises, arbitrary prototypes and Actor references explicitly.
 
 **Acceptance.** Drive a real plugin counter through the fragment route, renderer callback,
 control bus and worker. Call a void increment inside a hook, force a later template error,
 retry the same reply and read the counter. It must equal one. Exercise null, omitted value,
 false, zero, empty string, nested null and an object with its own `kind` field across the same
-boundary. Verify an invalid argument never reaches the method.
+boundary, together with `Uint8Array`, an `ArrayBuffer` view, a cyclic graph and a shared
+reference. Confirm that the transport carries no Base64 and no value inside a JSON field.
+Verify an invalid argument never reaches the method.
 
 ### Admit the whole render and isolate the ledger
 
@@ -203,9 +216,9 @@ the trusted context. Keep `importActor` as the public proxy.
 Start with the [restricted defaults](../deno/maieutics-plugin-sdk/actor-runtime/core/peer_limits.ts)
 of eight concurrent calls, 64 channels, 512 KiB per frame and 128 messages per second.
 Set an explicit pending-call cap and fit handshake time inside the owner deadline. Disable
-callbacks and custom codecs. Enforce the JSON method contract even where the runtime supports
-richer values. Protocol or quota violations terminate the affected worker. Observe connection
-`completion` during cleanup.
+callbacks and custom codecs. Enforce the bounded binary Actor graph contract even where the
+runtime supports richer values. Protocol or quota violations terminate the affected worker.
+Observe connection `completion` during cleanup.
 
 Migrate the SSR port first, then the browser port with the same conformance cases. Keep
 batched DOM commands, heartbeat, private completion messages and native Fetch streams on

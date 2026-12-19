@@ -113,12 +113,23 @@ internal readonly record struct ExtensionCallOutcome(
     }
 }
 
-internal sealed record ActorResultEnvelope(
-    [property: JsonPropertyName("kind")] string? Kind,
-    [property: JsonPropertyName("value")] JsonElement Value = default);
+internal readonly record struct ActorCallOutcome(
+    bool IsError,
+    string Kind,
+    byte[]? ValueGraph,
+    string Code,
+    string Message)
+{
+    public static ActorCallOutcome Result(string kind, byte[]? valueGraph)
+    {
+        return new ActorCallOutcome(false, kind, valueGraph, string.Empty, string.Empty);
+    }
 
-[JsonSerializable(typeof(ActorResultEnvelope))]
-internal sealed partial class PluginActorJsonContext : JsonSerializerContext;
+    public static ActorCallOutcome Error(string code, string message)
+    {
+        return new ActorCallOutcome(true, string.Empty, null, code, message);
+    }
+}
 
 /// <summary>Outcome of a <c>host.repl.derive</c> instruction. <see cref="Spawned"/> means the host
 /// reported <c>host.repl.spawned</c> (pid + broker policy registered); <see cref="Failed"/> means
@@ -684,82 +695,45 @@ internal sealed partial class PluginHostManager
         return true;
     }
 
-    /// <summary>Performs one JSON-shaped actor call through a worker of the requesting
-    /// plugin, so the host can resolve actors without bypassing the plugin's dependency
-    /// permissions or its worker lifecycle.</summary>
-    internal async Task<ExtensionCallOutcome> InvokeActorAsync(
+    /// <summary>Performs one Actor value call through a worker of the requesting plugin,
+    /// with native binary values carried by the binary Actor frame.</summary>
+    internal async Task<ActorCallOutcome> InvokeActorAsync(
         string grantToken,
         string routePluginId,
         string specifier,
         string actor,
         string method,
-        JsonElement? args,
+        int argumentCount,
+        byte[] argumentsGraph,
         CancellationToken cancellationToken)
     {
         if (!TryValidateSsrFragmentGrant(grantToken, routePluginId, out var grant) || grant is null)
-            return ExtensionCallOutcome.Error("actor_grant_invalid", "Actor access grant is unavailable.");
-        if (specifier.Length is 0 or > 512 || actor.Length is 0 or > 128 || method.Length is 0 or > 128)
-            return ExtensionCallOutcome.Error("invalid_actor_call", "Invalid actor call.");
-        if (args is { ValueKind: not JsonValueKind.Array } ||
-            (args is { } argumentArray && argumentArray.GetArrayLength() > 64))
-            return ExtensionCallOutcome.Error("invalid_actor_call", "Actor call arguments must be an array.");
+            return ActorCallOutcome.Error("actor_grant_invalid", "Actor access grant is unavailable.");
+        if (specifier.Length is 0 or > 512 || actor.Length is 0 or > 128 || method.Length is 0 or > 128 ||
+            argumentCount is < 0 or > 64 ||
+            argumentsGraph.Length > ActorWireProtocol.MaximumValueGraphBytes)
+            return ActorCallOutcome.Error("invalid_actor_call", "Invalid actor call.");
         if (!grant.Targets.Contains(specifier, StringComparer.Ordinal))
-            return ExtensionCallOutcome.Error("actor_forbidden", "The Actor target is not permitted by this grant.");
+            return ActorCallOutcome.Error("actor_forbidden", "The Actor target is not permitted by this grant.");
         if (grant.RequesterExportName is not { Length: > 0 } workerExportName)
-            return ExtensionCallOutcome.Error("actor_unavailable", "The requesting plugin has no actor-capable worker.");
+            return ActorCallOutcome.Error("actor_unavailable", "The requesting plugin has no actor-capable worker.");
 
-        var arguments = args is null
-            ? new JsonArray()
-            : JsonNode.Parse(args.Value.GetRawText()) as JsonArray ?? new JsonArray();
         var callId = Guid.NewGuid().ToString("N");
-        var payload = new JsonObject
-        {
-            ["specifier"] = specifier,
-            ["actor"] = actor,
-            ["method"] = method,
-            ["args"] = arguments,
-            ["callId"] = callId,
-        };
-        using var request = JsonDocument.Parse(payload.ToJsonString());
-        var outcome = await InvokeExtensionPointAsync(
+        var outcome = await _connection.InvokeActorAsync(
             grant.PluginId,
             workerExportName,
-            "__maieuticsActorCall",
-            request.RootElement.Clone(),
+            specifier,
+            actor,
+            method,
+            argumentCount,
+            argumentsGraph,
+            callId,
             cancellationToken,
-            TimeSpan.FromSeconds(30),
-            callId).ConfigureAwait(false);
+            _lifetime).ConfigureAwait(false);
         if (outcome.IsError) return outcome;
         if (!TryValidateSsrFragmentGrant(grantToken, routePluginId, out _))
-            return ExtensionCallOutcome.Error("actor_grant_invalid", "Actor access grant is unavailable.");
-        if (outcome.Value is not { ValueKind: JsonValueKind.Object } envelope ||
-            !IsValidActorResultEnvelope(envelope))
-            return ExtensionCallOutcome.Error(
-                "actor_result_encoding",
-                "The Actor result could not be decoded.");
+            return ActorCallOutcome.Error("actor_grant_invalid", "Actor access grant is unavailable.");
         return outcome;
-    }
-
-    private static bool IsValidActorResultEnvelope(JsonElement value)
-    {
-        ActorResultEnvelope? envelope;
-        try
-        {
-            envelope = JsonSerializer.Deserialize(
-                value.GetRawText(),
-                PluginActorJsonContext.Default.ActorResultEnvelope);
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-        if (envelope is null) return false;
-        return envelope.Kind switch
-        {
-            "void" => envelope.Value.ValueKind == JsonValueKind.Undefined,
-            "value" => envelope.Value.ValueKind != JsonValueKind.Undefined,
-            _ => false,
-        };
     }
 
     /// <summary>Snapshots every discovered plugin's surface entry. Gateway page URLs
@@ -1790,7 +1764,7 @@ internal sealed partial class PluginHostManager
         var process = Volatile.Read(ref _process);
         await _connection.AttachAsync(socket, cancellationToken, generation,
             () => ReferenceEquals(Volatile.Read(ref _process), process),
-            HandleHostMessage, ReleaseHostReplRegistrations).ConfigureAwait(false);
+            HandleHostMessage, ReleaseHostReplRegistrations, HandleHostBinaryMessage).ConfigureAwait(false);
     }
 
     private Task EnsureStoppedAsync()
@@ -2248,6 +2222,8 @@ internal sealed partial class PluginHostManager
     }
 
     internal void HandleHostMessage(string text) => _connection.HandleMessage(text, DispatchHostMessage);
+
+    internal void HandleHostBinaryMessage(byte[] bytes) => _connection.HandleBinaryMessage(bytes);
 
     private void DispatchHostMessage(ReplEnvelope envelope)
     {

@@ -142,7 +142,7 @@ public sealed class PluginHostInvokeTests
             Assert.Equal("<template><p>card</p></template>", fragment.Source);
             var grant = await harness.Manager.AcquireSsrFragmentGrantAsync(pluginId, "card", deadline.Token);
             Assert.NotNull(grant);
-            var args = JsonDocument.Parse("[21]").RootElement.Clone();
+            var args = new byte[] { 1, 2, 3 };
             var unrelatedRegistry = JsonSerializer.Serialize(
                 new ReplEnvelope(
                     1,
@@ -160,11 +160,11 @@ public sealed class PluginHostInvokeTests
             harness.Manager.HandleHostMessage(unrelatedRegistry);
             harness.Manager.HandleHostMessage(unrelatedRegistry);
             var missingGrant = await harness.Manager.InvokeActorAsync(
-                "missing-grant", pluginId, "@maieutics/probe/main", "math", "double", args, deadline.Token);
+                "missing-grant", pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
             Assert.True(missingGrant.IsError);
             Assert.Equal("actor_grant_invalid", missingGrant.Code);
             var wrongTarget = await harness.Manager.InvokeActorAsync(
-                grant.Token, pluginId, "@maieutics/other/main", "math", "double", args, deadline.Token);
+                grant.Token, pluginId, "@maieutics/other/main", "math", "double", 1, args, deadline.Token);
             Assert.True(wrongTarget.IsError);
             Assert.Equal("actor_forbidden", wrongTarget.Code);
             var call = harness.Manager.InvokeActorAsync(
@@ -173,6 +173,7 @@ public sealed class PluginHostInvokeTests
                 "@maieutics/probe/main",
                 "math",
                 "double",
+                1,
                 args,
                 deadline.Token);
             if (call.IsCompleted)
@@ -181,63 +182,58 @@ public sealed class PluginHostInvokeTests
                 Assert.Fail($"actor bridge stopped before host.invoke: {early.Code}: {early.Message}");
             }
 
-            var sent = await harness.Host.ReadSentAsync(deadline.Token);
-            var envelope = JsonSerializer.Deserialize(sent, ReplControlJsonContext.Default.ReplEnvelope)!;
-            Assert.Equal(ReplMessageType.HostInvoke, envelope.Type);
-            var payload = JsonSerializer.Deserialize(
-                envelope.Payload?.GetRawText() ?? string.Empty,
-                ReplControlJsonContext.Default.HostInvokePayload)!;
-            Assert.Equal(pluginId, payload.PluginId);
-            Assert.Equal("main", payload.ExportName);
-            Assert.Equal("__maieuticsActorCall", payload.ExtensionPoint);
-            Assert.Equal("@maieutics/probe/main", payload.Request!.Value.GetProperty("specifier").GetString());
-            Assert.Equal("math", payload.Request.Value.GetProperty("actor").GetString());
-            Assert.Equal("double", payload.Request.Value.GetProperty("method").GetString());
-            Assert.Equal(21, payload.Request.Value.GetProperty("args")[0].GetInt32());
-            Assert.Equal(32, payload.Request.Value.GetProperty("callId").GetString()?.Length);
+            var (invokeHeader, invokePayload) = await ReadActorInvokeAsync(harness.Host, deadline.Token);
+            Assert.Equal(pluginId, invokeHeader.PluginId);
+            Assert.Equal("main", invokeHeader.ExportName);
+            Assert.Equal("@maieutics/probe/main", invokeHeader.Specifier);
+            Assert.Equal("math", invokeHeader.Actor);
+            Assert.Equal("double", invokeHeader.Method);
+            Assert.Equal(1, invokeHeader.ArgumentCount);
+            Assert.Equal(args, invokePayload);
+            var correlationId = Assert.IsType<string>(invokeHeader.CorrelationId);
+            Assert.Equal(32, Assert.IsType<string>(invokeHeader.CallId).Length);
 
-            harness.Manager.HandleHostMessage(
-                "{\"version\":1,\"type\":\"host.invokeResult\",\"correlationId\":\"" + envelope.CorrelationId +
-                "\",\"payload\":{\"value\":{\"kind\":\"value\",\"value\":42}}}");
+            QueueActorResult(harness.Host, correlationId, "value", [42]);
             var outcome = await call;
             Assert.False(outcome.IsError, outcome.Message);
-            Assert.Equal("value", outcome.Value?.GetProperty("kind").GetString());
-            Assert.Equal(42, outcome.Value?.GetProperty("value").GetInt32());
+            Assert.Equal("value", outcome.Kind);
+            Assert.Equal(new byte[] { 42 }, outcome.ValueGraph);
             var nullCall = harness.Manager.InvokeActorAsync(
-                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", args, deadline.Token);
-            var nullSent = await harness.Host.ReadSentAsync(deadline.Token);
-            var nullEnvelope = JsonSerializer.Deserialize(nullSent, ReplControlJsonContext.Default.ReplEnvelope)!;
-            harness.Manager.HandleHostMessage(
-                "{\"version\":1,\"type\":\"host.invokeResult\",\"correlationId\":\"" +
-                nullEnvelope.CorrelationId +
-                "\",\"payload\":{\"value\":{\"kind\":\"value\",\"value\":null}}}");
+                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
+            var (nullInvokeHeader, _) = await ReadActorInvokeAsync(harness.Host, deadline.Token);
+            QueueActorResult(
+                harness.Host,
+                Assert.IsType<string>(nullInvokeHeader.CorrelationId),
+                "value",
+                [0]);
             var nullOutcome = await nullCall;
             Assert.False(nullOutcome.IsError, nullOutcome.Message);
-            Assert.Equal(JsonValueKind.Null, nullOutcome.Value?.GetProperty("value").ValueKind);
+            Assert.Equal("value", nullOutcome.Kind);
+            Assert.Equal(new byte[] { 0 }, nullOutcome.ValueGraph);
             var voidCall = harness.Manager.InvokeActorAsync(
-                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", args, deadline.Token);
-            var voidSent = await harness.Host.ReadSentAsync(deadline.Token);
-            var voidEnvelope = JsonSerializer.Deserialize(voidSent, ReplControlJsonContext.Default.ReplEnvelope)!;
-            harness.Manager.HandleHostMessage(
-                "{\"version\":1,\"type\":\"host.invokeResult\",\"correlationId\":\"" +
-                voidEnvelope.CorrelationId + "\",\"payload\":{\"value\":{\"kind\":\"void\"}}}");
+                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
+            var (voidInvokeHeader, _) = await ReadActorInvokeAsync(harness.Host, deadline.Token);
+            QueueActorResult(
+                harness.Host,
+                Assert.IsType<string>(voidInvokeHeader.CorrelationId),
+                "void");
             var voidOutcome = await voidCall;
             Assert.False(voidOutcome.IsError, voidOutcome.Message);
-            Assert.Equal("void", voidOutcome.Value?.GetProperty("kind").GetString());
+            Assert.Equal("void", voidOutcome.Kind);
+            Assert.Null(voidOutcome.ValueGraph);
             var malformedCall = harness.Manager.InvokeActorAsync(
-                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", args, deadline.Token);
-            var malformedSent = await harness.Host.ReadSentAsync(deadline.Token);
-            var malformedEnvelope = JsonSerializer.Deserialize(
-                malformedSent, ReplControlJsonContext.Default.ReplEnvelope)!;
-            harness.Manager.HandleHostMessage(
-                "{\"version\":1,\"type\":\"host.invokeResult\",\"correlationId\":\"" +
-                malformedEnvelope.CorrelationId + "\",\"payload\":{\"value\":{\"kind\":\"unknown\"}}}");
+                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
+            var (malformedInvokeHeader, _) = await ReadActorInvokeAsync(harness.Host, deadline.Token);
+            QueueActorResult(
+                harness.Host,
+                Assert.IsType<string>(malformedInvokeHeader.CorrelationId),
+                "unknown");
             var malformedOutcome = await malformedCall;
             Assert.True(malformedOutcome.IsError);
             Assert.Equal("actor_result_encoding", malformedOutcome.Code);
             harness.Manager.RevokeSsrFragmentGrant(grant.Token);
             var revoked = await harness.Manager.InvokeActorAsync(
-                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", args, deadline.Token);
+                grant.Token, pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
             Assert.True(revoked.IsError);
             Assert.Equal("actor_grant_invalid", revoked.Code);
         }
@@ -591,6 +587,34 @@ public sealed class PluginHostInvokeTests
     private static ReplEnvelope EnvelopeOf(string json)
     {
         return JsonSerializer.Deserialize(json, ReplControlJsonContext.Default.ReplEnvelope)!;
+    }
+
+    private static async Task<(ActorWireHeader Header, byte[] Payload)> ReadActorInvokeAsync(
+        FakeHostWebSocket host,
+        CancellationToken cancellationToken)
+    {
+        var frame = await host.ReadSentFrameAsync(cancellationToken);
+        Assert.Equal(WebSocketMessageType.Binary, frame.Type);
+        Assert.True(ActorWireProtocol.TryDecode(frame.Bytes, out var decoded, out var payload));
+        var header = Assert.IsType<ActorWireHeader>(decoded);
+        Assert.Equal(ActorWireProtocol.Version, header.Version);
+        Assert.Equal(ActorWireProtocol.InvokeType, header.Type);
+        return (header, payload);
+    }
+
+    private static void QueueActorResult(
+        FakeHostWebSocket host,
+        string correlationId,
+        string kind,
+        byte[]? payload = null)
+    {
+        host.QueueBinary(ActorWireProtocol.Encode(
+            new ActorWireHeader(
+                ActorWireProtocol.Version,
+                Type: ActorWireProtocol.InvokeResultType,
+                CorrelationId: correlationId,
+                Kind: kind),
+            payload ?? Array.Empty<byte>()));
     }
 
     /// <summary>Attaches a simulated host directly to the manager (the same receive loop a real

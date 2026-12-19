@@ -265,6 +265,9 @@ internal sealed record FrontendPluginSsrFragment(string Name, string Source);
 /// <summary>One kernel-issued render permit for an approved SSR fragment.</summary>
 internal sealed record FrontendPluginSsrFragmentGrant(string Token, string Name, string Source);
 
+/// <summary>One binary Actor result: void or a binary-graph encoded value.</summary>
+internal sealed record FrontendPluginActorResult(string Kind, byte[]? ValueGraph);
+
 /// <summary>The gateway entrance as Frontend may consume it (ADR 0038 stage 4). The
 /// gateway seam is wired on the host side; the frontend consumes it through the
 /// composed <c>GetHttpGateway</c> surface, so the carried fields are part of the
@@ -306,14 +309,15 @@ internal interface IFrontendPluginSurface
     /// <summary>Revokes the fragment permit when its render ends.</summary>
     ValueTask RevokeSsrFragmentGrantAsync(string token) => ValueTask.CompletedTask;
 
-    /// <summary>Performs one JSON-shaped actor call under a fragment grant.</summary>
-    Task<JsonElement?> InvokePluginActorAsync(
+    /// <summary>Performs one Actor value call under a fragment grant.</summary>
+    Task<FrontendPluginActorResult> InvokePluginActorAsync(
         string grantToken,
         string routePluginId,
         string specifier,
         string actor,
         string method,
-        JsonElement? args,
+        int argumentCount,
+        byte[] argumentsGraph,
         CancellationToken cancellationToken) =>
         throw new FrontendFailureException("actor_unavailable", "Plugin actor access is unavailable.");
 

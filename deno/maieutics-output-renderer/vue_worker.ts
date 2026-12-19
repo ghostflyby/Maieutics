@@ -5,7 +5,7 @@ import {
   ACTOR_PROXY_BRAND,
   actorErrorFromPayload,
   assertActorArguments,
-} from "../maieutics-plugin-sdk/actor_json.ts";
+} from "../maieutics-plugin-sdk/actor_values.ts";
 
 // The reply port stays in this module's lexical scope; component code receives only Vue and Maieutics helpers.
 const request = await new Promise<{

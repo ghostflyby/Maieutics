@@ -1,6 +1,6 @@
 import { vueWorkerSource } from "./dist/build/vue_worker_source.js";
 import { type CompiledVueComponent, VueComponentError } from "./vueComponent.ts";
-import { assertActorArguments, serializeActorError } from "../maieutics-plugin-sdk/actor_json.ts";
+import { assertActorArguments, serializeActorError } from "../maieutics-plugin-sdk/actor_values.ts";
 
 const workerUrl = new URL("data:application/javascript," + encodeURIComponent(vueWorkerSource));
 

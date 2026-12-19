@@ -584,8 +584,21 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandlePluginActorCall(HttpContext context, string pluginId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPluginActorCall);
-        if (request is null) return;
+        var frame = await ReadActorCallFrameAsync(context);
+        if (frame is null) return;
+        if (!ActorWireProtocol.TryDecode(frame, out var header, out var argumentsGraph) ||
+            header is null || header.Type != ActorWireProtocol.CallType ||
+            header.Specifier is not { } specifier || header.Actor is not { } actor ||
+            header.Method is not { } method || header.ArgumentCount is not { } argumentCount ||
+            argumentCount is < 0 or > 64)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await WriteErrorAsync(
+                context,
+                FrontendErrors.InvalidRequest,
+                "A binary Actor call frame is required.").ConfigureAwait(false);
+            return;
+        }
         await GuardAsync(context, async () =>
         {
             if (_pluginSurface is null)
@@ -598,14 +611,28 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             var value = await _pluginSurface.InvokePluginActorAsync(
                 grant,
                 pluginId,
-                request.Specifier,
-                request.Actor,
-                request.Method,
-                request.Args,
+                specifier,
+                actor,
+                method,
+                argumentCount,
+                argumentsGraph,
                 context.RequestAborted).ConfigureAwait(false);
-            return Results.Json(
-                new FrontendPluginActorResult(value),
-                FrontendJsonContext.Default.FrontendPluginActorResult);
+            if (value.Kind is not ("void" or "value") ||
+                (value.Kind == "void" && value.ValueGraph is not null) ||
+                (value.Kind == "value" && value.ValueGraph is not { Length: > 0 }) ||
+                (value.Kind == "value" &&
+                    value.ValueGraph is { Length: > ActorWireProtocol.MaximumValueGraphBytes }))
+                throw new FrontendFailureException(
+                    "actor_result_encoding",
+                    "The Actor result could not be decoded.");
+            return Results.Bytes(
+                ActorWireProtocol.Encode(
+                    new ActorWireHeader(
+                        ActorWireProtocol.Version,
+                        Type: ActorWireProtocol.ResultType,
+                        Kind: value.Kind),
+                    value.ValueGraph ?? []),
+                ActorWireProtocol.ResultContentType);
         }).ConfigureAwait(false);
     }
 
@@ -2768,6 +2795,48 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         }
 
         await result.ExecuteAsync(context).ConfigureAwait(false);
+    }
+
+    private async Task<byte[]?> ReadActorCallFrameAsync(HttpContext context)
+    {
+        if (context.Request.ContentType?.StartsWith(
+                ActorWireProtocol.CallContentType,
+                StringComparison.OrdinalIgnoreCase) != true)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await WriteErrorAsync(
+                context,
+                FrontendErrors.InvalidRequest,
+                "A binary Actor call frame is required.").ConfigureAwait(false);
+            return null;
+        }
+        if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+            limit.MaxRequestBodySize = ActorWireProtocol.MaximumFrameBytes;
+        try
+        {
+            using var buffer = new MemoryStream();
+            var chunk = new byte[64 * 1024];
+            while (true)
+            {
+                var read = await context.Request.Body
+                    .ReadAsync(chunk, context.RequestAborted)
+                    .ConfigureAwait(false);
+                if (read == 0) break;
+                if (buffer.Length + read > ActorWireProtocol.MaximumFrameBytes)
+                {
+                    context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                    return null;
+                }
+                buffer.Write(chunk, 0, read);
+            }
+            return buffer.ToArray();
+        }
+        catch (BadHttpRequestException exception) when
+            (exception.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            return null;
+        }
     }
 
     private async Task<T?> ReadJsonAsync<T>(HttpContext context, JsonTypeInfo<T> typeInfo)

@@ -1,11 +1,7 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 import { serveComponentFetch } from "./componentFetch.ts";
-import {
-  assertActorArguments,
-  decodeActorResult,
-  serializeActorError,
-} from "../maieutics-plugin-sdk/actor_json.ts";
+import { decodeActorResult, serializeActorError } from "../maieutics-plugin-sdk/actor_result.ts";
 import type { PluginHttpClient, VueIslandDisposer } from "./types.d.ts";
 
 /** Only the host selects a plugin mount and the context shared with it. */
@@ -16,7 +12,8 @@ export interface ComponentGrant {
   readonly actor?: ComponentActorAccess;
 }
 
-/** Host-issued actor lookup scope for one plugin component mount. */
+/** Host-issued actor lookup scope for one plugin component mount. Implementations validate
+ * Actor values before transport so no invalid value reaches an Actor method. */
 export interface ComponentActorAccess {
   call(request: {
     readonly specifier: string;
@@ -316,12 +313,6 @@ export class ProtectedComponents {
           }
           if (actorPending.has(requestId) || actorPending.size >= 8) {
             reject({ code: "actor_call_limit" }, "actor_call_limit");
-            return;
-          }
-          try {
-            assertActorArguments(value.args);
-          } catch (error) {
-            reject(error, "actor_invalid_argument");
             return;
           }
           actorPending.add(requestId);

@@ -78,7 +78,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         var temporary = Directory.CreateDirectory(Path.Combine(physicalParent, "sandbox-temp")).FullName;
 
         var policy = TestPermissionPolicies.Unconfigured().Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(context.Capture(), PermissionPreset.WorkspaceWrite));
+            WorkspacePermissionSurface.ProcessBaseline(context.Capture(), PermissionPreset.WorkspaceWrite));
         var profile = PolicyProcessSandboxPolicy.Classify(
             policy, "/bin/echo", [], temporary, context.RootPath,
             trustedProjectRoots: WorkspacePermissionSurface.MountedProjectRoots(context.Capture()));
@@ -110,13 +110,18 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         context.OpenLink(project, "linked");
         var temporary = Directory.CreateDirectory(Path.Combine(physicalParent, "sandbox-temp")).FullName;
 
+        var snapshot = context.Capture();
         var policy = TestPermissionPolicies.Unconfigured(preset).Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(context.Capture(), preset));
+            WorkspacePermissionSurface.ProcessBaseline(snapshot, preset));
         var profile = PolicyProcessSandboxPolicy.Classify(
             policy, "/bin/echo", [], temporary, context.RootPath);
 
         Assert.Contains(context.RootPath, profile.ReadOnlyPaths);
         Assert.Contains(project, profile.ReadOnlyPaths);
+        Assert.Equal(OperatingSystem.IsMacOS() && writesAllowed, profile.WritablePaths.Contains("/tmp"));
+        var direct = TestPermissionPolicies.Unconfigured(preset).Acquire(
+            WorkspacePermissionSurface.ModelToolBaseline(snapshot, preset));
+        Assert.DoesNotContain("/tmp", direct.For(PermissionKind.Write).Allow);
         if (writesAllowed)
         {
             Assert.Contains(context.RootPath, profile.WritablePaths);
@@ -223,7 +228,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
                     [PermissionKind.Read] = new() { Deny = [absent] }
                 }
             }), new VariableSource());
-        var policy = explicitDeny.Acquire(WorkspacePermissionSurface.ModelToolBaseline(workspace.Capture(), PermissionPreset.WorkspaceWrite));
+        var policy = explicitDeny.Acquire(WorkspacePermissionSurface.ProcessBaseline(workspace.Capture(), PermissionPreset.WorkspaceWrite));
         Assert.IsType<ProcessLaunchPlan.DeniedPlan>(
             sandbox.Plan(policy, "/bin/sh", [], workingDirectory: PhysicalWorkspace));
     }
@@ -263,7 +268,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         using var budget = Budget(TestContext.Current.CancellationToken);
         var options = new TerminalOptions { GracefulExitTimeout = TimeSpan.FromSeconds(2) };
         var policy = TestPermissionPolicies.Unconfigured().Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(PhysicalSnapshot(), PermissionPreset.WorkspaceWrite));
+            WorkspacePermissionSurface.ProcessBaseline(PhysicalSnapshot(), PermissionPreset.WorkspaceWrite));
         await using var session = new TerminalSession("sandbox", false, PhysicalWorkspace,
             TerminalSessionKind.Persistent, shell, shell == "/bin/zsh" ? ["-f", "-i"] : ["-i"],
             policy, options, new LocalTerminalProcessFactory(), NullLogger<TerminalSession>.Instance,
@@ -339,12 +344,13 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task SyntheticAncestorsAndSharedTempAreNotExtraWriteGrants()
+    public async Task SyntheticAncestorsAreNotExtraWriteGrants()
     {
         RequireUnix();
         using var budget = Budget(TestContext.Current.CancellationToken);
         var name = $"maieutics-ungranted-{Guid.NewGuid():N}";
-        var paths = new[] { "/" + name, "/tmp/" + name, "/dev/" + name };
+        var paths = new List<string> { "/" + name, "/dev/" + name };
+        if (OperatingSystem.IsLinux()) paths.Add("/tmp/" + name);
         try
         {
             foreach (var path in paths)
@@ -359,6 +365,55 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
         {
             foreach (var path in paths)
                 if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MacOsCommandsCanWriteThroughBothSystemTempPaths(bool hostRead)
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Skip("The system temporary directory alias is macOS-specific.");
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var path = $"/tmp/maieutics-{Guid.NewGuid():N}";
+        var functions = CreateFunctions(readMode: hostRead
+            ? MaieuticsProcessSandboxReadMode.HostRead : MaieuticsProcessSandboxReadMode.Allowlist);
+        try
+        {
+            var result = await ShellAsync(functions,
+                "printf first >\"$1\" && printf second >>\"$2\" && cat \"$1\"",
+                [path, "/private" + path], null, budget.Token);
+            AssertSuccess(result);
+            Assert.Equal("firstsecond", result.GetProperty("stdout").GetString());
+            Assert.Equal("firstsecond", await File.ReadAllTextAsync(path, budget.Token));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData("/tmp", "/private/tmp", false)]
+    [InlineData("/private/tmp", "/tmp", true)]
+    public async Task MacOsSystemTempDenialsCoverTheOtherSpelling(string deniedRoot, string writeRoot, bool denyRead)
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Skip("The system temporary directory alias is macOS-specific.");
+        using var budget = Budget(TestContext.Current.CancellationToken);
+        var name = $"maieutics-{Guid.NewGuid():N}";
+        var path = Path.Combine(writeRoot, name);
+        var kind = denyRead ? PermissionKind.Read : PermissionKind.Write;
+        var functions = CreateFunctions(new() { [kind] = new() { Deny = [Path.Combine(deniedRoot, name)] } });
+        try
+        {
+            var result = await ShellAsync(functions, "printf blocked >\"$1\"", [path], null, budget.Token);
+            Assert.True(result.GetProperty("sandboxed").GetBoolean());
+            Assert.NotEqual(0, result.GetProperty("exitCode").GetInt32());
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            File.Delete(path);
         }
     }
 
@@ -439,7 +494,7 @@ public sealed class ProcessSandboxConformanceTests : IDisposable
             printf 'hidden\n'
             """;
         var policy = TestPermissionPolicies.Unconfigured().Acquire(
-            WorkspacePermissionSurface.ModelToolBaseline(PhysicalSnapshot(), PermissionPreset.WorkspaceWrite));
+            WorkspacePermissionSurface.ProcessBaseline(PhysicalSnapshot(), PermissionPreset.WorkspaceWrite));
         var sandbox = new PolicyProcessSandboxPolicy(ProcessSandboxMode.Require,
             readMode: MaieuticsProcessSandboxReadMode.HostRead, protectedPaths: [protectedFile]);
         var plan = Assert.IsType<ProcessLaunchPlan.LaunchPlan>(

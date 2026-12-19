@@ -408,8 +408,11 @@ for sandboxed commands.
   `%permissions allow read /absolute/path`. An effective `Read.AllowAll`
   selects broad host reads.
 
-Either read baseline keeps writes scoped to the workspace, private temporary
-storage, and explicit write grants. A read denial hides the path and also
+With either read baseline, the writable presets grant sandboxed commands access
+to the workspace and mounted projects. On macOS they also grant read and write
+access to the shared `/tmp` directory (`/private/tmp`). Files written there
+can outlive the command. Use `$TMPDIR` for launch-owned temporary files.
+Linux keeps its synthetic `/tmp` read-only. A read denial hides the path and also
 prevents writes. A write denial alone preserves otherwise granted read access.
 The startup read setting applies to subprocesses. Direct Deno filesystem
 operations and other tools use their own effective permission policy.

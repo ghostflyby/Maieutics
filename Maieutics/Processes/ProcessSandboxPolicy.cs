@@ -76,8 +76,8 @@ internal sealed record ProcessSandboxStatus(
     /// <summary>The baseline filesystem read mode (allowlist or host-read).</summary>
     internal string ReadMode { get; init; } = string.Empty;
 
-    /// <summary>The configured writable roots: the workspace, mounted projects, and opt-in
-    /// build caches. These are the roots eligible when the active preset grants writes; the
+    /// <summary>The writable roots include the workspace, mounted projects, macOS
+    /// <c>/tmp</c> and opt-in build caches. These roots are eligible under writable presets. The
     /// effective policy still decides each launch (a Read-Only preset grants none of them).
     /// The per-spawn temporary directory is deliberately omitted: it is an ephemeral launch
     /// detail, not a configured root.</summary>

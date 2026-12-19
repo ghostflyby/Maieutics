@@ -27,7 +27,15 @@ internal static class WorkspacePermissionSurface
     /// adds no workspace write grant, while the two writable presets grant the same workspace
     /// plane (full-access differs only in the approval and network halves of the documented
     /// table).</summary>
-    internal static PermissionLayer ModelToolBaseline(WorkspaceSnapshot workspace, PermissionPreset preset)
+    internal static PermissionLayer ModelToolBaseline(WorkspaceSnapshot workspace, PermissionPreset preset) =>
+        BuildBaseline(workspace, preset, forProcess: false);
+
+    /// <summary>Terminal and captured commands can also use the macOS system temporary directory
+    /// under writable presets. Direct workspace and REPL file operations keep their own grants.</summary>
+    internal static PermissionLayer ProcessBaseline(WorkspaceSnapshot workspace, PermissionPreset preset) =>
+        BuildBaseline(workspace, preset, forProcess: true);
+
+    private static PermissionLayer BuildBaseline(WorkspaceSnapshot workspace, PermissionPreset preset, bool forProcess)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         var roots = MountedProjectRoots(workspace);
@@ -39,7 +47,10 @@ internal static class WorkspacePermissionSurface
             [PermissionKind.Read] = new() { Allow = read }
         };
         if (preset != PermissionPreset.ReadOnly)
-            kinds[PermissionKind.Write] = new() { Allow = [.. read] };
+            kinds[PermissionKind.Write] = new()
+            {
+                Allow = forProcess && OperatingSystem.IsMacOS() ? [.. read, "/tmp"] : [.. read]
+            };
         if (PermissionPresets.NetGrant(preset) is { } net)
             kinds[PermissionKind.Net] = net;
 

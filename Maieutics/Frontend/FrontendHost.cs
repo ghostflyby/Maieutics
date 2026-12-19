@@ -608,6 +608,15 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         string pluginId,
         string fragmentName)
     {
+        FrontendPluginFragmentRenderRequest? options = null;
+        if (context.Request.ContentLength is > 0 ||
+            context.Request.Headers.ContainsKey("Transfer-Encoding"))
+        {
+            options = await ReadJsonAsync(
+                context,
+                FrontendJsonContext.Default.FrontendPluginFragmentRenderRequest);
+            if (options is null) return;
+        }
         await GuardAsync(context, async () =>
         {
             if (_pluginSurface is null || fragmentName.Length is 0 or > 64 ||
@@ -623,7 +632,11 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 throw new FrontendFailureException(FrontendErrors.NotFound, "SSR fragment unavailable.");
             var output = await (_outputRenderer ?? throw new FrontendFailureException(
                     "render_unavailable", "This server does not expose component rendering."))
-                .RenderPluginFragmentAsync(pluginId, fragment.Source, context.RequestAborted)
+                .RenderPluginFragmentAsync(
+                    pluginId,
+                    fragment.Source,
+                    options?.ReplyId,
+                    context.RequestAborted)
                 .ConfigureAwait(false);
             return Results.Json(output, FrontendJsonContext.Default.FrontendRenderedMarkdown);
         }).ConfigureAwait(false);

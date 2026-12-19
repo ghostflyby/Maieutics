@@ -41,8 +41,6 @@ internal sealed class FrontendOutputRenderer(
     private bool _closed;
     private readonly Lock _replyOnceLock = new();
     private readonly Dictionary<string, ReplyOnceState> _replyOnceStates = new(StringComparer.Ordinal);
-    private readonly Queue<string> _replyOnceOrder = new();
-    private const int MaximumReplyOnceReplies = 512;
     private const int MaximumReplyOnceKeys = 512;
     private const int MaximumReplyOnceExecuted = 64;
     private static readonly Lazy<(string Version, string Css)> Styles = new(() =>
@@ -117,7 +115,7 @@ internal sealed class FrontendOutputRenderer(
         if ((request.Progressive is true && !assistant) || (request.CompileOnly is true && request.Progressive is not true))
             throw new FrontendFailureException("invalid_request", "Invalid progressive rendering request.");
         if (request.ReplyId is not null &&
-            (!assistant || request.ReplyId is not { Length: > 0 and <= 64 } ||
+            (!(assistant || (vue && allowActor)) || request.ReplyId is not { Length: > 0 and <= 64 } ||
              !char.IsAsciiLetterOrDigit(request.ReplyId[0]) ||
              request.ReplyId.Any(character =>
                  !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_')))
@@ -235,6 +233,7 @@ internal sealed class FrontendOutputRenderer(
     internal Task<FrontendRenderedMarkdown> RenderPluginFragmentAsync(
         string pluginId,
         string source,
+        string? replyId,
         CancellationToken cancellationToken) =>
         RenderAsync(
             new FrontendRenderMarkdown(
@@ -242,7 +241,8 @@ internal sealed class FrontendOutputRenderer(
                 "plugin-ssr-fragment",
                 source,
                 Vue: new FrontendVueRequest(1, "sfc"),
-                ActorPluginId: pluginId),
+                ActorPluginId: pluginId,
+                ReplyId: replyId),
             cancellationToken,
             vue: true,
             allowActor: true);
@@ -497,10 +497,7 @@ internal sealed class FrontendOutputRenderer(
             {
                 state = new ReplyOnceState();
                 _replyOnceStates.Add(replyId, state);
-                _replyOnceOrder.Enqueue(replyId);
             }
-            state.Users++;
-            TrimReplyOnceLocked();
         }
         try
         {
@@ -508,41 +505,18 @@ internal sealed class FrontendOutputRenderer(
         }
         catch
         {
-            lock (_replyOnceLock) state.Users--;
             throw;
         }
-        return new ReplyOnceLease(this, state);
-    }
-
-    private void ReleaseReplyOnceReference(ReplyOnceState state)
-    {
-        lock (_replyOnceLock) state.Users--;
-    }
-
-    private void TrimReplyOnceLocked()
-    {
-        var attempts = _replyOnceOrder.Count;
-        while (_replyOnceStates.Count > MaximumReplyOnceReplies && attempts-- > 0)
-        {
-            var oldest = _replyOnceOrder.Dequeue();
-            if (!_replyOnceStates.TryGetValue(oldest, out var state)) continue;
-            if (state.Users > 0)
-            {
-                _replyOnceOrder.Enqueue(oldest);
-                continue;
-            }
-            _replyOnceStates.Remove(oldest);
-        }
+        return new ReplyOnceLease(state);
     }
 
     private sealed class ReplyOnceState
     {
         internal readonly SemaphoreSlim Gate = new(1, 1);
         internal readonly HashSet<string> Completed = new(StringComparer.Ordinal);
-        internal int Users;
     }
 
-    private sealed class ReplyOnceLease(FrontendOutputRenderer owner, ReplyOnceState state) : IDisposable
+    private sealed class ReplyOnceLease(ReplyOnceState state) : IDisposable
     {
         private int _disposed;
 
@@ -561,7 +535,6 @@ internal sealed class FrontendOutputRenderer(
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             state.Gate.Release();
-            owner.ReleaseReplyOnceReference(state);
         }
     }
 

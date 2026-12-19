@@ -268,13 +268,14 @@ internal static class PluginDeclarationFingerprint
     }
 
     /// <summary>Whether the descriptor declares nothing that needs approval: no workers,
-    /// no data entries, no capabilities, no extensions, no MCP servers, no triggers, no
-    /// permission grants, and no content observation (ADR 0037 decision 2 — the first-boot
-    /// plugins-root skeleton never blocks).</summary>
+    /// no SSR fragments, no data entries, no capabilities, no extensions, no MCP servers,
+    /// no triggers, no permission grants, and no content observation (ADR 0037 decision 2
+    /// — the first-boot plugins-root skeleton never blocks).</summary>
     public static bool IsApprovalExempt(PluginDescriptor descriptor)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
         return descriptor.Workers.Count == 0 &&
+               descriptor.SsrFragments.Count == 0 &&
                descriptor.DataEntries.Count == 0 &&
                descriptor.Capabilities.Count == 0 &&
                descriptor.Extensions.Count == 0 &&

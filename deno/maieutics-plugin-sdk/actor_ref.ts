@@ -445,6 +445,8 @@ interface PendingEntry {
   specifier?: string;
   /** The registered surface name (a service's internal `__svc:` name). */
   name?: string;
+  /** Terminal acquire failure; keeping the entry lets later calls reject the same way. */
+  failure?: Error;
 }
 
 const pendingByRefId = new Map<string, PendingEntry>();
@@ -490,6 +492,7 @@ function createPendingProxy(
       if (prop === "then") return undefined;
       if (typeof prop === "string") {
         return (...args: unknown[]) => {
+          if (entry.failure) return Promise.reject(entry.failure);
           if (entry.real) {
             return (entry.real as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)
               [prop](...args);
@@ -526,6 +529,10 @@ function disposePending(entry: PendingEntry): Promise<void> {
 }
 
 function materialize(entry: PendingEntry, port: MessagePort): void {
+  if (entry.failure) {
+    port.close();
+    return;
+  }
   if (entry.real) {
     port.close();
     return;
@@ -561,11 +568,20 @@ registerControlHandler("__ref-denied", (frame: ControlFrame) => {
   if (typeof refId !== "string") return;
   const entry = pendingByRefId.get(refId);
   if (!entry) return;
-  pendingByRefId.delete(refId);
+  const code = (frame as { code?: unknown }).code;
+  entry.failure = code === "actor_forbidden"
+    ? new Error("Actor access is not approved for this plugin.")
+    : code === "actor_not_found"
+    ? new Error("The requested actor is not available.")
+    : code === "actor_start_failed"
+    ? new Error("The requested actor owner could not be started.")
+    : code === "actor_unavailable"
+    ? new Error("The requested actor owner is unavailable.")
+    : new Error("Actor acquire was denied.");
   const calls = entry.calls;
   entry.calls = [];
   for (const call of calls) {
-    call.reject(new Error("Actor access is not approved for this plugin."));
+    call.reject(entry.failure);
   }
 });
 

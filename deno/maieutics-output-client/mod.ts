@@ -9,6 +9,16 @@ import {
 
 export const renderSubagents: typeof import("./types.d.ts").renderSubagents = renderSubagentsMarkup;
 export const renderTurn: typeof import("./types.d.ts").renderTurn = renderTurnMarkup;
+
+/** Virtual component import linked by the output compiler: SSR-only reply hook. */
+export declare function onReplyServerOnce(
+  key: string,
+  callback: () => void | Promise<void>,
+): void;
+
+/** Virtual component import linked by the output compiler: host-issued actor lookup. */
+export declare function importActor<T extends object>(actorSpecifier: string): T;
+
 export {
   type ComponentActorAccess,
   type ComponentGrant,

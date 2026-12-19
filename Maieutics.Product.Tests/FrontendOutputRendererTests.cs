@@ -438,7 +438,7 @@ public sealed class FrontendOutputRendererTests
         Assert.Equal(0, harness.SessionService.DescribeSession().Turns);
     }
 
-    [Fact(Timeout = 60_000)]
+    [Fact(Timeout = 120_000)]
     public async Task ReplyServerOnceHooksUseTheHostLedgerAndIgnoreClientSuppliedKeys()
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -475,6 +475,22 @@ public sealed class FrontendOutputRendererTests
             ?? throw new InvalidOperationException("Missing forged reply snapshot.");
         Assert.Equal(new[] { "task-intent" }, forged.ReplyOnce);
         Assert.Contains("Reply 1", forged.Html);
+        for (var index = 0; index < 512; index++)
+        {
+            using var filler = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
+                new FrontendRenderMarkdown(1, "filler", "plain filler", ReplyId: $"filler-{index}"),
+                FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+            Assert.Equal(HttpStatusCode.OK, filler.StatusCode);
+        }
+        using var afterFillers = await harness.Client.PostAsJsonAsync("/v1/render/assistant",
+            new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1"),
+            FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);
+        Assert.Equal(HttpStatusCode.OK, afterFillers.StatusCode);
+        var unchanged = await afterFillers.Content.ReadFromJsonAsync(
+            FrontendJsonContext.Default.FrontendRenderedMarkdown, budget.Token)
+            ?? throw new InvalidOperationException("Missing post-retention reply snapshot.");
+        Assert.Null(unchanged.ReplyOnce);
+        Assert.Contains("Reply 0", unchanged.Html);
         using var invalid = await harness.Client.PostAsJsonAsync("/v1/render/markdown",
             new FrontendRenderMarkdown(1, "replyonce", source, ReplyId: "reply1"),
             FrontendJsonContext.Default.FrontendRenderMarkdown, budget.Token);

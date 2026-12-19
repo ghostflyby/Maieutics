@@ -339,3 +339,30 @@ Deno.test("stop cascades to dependents and an upsert reload restarts the closure
   };
   assertEquals(decision.action, "pass");
 });
+
+Deno.test("the host actor bridge releases its temporary actor reference", async () => {
+  await using fixture = new LifecycleFixture();
+  const plugin = fixture.plugin(
+    "bridge-owner",
+    `
+    import { defineActor } from ${JSON.stringify(SDK_URL)};
+    export const math = defineActor({ double: (value) => value * 2 });
+    `,
+  );
+  const host = fixture.start([plugin]);
+  await host.startAll();
+  const value = await host.invoke("bridge-owner", "./main", "__maieuticsActorCall", {
+    specifier: "@maieutics/bridge-owner/main",
+    actor: "math",
+    method: "double",
+    args: [21],
+  });
+  assertEquals(value, 42);
+  const at = Date.now();
+  await host.reclaimIdleWorkers(at);
+  await host.reclaimIdleWorkers(at + IDLE_GRACE);
+  assertEquals(
+    host.states().find((state) => state.pluginId === "bridge-owner")?.state,
+    "stopped",
+  );
+});

@@ -1124,6 +1124,7 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendPluginViewResponse))]
 [JsonSerializable(typeof(FrontendPluginActorCall))]
 [JsonSerializable(typeof(FrontendPluginActorResult))]
+[JsonSerializable(typeof(FrontendPluginFragmentRenderRequest))]
 [JsonSerializable(typeof(FrontendPluginsResponse))]
 [JsonSerializable(typeof(FrontendPluginFormPublished))]
 [JsonSerializable(typeof(FrontendTranscript))]
@@ -1154,6 +1155,7 @@ internal sealed record FrontendPluginViewResponse(string ViewId, string State, J
 
 internal sealed record FrontendPluginActorCall(string Specifier, string Actor, string Method, JsonElement? Args = null);
 internal sealed record FrontendPluginActorResult(JsonElement? Value = null);
+internal sealed record FrontendPluginFragmentRenderRequest(string? ReplyId = null);
 
 /// <summary>The plugins surface snapshot (ADR 0038 stage 4).</summary>
 internal sealed record FrontendPluginsResponse(

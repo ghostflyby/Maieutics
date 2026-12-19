@@ -212,8 +212,10 @@ const card = await ui.loadCard("demo");
 ```
 
 The actor surface resolves under the fragment's plugin principal through the worker host bridge;
-components cannot pass a plugin id. A browser plugin component gets the same capability through
-`ComponentGrant.actor` when the host supplies it.
+components cannot pass a plugin id. The fragment render request may include a JSON body
+`{"replyId":"..."}`; the host then supplies the matching reply-once ledger, so an SSR callback may
+use `importActor`. A browser plugin host that creates a plugin-scoped `ComponentGrant` can pass
+`ComponentGrant.actor`; ordinary conversation mounts create no such grant.
 
 ---
 

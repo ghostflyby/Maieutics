@@ -1330,6 +1330,17 @@ Deno.test("same-plugin actor lookup works while an undeclared dependency is deni
       Error,
       "Actor access is not approved for this plugin.",
     );
+    await assertRejects(
+      () =>
+        host.invoke("self", "./main", "__maieuticsActorCall", {
+          specifier: "@maieutics/missing/main",
+          actor: "math",
+          method: "double",
+          args: [21],
+        }),
+      Error,
+      "The requested actor is not available.",
+    );
   } finally {
     host.dispose();
     Deno.removeSync(root, { recursive: true });

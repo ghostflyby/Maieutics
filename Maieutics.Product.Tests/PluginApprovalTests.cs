@@ -214,6 +214,15 @@ public sealed class PluginApprovalTests
             { "entrypoints": {} }
             """);
         Assert.False(PluginDeclarationFingerprint.IsApprovalExempt(grantsOnly));
+
+        var fragmentsOnly = LoadManifest(
+            """
+            { "name": "@maieutics/fragments" }
+            """,
+            """
+            { "ssrFragments": { "card": "./card.vue" } }
+            """);
+        Assert.False(PluginDeclarationFingerprint.IsApprovalExempt(fragmentsOnly));
     }
 
     // —— Approval store ——
@@ -753,6 +762,51 @@ public sealed class PluginApprovalTests
             var unknown = () => executor.ExecuteAsync(
                 "%plugin approve missing", null, TestContext.Current.CancellationToken);
             await Assert.ThrowsAnyAsync<MaieuticsCommandException>(async () => { await unknown.Invoke(); });
+        }
+        finally
+        {
+            await manager.DisposeAsync();
+            Cleanup(root);
+            if (File.Exists(approvalsPath)) File.Delete(approvalsPath);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task FragmentOnlyPluginNeedsAndAcceptsApproval()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("The fake deno executable is a shell script.");
+
+        var root = Path.Combine(Path.GetTempPath(), $"approval-fragment-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var approvalsPath = Path.Combine(Path.GetTempPath(), $"mc-plugin-approvals-{Guid.NewGuid():N}.json");
+        var manager = CreateManager(root, approvalsPath, new FakeTimeProvider());
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(root, "deno.json"),
+                """{ "name": "@maieutics/fragment-approval", "version": "0.1.0" }""");
+            File.WriteAllText(
+                Path.Combine(root, "maieutics.json"),
+                """{ "ssrFragments": { "card": "./card.vue" } }""");
+            File.WriteAllText(
+                Path.Combine(root, "card.vue"),
+                "<template><p>card</p></template>");
+            var pluginId = Path.GetFileName(root);
+
+            await StartAsync(manager);
+            Assert.Equal(PluginApprovalState.PendingApproval,
+                Assert.Single(manager.ListPluginApprovals()).State);
+            Assert.Null(await manager.GetSsrFragmentAsync(
+                pluginId, "card", TestContext.Current.CancellationToken));
+
+            await manager.ApproveAsync(pluginId, TestContext.Current.CancellationToken);
+            Assert.Equal(PluginApprovalState.Approved,
+                Assert.Single(manager.ListPluginApprovals()).State);
+            var fragment = await manager.GetSsrFragmentAsync(
+                pluginId, "card", TestContext.Current.CancellationToken);
+            Assert.NotNull(fragment);
+            Assert.Equal("<template><p>card</p></template>", fragment.Source);
         }
         finally
         {

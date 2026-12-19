@@ -1162,18 +1162,23 @@ export class PluginHost {
     }
     const key = this.#bySpecifier.get(specifier);
     if (key === undefined) {
+      this.#denyAcquire(requester, refId, "actor_not_found");
       return;
     }
     const requesterHandle = [...this.#workers.values()].find((handle) =>
       handle.worker === requester
     );
     const ownerHandle = this.#workers.get(key);
+    if (requesterHandle === undefined) return;
+    if (ownerHandle === undefined) {
+      this.#denyAcquire(requester, refId, "actor_unavailable");
+      return;
+    }
     if (
-      requesterHandle === undefined || ownerHandle === undefined ||
-      (requesterHandle.plugin.id !== ownerHandle.plugin.id &&
-        !(requesterHandle.plugin.dependencies ?? []).includes(ownerHandle.plugin.id))
+      requesterHandle.plugin.id !== ownerHandle.plugin.id &&
+      !(requesterHandle.plugin.dependencies ?? []).includes(ownerHandle.plugin.id)
     ) {
-      requester.postMessage({ type: "__ref-denied", refId, code: "actor_forbidden" });
+      this.#denyAcquire(requester, refId, "actor_forbidden");
       return;
     }
     try {
@@ -1183,6 +1188,7 @@ export class PluginHost {
         `[plugin-host] acquire of '${specifier}' failed to start its owner: ` +
           `${error instanceof Error ? error.message : String(error)}`,
       );
+      this.#denyAcquire(requester, refId, "actor_start_failed");
       return;
     }
     const owner = this.#requireHandle(key);
@@ -1190,6 +1196,7 @@ export class PluginHost {
       console.error(
         `[plugin-host] acquire of '${specifier}' refused: owner is ${owner.state}.`,
       );
+      this.#denyAcquire(requester, refId, "actor_unavailable");
       return;
     }
     this.#openChannels.set(key, (this.#openChannels.get(key) ?? 0) + 1);
@@ -1212,6 +1219,10 @@ export class PluginHost {
       { type: "__ref-acquired", refId, port: port2 },
       { transfer: [port2] },
     );
+  }
+
+  #denyAcquire(requester: Worker, refId: string, code: string): void {
+    requester.postMessage({ type: "__ref-denied", refId, code });
   }
 
   // —— Lifecycle ——

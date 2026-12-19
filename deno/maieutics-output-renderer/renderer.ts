@@ -61,6 +61,7 @@ export interface OutputRenderer extends Disposable {
     format: "markdown" | "sfc",
     signal?: AbortSignal,
     actor?: SsrActorAccess,
+    reply?: ReplyOnceContext,
   ): Promise<RenderedOutput>;
 }
 
@@ -338,11 +339,11 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
       format: "markdown" | "sfc",
       signal?: AbortSignal,
       actor?: SsrActorAccess,
+      reply?: ReplyOnceContext,
       prepared?: string,
       frontmatter?: Record<string, unknown>,
       diagnostics?: RenderDiagnostic[],
       scriptLine?: number,
-      reply?: ReplyOnceContext,
     ): Promise<RenderedOutput> => {
       signal?.throwIfAborted();
       if (disposed) throw new OutputRenderingError("disposed");
@@ -459,11 +460,11 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
             "markdown",
             signal,
             undefined,
+            reply,
             prepared.source,
             prepared.frontmatter,
             prepared.diagnostics,
             prepared.scriptLine,
-            reply,
           )
           : await render(documentId, source, signal);
       },

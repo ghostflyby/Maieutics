@@ -116,11 +116,11 @@ Deno.test("plugin-scoped Vue render gets an actor access closure backed by the h
     fetch: fetchImpl,
   });
   const source = `<script setup>
-import { ref, onServerPrefetch } from 'vue';
-import { importActor } from '@maieutics/output-client';
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
 const value = ref('waiting');
 const ui = importActor('@acme/demo#ui');
-onServerPrefetch(async () => { value.value = String(await ui.double(21)); });
+onReplyServerOnce('load', async () => { value.value = String(await ui.double(21)); });
 </script><template><p>{{ value }}</p></template>`;
   const response = await handler(
     new Request("http://localhost/v1/vue", {
@@ -132,12 +132,15 @@ onServerPrefetch(async () => { value.value = String(await ui.double(21)); });
         source,
         vue: { version: 1, format: "sfc" },
         actorPluginId: "demo",
+        replyId: "reply-actor",
+        replyOnce: [],
       }),
     }),
   );
   const payload = await response.json();
   assertEquals(response.status, 200);
   assertStringIncludes(payload.html, "84");
+  assertEquals(payload.replyOnce, ["load"]);
   assertEquals(calls.length, 1);
   assertEquals(calls[0].url.pathname, "/v1/plugins/demo/actor-calls");
   assertEquals(calls[0].authorization, "Bearer host-token");
@@ -147,6 +150,26 @@ onServerPrefetch(async () => { value.value = String(await ui.double(21)); });
     method: "double",
     args: [21],
   });
+  const repeated = await handler(
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "actor-scope",
+        source,
+        vue: { version: 1, format: "sfc" },
+        actorPluginId: "demo",
+        replyId: "reply-actor",
+        replyOnce: ["load"],
+      }),
+    }),
+  );
+  const repeatedPayload = await repeated.json();
+  assertEquals(repeated.status, 200);
+  assertStringIncludes(repeatedPayload.html, "waiting");
+  assertEquals(repeatedPayload.replyOnce, undefined);
+  assertEquals(calls.length, 1);
 });
 
 Deno.test("sealed assistant API derives component metadata without changing the passive endpoint", async () => {

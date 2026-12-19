@@ -17,6 +17,7 @@ import { cancelCapabilities, handleCapabilityResponse } from "./capabilities.ts"
 import {
   clearDependencyStubs,
   createDependencyStub,
+  createTemporaryDependencyStub,
   installDependencyLoadHook,
   invalidateDependencyStubs,
   notifyRefReleased,
@@ -258,16 +259,21 @@ async function initialize(entryUrl: string): Promise<void> {
       typeof specifier !== "string" || typeof actor !== "string" || typeof method !== "string" ||
       !Array.isArray(args) || actor.length === 0 || method.length === 0
     ) throw new TypeError("invalid_actor_call");
-    const surface = createDependencyStub(specifier) as unknown as Record<
-      string,
-      Record<string, (...parameters: unknown[]) => unknown>
-    >;
-    const member = surface[actor];
-    const call = member?.[method];
-    if (typeof call !== "function") throw new Error("Actor method is unavailable.");
-    const encoded = JSON.stringify(await call(...args));
-    if (encoded === undefined) throw new Error("Actor result is not JSON-serializable.");
-    return JSON.parse(encoded);
+    const temporary = createTemporaryDependencyStub(specifier);
+    try {
+      const surface = temporary.surface as unknown as Record<
+        string,
+        Record<string, (...parameters: unknown[]) => unknown>
+      >;
+      const member = surface[actor];
+      const call = member?.[method];
+      if (typeof call !== "function") throw new Error("Actor method is unavailable.");
+      const encoded = JSON.stringify(await call(...args));
+      if (encoded === undefined) throw new Error("Actor result is not JSON-serializable.");
+      return JSON.parse(encoded);
+    } finally {
+      await temporary.dispose();
+    }
   };
   scopePostMessage({
     type: "ready",

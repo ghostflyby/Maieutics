@@ -89,6 +89,12 @@ registerControlHandler("__ref-denied", (frame) => {
     new Error(
       code === "actor_forbidden"
         ? "Actor access is not approved for this plugin."
+        : code === "actor_not_found"
+        ? "The requested actor is not available."
+        : code === "actor_start_failed"
+        ? "The requested actor owner could not be started."
+        : code === "actor_unavailable"
+        ? "The requested actor owner is unavailable."
         : "Actor acquire was denied.",
     ),
   );
@@ -139,7 +145,30 @@ export function createDependencyStub(
   const cacheKey = surfaceName === undefined ? specifier : `${specifier}\u0000${surfaceName}`;
   const existing = stubs.get(cacheKey);
   if (existing) return existing.surface;
+  return buildDependencyStub(specifier, surfaceName, cacheKey);
+}
 
+/**
+ * A caller-owned dependency surface for one bounded operation. Unlike the cached
+ * stubs, its reference is released by `dispose()` and is not shared with other
+ * callers. The host bridge uses it so a lookup does not pin the owner forever.
+ */
+export function createTemporaryDependencyStub(specifier: string): {
+  readonly surface: RemoteActor<Record<string, unknown>>;
+  dispose(): Promise<void>;
+} {
+  const surface = buildDependencyStub(specifier, undefined, undefined);
+  return {
+    surface,
+    dispose: () => (surface as unknown as { dispose(): Promise<void> }).dispose(),
+  };
+}
+
+function buildDependencyStub(
+  specifier: string,
+  surfaceName: string | undefined,
+  cacheKey: string | undefined,
+): RemoteActor<Record<string, unknown>> {
   type Reference = ReturnType<typeof createRefRpc>;
   let reference: Reference | undefined;
   let pending: PromiseWithResolvers<Reference> | undefined;
@@ -204,7 +233,7 @@ export function createDependencyStub(
         return () => {
           if (!disposed) {
             disposed = true;
-            stubs.delete(cacheKey);
+            if (cacheKey !== undefined) stubs.delete(cacheKey);
             if (reference) notifyRefReleased(specifier);
             invalidate(new Error("Dependency reference disposed"));
           }
@@ -242,7 +271,7 @@ export function createDependencyStub(
       return undefined;
     },
   });
-  stubs.set(cacheKey, { surface, invalidate });
+  if (cacheKey !== undefined) stubs.set(cacheKey, { surface, invalidate });
   return surface;
 }
 

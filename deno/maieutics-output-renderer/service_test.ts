@@ -172,6 +172,87 @@ onReplyServerOnce('load', async () => { value.value = String(await ui.double(21)
   assertEquals(calls.length, 1);
 });
 
+Deno.test("completed reply hooks are reported when template rendering fails", async () => {
+  using renderer = await createOutputRenderer();
+  let actorCalls = 0;
+  const handler = createRenderHandler(renderer, "secret", {
+    actorBaseUrl: "http://host.invalid",
+    hostToken: "host-token",
+    fetch: () => {
+      actorCalls++;
+      return Promise.resolve(Response.json({ value: 84 }));
+    },
+  });
+  const source = `<script setup>
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const count = ref(0);
+const ui = importActor('@acme/demo#ui');
+const boom = () => { throw new Error('boom'); };
+onReplyServerOnce('load', async () => { await ui.double(21); count.value++; });
+</script><template><p>{{ boom() }}</p></template>`;
+  const request = (replyOnce: string[]) =>
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "reply-failure",
+        source,
+        vue: { version: 1, format: "sfc" },
+        actorPluginId: "demo",
+        replyId: "reply-failure",
+        replyOnce,
+      }),
+    });
+  const first = await handler(request([]));
+  const firstPayload = await first.json();
+  assertEquals(first.status, 503);
+  assertEquals(firstPayload.replyOnce, ["load"]);
+  assertEquals(actorCalls, 1);
+  const second = await handler(request(["load"]));
+  const secondPayload = await second.json();
+  assertEquals(second.status, 503);
+  assertEquals(secondPayload.replyOnce, undefined);
+  assertEquals(actorCalls, 1);
+});
+
+Deno.test("a full reply-once set refuses another hook before adding a key", async () => {
+  using renderer = await createOutputRenderer();
+  const handler = createRenderHandler(renderer, "secret", {
+    actorBaseUrl: "http://host.invalid",
+    hostToken: "host-token",
+    fetch: () => Promise.resolve(Response.json({ value: 84 })),
+  });
+  const completed = Array.from({ length: 512 }, (_, index) => `k${index}`);
+  const source = `<script setup>
+import { ref } from 'vue';
+import { onReplyServerOnce } from '@maieutics/output-client';
+const count = ref(0);
+onReplyServerOnce('overflow', async () => { count.value++; });
+</script><template><p>{{ count }}</p></template>`;
+  const request = () =>
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "reply-capacity",
+        source,
+        vue: { version: 1, format: "sfc" },
+        actorPluginId: "demo",
+        replyId: "reply-capacity",
+        replyOnce: completed,
+      }),
+    });
+  const first = await handler(request());
+  assertEquals(first.status, 503);
+  assertEquals((await first.json()).code, "component_failed");
+  const second = await handler(request());
+  assertEquals(second.status, 503);
+  assertEquals((await second.json()).code, "component_failed");
+});
+
 Deno.test("sealed assistant API derives component metadata without changing the passive endpoint", async () => {
   using renderer = await createOutputRenderer();
   const handler = createRenderHandler(renderer, "secret");

@@ -172,6 +172,7 @@ export function createRenderHandler(
         return Response.json({
           code: error.code,
           diagnostics: error.diagnostics,
+          ...(error.replyOnceExecuted?.length ? { replyOnce: error.replyOnceExecuted } : {}),
         }, {
           status: error.code.startsWith("component_") ? 503 : 400,
         });

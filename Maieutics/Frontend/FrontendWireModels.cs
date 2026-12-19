@@ -828,6 +828,11 @@ internal sealed record FrontendError(
     string Message,
     [property: JsonPropertyName("diagnostics")] FrontendRenderDiagnostic[]? Diagnostics = null);
 
+internal sealed record FrontendRenderFailure(
+    [property: JsonPropertyName("code")] string? Code,
+    [property: JsonPropertyName("diagnostics")] FrontendRenderDiagnostic[]? Diagnostics = null,
+    [property: JsonPropertyName("replyOnce")] string[]? ReplyOnce = null);
+
 /// <summary>One provider-neutral transcript content part.</summary>
 internal sealed record FrontendMessagePart(
     [property: JsonPropertyName("kind")] string Kind,
@@ -1110,6 +1115,7 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendIdeAnswer))]
 [JsonSerializable(typeof(FrontendIdeError))]
 [JsonSerializable(typeof(FrontendError))]
+[JsonSerializable(typeof(FrontendRenderFailure))]
 [JsonSerializable(typeof(FrontendCommHello))]
 [JsonSerializable(typeof(FrontendCommDescriptor[]))]
 [JsonSerializable(typeof(FrontendCommCapability))]

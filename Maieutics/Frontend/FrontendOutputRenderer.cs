@@ -40,7 +40,7 @@ internal sealed class FrontendOutputRenderer(
     private int _queued;
     private bool _closed;
     private readonly Lock _replyOnceLock = new();
-    private readonly Dictionary<string, ReplyOnceState> _replyOnceStates = new(StringComparer.Ordinal);
+    private readonly Dictionary<ReplyOnceKey, ReplyOnceState> _replyOnceStates = new();
     private const int MaximumReplyOnceKeys = 512;
     private const int MaximumReplyOnceExecuted = 64;
     private static readonly Lazy<(string Version, string Css)> Styles = new(() =>
@@ -115,7 +115,8 @@ internal sealed class FrontendOutputRenderer(
         if ((request.Progressive is true && !assistant) || (request.CompileOnly is true && request.Progressive is not true))
             throw new FrontendFailureException("invalid_request", "Invalid progressive rendering request.");
         if (request.ReplyId is not null &&
-            (!(assistant || (vue && allowActor)) || request.ReplyId is not { Length: > 0 and <= 64 } ||
+            (!(assistant || (vue && allowActor && request.ActorPluginId is not null)) ||
+             request.ReplyId is not { Length: > 0 and <= 64 } ||
              !char.IsAsciiLetterOrDigit(request.ReplyId[0]) ||
              request.ReplyId.Any(character =>
                  !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_')))
@@ -128,7 +129,11 @@ internal sealed class FrontendOutputRenderer(
                  !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '_' and not '-')))
             throw new FrontendFailureException("invalid_request", "Invalid actor access scope.");
         ReplyOnceLease? replyLease = request.ReplyId is { } replyId
-            ? await EnterReplyOnceAsync(replyId, cancellationToken).ConfigureAwait(false)
+            ? await EnterReplyOnceAsync(
+                new ReplyOnceKey(
+                    replyId,
+                    request.ActorPluginId is { } pluginId ? $"plugin:{pluginId}" : "assistant"),
+                cancellationToken).ConfigureAwait(false)
             : null;
         using var lease = replyLease;
         var lifetime = Admit();
@@ -165,16 +170,28 @@ internal sealed class FrontendOutputRenderer(
                 replyLease is null ? request : request with { ReplyOnce = replyLease.Completed() },
                 FrontendJsonContext.Default.FrontendRenderMarkdown);
             using var response = await _http.SendAsync(message, requestLifetime.Token).ConfigureAwait(false);
-            if (response.StatusCode == HttpStatusCode.BadRequest)
+            if (!response.IsSuccessStatusCode)
             {
-                var failure = await response.Content.ReadFromJsonAsync(
-                    FrontendJsonContext.Default.FrontendError, requestLifetime.Token).ConfigureAwait(false);
-                throw new FrontendFailureException("invalid_request", "Invalid render input.",
-                    ValidateDiagnostics(failure?.Diagnostics, request.Source));
+                FrontendRenderFailure? failure = null;
+                try
+                {
+                    failure = await response.Content.ReadFromJsonAsync(
+                        FrontendJsonContext.Default.FrontendRenderFailure,
+                        requestLifetime.Token).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is JsonException or NotSupportedException)
+                {
+                    // A non-JSON failure body still fails the render without a completion record.
+                }
+                RecordReplyOnce(replyLease, failure?.ReplyOnce);
+                if (response.StatusCode == HttpStatusCode.BadRequest)
+                    throw new FrontendFailureException("invalid_request", "Invalid render input.",
+                        ValidateDiagnostics(failure?.Diagnostics, request.Source));
+                throw Unavailable();
             }
-            if (!response.IsSuccessStatusCode) throw Unavailable();
             var result = await response.Content.ReadFromJsonAsync(
                 FrontendJsonContext.Default.FrontendRenderedMarkdown, requestLifetime.Token).ConfigureAwait(false);
+            if (result is not null) RecordReplyOnce(replyLease, result.ReplyOnce);
             if (result is null || result.Version != 1 || result.DocumentId != request.DocumentId ||
                 result.Html is null || result.Html.Length > 4_000_000 ||
                 (template && result.Expressions is not { Length: <= 256 }))
@@ -189,17 +206,6 @@ internal sealed class FrontendOutputRenderer(
                  progressiveComponent.RenderCode is not { Length: <= 400_000 } ||
                  result.RenderedSource is null || !request.Source.StartsWith(result.RenderedSource, StringComparison.Ordinal)))
                 throw Unavailable();
-            if (replyLease is not null && result.ReplyOnce is { Length: > 0 } executed)
-            {
-                if (executed.Length > MaximumReplyOnceExecuted ||
-                    executed.Any(static key =>
-                        key.Length is 0 or > 64 || !char.IsAsciiLetterOrDigit(key[0]) ||
-                        key.Any(character =>
-                            !char.IsAsciiLetterOrDigit(character) &&
-                            character is not '.' and not '_' and not ':' and not '-')))
-                    throw Unavailable();
-                replyLease.Record(executed);
-            }
             var styles = Styles.Value;
             var scoped = component ? result.Css : string.Empty;
             return result with
@@ -228,6 +234,19 @@ internal sealed class FrontendOutputRenderer(
                 if (--_queued == 0 && _closed) _drained.TrySetResult();
             }
         }
+    }
+
+    private static void RecordReplyOnce(ReplyOnceLease? lease, string[]? executed)
+    {
+        if (lease is null || executed is not { Length: > 0 }) return;
+        if (executed.Length > MaximumReplyOnceExecuted ||
+            executed.Any(static key =>
+                key.Length is 0 or > 64 || !char.IsAsciiLetterOrDigit(key[0]) ||
+                key.Any(character =>
+                    !char.IsAsciiLetterOrDigit(character) &&
+                    character is not '.' and not '_' and not ':' and not '-')))
+            throw Unavailable();
+        lease.Record(executed);
     }
 
     internal Task<FrontendRenderedMarkdown> RenderPluginFragmentAsync(
@@ -488,16 +507,17 @@ internal sealed class FrontendOutputRenderer(
     }
 
     private async Task<ReplyOnceLease> EnterReplyOnceAsync(
-        string replyId, CancellationToken cancellationToken)
+        ReplyOnceKey key, CancellationToken cancellationToken)
     {
         ReplyOnceState state;
         lock (_replyOnceLock)
         {
-            if (!_replyOnceStates.TryGetValue(replyId, out state!))
+            if (!_replyOnceStates.TryGetValue(key, out state!))
             {
                 state = new ReplyOnceState();
-                _replyOnceStates.Add(replyId, state);
+                _replyOnceStates.Add(key, state);
             }
+            state.Users++;
         }
         try
         {
@@ -505,18 +525,36 @@ internal sealed class FrontendOutputRenderer(
         }
         catch
         {
+            ReleaseReplyOnceReference(key, state);
             throw;
         }
-        return new ReplyOnceLease(state);
+        return new ReplyOnceLease(this, key, state);
     }
+
+    private void ReleaseReplyOnceReference(ReplyOnceKey key, ReplyOnceState state)
+    {
+        lock (_replyOnceLock)
+        {
+            state.Users--;
+            if (state.Users <= 0 && state.Completed.Count == 0 &&
+                _replyOnceStates.TryGetValue(key, out var current) && ReferenceEquals(current, state))
+                _replyOnceStates.Remove(key);
+        }
+    }
+
+    private readonly record struct ReplyOnceKey(string ReplyId, string Scope);
 
     private sealed class ReplyOnceState
     {
         internal readonly SemaphoreSlim Gate = new(1, 1);
         internal readonly HashSet<string> Completed = new(StringComparer.Ordinal);
+        internal int Users;
     }
 
-    private sealed class ReplyOnceLease(ReplyOnceState state) : IDisposable
+    private sealed class ReplyOnceLease(
+        FrontendOutputRenderer owner,
+        ReplyOnceKey key,
+        ReplyOnceState state) : IDisposable
     {
         private int _disposed;
 
@@ -524,17 +562,20 @@ internal sealed class FrontendOutputRenderer(
 
         internal void Record(IEnumerable<string> keys)
         {
-            foreach (var key in keys)
+            var additions = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var completedKey in keys)
             {
-                state.Completed.Add(key);
-                if (state.Completed.Count > MaximumReplyOnceKeys) throw Unavailable();
+                if (!state.Completed.Contains(completedKey)) additions.Add(completedKey);
             }
+            if (state.Completed.Count + additions.Count > MaximumReplyOnceKeys) throw Unavailable();
+            foreach (var item in additions) state.Completed.Add(item);
         }
 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             state.Gate.Release();
+            owner.ReleaseReplyOnceReference(key, state);
         }
     }
 

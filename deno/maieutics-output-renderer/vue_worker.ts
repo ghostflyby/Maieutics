@@ -90,9 +90,11 @@ try {
       if (!Vue.getCurrentInstance()) throw new Error("reply_once_requires_setup");
       if (completed.has(key) || pending.has(key)) return;
       if (pending.size >= 64) throw new Error("reply_once_limit");
+      if (completed.size + pending.size >= 512) throw new Error("reply_once_limit");
       pending.add(key);
       Vue.onServerPrefetch(async () => {
         await callback();
+        pending.delete(key);
         replyOnceExecuted.push(key);
         completed.add(key);
       });
@@ -109,11 +111,10 @@ try {
     failed = true;
   };
   const html = await renderToString(app);
-  send(
-    !failed && html.length <= 4_000_000 ? { html, replyOnce: replyOnceExecuted } : { error: true },
-  );
+  if (!failed && html.length <= 4_000_000) send({ html, replyOnce: replyOnceExecuted });
+  else send({ error: true, replyOnce: replyOnceExecuted });
 } catch {
-  send({ error: true });
+  send({ error: true, replyOnce: replyOnceExecuted });
 } finally {
   request.port.close();
   self.close();

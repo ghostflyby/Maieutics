@@ -26,6 +26,7 @@ export class VueComponentError extends Error {
       | "component_failed"
       | "component_timeout",
     readonly diagnostics?: readonly RenderDiagnostic[],
+    readonly replyOnceExecuted?: readonly string[],
   ) {
     super(code);
     this.name = "VueComponentError";

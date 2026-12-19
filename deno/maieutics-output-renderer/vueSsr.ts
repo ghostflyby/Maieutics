@@ -98,6 +98,14 @@ export function renderVueComponent(
   return evaluate(spawn(), component, undefined, signal, actor).then((result) => result.html);
 }
 
+function validReplyOnceKeys(value: unknown): readonly string[] | undefined {
+  if (
+    !Array.isArray(value) || value.length > 64 ||
+    !value.every((key) => typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(key))
+  ) return undefined;
+  return value;
+}
+
 async function evaluate(
   worker: Worker,
   component: CompiledVueComponent,
@@ -127,15 +135,14 @@ async function evaluate(
         reject(new VueComponentError("component_failed"));
       };
       channel.port1.onmessage = ({ data }) => {
-        const executed = data?.replyOnce === undefined ? [] : data.replyOnce;
+        const executed = data?.replyOnce === undefined ? [] : validReplyOnceKeys(data.replyOnce);
         if (
           typeof data?.html === "string" && data.html.length <= 4_000_000 &&
-          Array.isArray(executed) && executed.length <= 64 &&
-          executed.every((key) =>
-            typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(key)
-          )
+          executed !== undefined
         ) resolve({ html: data.html, replyOnceExecuted: executed });
-        else reject(new VueComponentError("component_failed"));
+        else {
+          reject(new VueComponentError("component_failed", undefined, executed ?? []));
+        }
       };
       if (actorChannel !== undefined && actor !== undefined) {
         actorChannel.port1.onmessage = ({ data }) => {

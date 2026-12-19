@@ -682,7 +682,7 @@ public sealed class TerminalSessionTests
         var prompt = session.Snapshot(request);
         Assert.True(prompt.Settled);
 
-        var pending = WriteAsync();
+        var pending = WriteAsync(session, operation, request, token);
         Assert.Equal(budget, await clock.NextTimerAsync(token));
         clock.Advance(budget / 2);
         Assert.False(pending.IsCompleted);
@@ -695,27 +695,31 @@ public sealed class TerminalSessionTests
         Assert.True(result.Frame.Version > prompt.Frame.Version);
         Assert.Contains(result.Frame.Lines, row => row.Text == "done");
 
-        var silent = WriteAsync();
+        var silent = WriteAsync(session, operation, request, token);
         clock.Advance(await clock.NextTimerAsync(token));
         var unchanged = await silent;
         Assert.False(unchanged.Settled);
         Assert.Equal(result.Frame.Version, unchanged.Frame.Version);
 
-        async Task<(bool Settled, TerminalFrame Frame)> WriteAsync()
+        static async Task<(bool Settled, TerminalFrame Frame)> WriteAsync(
+            TerminalSession activeSession,
+            string operation,
+            TerminalSnapshotRequest request,
+            CancellationToken token)
         {
             if (operation == "paste")
             {
-                var paste = await session.PasteAsync("hello", request, token);
+                var paste = await activeSession.PasteAsync("hello", request, token);
                 return (paste.Settled, paste.Frame);
             }
 
             if (operation == "interrupt")
             {
-                var interrupt = await session.InterruptAsync(request, token);
+                var interrupt = await activeSession.InterruptAsync(request, token);
                 return (interrupt.Settled, interrupt.Frame);
             }
 
-            var input = await session.ExecuteInputAsync(TerminalInputBatchParser.Parse("x pwd"), request, token);
+            var input = await activeSession.ExecuteInputAsync(TerminalInputBatchParser.Parse("x pwd"), request, token);
             return (input.Settled, input.Frame);
         }
     }

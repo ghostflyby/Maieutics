@@ -51,9 +51,11 @@ import {
   setMainAcquire,
   triggerAcquire,
 } from "./actor-runtime/codec.ts";
+import { assertActorArguments, assertActorResultValue } from "./actor_json.ts";
 
 export const ACTOR_CODEC_TAG = "maieutics/actor";
 export const ACTOR_BRAND = Symbol.for("maieutics/actor/v1/surface");
+export const COMPONENT_ACTOR_JSON_SURFACE = "maieutics.component-actor-json/v1";
 const REF_TOKEN_BRAND = Symbol.for("maieutics/actor/v1/ref-token");
 /** Brand on received reference proxies (pending or materialized). */
 export const REF_PROXY_BRAND = Symbol.for("maieutics/actor/v1/ref-proxy");
@@ -217,6 +219,22 @@ export function flattenSurface(
     }
   }
   return flat;
+}
+
+function componentActorJsonSurface(
+  surface: Record<string, unknown>,
+): Record<string, (...args: unknown[]) => unknown> {
+  const flat = flattenSurface(surface);
+  const wrapped: Record<string, (...args: unknown[]) => unknown> = {};
+  for (const name of Object.keys(flat)) {
+    wrapped[name] = async (...args: unknown[]) => {
+      assertActorArguments(args);
+      const value = await flat[name](...args);
+      assertActorResultValue(value);
+      return value;
+    };
+  }
+  return wrapped;
 }
 
 /** Flatten one actor surface under a fixed export name (used by the serve path). */
@@ -754,7 +772,8 @@ registerControlHandler("__serve-ref", (frame: ControlFrame) => {
   const specifier = acquire.specifier;
   if (typeof specifier !== "string") return;
   const name = typeof acquire.name === "string" ? acquire.name : undefined;
-  const found = findSurfaceBySpecifier(specifier, name);
+  const jsonMode = name === COMPONENT_ACTOR_JSON_SURFACE;
+  const found = findSurfaceBySpecifier(specifier, jsonMode ? undefined : name);
   if (found === undefined) {
     frame.port.close();
     return;
@@ -769,7 +788,9 @@ registerControlHandler("__serve-ref", (frame: ControlFrame) => {
     // so all of a worker's actor surfaces are reachable, not just the first
     // matching one. A service surface (internal `__svc:` name) is served as a
     // bare method set, matching the Remote<T> proxy's direct method calls.
-    const api = name !== undefined
+    const api = jsonMode
+      ? componentActorJsonSurface(namespaceSurface)
+      : name !== undefined
       ? (name.startsWith("__svc:")
         ? flattenSurface(found.surface as Record<string, unknown>)
         : flattenActorSurface(found.name, found.surface))

@@ -513,9 +513,9 @@ internal sealed partial class PluginHostManager
         string Name,
         string Source,
         string Fingerprint,
-        long GenerationEpoch,
         string? RequesterExportName,
-        string[] Targets);
+        string[] Targets,
+        IReadOnlyDictionary<string, long> Lifecycles);
 
     internal sealed record PluginSsrFragmentGrant(
         string Token,
@@ -523,9 +523,9 @@ internal sealed partial class PluginHostManager
         string FragmentName,
         string Source,
         string Fingerprint,
-        long GenerationEpoch,
         string? RequesterExportName,
         string[] Targets,
+        IReadOnlyDictionary<string, long> Lifecycles,
         DateTimeOffset ExpiresAt);
 
     /// <summary>Reads one declared SSR module for an approved, enabled plugin. Returns null
@@ -539,16 +539,18 @@ internal sealed partial class PluginHostManager
         PluginDescriptor? descriptor;
         PluginApprovalState state;
         string? fingerprint;
-        long generationEpoch;
         string[] targets;
+        Dictionary<string, long> lifecycles;
         string? requesterExportName;
         lock (_gate)
         {
             descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
             state = _approvals.StateLock(pluginId);
             fingerprint = _approvals.FingerprintLock(pluginId);
-            generationEpoch = GenerationEpoch;
             targets = descriptor is null ? [] : SsrFragmentTargetsLock(descriptor);
+            lifecycles = descriptor is null
+                ? new Dictionary<string, long>(StringComparer.Ordinal)
+                : SsrFragmentLifecyclesLock(descriptor);
             requesterExportName = descriptor is null ? null : ActorRequesterExportName(descriptor);
         }
         if (descriptor is null || state is not (PluginApprovalState.Approved or PluginApprovalState.BuiltIn) ||
@@ -567,13 +569,13 @@ internal sealed partial class PluginHostManager
             {
                 var current = _descriptors.FirstOrDefault(candidate => candidate.Id == pluginId);
                 if (current is null || !ReferenceEquals(current, descriptor) ||
-                    GenerationEpoch != generationEpoch ||
+                    !LifecycleStillCurrentLock(lifecycles) ||
                     state != _approvals.StateLock(pluginId) ||
                     !string.Equals(_approvals.FingerprintLock(pluginId), fingerprint, StringComparison.Ordinal))
                     return null;
             }
             return new PluginSsrFragmentSource(
-                fragment.Name, source, fingerprint, generationEpoch, requesterExportName, targets);
+                fragment.Name, source, fingerprint, requesterExportName, targets, lifecycles);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or UriFormatException)
         {
@@ -605,6 +607,21 @@ internal sealed partial class PluginHostManager
             .Select(worker => worker.ExportName)
             .FirstOrDefault();
 
+    private Dictionary<string, long> SsrFragmentLifecyclesLock(PluginDescriptor descriptor)
+    {
+        var lifecycles = new Dictionary<string, long>(StringComparer.Ordinal)
+        {
+            [descriptor.Id] = PluginLifecycleLock(descriptor.Id),
+        };
+        var dependencies = descriptor.Dependencies.ToHashSet(StringComparer.Ordinal);
+        foreach (var candidate in _descriptors)
+        {
+            if (dependencies.Contains(candidate.Id) && IsPluginActiveLock(candidate))
+                lifecycles[candidate.Id] = PluginLifecycleLock(candidate.Id);
+        }
+        return lifecycles;
+    }
+
     /// <summary>Issues one kernel-owned, short-lived grant for an approved SSR fragment.</summary>
     internal async Task<PluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
         string pluginId,
@@ -628,9 +645,9 @@ internal sealed partial class PluginHostManager
                 fragmentName,
                 source.Source,
                 source.Fingerprint,
-                source.GenerationEpoch,
                 source.RequesterExportName,
                 source.Targets,
+                source.Lifecycles,
                 now.AddMinutes(2));
             if (_ssrFragmentGrants.TryAdd(grant.Token, grant)) return grant;
         }
@@ -641,9 +658,9 @@ internal sealed partial class PluginHostManager
     private bool TryValidateSsrFragmentGrant(
         string token,
         string routePluginId,
-        out PluginSsrFragmentGrant grant)
+        out PluginSsrFragmentGrant? grant)
     {
-        grant = null!;
+        grant = null;
         if (!_ssrFragmentGrants.TryGetValue(token, out var found)) return false;
         if (found.ExpiresAt <= _timeProvider.GetUtcNow() ||
             !string.Equals(found.PluginId, routePluginId, StringComparison.Ordinal))
@@ -656,7 +673,7 @@ internal sealed partial class PluginHostManager
         {
             var descriptor = _descriptors.FirstOrDefault(candidate => candidate.Id == routePluginId);
             valid = _contributionsEnabled && descriptor is not null && IsPluginActiveLock(descriptor) &&
-                GenerationEpoch == found.GenerationEpoch &&
+                LifecycleStillCurrentLock(found.Lifecycles) &&
                 descriptor.SsrFragments.Any(fragment => fragment.Name == found.FragmentName) &&
                 string.Equals(_approvals.FingerprintLock(routePluginId), found.Fingerprint,
                     StringComparison.Ordinal);
@@ -682,7 +699,7 @@ internal sealed partial class PluginHostManager
         JsonElement? args,
         CancellationToken cancellationToken)
     {
-        if (!TryValidateSsrFragmentGrant(grantToken, routePluginId, out var grant))
+        if (!TryValidateSsrFragmentGrant(grantToken, routePluginId, out var grant) || grant is null)
             return ExtensionCallOutcome.Error("actor_grant_invalid", "Actor access grant is unavailable.");
         if (specifier.Length is 0 or > 512 || actor.Length is 0 or > 128 || method.Length is 0 or > 128)
             return ExtensionCallOutcome.Error("invalid_actor_call", "Invalid actor call.");
@@ -1021,10 +1038,51 @@ internal sealed partial class PluginHostManager
         Guid.TryParse(value, out var parsed) ? parsed.ToString("D") : value;
 
     private long _generationEpoch;
+    private long _pluginLifecycleCounter;
+    private readonly Dictionary<string, long> _pluginLifecycleVersions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _lastPluginReloadEpochs = new(StringComparer.Ordinal);
 
     internal long GenerationEpoch => Interlocked.Read(ref _generationEpoch);
 
     private void BumpGenerationEpoch() => Interlocked.Increment(ref _generationEpoch);
+
+    private long PluginLifecycleLock(string pluginId) =>
+        _pluginLifecycleVersions.TryGetValue(pluginId, out var version) ? version : 0;
+
+    private void BumpPluginLifecycleLock(string pluginId) =>
+        _pluginLifecycleVersions[pluginId] = ++_pluginLifecycleCounter;
+
+    private void BumpAllPluginLifecyclesLock()
+    {
+        foreach (var descriptor in _descriptors)
+            BumpPluginLifecycleLock(descriptor.Id);
+    }
+
+    private bool LifecycleStillCurrentLock(IReadOnlyDictionary<string, long> lifecycles)
+    {
+        foreach (var (pluginId, version) in lifecycles)
+        {
+            if (PluginLifecycleLock(pluginId) != version) return false;
+        }
+        return true;
+    }
+
+    private void ObservePluginReloadEpochsLock(IReadOnlyDictionary<string, int>? reloadEpochs)
+    {
+        if (reloadEpochs is null) return;
+        foreach (var known in _lastPluginReloadEpochs.Keys.ToArray())
+        {
+            if (reloadEpochs.ContainsKey(known)) continue;
+            if (_lastPluginReloadEpochs[known] != 0) BumpPluginLifecycleLock(known);
+            _lastPluginReloadEpochs.Remove(known);
+        }
+        foreach (var (pluginId, epoch) in reloadEpochs)
+        {
+            if (_lastPluginReloadEpochs.TryGetValue(pluginId, out var previous) && previous != epoch)
+                BumpPluginLifecycleLock(pluginId);
+            _lastPluginReloadEpochs[pluginId] = epoch;
+        }
+    }
 
     internal PluginDescriptor? FindActiveDescriptor(string pluginId)
     {
@@ -1122,6 +1180,8 @@ internal sealed partial class PluginHostManager
             _descriptors.Clear();
             _descriptors.AddRange(plan.Enabled);
             _approvals.RecomputeApprovalStatesLock();
+            BumpAllPluginLifecyclesLock();
+            _lastPluginReloadEpochs.Clear();
             _capabilityGrants.Clear();
             foreach (var descriptor in _descriptors)
             {
@@ -1589,6 +1649,7 @@ internal sealed partial class PluginHostManager
             if (_contributionsEnabled == enabled) return;
             _contributionsEnabled = enabled;
             _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
+            BumpAllPluginLifecyclesLock();
         }
         BumpGenerationEpoch();
         _skillCatalog?.SetPluginContributionsEnabled(enabled);
@@ -1612,11 +1673,16 @@ internal sealed partial class PluginHostManager
         if (!_contributionsEnabled)
         {
             BumpGenerationEpoch();
+            lock (_gate) BumpAllPluginLifecyclesLock();
             return;
         }
 
         ContributionFrameInput? frame;
-        lock (_gate) frame = _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
+        lock (_gate)
+        {
+            frame = _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
+            BumpAllPluginLifecyclesLock();
+        }
         if (frame is not null)
             _contributions.OnRegistryFrame(frame);
         BumpGenerationEpoch();
@@ -1948,6 +2014,7 @@ internal sealed partial class PluginHostManager
     /// <see cref="_gate" />.</summary>
     private void ReplaceDescriptorLock(PluginDescriptor reloaded)
     {
+        BumpPluginLifecycleLock(reloaded.Id);
         for (var index = 0; index < _descriptors.Count; index++)
         {
             if (!string.Equals(_descriptors[index].Id, reloaded.Id, StringComparison.Ordinal)) continue;
@@ -1998,6 +2065,7 @@ internal sealed partial class PluginHostManager
             {
                 if (previouslyBlocked.Contains(pluginId) == blocked.Contains(pluginId)) continue;
                 transitioningPlugins.Add(pluginId);
+                BumpPluginLifecycleLock(pluginId);
                 if (HasSkillFaceLock(pluginId)) transitioningSkillPlugins.Add(pluginId);
             }
             // Activation configs are assigned over the FULL active set, not just the
@@ -2345,6 +2413,7 @@ internal sealed partial class PluginHostManager
         {
             _httpGateway = payload.HttpGateway;
             frame = _contributions.ApplyRegistryLock(payload, DescriptorsForPublicationLock(), IsApprovalBlockedLock);
+            ObservePluginReloadEpochsLock(payload.ReloadEpochs);
         }
 
         _logger.LogInformation(

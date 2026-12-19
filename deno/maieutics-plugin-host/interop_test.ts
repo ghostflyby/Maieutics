@@ -199,6 +199,8 @@ Deno.test("Actor bridge reports void, null and unsupported result outcomes", asy
       nothing() {},
       explicit() { return null; },
       bad() { return () => {}; },
+      nested() { return { value: Promise.resolve(12) }; },
+      stillAlive() { return 42; },
     });
     `,
   );
@@ -221,6 +223,13 @@ Deno.test("Actor bridge reports void, null and unsupported result outcomes", asy
     assertEquals(await invoke("explicit", "result-2"), { kind: "value", value: null });
     const error = await assertRejects(() => invoke("bad", "result-3"), Error);
     assertEquals(error.name, "ActorResultEncodingError");
+    const nested = await assertRejects(() => invoke("nested", "result-4"), Error);
+    assertEquals(nested.name, "ActorResultEncodingError");
+    assertEquals(
+      host.states().find((state) => state.pluginId === "actor-results")?.state,
+      "running",
+    );
+    assertEquals(await invoke("stillAlive", "result-5"), { kind: "value", value: 42 });
   } finally {
     host.dispose();
     Deno.removeSync(root, { recursive: true });

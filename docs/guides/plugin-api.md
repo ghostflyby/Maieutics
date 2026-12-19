@@ -223,7 +223,9 @@ Actor methods take and return JSON values only. A method with no return value re
 `undefined`; an explicit `null`, `false`, `0`, empty strings and nested values are preserved.
 Functions, Actor references, streams, cyclic values and non-finite numbers are rejected before
 dispatch or result encoding, and the hook does not record a completion for a rejected call.
-`importActor<typeof pluginUi>(...)` projects callable members to asynchronous methods.
+`importActor<typeof pluginUi>(...)` projects callable members to asynchronous methods. Rejected
+component Actor calls retain a stable `Error.code` such as `actor_grant_invalid`,
+`actor_invalid_argument` or `actor_result_encoding`.
 
 Fragment rendering requires a short-lived kernel-issued grant bound to the approved plugin
 declaration, fragment, active plugin generation and permitted targets (the plugin's own workers and

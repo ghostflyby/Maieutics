@@ -153,11 +153,11 @@ export function createDependencyStub(
  * stubs, its reference is released by `dispose()` and is not shared with other
  * callers. The host bridge uses it so a lookup does not pin the owner forever.
  */
-export function createTemporaryDependencyStub(specifier: string): {
+export function createTemporaryDependencyStub(specifier: string, surfaceName?: string): {
   readonly surface: RemoteActor<Record<string, unknown>>;
   dispose(): Promise<void>;
 } {
-  const surface = buildDependencyStub(specifier, undefined, undefined);
+  const surface = buildDependencyStub(specifier, surfaceName, undefined);
   return {
     surface,
     dispose: () => (surface as unknown as { dispose(): Promise<void> }).dispose(),

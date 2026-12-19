@@ -1,7 +1,11 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 import { serveComponentFetch } from "./componentFetch.ts";
-import { assertActorArguments, decodeActorResult } from "../maieutics-plugin-sdk/actor_json.ts";
+import {
+  assertActorArguments,
+  decodeActorResult,
+  serializeActorError,
+} from "../maieutics-plugin-sdk/actor_json.ts";
 import type { PluginHttpClient, VueIslandDisposer } from "./types.d.ts";
 
 /** Only the host selects a plugin mount and the context shared with it. */
@@ -297,24 +301,27 @@ export class ProtectedComponents {
           const value = event.data;
           if (!record(value) || !Number.isSafeInteger(value.id)) return;
           const requestId = value.id as number;
-          const reject = (message: string) =>
-            channel.port1.postMessage({ id: requestId, error: message });
+          const reject = (error: unknown, fallback = "actor_call_failed") =>
+            channel.port1.postMessage({
+              id: requestId,
+              error: serializeActorError(error, fallback),
+            });
           if (
             typeof value.specifier !== "string" ||
             typeof value.actor !== "string" || typeof value.method !== "string" ||
             !Array.isArray(value.args)
           ) {
-            reject("invalid_actor_call");
+            reject({ code: "invalid_actor_call" }, "invalid_actor_call");
             return;
           }
           if (actorPending.has(requestId) || actorPending.size >= 8) {
-            reject("actor_call_limit");
+            reject({ code: "actor_call_limit" }, "actor_call_limit");
             return;
           }
           try {
             assertActorArguments(value.args);
           } catch (error) {
-            reject(error instanceof Error ? error.message : "invalid_actor_call");
+            reject(error, "actor_invalid_argument");
             return;
           }
           actorPending.add(requestId);
@@ -332,7 +339,7 @@ export class ProtectedComponents {
               (error: unknown) =>
                 channel.port1.postMessage({
                   id: requestId,
-                  error: error instanceof Error ? error.message : "actor_call_failed",
+                  error: serializeActorError(error),
                 }),
             )
             .finally(() => actorPending.delete(requestId));

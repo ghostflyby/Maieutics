@@ -1,7 +1,11 @@
 /// <reference lib="deno.worker" />
 import * as Vue from "vue";
 import { renderToString } from "vue/server-renderer";
-import { ACTOR_PROXY_BRAND, assertActorArguments } from "../maieutics-plugin-sdk/actor_json.ts";
+import {
+  ACTOR_PROXY_BRAND,
+  actorErrorFromPayload,
+  assertActorArguments,
+} from "../maieutics-plugin-sdk/actor_json.ts";
 
 // The reply port stays in this module's lexical scope; component code receives only Vue and Maieutics helpers.
 const request = await new Promise<{
@@ -45,7 +49,7 @@ function createImportActor(port: MessagePort | undefined) {
     const entry = pending.get(message.id);
     pending.delete(message.id);
     if (entry === undefined) return;
-    if (typeof message.error === "string") entry.reject(new Error(message.error));
+    if (message.error !== undefined) entry.reject(actorErrorFromPayload(message.error));
     else entry.resolve(message.value);
   };
   port.start();
@@ -68,7 +72,11 @@ function createImportActor(port: MessagePort | undefined) {
           } catch (error) {
             return Promise.reject(error);
           }
-          if (pending.size >= 8) return Promise.reject(new Error("actor_call_limit"));
+          if (pending.size >= 8) {
+            return Promise.reject(
+              actorErrorFromPayload({ code: "actor_call_limit" }, "actor_call_limit"),
+            );
+          }
           return new Promise((resolve, reject) => {
             const id = ++nextId;
             pending.set(id, { resolve, reject });

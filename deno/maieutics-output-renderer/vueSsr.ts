@@ -1,6 +1,6 @@
 import { vueWorkerSource } from "./dist/build/vue_worker_source.js";
 import { type CompiledVueComponent, VueComponentError } from "./vueComponent.ts";
-import { assertActorArguments } from "../maieutics-plugin-sdk/actor_json.ts";
+import { assertActorArguments, serializeActorError } from "../maieutics-plugin-sdk/actor_json.ts";
 
 const workerUrl = new URL("data:application/javascript," + encodeURIComponent(vueWorkerSource));
 
@@ -178,23 +178,26 @@ async function evaluate(
             !Number.isSafeInteger(data.id)
           ) return;
           const requestId = data.id as number;
-          const reject = (message: string) =>
-            actorChannel.port1.postMessage({ id: requestId, error: message });
+          const reject = (error: unknown, fallback = "actor_call_failed") =>
+            actorChannel.port1.postMessage({
+              id: requestId,
+              error: serializeActorError(error, fallback),
+            });
           if (
             typeof data.specifier !== "string" || typeof data.actor !== "string" ||
             typeof data.method !== "string" || !Array.isArray(data.args)
           ) {
-            reject("invalid_actor_call");
+            reject({ code: "invalid_actor_call" }, "invalid_actor_call");
             return;
           }
           if (actorPending.has(requestId) || actorPending.size >= 8) {
-            reject("actor_call_limit");
+            reject({ code: "actor_call_limit" }, "actor_call_limit");
             return;
           }
           try {
             assertActorArguments(data.args);
           } catch (error) {
-            reject(error instanceof Error ? error.message : "invalid_actor_call");
+            reject(error, "actor_invalid_argument");
             return;
           }
           actorPending.add(requestId);
@@ -220,7 +223,7 @@ async function evaluate(
                 if (!evaluation.signal.aborted) {
                   actorChannel.port1.postMessage({
                     id: requestId,
-                    error: error instanceof Error ? error.message : "actor_call_failed",
+                    error: serializeActorError(error),
                   });
                 }
               },

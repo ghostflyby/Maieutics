@@ -5,6 +5,7 @@ import {
   actorRefCodec,
   clearActorExports,
   clearNamespaceSurface,
+  COMPONENT_ACTOR_JSON_SURFACE,
   decodeActorValue,
   flattenSurface,
   registerActorExport,
@@ -272,7 +273,7 @@ async function initialize(entryUrl: string): Promise<void> {
     signal.addEventListener("abort", abort, { once: true });
     try {
       signal.throwIfAborted();
-      temporary = createTemporaryDependencyStub(specifier);
+      temporary = createTemporaryDependencyStub(specifier, COMPONENT_ACTOR_JSON_SURFACE);
       signal.throwIfAborted();
       const surface = temporary.surface as unknown as Record<
         string,

@@ -143,6 +143,22 @@ public sealed class PluginHostInvokeTests
             var grant = await harness.Manager.AcquireSsrFragmentGrantAsync(pluginId, "card", deadline.Token);
             Assert.NotNull(grant);
             var args = JsonDocument.Parse("[21]").RootElement.Clone();
+            var unrelatedRegistry = JsonSerializer.Serialize(
+                new ReplEnvelope(
+                    1,
+                    ReplMessageType.ExtensionRegistry,
+                    Guid.NewGuid().ToString("N"),
+                    JsonSerializer.SerializeToElement(
+                        new ExtensionRegistryPayload(
+                            [],
+                            ReloadEpochs: new Dictionary<string, int>(StringComparer.Ordinal)
+                            {
+                                [pluginId] = 1,
+                            }),
+                        ReplControlJsonContext.Default.ExtensionRegistryPayload)),
+                ReplControlJsonContext.Default.ReplEnvelope);
+            harness.Manager.HandleHostMessage(unrelatedRegistry);
+            harness.Manager.HandleHostMessage(unrelatedRegistry);
             var missingGrant = await harness.Manager.InvokeActorAsync(
                 "missing-grant", pluginId, "@maieutics/probe/main", "math", "double", args, deadline.Token);
             Assert.True(missingGrant.IsError);

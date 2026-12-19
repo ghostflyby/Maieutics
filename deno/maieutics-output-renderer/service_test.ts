@@ -227,6 +227,50 @@ onReplyServerOnce('load', async () => { await ui.double(21); count.value++; });
   assertEquals(actorCalls, 1);
 });
 
+Deno.test("SSR components receive structured Actor error codes", async () => {
+  using renderer = await createOutputRenderer();
+  const handler = createRenderHandler(renderer, "secret", {
+    actorBaseUrl: "http://host.invalid",
+    hostToken: "host-token",
+    fetch: () =>
+      Promise.resolve(Response.json({
+        code: "actor_result_encoding",
+        message: "The Actor result could not be decoded.",
+      }, { status: 400 })),
+  });
+  const source = `<script setup>
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const summary = ref('pending');
+const card = importActor('@acme/demo#card');
+onReplyServerOnce('load', async () => {
+  try { await card.bad(); } catch (error) { summary.value = error.code + ':' + error.message; }
+});
+</script><template><p>{{ summary }}</p></template>`;
+  const response = await handler(
+    new Request("http://localhost/v1/vue", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({
+        version: 1,
+        documentId: "actor-error-code",
+        source,
+        vue: { version: 1, format: "sfc" },
+        actorPluginId: "demo",
+        actorGrant: "test-grant",
+        replyId: "reply-error-code",
+        replyOnce: [],
+      }),
+    }),
+  );
+  const payload = await response.json();
+  assertEquals(response.status, 200);
+  assertStringIncludes(
+    payload.html,
+    "actor_result_encoding:The Actor result could not be decoded.",
+  );
+});
+
 Deno.test("plugin-scoped Vue render preserves tagged Actor result values", async () => {
   using renderer = await createOutputRenderer();
   const methods: string[] = [];

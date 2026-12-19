@@ -15,11 +15,12 @@ internal sealed class ReplyOnceLedger
         ReplyOnceEntry entry;
         lock (_gate)
         {
-            if (!_entries.TryGetValue(key, out entry!))
+            if (!_entries.TryGetValue(key, out var existing))
             {
-                entry = new ReplyOnceEntry();
-                _entries.Add(key, entry);
+                existing = new ReplyOnceEntry();
+                _entries.Add(key, existing);
             }
+            entry = existing;
             entry.Users++;
         }
         try

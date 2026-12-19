@@ -6,6 +6,8 @@ export type ActorResult =
   | { readonly kind: "value"; readonly value: unknown };
 
 export class ActorArgumentError extends Error {
+  readonly code = "actor_invalid_argument";
+
   constructor(message = "Actor arguments must be JSON-compatible.") {
     super(message);
     this.name = "ActorArgumentError";
@@ -13,6 +15,8 @@ export class ActorArgumentError extends Error {
 }
 
 export class ActorResultEncodingError extends Error {
+  readonly code = "actor_result_encoding";
+
   constructor(message = "Actor results must be JSON-compatible.") {
     super(message);
     this.name = "ActorResultEncodingError";
@@ -20,10 +24,54 @@ export class ActorResultEncodingError extends Error {
 }
 
 export class ActorResultDecodingError extends Error {
+  readonly code = "actor_result_encoding";
+
   constructor(message = "Malformed actor result.") {
     super(message);
     this.name = "ActorResultDecodingError";
   }
+}
+
+export interface ActorErrorPayload {
+  readonly code: string;
+  readonly message: string;
+}
+
+export function serializeActorError(
+  error: unknown,
+  fallbackCode = "actor_call_failed",
+): ActorErrorPayload {
+  const code = (error as { code?: unknown } | null)?.code;
+  const message = error instanceof Error
+    ? error.message
+    : typeof error === "string"
+    ? error
+    : fallbackCode;
+  return {
+    code: typeof code === "string" && code.length > 0 && code.length <= 128 ? code : fallbackCode,
+    message: message.length > 0 && message.length <= 1024 ? message : fallbackCode,
+  };
+}
+
+export function actorErrorFromPayload(
+  payload: unknown,
+  fallbackCode = "actor_call_failed",
+): Error {
+  const record = payload !== null && typeof payload === "object"
+    ? payload as { code?: unknown; message?: unknown }
+    : undefined;
+  const message = typeof payload === "string"
+    ? payload
+    : record && typeof record.message === "string"
+    ? record.message
+    : fallbackCode;
+  const error = new Error(message.length > 0 && message.length <= 1024 ? message : fallbackCode);
+  const code = record && typeof record.code === "string" && record.code.length > 0 &&
+      record.code.length <= 128
+    ? record.code
+    : fallbackCode;
+  Object.assign(error, { code });
+  return error;
 }
 
 function isActorReference(value: object): boolean {
@@ -138,6 +186,11 @@ export function encodeActorResult(value: unknown): ActorResult {
   const ancestors = new Set<object>();
   assertJsonValue(value, "result", ancestors, 0, ActorResultEncodingError);
   return { kind: "value", value };
+}
+
+export function assertActorResultValue(value: unknown): void {
+  if (value === undefined) return;
+  assertJsonValue(value, "result", new Set<object>(), 0, ActorResultEncodingError);
 }
 
 export function decodeActorResult(value: unknown): unknown {

@@ -3,7 +3,11 @@ import { captureTemplate, TemplateInputError } from "./template.ts";
 import { timingSafeEqual } from "node:crypto";
 import { type OutputRenderer, OutputRenderingError } from "./mod.ts";
 import type { SsrActorAccess } from "./vueSsr.ts";
-import { assertActorArguments, decodeActorResult } from "../maieutics-plugin-sdk/actor_json.ts";
+import {
+  actorErrorFromPayload,
+  assertActorArguments,
+  decodeActorResult,
+} from "../maieutics-plugin-sdk/actor_json.ts";
 
 export const MaximumRequestBytes = 2 * 1024 * 1024;
 
@@ -230,14 +234,13 @@ function createActorAccess(
         signal: callSignal,
       });
       if (!response.ok) {
-        let message = "actor_call_failed";
+        let failure: unknown;
         try {
-          const error = await response.json() as { message?: unknown };
-          if (typeof error.message === "string") message = error.message;
+          failure = await response.json();
         } catch {
           // Keep the fixed failure text when the host did not return JSON.
         }
-        throw new Error(message);
+        throw actorErrorFromPayload(failure);
       }
       const result = await response.json() as { value?: unknown };
       return decodeActorResult(result.value);

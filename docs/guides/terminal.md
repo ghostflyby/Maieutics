@@ -11,6 +11,17 @@ maieutics:
 
 ## Choose a session
 
+For an interactive shell, call `terminal_input` directly. This starts the
+default shell on first use and reuses it on subsequent calls.
+
+```json
+{"input":"x pwd"}
+```
+
+Omitting `sessionId` targets `"default"`, normally `/bin/sh` on Unix or
+`powershell.exe` on Windows. Input and paste can start it. Reads and
+interrupts require an existing session.
+
 Use `terminal_run` with a timeout in seconds for a single command. Pass arguments
 as an array. For shell syntax, explicitly launch a shell with a trusted script.
 
@@ -23,10 +34,9 @@ session is retained. Read the task for status, inspect the screen with
 `terminal_snapshot` and release the handle with `terminal_close`. A one-shot
 that returns without a task URI has already been released.
 
-Omit `timeout` for a persistent editor, shell or REPL. Pass the returned
-`sessionId` to subsequent calls. Omitting the ID on input or paste starts or
-uses the default session (normally `/bin/sh` on Unix or `powershell.exe` on
-Windows). Reads and interrupts require an existing session.
+Omit `timeout` for a persistent editor, shell or REPL. Each `terminal_run`
+creates a separate session and leaves the default target unchanged. Pass the
+returned `sessionId` to every subsequent call for that program.
 
 ## Send text and keys
 
@@ -82,10 +92,17 @@ If output is missing or `settled` is false, pass the last `frame.version` as
 live screen returns `settled=false` when this wait expires. Omit `afterVersion`
 for an immediate read. Check `state` and `exitCode` for process completion.
 
-Apply changed rows to the screen identified by `frame.baseVersion`. A visible
-cursor row can repeat. Request `full=true` if the baseline is missing or
-unexpected. A full frame shows the current viewport. Increase `maxCharacters`
-if `truncated` is true. `alternateBuffer` indicates an alternate terminal screen.
+Check `frame.full` on every response. A full frame replaces the previous
+viewport. The terminal sends one on the first read, after a resize, when
+entering or leaving the alternate screen, and when at least half the viewport
+rows change (15 of 30 by default). A repeated cursor row alone does not count.
+Check `frame.alternateBuffer` to see which screen is active.
+
+For an incremental frame, apply each row by its `row` number to the screen at
+`frame.baseVersion`. Keep the other rows. Request `full=true` if the version
+does not match, after context compaction, or whenever the screen is unclear.
+Both formats respect `maxCharacters`. If `truncated` is true, request a full
+frame with a larger budget before relying on missing rows.
 
 Use `terminal_list` to identify sessions by launch program and state. A
 `completed` process has exited. A `faulted` terminal encountered a launch

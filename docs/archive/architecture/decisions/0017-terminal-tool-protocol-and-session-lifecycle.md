@@ -67,9 +67,10 @@ atomically in one write; the ESC prefix of a meta token is never split from its 
 ## Output protocol
 
 Each execute, paste, interrupt, and snapshot call returns a screen frame. A frame carries the emulator version, the
-matrix dimensions, the cursor, whether the alternate screen is active, and the visible rows. Unless the caller asks
-for a full frame, the tool returns only the rows that changed since the last frame the session delivered. Frames are
-bounded: the tool enforces a character budget and reports truncation.
+matrix dimensions, the cursor, whether the alternate screen is active, and the visible rows.
+A full frame replaces the viewport on the first read, resize, buffer switch, explicit request, or
+when at least half of the viewport rows have changed within the character budget. Other frames
+carry changed rows and the visible cursor row. Both formats report truncation.
 
 The first interactive frame waits for output. A bounded wait allows the screen to go quiet after
 startup or input. A quiet screen does not imply process completion. Snapshots optionally wait for

@@ -48,8 +48,9 @@ internal sealed class TerminalFunctions
                 (Func<AIFunctionArguments, bool?, int?, string?, long?, CancellationToken, ValueTask<TerminalSnapshotResult>>)
                 SnapshotAsync,
                 "terminal_snapshot",
-                "Read the current screen of an existing session, including after exit. Diffs include the cursor row " +
-                "and refer to frame.baseVersion. Use full=true to resync. Pass afterVersion to wait briefly for output. " +
+                "Read an existing session, including after exit. Replace the screen on frame.full (first read, resize, " +
+                "buffer switch or at least half the rows changed). Otherwise apply rows to frame.baseVersion. " +
+                "Use full=true to resync. Pass afterVersion to wait briefly for output. " +
                 "An unchanged live screen after waiting returns settled=false. Check state for exit. Cursor shape is a hint."),
             CreateFunction(
                 (Func<string, AIFunctionArguments, bool?, int?, string?, bool?, CancellationToken, ValueTask<TerminalPasteResult>>)
@@ -109,7 +110,7 @@ internal sealed class TerminalFunctions
         [Description("Use 't ' for text, 'x ' for text plus Enter, 'k ' for keys. Blank lines are ignored.")]
         string input,
         AIFunctionArguments arguments,
-        [Description("Whether to return the full screen instead of only the changed rows. Defaults to false.")]
+        [Description("Force a full screen. Otherwise the terminal chooses a full frame or changed rows.")]
         bool? full = null,
         [Description("The maximum characters the frame may carry, from 1 through 1048576. Defaults to the session limit.")]
         int? maxCharacters = null,
@@ -142,7 +143,7 @@ internal sealed class TerminalFunctions
         string[]? argumentsList = null,
         [Description("The deadline in seconds, from 1 through 600. Omit to create a persistent interactive session.")]
         int? timeout = null,
-        [Description("Whether to return the full screen instead of only the changed rows. Defaults to false.")]
+        [Description("Force a full screen. Otherwise the terminal chooses a full frame or changed rows.")]
         bool? full = null,
         [Description("The maximum characters the frame may carry, from 1 through 1048576. Defaults to the session limit.")]
         int? maxCharacters = null,
@@ -180,7 +181,7 @@ internal sealed class TerminalFunctions
     [Description("Returns the current terminal screen.")]
     private async ValueTask<TerminalSnapshotResult> SnapshotAsync(
         AIFunctionArguments arguments,
-        [Description("Whether to return the full screen instead of only the changed rows. Defaults to false.")]
+        [Description("Force a full screen. Otherwise the terminal chooses a full frame or changed rows.")]
         bool? full = null,
         [Description("The maximum characters the frame may carry, from 1 through 1048576. Defaults to the session limit.")]
         int? maxCharacters = null,
@@ -206,7 +207,7 @@ internal sealed class TerminalFunctions
         [Description("The text to paste. May contain newlines; must not contain escape bytes.")]
         string text,
         AIFunctionArguments arguments,
-        [Description("Whether to return the full screen instead of only the changed rows. Defaults to false.")]
+        [Description("Force a full screen. Otherwise the terminal chooses a full frame or changed rows.")]
         bool? full = null,
         [Description("The maximum characters the frame may carry, from 1 through 1048576. Defaults to the session limit.")]
         int? maxCharacters = null,
@@ -254,7 +255,7 @@ internal sealed class TerminalFunctions
     [Description("Sends the terminal interrupt byte (Ctrl-C) to the foreground program.")]
     private async ValueTask<TerminalInterruptResult> InterruptAsync(
         AIFunctionArguments arguments,
-        [Description("Whether to return the full screen instead of only the changed rows. Defaults to false.")]
+        [Description("Force a full screen. Otherwise the terminal chooses a full frame or changed rows.")]
         bool? full = null,
         [Description("The maximum characters the frame may carry, from 1 through 1048576. Defaults to the session limit.")]
         int? maxCharacters = null,

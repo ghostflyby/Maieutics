@@ -333,19 +333,81 @@ public sealed class TerminalSessionTests
         Assert.Contains(changed.Frame.Lines, row => row.Row == 3); // the new cursor row is included too
     }
 
-    [Fact(Timeout = 10_000)]
-    public async Task AlternateBufferIsReported()
+    [Theory(Timeout = 10_000)]
+    [InlineData(10, 4, false)]
+    [InlineData(10, 5, true)]
+    [InlineData(9, 4, false)]
+    [InlineData(9, 5, true)]
+    public async Task HalfTheViewportTriggersAFullFrame(int height, int changed, bool full)
     {
         var fake = new FakeTerminalProcess();
         await using var session = CreateSession(fake);
-        await session.StartAsync(TestContext.Current.CancellationToken);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        Assert.True(session.TryResize(40, height));
+        var request = new TerminalSnapshotRequest();
+        var first = session.Snapshot(request).Frame;
+        fake.Emit(string.Concat(Enumerable.Repeat("text\r\n", changed)));
+        await session.WaitForScreenVersionAsync(first.Version + 1, token);
 
-        var before = session.ScreenVersion;
-        fake.Emit("\x1b[?1049h");
-        await session.WaitForScreenVersionAsync(before + 1, TestContext.Current.CancellationToken);
+        var frame = session.Snapshot(request).Frame;
+        Assert.Equal(full, frame.Full);
+        if (full) Assert.Null(frame.BaseVersion);
+        else Assert.Equal(first.Version, frame.BaseVersion);
+        Assert.Equal(Enumerable.Range(0, full ? height : changed + 1), frame.Lines.Select(line => line.Row));
 
-        var frame = session.Snapshot(new TerminalSnapshotRequest()).Frame;
-        Assert.True(frame.AlternateBuffer);
+        var next = session.Snapshot(request).Frame;
+        Assert.False(next.Full);
+        Assert.Equal(frame.Version, next.BaseVersion);
+        Assert.Equal(changed, Assert.Single(next.Lines).Row);
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task AutomaticFullFrameHonorsTheBudgetAndDropsOmittedRowsFromTheBaseline()
+    {
+        var fake = new FakeTerminalProcess();
+        await using var session = CreateSession(fake);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        fake.Emit("\x1b[9;1Htail");
+        await session.WaitForScreenVersionAsync(1, token);
+        var first = session.Snapshot(new TerminalSnapshotRequest()).Frame;
+        fake.Emit("\x1b[Ha\r\nb\r\nc\r\nd\r\ne\r\nextra");
+        await session.WaitForScreenVersionAsync(first.Version + 1, token);
+        var limited = session.Snapshot(new TerminalSnapshotRequest(MaxCharacters: 5)).Frame;
+        Assert.True(limited.Full);
+        Assert.True(limited.Truncated);
+        Assert.Null(limited.BaseVersion);
+        Assert.Equal(5, limited.Lines.Sum(line => line.Text.Length));
+        var expanded = session.Snapshot(new TerminalSnapshotRequest()).Frame;
+        Assert.Contains(expanded.Lines, line => line.Text == "tail");
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task SwitchingBuffersResetsOnlyTheNextModelFrameInEitherDirection()
+    {
+        var fake = new FakeTerminalProcess();
+        await using var session = CreateSession(fake);
+        var token = TestContext.Current.CancellationToken;
+        await session.StartAsync(token);
+        var request = new TerminalSnapshotRequest();
+        Assert.False(session.Snapshot(request).Frame.AlternateBuffer);
+
+        foreach (var alternate in new[] { true, false })
+        {
+            var before = session.ScreenVersion;
+            fake.Emit(alternate ? "\x1b[?1049h" : "\x1b[?1049l");
+            await session.WaitForScreenVersionAsync(before + 1, token);
+            Assert.Equal(alternate, session.CaptureViewFrame().AlternateBuffer);
+            var frame = session.Snapshot(request).Frame;
+            Assert.True(frame.Full);
+            Assert.Null(frame.BaseVersion);
+            Assert.Equal(alternate, frame.AlternateBuffer);
+            Assert.Equal(Enumerable.Range(0, frame.Rows), frame.Lines.Select(line => line.Row));
+            var unchanged = session.Snapshot(request).Frame;
+            Assert.False(unchanged.Full);
+            Assert.Equal(frame.Version, unchanged.BaseVersion);
+        }
     }
 
     [Fact(Timeout = 10_000)]

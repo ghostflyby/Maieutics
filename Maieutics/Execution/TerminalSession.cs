@@ -53,7 +53,7 @@ internal sealed class TerminalSession : IAsyncDisposable
     private long _baselineVersion;
     private long _lastChange;
     private bool _pumpFailed;
-    private string[]? _lastRowTexts;
+    private string?[]? _lastRowTexts;
     private TaskCompletionSource _screenChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource _viewChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _screenVersion;
@@ -874,7 +874,9 @@ internal sealed class TerminalSession : IAsyncDisposable
                 lock (_terminalGate)
                 {
                     var charCount = decoder.GetChars(buffer, 0, count, chars, 0);
+                    var alternate = _terminal.IsAlternateBufferActive;
                     _terminal.Write(new string(chars, 0, charCount));
+                    if (_terminal.IsAlternateBufferActive != alternate) _lastRowTexts = null;
                     RecordScreenChangeLocked();
                 }
 
@@ -1008,19 +1010,17 @@ internal sealed class TerminalSession : IAsyncDisposable
             var rows = _terminal.Rows;
             // A viewer frame is a complete redraw and owns no baseline: sharing the model
             // snapshot baseline would make the two consumers advance each other's diffs.
-            var baseline = trackBaseline ? _lastRowTexts ?? new string[rows] : new string[rows];
-            var full = request.Full is true || !trackBaseline || _lastRowTexts is null;
+            var baseline = trackBaseline && request.Full is not true ? _lastRowTexts : null;
             var cursorVisible = buffer.Y >= buffer.YDisp && _terminal.CursorVisible;
             var cursorRow = cursorVisible ? buffer.Y - buffer.YDisp : (int?)null;
-            var rowsChanged = new List<TerminalScreenRow>();
+            var changedCount = 0;
             var characterCount = 0;
             var truncated = false;
             var omitted = 0;
-            // Rows not delivered in a truncated frame keep their previous baseline so the next diff is stable;
-            // rows that are delivered (fully or truncated) update the baseline to exactly what the frame carried.
-            var currentRows = (string[])baseline.Clone();
+            var currentRows = new string?[rows];
             for (var row = 0; row < rows; row++)
             {
+                if (truncated && row != cursorRow) continue;
                 var line = buffer.GetLine(buffer.YDisp + row);
                 var text = line is null
                     ? string.Empty
@@ -1030,7 +1030,6 @@ internal sealed class TerminalSession : IAsyncDisposable
                 {
                     // The budget is exhausted: only the cursor row is still delivered, truncated to the
                     // remaining budget (possibly empty), so the frame stays bounded and anchored.
-                    if (row != cursorRow) continue;
                     var remaining = Math.Max(0, maximumCharacters - characterCount);
                     text = text[..Math.Min(text.Length, remaining)];
                 }
@@ -1044,9 +1043,24 @@ internal sealed class TerminalSession : IAsyncDisposable
 
                 currentRows[row] = text;
                 characterCount += text.Length;
-                // A diff frame always carries the cursor row so the cursor's content window stays anchored.
-                if (full || row == cursorRow || !string.Equals(text, baseline[row], StringComparison.Ordinal))
-                    rowsChanged.Add(new TerminalScreenRow(row, text));
+                if (baseline is not null && !string.Equals(text, baseline[row], StringComparison.Ordinal))
+                    changedCount++;
+            }
+
+            // The cursor anchor alone does not count as a change. Round half a screen up for odd heights.
+            var full = baseline is null || changedCount >= (rows + 1) / 2;
+            var lines = new List<TerminalScreenRow>(full ? rows : changedCount + 1);
+            for (var row = 0; row < rows; row++)
+            {
+                if (currentRows[row] is not { } text)
+                {
+                    // Only incremental frames inherit omitted rows from an earlier screen.
+                    if (!full) currentRows[row] = baseline?[row];
+                    continue;
+                }
+
+                if (full || row == cursorRow || !string.Equals(text, baseline?[row], StringComparison.Ordinal))
+                    lines.Add(new TerminalScreenRow(row, text));
             }
 
             var version = _screenVersion;
@@ -1063,7 +1077,7 @@ internal sealed class TerminalSession : IAsyncDisposable
                 rows,
                 CaptureCursorLocked(buffer),
                 _terminal.IsAlternateBufferActive,
-                rowsChanged,
+                lines,
                 full,
                 truncated,
                 omitted,

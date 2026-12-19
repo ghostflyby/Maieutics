@@ -455,11 +455,9 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
             var spellings = new HashSet<string>(StringComparer.Ordinal);
             foreach (var name in new[] { lexical, physical })
             {
-                if (!spellings.Add(name) || !OperatingSystem.IsMacOS()) continue;
-                // realpath resolves /tmp to /private/tmp but cannot recover the reverse alias.
-                if (name == "/private") spellings.Add("/tmp");
-                else if (SandboxContains("/private/tmp", name)) spellings.Add(name["/private".Length..]);
-                else if (SandboxContains("/tmp", name)) spellings.Add("/private" + name);
+                spellings.Add(name);
+                if (MacTempAlias(name) is { } alias) spellings.Add(alias);
+                if (OperatingSystem.IsMacOS() && name == "/private") spellings.Add("/tmp");
             }
             foreach (var spelling in spellings)
             {
@@ -469,6 +467,14 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                         .Append("\") (literal \"").Append(literal).Append("\"))");
             }
         }
+    }
+
+    private static string? MacTempAlias(string path)
+    {
+        if (!OperatingSystem.IsMacOS()) return null;
+        if (SandboxContains("/tmp", path)) return "/private" + path;
+        if (SandboxContains("/private/tmp", path)) return path["/private".Length..];
+        return null;
     }
 
     /// <summary>One granted path, in both of its spellings: the lexical path as the process
@@ -482,10 +488,24 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
     private static void AppendPathGrant(StringBuilder builder, string path, bool writable, bool trusted)
     {
         var lexical = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+        var alias = MacTempAlias(lexical);
+        if (alias is not null)
+        {
+            // Only the system prefix may change. Resolve the existing parent even for a future leaf.
+            var expected = SandboxContains("/tmp", lexical) ? alias : lexical;
+            var physical = ResolveRealPath(lexical) ?? ResolveMissingSandboxPath(lexical);
+            if (string.Equals(physical, expected, StringComparison.Ordinal))
+            {
+                AppendSpellingGrant(builder, lexical, writable);
+                AppendSpellingGrant(builder, alias, writable);
+                return;
+            }
+
+            if (!trusted) return;
+        }
+
         var resolved = ResolveRealPath(path) ?? lexical;
-        // Only the system alias itself may cross the steering guard, never a link planted below it.
-        var systemTemp = OperatingSystem.IsMacOS() && lexical == "/tmp" && resolved == "/private/tmp";
-        if (!trusted && !systemTemp &&
+        if (!trusted &&
             !string.Equals(resolved, lexical, StringComparison.Ordinal) &&
             !resolved.StartsWith(lexical + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             return;

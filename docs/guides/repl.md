@@ -47,7 +47,7 @@ paste, screen interpretation, sandbox policy and editor examples.
 const terminal = globalThis.maieutics.terminal
 const shell = await terminal.run({ executable: "/bin/sh" })
 try {
-  const result = await terminal.input(shell.sessionId, "x pwd")
+  const result = await terminal.input(shell.sessionId, "x pwd", { full: true })
   const screen = result.settled
     ? result
     : await terminal.snapshot(shell.sessionId, { afterVersion: result.frame.version, full: true })

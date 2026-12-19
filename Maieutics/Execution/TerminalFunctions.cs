@@ -32,7 +32,7 @@ internal sealed class TerminalFunctions
                 "Send ordered lines without waiting between them. 't text' sends ordinary UTF-8 input without Enter " +
                 "or paste protection. Consecutive t lines concatenate and may trigger completion. 'x text' adds Enter. " +
                 "Use 'k <Esc>', 'k <CR>', 'k <C-c>' or 'k 5<Down>' for keys. Use terminal_paste for editor text. " +
-                "Split calls when the next action depends on the screen. If settled=false, use terminal_snapshot. " +
+                "If settled=false or only the input echoed, use terminal_snapshot with afterVersion=frame.version. " +
                 "See skill://maieutics-terminal for TUI examples."),
             CreateFunction(
                 (Func<string, AIFunctionArguments, string[]?, int?, bool?, int?, bool?, bool, CancellationToken, ValueTask<TerminalRunResult>>)
@@ -50,14 +50,14 @@ internal sealed class TerminalFunctions
                 "terminal_snapshot",
                 "Read the current screen of an existing session, including after exit. Diffs include the cursor row " +
                 "and refer to frame.baseVersion. Use full=true to resync. Pass afterVersion to wait briefly for output. " +
-                "settled indicates screen quiet. Check state for exit. Cursor shape is only a mode hint."),
+                "An unchanged live screen after waiting returns settled=false. Check state for exit. Cursor shape is a hint."),
             CreateFunction(
                 (Func<string, AIFunctionArguments, bool?, int?, string?, bool?, CancellationToken, ValueTask<TerminalPasteResult>>)
                 PasteAsync,
                 "terminal_paste",
                 "Prefer this for prose, code and multiline text in editors or REPLs. Check frame.bracketedPaste first. " +
                 "Without it the terminal receives raw text and newlines may execute commands. The result reports " +
-                "whether paste markers were used. If settled=false, inspect terminal_snapshot before sending more input."),
+                "whether paste markers were used. If output is missing, use terminal_snapshot with afterVersion=frame.version."),
             CreateFunction(
                 (Func<AIFunctionArguments, string?, CancellationToken, ValueTask<TerminalCloseResult>>)CloseAsync,
                 "terminal_close",

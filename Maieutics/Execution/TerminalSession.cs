@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using Maieutics.Agent;
 using Maieutics.Permissions;
@@ -26,6 +25,7 @@ internal sealed class TerminalSession : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly ILogger<TerminalSession> _logger;
     private readonly TerminalOptions _options;
+    private readonly TimeProvider _screenClock;
     private readonly string _workingDirectory;
     private readonly TerminalSessionKind _kind;
     private readonly string _executable;
@@ -84,7 +84,8 @@ internal sealed class TerminalSession : IAsyncDisposable
         ILogger<TerminalSession> logger,
         ProcessExecution execution,
         ProcessLaunchPlan.LaunchPlan? launch = null,
-        AgentSessionId? ownerSessionId = null)
+        AgentSessionId? ownerSessionId = null,
+        TimeProvider? screenClock = null)
     {
         SessionId = sessionId;
         IsDefault = isDefault;
@@ -97,6 +98,7 @@ internal sealed class TerminalSession : IAsyncDisposable
         _ownerSessionId = ownerSessionId;
         _launch = launch;
         _options = options;
+        _screenClock = screenClock ?? TimeProvider.System;
         _factory = factory;
         _logger = logger;
         _columns = options.Columns;
@@ -507,6 +509,7 @@ internal sealed class TerminalSession : IAsyncDisposable
         try
         {
             var current = BeginInput();
+            var beforeWrite = ScreenVersion;
             var executedLines = 0;
             int? failedLine = null;
             try
@@ -523,6 +526,8 @@ internal sealed class TerminalSession : IAsyncDisposable
                         using var write = CancellationTokenSource.CreateLinkedTokenSource(
                             cancellationToken,
                             _lifetime.Token);
+                        // Earlier lines in the batch may already have echoed before the submit key.
+                        beforeWrite = ScreenVersion;
                         await current.BaseStream.WriteAsync(bytes, write.Token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
@@ -548,7 +553,7 @@ internal sealed class TerminalSession : IAsyncDisposable
                 EndInput();
             }
 
-            var snapshot = await WaitForSnapshotAsync(snapshotRequest, null, cancellationToken).ConfigureAwait(false);
+            var snapshot = await WaitForSnapshotAsync(snapshotRequest, beforeWrite, cancellationToken).ConfigureAwait(false);
             return new TerminalInputResult(
                 executedLines,
                 failedLine,
@@ -581,6 +586,7 @@ internal sealed class TerminalSession : IAsyncDisposable
 
             var current = BeginInput();
             bool bracketed;
+            long beforeWrite;
             try
             {
                 lock (_terminalGate)
@@ -595,6 +601,7 @@ internal sealed class TerminalSession : IAsyncDisposable
                 using var write = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken,
                     _lifetime.Token);
+                beforeWrite = ScreenVersion;
                 await current.BaseStream.WriteAsync(bytes, write.Token).ConfigureAwait(false);
             }
             finally
@@ -602,7 +609,7 @@ internal sealed class TerminalSession : IAsyncDisposable
                 EndInput();
             }
 
-            var snapshot = await WaitForSnapshotAsync(snapshotRequest, null, cancellationToken).ConfigureAwait(false);
+            var snapshot = await WaitForSnapshotAsync(snapshotRequest, beforeWrite, cancellationToken).ConfigureAwait(false);
             return new TerminalPasteResult(
                 bracketed,
                 snapshot.Settled,
@@ -616,7 +623,7 @@ internal sealed class TerminalSession : IAsyncDisposable
         }
     }
 
-    internal TerminalSnapshotResult Snapshot(TerminalSnapshotRequest snapshotRequest)
+    internal TerminalSnapshotResult Snapshot(TerminalSnapshotRequest snapshotRequest, long afterVersion = 0)
     {
         ArgumentNullException.ThrowIfNull(snapshotRequest);
         ThrowIfDisposed();
@@ -625,7 +632,7 @@ internal sealed class TerminalSession : IAsyncDisposable
         {
             var quiet = HasExited
                 ? _outputCompleted.Task.IsCompleted
-                : frame.Version > 0 && Stopwatch.GetElapsedTime(Volatile.Read(ref _lastChange)) >= QuietPeriod;
+                : frame.Version > afterVersion && _screenClock.GetElapsedTime(Volatile.Read(ref _lastChange)) >= QuietPeriod;
             var settled = quiet && frame.Version == ScreenVersion &&
                           _state is TerminalSessionState.Idle or TerminalSessionState.Completed;
             return new TerminalSnapshotResult(GetWireStateLocked(), _exitCode, settled, frame);
@@ -906,23 +913,23 @@ internal sealed class TerminalSession : IAsyncDisposable
 
     private void RecordScreenChangeLocked()
     {
-        Volatile.Write(ref _lastChange, Stopwatch.GetTimestamp());
+        Volatile.Write(ref _lastChange, _screenClock.GetTimestamp());
         Interlocked.Increment(ref _screenVersion);
     }
 
     /// <summary>Waits within one budget for a newer screen and a quiet interval. A silent
     /// startup returns an unsettled frame. Child exit wakes the wait to drain final output.</summary>
     internal async Task<TerminalSnapshotResult> WaitForSnapshotAsync(
-        TerminalSnapshotRequest request, long? afterVersion, CancellationToken cancellationToken)
+        TerminalSnapshotRequest request, long afterVersion, CancellationToken cancellationToken)
     {
-        var started = Stopwatch.GetTimestamp();
+        var started = _screenClock.GetTimestamp();
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Task signal;
             lock (_signalGate) signal = _screenChanged.Task;
 
-            var remaining = _options.SettleTimeout - Stopwatch.GetElapsedTime(started);
+            var remaining = _options.SettleTimeout - _screenClock.GetElapsedTime(started);
             if (remaining <= TimeSpan.Zero) break;
             var wait = remaining;
             if (HasExited)
@@ -933,17 +940,17 @@ internal sealed class TerminalSession : IAsyncDisposable
             {
                 break;
             }
-            else if (ScreenVersion > (afterVersion ?? 0))
+            else if (ScreenVersion > afterVersion)
             {
                 var since = Math.Max(started, Volatile.Read(ref _lastChange));
-                var quietRemaining = QuietPeriod - Stopwatch.GetElapsedTime(since);
+                var quietRemaining = QuietPeriod - _screenClock.GetElapsedTime(since);
                 if (quietRemaining <= TimeSpan.Zero) break;
                 if (quietRemaining < wait) wait = quietRemaining;
             }
 
             try
             {
-                await signal.WaitAsync(TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds)), cancellationToken)
+                await signal.WaitAsync(TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds)), _screenClock, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (TimeoutException)
@@ -952,7 +959,7 @@ internal sealed class TerminalSession : IAsyncDisposable
             }
         }
 
-        return Snapshot(request);
+        return Snapshot(request, afterVersion);
     }
 
     private void NotifyScreenChanged()

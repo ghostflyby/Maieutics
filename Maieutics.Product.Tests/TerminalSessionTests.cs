@@ -5,6 +5,7 @@ using Maieutics.Execution;
 using Maieutics.Permissions;
 using Maieutics.Processes;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Maieutics.Product.Tests;
 
@@ -48,7 +49,8 @@ public sealed class TerminalSessionTests
         TerminalSessionKind kind,
         string executable,
         IReadOnlyList<string> launchArguments,
-        EffectivePolicy policy)
+        EffectivePolicy policy,
+        TimeProvider? screenClock = null)
     {
         var options = TestOptions();
         if (kind == TerminalSessionKind.OneShot) options.SettleTimeout = TimeSpan.FromSeconds(5);
@@ -63,7 +65,8 @@ public sealed class TerminalSessionTests
             options,
             new FakeTerminalProcessFactory(process),
             NullLogger<TerminalSession>.Instance,
-            TestPermissionPolicies.ProcessSandboxOff());
+            TestPermissionPolicies.ProcessSandboxOff(),
+            screenClock: screenClock);
     }
 
     [Fact(Timeout = 10_000)]
@@ -579,6 +582,82 @@ public sealed class TerminalSessionTests
         Assert.Equal(["7077640D", "03"], fake.HexWrites);
     }
 
+    private sealed class ScreenClock : TimeProvider
+    {
+        private readonly FakeTimeProvider _clock = new();
+        private readonly Channel<TimeSpan> _timers = Channel.CreateUnbounded<TimeSpan>();
+
+        public override long TimestampFrequency => _clock.TimestampFrequency;
+        public override long GetTimestamp() => _clock.GetTimestamp();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = _clock.CreateTimer(callback, state, dueTime, period);
+            _timers.Writer.TryWrite(dueTime);
+            return timer;
+        }
+
+        internal ValueTask<TimeSpan> NextTimerAsync(CancellationToken token) => _timers.Reader.ReadAsync(token);
+        internal void Advance(TimeSpan elapsed) => _clock.Advance(elapsed);
+    }
+
+    [Theory(Timeout = 10_000)]
+    [InlineData("input")]
+    [InlineData("paste")]
+    [InlineData("interrupt")]
+    public async Task WritesWaitForFreshOutputEvenAfterAQuietPrompt(string operation)
+    {
+        var clock = new ScreenClock();
+        var fake = new FakeTerminalProcess();
+        var token = TestContext.Current.CancellationToken;
+        await using var session = CreateSession(fake, TerminalSessionKind.Persistent, "sh", [], EffectivePolicy.Default, clock);
+        await session.StartAsync(token);
+        fake.Emit("prompt> ");
+        await session.WaitForScreenVersionAsync(1, token);
+        var budget = TestOptions().SettleTimeout;
+        clock.Advance(budget);
+        var request = new TerminalSnapshotRequest();
+        var prompt = session.Snapshot(request);
+        Assert.True(prompt.Settled);
+
+        var pending = WriteAsync();
+        Assert.Equal(budget, await clock.NextTimerAsync(token));
+        clock.Advance(budget / 2);
+        Assert.False(pending.IsCompleted);
+        fake.Emit("\r\ndone\r\n");
+        var quiet = await clock.NextTimerAsync(token);
+        Assert.True(quiet < budget / 2);
+        clock.Advance(quiet);
+        var result = await pending;
+        Assert.True(result.Settled);
+        Assert.True(result.Frame.Version > prompt.Frame.Version);
+        Assert.Contains(result.Frame.Lines, row => row.Text == "done");
+
+        var silent = WriteAsync();
+        clock.Advance(await clock.NextTimerAsync(token));
+        var unchanged = await silent;
+        Assert.False(unchanged.Settled);
+        Assert.Equal(result.Frame.Version, unchanged.Frame.Version);
+
+        async Task<(bool Settled, TerminalFrame Frame)> WriteAsync()
+        {
+            if (operation == "paste")
+            {
+                var paste = await session.PasteAsync("hello", request, token);
+                return (paste.Settled, paste.Frame);
+            }
+
+            if (operation == "interrupt")
+            {
+                var interrupt = await session.InterruptAsync(request, token);
+                return (interrupt.Settled, interrupt.Frame);
+            }
+
+            var input = await session.ExecuteInputAsync(TerminalInputBatchParser.Parse("x pwd"), request, token);
+            return (input.Settled, input.Frame);
+        }
+    }
+
     [Fact(Timeout = 10_000)]
     public async Task VersionWaitObservesBracketedPasteBeforeWriting()
     {
@@ -592,7 +671,9 @@ public sealed class TerminalSessionTests
         var screen = await wait;
         Assert.True(screen.Frame.BracketedPaste);
         Assert.True(screen.Settled);
-        var paste = await session.PasteAsync("a\nb", request, token);
+        var pending = session.PasteAsync("a\nb", request, token);
+        fake.Emit("pasted");
+        var paste = await pending;
         Assert.True(paste.Bracketed);
         Assert.Equal("1B5B3230307E610A621B5B3230317E", Assert.Single(fake.HexWrites));
     }

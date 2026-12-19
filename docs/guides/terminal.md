@@ -72,11 +72,15 @@ text uniquely locates the cursor within its row.
 
 ## Interpret results
 
-A quiet screen can still be waiting for input or running a command. Check
-the prompt, `state` and `exitCode`. If `settled` is false or a startup screen is
-blank, pass the last `frame.version` as `afterVersion` to `terminal_snapshot`
-for a bounded wait. The version can stay unchanged when the wait expires.
-Omit `afterVersion` for an immediate read.
+Input, paste and interrupt wait briefly for an updated screen to go quiet or
+for the program to exit. A live session with no update returns `settled=false`.
+Even a quiet screen can contain just the shell echo while a command is running.
+Look for the expected output or the next prompt before sending more input.
+
+If output is missing or `settled` is false, pass the last `frame.version` as
+`afterVersion` to `terminal_snapshot` for another bounded wait. An unchanged
+live screen returns `settled=false` when this wait expires. Omit `afterVersion`
+for an immediate read. Check `state` and `exitCode` for process completion.
 
 Apply changed rows to the screen identified by `frame.baseVersion`. A visible
 cursor row can repeat. Request `full=true` if the baseline is missing or

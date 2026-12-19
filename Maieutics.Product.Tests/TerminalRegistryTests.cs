@@ -53,10 +53,13 @@ public sealed class TerminalRegistryTests
         }
     }
 
-    [Fact(Timeout = 10_000)]
-    public async Task TimedOutOneShotStaysRegisteredAsThePollableHandle()
+    [Theory(Timeout = 10_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimedOutOneShotStaysRegisteredAsThePollableHandle(bool printsBeforeTimeout)
     {
         var process = new FakeTerminalProcess();
+        if (printsBeforeTimeout) process.Emit("hello\r\n");
         await using var registry = CreateRegistry(process);
         var owner = AgentSessionId.Create();
 
@@ -70,8 +73,18 @@ public sealed class TerminalRegistryTests
 
         // The child never exits; the deadline turns the run into a pollable handle.
         var result = await runTask;
+        Assert.Equal("running", result.State);
         Assert.False(result.Settled);
+        Assert.False(process.Disposed);
+        Assert.Equal(TerminalTaskResourceSource.ComposeUri(owner, result.SessionId), result.TaskUri);
         Assert.Equal(result.SessionId, Assert.Single(registry.List(owner)).SessionId);
+        if (printsBeforeTimeout)
+        {
+            Assert.Contains(result.Frame.Lines, row => row.Text == "hello");
+            var snapshot = registry.Snapshot(owner, new TerminalSnapshotRequest(), result.SessionId);
+            Assert.True(snapshot.Settled);
+            Assert.Equal("running", snapshot.State);
+        }
 
         await registry.CloseAsync(owner, result.SessionId, TestContext.Current.CancellationToken);
         Assert.Empty(registry.List(owner));

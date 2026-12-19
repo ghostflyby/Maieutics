@@ -170,8 +170,8 @@ const disposeIsland = await components.mount(element, verifiedCompiledCode, unde
 ```
 
 `ComponentGrant.actor` is the optional host-issued `ComponentActorAccess` scope for a plugin
-component. The worker exposes it through the compiler-linked `importActor` helper; the host
-selects the plugin principal and permission check. Without this grant every actor lookup rejects.
+component. The worker exposes it through the compiler-linked `importActor` helper; the host selects
+the plugin principal and permission check. Without this grant every actor lookup rejects.
 
 An explicitly compiled component uses the virtual import linked by the kernel compiler:
 

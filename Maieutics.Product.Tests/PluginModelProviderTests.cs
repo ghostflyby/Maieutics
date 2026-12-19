@@ -18,9 +18,10 @@ public sealed class PluginModelProviderTests
     public async Task RevokingNetworkAccessStopsAnExistingWorkerBeforeAnotherPull()
     {
         var token = TestContext.Current.CancellationToken;
-        var granted = true;
+        using var revocation = new CancellationTokenSource();
+        var revoked = revocation.Token;
         var calls = new List<string>();
-        using var client = new PluginChatProviderChatClient("model", () => granted, (request, _) =>
+        using var client = new PluginChatProviderChatClient("model", () => !revoked.IsCancellationRequested, (request, _) =>
         {
             calls.Add(request.Phase);
             return Task.FromResult(request.Phase == "open"
@@ -31,7 +32,7 @@ public sealed class PluginModelProviderTests
             .GetAsyncEnumerator(token);
         Assert.True(await stream.MoveNextAsync());
         Assert.Equal("answer", stream.Current.Text);
-        granted = false;
+        revocation.Cancel();
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => stream.MoveNextAsync().AsTask());
         Assert.Equal(["open", "next"], calls);
     }

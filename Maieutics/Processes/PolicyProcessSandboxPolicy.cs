@@ -10,7 +10,7 @@ namespace Maieutics.Processes;
 internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
 {
     internal sealed record Settings(ProcessSandboxMode Mode, MaieuticsProcessSandboxReadMode ReadMode,
-        Func<string?> LocateBubblewrap, IReadOnlyList<string> BuildCachePaths);
+        Func<string?> ResolveBubblewrap, IReadOnlyList<string> BuildCachePaths);
 
     private Settings _settings;
     private Func<SandboxRoots[]>? _profiles;
@@ -76,7 +76,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
     {
         var settings = Volatile.Read(ref _settings);
         var launcher = OperatingSystem.IsMacOS() ? _locateSeatbelt() :
-            OperatingSystem.IsLinux() ? settings.LocateBubblewrap() : null;
+            OperatingSystem.IsLinux() ? settings.ResolveBubblewrap() : null;
         var detail = DescribeLauncher(settings.Mode, launcher, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),
             OperatingSystem.IsWindows(), ReadKernelSetting);
         var writableRoots = new List<string>();
@@ -102,7 +102,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    internal static string DescribeLauncher(ProcessSandboxMode mode, string? launcher, bool macOS, bool linux,
+    internal static string DescribeLauncher(ProcessSandboxMode mode, string? launcher, bool macOs, bool linux,
         bool windows, Func<string, string?> read)
     {
         if (mode == ProcessSandboxMode.Off) return "OS process sandboxing is disabled by configuration.";
@@ -110,7 +110,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
         {
             var cause = windows ? "No native OS sandbox launcher exists on Windows."
                 : linux ? "The Bubblewrap sandbox launcher is unavailable."
-                : macOS ? "The Seatbelt sandbox launcher (sandbox-exec) is unavailable."
+                : macOs ? "The Seatbelt sandbox launcher (sandbox-exec) is unavailable."
                 : "This platform has no supported OS sandbox launcher.";
             return cause + (mode == ProcessSandboxMode.Require
                 ? " Require blocks process launches."
@@ -170,7 +170,7 @@ internal sealed partial class PolicyProcessSandboxPolicy : IProcessSandboxPolicy
                 "The caller requested execution outside the process sandbox.");
 
         var launcher = OperatingSystem.IsMacOS() ? _locateSeatbelt() :
-            OperatingSystem.IsLinux() ? settings.LocateBubblewrap() : null;
+            OperatingSystem.IsLinux() ? settings.ResolveBubblewrap() : null;
         if (launcher is null)
         {
             var reason = DescribeLauncher(settings.Mode, null, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(),

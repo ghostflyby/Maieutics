@@ -10,7 +10,7 @@ internal static class SubagentProfileTestSupport
         params SubagentProfileOverride[] overrides)
     {
         var runtime = DispatchProxy.Create<IMaieuticsRuntimeConfiguration, OverrideRuntime>();
-        ((OverrideRuntime)(object)runtime).Overrides = overrides;
+        Assert.IsAssignableFrom<OverrideRuntime>(runtime).Overrides = overrides;
         return new SubagentProfileRegistry(() => null, () => runtime);
     }
 
@@ -18,7 +18,7 @@ internal static class SubagentProfileTestSupport
     {
         internal IReadOnlyList<SubagentProfileOverride> Overrides { get; set; } = [];
 
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        protected override object Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod?.Name ==
                 nameof(IMaieuticsRuntimeConfiguration.SnapshotSubagentProfileOverrides))

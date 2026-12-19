@@ -62,7 +62,7 @@ internal sealed partial class PluginHostManager
     {
         var code = text.TrimStart();
         if (!code.StartsWith('/')) return null;
-        var name = code[1..].Split((char[]?)null, 2)[0];
+        var name = code[1..].Split(null, 2)[0];
         return Providers(ReplExtensionPointName.Command).FirstOrDefault(item =>
             item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
     }

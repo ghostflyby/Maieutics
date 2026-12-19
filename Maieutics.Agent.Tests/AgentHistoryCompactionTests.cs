@@ -122,6 +122,7 @@ public sealed class AgentHistoryCompactionTests
             new FixedProfileProvider(new AgentRunProfile(client, new AgentSessionOptions
             {
                 CompactionRetainTurns = 1,
+                CompactionInputCharacters = 4_096,
                 ComposeCompactionInstructions = (request, _) =>
                 {
                     requests.Add(request);
@@ -139,6 +140,7 @@ public sealed class AgentHistoryCompactionTests
         Assert.Equal(2, request.TurnCount);
         Assert.Equal(1, request.CutoffTurns);
         Assert.Equal(1, request.RetainedTurns);
+        Assert.Equal(4_096, request.CompactionInputCharacters);
         Assert.Equal("CUSTOM COMPACTION INSTRUCTIONS", client.LastCompactionOptions?.Instructions);
     }
 

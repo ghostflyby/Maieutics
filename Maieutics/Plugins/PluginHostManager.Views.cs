@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Maieutics.Control;
 
@@ -33,6 +34,8 @@ internal sealed partial class PluginHostManager
 
     private void InvalidatePluginViewsLock()
     {
+        Debug.Assert(_gate.IsHeldByCurrentThread);
+        // ReSharper disable InconsistentlySynchronizedField
         foreach (var (id, view) in _pluginViews.ToArray())
         {
             if (IsApprovedState(_approvals.StateLock(view.Plugin)) &&
@@ -40,6 +43,7 @@ internal sealed partial class PluginHostManager
             _pluginViews.Remove(id);
             view.Closed.TrySetResult();
         }
+        // ReSharper restore InconsistentlySynchronizedField
     }
 
     internal async Task<PluginViewResult> ChangePluginViewAsync(string plugin, string session, string? workspace,

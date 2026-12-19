@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Maieutics.Frontend;
-using Maieutics.Plugins;
 
 namespace Maieutics.Product.Tests;
 
@@ -43,14 +42,18 @@ public sealed class PluginViewTests
             var calls = 0;
             var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var nextBegan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var nextRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             manager.FormToolExecutor = async (tool, arguments, caller, cancel) =>
             {
-                Interlocked.Increment(ref calls);
+                var call = Interlocked.Increment(ref calls);
                 Assert.Equal("inspect", tool);
                 Assert.Equal("hello", arguments.GetProperty("note").GetString());
                 Assert.Equal(session, caller);
-                began.TrySetResult();
-                await release.Task.WaitAsync(cancel);
+                var entered = call == 1 ? began : nextBegan;
+                var released = call == 1 ? release : nextRelease;
+                entered.TrySetResult();
+                await released.Task.WaitAsync(cancel);
                 return JsonSerializer.SerializeToElement(new { ok = true });
             };
             var first = (await Change("mount")).ViewId;
@@ -78,10 +81,8 @@ public sealed class PluginViewTests
             await Assert.ThrowsAsync<FrontendFailureException>(() => Change("submit", first, values));
             Assert.Equal(1, calls);
             var third = (await Change("mount")).ViewId;
-            began = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            release = new(TaskCreationOptions.RunContinuationsAsynchronously);
             pending = Change("submit", third, values);
-            await began.Task.WaitAsync(token);
+            await nextBegan.Task.WaitAsync(token);
             await Change("unmount", third);
             await Assert.ThrowsAsync<FrontendFailureException>(() => pending);
             var fourth = (await Change("mount")).ViewId;

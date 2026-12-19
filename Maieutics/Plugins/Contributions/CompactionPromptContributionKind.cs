@@ -9,8 +9,7 @@ internal sealed record CompactionPromptContribution(
     string Source,
     string Name,
     string Content,
-    int Priority,
-    bool Truncated = false);
+    int Priority);
 
 /// <summary>A worker provider declaration for the CompactionPrompt extension point.</summary>
 internal sealed record CompactionPromptProviderDeclaration(string Export, int Priority);
@@ -37,7 +36,7 @@ internal sealed class CompactionPromptContributionKind : ContributionKindContrac
 
     public override string KindName => ExtensionKind;
     public override string? DataEntryName => null;
-    public override string? ExtensionPointName => ReplExtensionPointName.CompactionPrompt;
+    public override string ExtensionPointName => ReplExtensionPointName.CompactionPrompt;
     public override bool HasComputeForm => true;
     public override bool HasPublishForm => false;
     public override string? PublishCapability => null;

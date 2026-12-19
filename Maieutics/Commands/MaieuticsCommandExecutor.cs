@@ -6,7 +6,6 @@ using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Permissions;
 using Maieutics.Plugins;
-using Maieutics.Prompts;
 
 namespace Maieutics.Commands;
 
@@ -97,7 +96,12 @@ internal sealed class MaieuticsCommandExecutor(
             }
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Prompts, StringComparison.OrdinalIgnoreCase))
-                return new MaieuticsCommandAnswer(ExecutePromptsCommand(arguments, session), MovedForeground: false);
+            {
+                if (arguments.Length != 2)
+                    throw new MaieuticsCommandException(
+                        MaieuticsCommandException.CommandError, "The prompts command does not accept arguments.");
+                return new MaieuticsCommandAnswer(ExecutePromptsCommand(session), MovedForeground: false);
+            }
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Status, StringComparison.OrdinalIgnoreCase))
                 return new MaieuticsCommandAnswer(ExecuteStatusCommand(arguments), MovedForeground: false);
@@ -376,11 +380,8 @@ internal sealed class MaieuticsCommandExecutor(
                 .AppendLine();
     }
 
-    private string ExecutePromptsCommand(string[] arguments, AgentSessionId? session)
+    private string ExecutePromptsCommand(AgentSessionId? session)
     {
-        if (arguments.Length != 2)
-            throw new MaieuticsCommandException(
-                MaieuticsCommandException.CommandError, "The prompts command does not accept arguments.");
         if (sessionManager is null)
             throw new MaieuticsCommandException(
                 MaieuticsCommandException.Unavailable, "Prompt orchestration is not available in this host.");

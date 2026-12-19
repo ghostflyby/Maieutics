@@ -60,6 +60,8 @@ internal sealed class PluginSettingsSchema
         return new PluginSettingsSchema(node, schema.Clone());
     }
 
+    // Depth is passed by value so each recursive branch carries its own nesting level.
+    // ReSharper disable once ParameterOnlyUsedForPreconditionCheck.Local
     private static PluginSettingsSchemaNode ParseNode(JsonElement element, int depth, ref int properties,
         bool isRoot = false)
     {
@@ -491,7 +493,7 @@ internal sealed class PluginSettingsSchema
         if (value.TryGetInt64(out _) || value.TryGetUInt64(out _)) return true;
         if (value.TryGetDecimal(out var decimalValue)) return decimalValue == decimal.Truncate(decimalValue);
         return value.TryGetDouble(out var doubleValue) && double.IsFinite(doubleValue) &&
-               Math.Truncate(doubleValue) == doubleValue;
+               double.IsInteger(doubleValue);
     }
 
     internal bool TryCoerceConfigurationPath(
@@ -502,18 +504,17 @@ internal sealed class PluginSettingsSchema
     {
         value = default;
         canonicalPath = [];
-        PluginSettingsSchemaNode? node = Root;
+        var node = Root;
         var canonical = new List<string>(path.Length);
         foreach (var segment in path)
         {
-            if (node is null || node.Type != "object" || node.Properties is null ||
+            if (node.Type != "object" || node.Properties is null ||
                 !TryGetProperty(node.Properties, segment, out var name, out var child) || child is null)
                 return false;
             canonical.Add(name);
             node = child;
         }
 
-        if (node is null) return false;
         canonicalPath = canonical.ToArray();
         return TryCoerceScalar(node, raw, out value);
     }

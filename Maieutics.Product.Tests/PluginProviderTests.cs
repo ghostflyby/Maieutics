@@ -1,12 +1,13 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
-using Maieutics.Frontend;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Time.Testing;
 using Maieutics.Control;
 using Maieutics.Execution;
+using Maieutics.Frontend;
 using Maieutics.Plugins;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using static Maieutics.Product.Tests.PluginProviderFixture;
 
 namespace Maieutics.Product.Tests;
@@ -31,9 +32,11 @@ public sealed class PluginProviderTests
             SeedApprovals(root.Path, approvals.Path));
         var manager = harness.Manager;
         var id = Path.GetFileName(root.Path);
-        ResourceRegistry? registry = null;
-        var provider = new PluginResourceProvider(() => manager, () => registry ?? throw new InvalidOperationException());
-        registry = new ResourceRegistry([provider]);
+        var registryRef = new StrongBox<ResourceRegistry?>(null);
+        var provider = new PluginResourceProvider(() => manager,
+            () => registryRef.Value ?? throw new InvalidOperationException());
+        var registry = new ResourceRegistry([provider]);
+        registryRef.Value = registry;
         Assert.Empty(provider.Claims);
         Register(manager, id, 0);
         Assert.Equal("issue", Assert.Single(provider.Claims).Scheme);

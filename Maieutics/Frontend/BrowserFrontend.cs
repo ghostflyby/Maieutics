@@ -136,7 +136,7 @@ internal sealed class BrowserFrontend(FrontendOptions options, TimeProvider? clo
         }
 
         var accepts = context.Request.GetTypedHeaders().AcceptEncoding;
-        double? Quality(string encoding) => accepts?.FirstOrDefault(item =>
+        double? Quality(string encoding) => accepts.FirstOrDefault(item =>
             string.Equals(item.Value.Value, encoding, StringComparison.OrdinalIgnoreCase)) is { } match
             ? match.Quality ?? 1 : null;
         var wildcard = Quality("*");

@@ -26,6 +26,7 @@ internal sealed record AgentTurnStopDecision(
         new(AgentTurnStopAction.Continue, feedback, reason);
 }
 
-internal delegate Task<AgentTurnStopDecision> AgentTurnStopHook(
+/// <summary>A null decision accepts the current response.</summary>
+internal delegate Task<AgentTurnStopDecision?> AgentTurnStopHook(
     AgentTurnStopRequest request,
     CancellationToken cancellationToken);

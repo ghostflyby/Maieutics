@@ -60,7 +60,7 @@ internal sealed class InstructionSurfaceContributionKind : ContributionKindContr
             (normalized.Length >= 2 && normalized[1] == ':'))
             return Reject("must be a workspace-relative normalized glob");
 
-        var segments = normalized.Split('/', StringSplitOptions.None);
+        var segments = normalized.Split('/');
         if (segments.Any(static segment => segment.Length == 0 || segment is "." or ".."))
             return Reject("must not contain empty, '.' or '..' segments");
         if (!segments.Any(static segment =>

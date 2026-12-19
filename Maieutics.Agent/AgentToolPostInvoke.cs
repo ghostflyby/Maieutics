@@ -32,7 +32,8 @@ internal sealed record AgentToolPostInvokeTransformDecision(
         new(AgentToolPostInvokeTransformAction.Replace, result.Clone(), note);
 }
 
-internal delegate Task<AgentToolPostInvokeTransformDecision> AgentToolPostInvokeTransformHook(
+/// <summary>A null decision keeps the current tool result.</summary>
+internal delegate Task<AgentToolPostInvokeTransformDecision?> AgentToolPostInvokeTransformHook(
     AgentToolPostInvokeTransformRequest request,
     CancellationToken cancellationToken);
 

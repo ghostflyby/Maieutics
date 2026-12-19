@@ -316,9 +316,8 @@ public sealed class AgentToolApprovalTests
         var invoked = 0;
         var tool = new ClassifiedTool(CreateTool("guarded", () => invoked++), null,
             scope: _ => new AgentToolApprovalScope("file", target));
-        var gate = new RecordingGate(request =>
+        var gate = new RecordingGate(_ =>
         {
-            Assert.Equal(target, request.Scope?.Value);
             if (changeDuringApproval) target = "second";
             return new AgentToolApprovalDecision(true, "Approved", AlwaysAllow: true);
         });
@@ -332,6 +331,9 @@ public sealed class AgentToolApprovalTests
         await ReadEventsAsync(run, token);
         await run.Completion.WaitAsync(token);
         Assert.Equal(changeDuringApproval ? 2 : 1, gate.Requests.Count);
+        Assert.Equal("first", gate.Requests[0].Scope?.Value);
+        if (changeDuringApproval)
+            Assert.Equal("second", gate.Requests[1].Scope?.Value);
         Assert.Equal(changeDuringApproval ? 1 : 2, invoked);
         Assert.Equal(target, Assert.Single(memory.Snapshot(session.Id)).Scope?.Value);
     }

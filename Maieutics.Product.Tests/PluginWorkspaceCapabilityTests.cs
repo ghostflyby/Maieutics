@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Control;
@@ -151,7 +150,7 @@ public sealed class PluginWorkspaceCapabilityTests : IDisposable
 
     private sealed class FixedLayerSource(PermissionLayer appDefaults) : IPermissionLayerSource
     {
-        public PermissionLayer? AppDefaults => appDefaults;
+        public PermissionLayer AppDefaults => appDefaults;
 
         public PermissionLayer? WorkspaceProfile => null;
 

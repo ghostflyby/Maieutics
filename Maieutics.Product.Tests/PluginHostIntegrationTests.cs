@@ -133,11 +133,11 @@ public sealed class PluginHostIntegrationTests
         await manager.StartAsync(token);
         Assert.False(manager.GetStatus().HostProcessRequired);
         var manifest = Path.Combine(root, "maieutics.json");
+        var staging = Path.Combine(area.Path, "staged.json");
         var empty = await File.ReadAllTextAsync(manifest, token);
         await File.WriteAllTextAsync(Path.Combine(root, "mod.ts"), "export {};", token);
         async Task ReplaceManifestAsync(string contents)
         {
-            var staging = Path.Combine(area.Path, "staged.json");
             await File.WriteAllTextAsync(staging, contents, token);
             File.Move(staging, manifest, overwrite: true);
         }
@@ -212,7 +212,7 @@ public sealed class PluginHostIntegrationTests
         File.Move(PluginApprovalSeeds.SeedLocalPlugins(root), approvals);
         var registry = new ReplControlSessionRegistry();
         var socket = ReplControlHost.CreateSocketPath();
-        var modules = new PluginHostModule(new Maieutics.DenoExecution.DenoModuleCache(
+        var modules = new PluginHostModule(new DenoModuleCache(
             ApplicationPaths.Resolve() with { CacheRoot = Path.Combine(area.Path, "runtime-cache") }));
         // This entry exercises the real PluginHost/SDK/control bus with eager startAll and
         // registry publication deliberately absent. Kernel collection must wake the worker.
@@ -1018,7 +1018,6 @@ public sealed class PluginHostIntegrationTests
     [Fact(Timeout = 60_000)]
     public async Task RegistryImportChangesRestartTheHost()
     {
-        var logger = new CollectingLogger<PluginHostManager>();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(55));
         var pluginsRoot = CreateAliasedPluginsRoot("sdk-alias");
@@ -1030,8 +1029,8 @@ public sealed class PluginHostIntegrationTests
             new DenoReplOptions { Executable = "deno" },
             new PluginHostModule(),
             new ReplControlSessionRegistry(),
-            logger,
-            logger,
+            NullLogger<PluginHostManager>.Instance,
+            NullLoggerFactory.Instance,
             clock,
             pluginApprovalsPath: PluginApprovalSeeds.SeedLocalPlugins(pluginsRoot));
 
@@ -1550,31 +1549,6 @@ public sealed class PluginHostIntegrationTests
             export const math = defineActor({ double(n: number): number { return n * 2; } });
             """);
         return root;
-    }
-
-    private sealed class CollectingLogger<T> : ILogger<T>, ILoggerFactory
-    {
-        private readonly object _gate = new();
-        private readonly List<string> _lines = [];
-        public IReadOnlyList<string> Lines
-        {
-            get
-            {
-                lock (_gate) return [.. _lines];
-            }
-        }
-
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
-        public void AddProvider(ILoggerProvider provider) { }
-        public ILogger CreateLogger(string categoryName) => this;
-        public void Dispose() { }
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        {
-            var line = formatter(state, exception);
-            lock (_gate) _lines.Add($"{logLevel}: {line}");
-        }
     }
 
     private sealed class DebugConsoleLogger<T> : ILogger<T>

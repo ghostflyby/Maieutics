@@ -175,8 +175,8 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Equal([turns[0].RunId.ToString()], wireCoverage.ReplacedRunIds);
         Assert.Equal([turns[1].RunId.ToString()], wireCoverage.RetainedRunIds);
 
-        using var client = new Maieutics.Testing.ScriptedChatClient();
-        var profiles = new Maieutics.Testing.FixedProfileProvider(client);
+        using var client = new ScriptedChatClient();
+        var profiles = new FixedProfileProvider(client);
         var resumed = AgentSession.Resume(profiles, reopened, fork).GetTranscriptSnapshot();
         var branched = AgentSession.Fork(profiles, reopened, root, AgentSessionId.Create(), 3).GetTranscriptSnapshot();
         foreach (var context in new[] { resumed, branched })
@@ -948,13 +948,20 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
     [Fact(Timeout = 10_000)]
     public async Task CacheShutdownReleasesBlockedReservationsAndAcceptsLateReturns()
     {
-        using var cache = new TranscriptConnectionCache(1);
-        using var occupied = await cache.ReserveAsync();
-        var pending = cache.ReserveAsync().AsTask();
-        Assert.False(pending.IsCompleted);
-        cache.Dispose();
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => pending.WaitAsync(TestContext.Current.CancellationToken));
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => cache.ReserveAsync().AsTask());
+        var cache = new TranscriptConnectionCache(1);
+        try
+        {
+            using var occupied = await cache.ReserveAsync();
+            var pending = cache.ReserveAsync().AsTask();
+            Assert.False(pending.IsCompleted);
+            cache.Dispose();
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => pending.WaitAsync(TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => cache.ReserveAsync().AsTask());
+        }
+        finally
+        {
+            cache.Dispose();
+        }
     }
 
     [Fact]

@@ -4,12 +4,14 @@ namespace Maieutics.Product.Tests;
 
 public sealed class ReplyOnceLedgerTests
 {
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task WaitersBlockOnTheSameScopeAndEmptyEntriesDisappear()
     {
         var ledger = new ReplyOnceLedger();
         var key = new ReplyOnceKey("reply", "assistant");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(
+            TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
         var first = await ledger.AcquireAsync(key, timeout.Token);
         var waiting = ledger.AcquireAsync(key, timeout.Token);
         Assert.False(waiting.IsCompleted);
@@ -37,11 +39,13 @@ public sealed class ReplyOnceLedgerTests
         Assert.Equal(1, ledger.EntryCount);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task RecordRejectsCapacityOverflowWithoutMutatingCompletedKeys()
     {
         var ledger = new ReplyOnceLedger();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(
+            TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
         var lease = await ledger.AcquireAsync(
             new ReplyOnceKey("capacity", "assistant"), timeout.Token);
         lease.Record(Enumerable.Range(0, 511).Select(index => $"k{index}"));

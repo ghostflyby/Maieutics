@@ -435,7 +435,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
                     continue;
                   }
                   const editor = doc.querySelector("#composer textarea");
-                  if (editor && doc.hasFocus() && doc.activeElement === editor) {
+                  if (editor && doc.activeElement === editor) {
                     resolve(true);
                   }
                 } catch {}

@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import type { FrontendClient } from "./client.ts";
+import type { StoredSession } from "../maieutics-frontend/frontendProtocol.ts";
 import { escapeHtml } from "./conversationChrome.ts";
 import { groupSessions, sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import {
@@ -76,7 +77,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     webview.html = this.documentHtml(webview, generation);
   }
 
-  refresh(): void {
+  refresh(sessions?: readonly StoredSession[]): void {
     const view = this.view;
     if (!view || !view.visible) return;
     this.cancelRefresh();
@@ -84,7 +85,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     this.refreshOwner = owner;
     const sequence = ++this.refreshSequence;
     const generation = this.generation;
-    void this.loadSnapshot(owner.signal).then((snapshot) => {
+    void this.loadSnapshot(owner.signal, sessions).then((snapshot) => {
       if (
         owner.signal.aborted || sequence !== this.refreshSequence || generation !== this.generation
       ) {
@@ -219,7 +220,10 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     void Promise.resolve(view.webview.postMessage(event)).catch(() => {});
   }
 
-  private async loadSnapshot(signal: AbortSignal): Promise<SessionsSnapshot> {
+  private async loadSnapshot(
+    signal: AbortSignal,
+    sessions?: readonly StoredSession[],
+  ): Promise<SessionsSnapshot> {
     const env = this.environment();
     let client: FrontendClient;
     try {
@@ -244,9 +248,12 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       };
     }
 
+    const storedRequest = sessions
+      ? Promise.resolve([...sessions])
+      : client.listSessions(signal, env.includeArchived);
     const [activeResult, storedResult] = await Promise.allSettled([
       client.session(signal),
-      client.listSessions(signal, env.includeArchived),
+      storedRequest,
     ]);
     if (signal.aborted) {
       return {

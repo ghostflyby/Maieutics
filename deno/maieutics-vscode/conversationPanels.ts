@@ -356,7 +356,6 @@ export class ConversationPanels implements vscode.Disposable {
       snapshot,
       snapshot ? undefined : this.nativeSession(sessionId),
       (id, input, defer) => {
-        this.sessionsChanged();
         if (defer) {
           if (input) this.deferredBranchDrafts.put(id, snapshotFromInput(input));
           return;
@@ -366,6 +365,7 @@ export class ConversationPanels implements vscode.Disposable {
       draft,
       this.showFileDiff,
       () => this.refreshContext(),
+      () => this.sessionsChanged(),
     );
     this.panels.add(view);
     this.refreshContext();
@@ -452,6 +452,7 @@ export class ConversationPanel {
     draft?: DraftSnapshot,
     private readonly showFileDiff?: (review: FileReview) => Promise<void>,
     private readonly contextChanged: () => void = () => {},
+    private readonly branchCreated?: () => void,
   ) {
     if (draft) this.draft = draft;
     this.address = this.newAddress();
@@ -1499,13 +1500,14 @@ export class ConversationPanel {
     selection: AbortSignal,
   ): void {
     if (!this.openBranch) return;
+    this.branchCreated?.();
     if (selection.aborted) {
       this.openBranch(id, input, true);
       void vscode.window.showInformationMessage(
         input ? "Branch created. Its draft is preserved." : "Branch created.",
         "Open Branch",
       ).then((action) => {
-        if (action === "Open Branch") this.openBranch?.(id, input);
+        if (action === "Open Branch") this.openBranch?.(id);
       });
       return;
     }

@@ -6,6 +6,7 @@ import { localProjectPaths } from "./projectMounts.ts";
 import { transcriptOutput } from "../maieutics-frontend/transcriptView.ts";
 import { platform } from "node:os";
 import { FrontendClient } from "./client.ts";
+import type { StoredSession } from "../maieutics-frontend/frontendProtocol.ts";
 import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.ts";
 import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import { MaieuticsSessionsViewProvider, type SidebarEnvironment } from "./sessionsView.ts";
@@ -42,7 +43,7 @@ let conversations: ConversationPanels | undefined;
 let pendingPluginsBadge: vscode.StatusBarItem | undefined;
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let terminalViews: TerminalViews | undefined;
-let treeRefresh: (() => void) | undefined;
+let treeRefresh: ((sessions?: readonly StoredSession[]) => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
   caseInsensitive: false,
   currentOnly: false,
@@ -156,7 +157,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.window.registerWebviewViewProvider("maieutics.sessions", treeProvider),
   );
-  treeRefresh = () => treeProvider.refresh();
+  treeRefresh = (sessions) => treeProvider.refresh(sessions);
   context.subscriptions.push(
     vscode.commands.registerCommand("maieutics.refreshSessions", () => treeProvider.refresh()),
     vscode.commands.registerCommand("maieutics.toggleCurrentWorkspaceFilter", () => {
@@ -1296,7 +1297,7 @@ async function syncSessions(): Promise<void> {
   const client = await clientOf();
   const sessions = await client.listSessions();
   fsProvider?.syncSessions(sessions);
-  treeRefresh?.();
+  treeRefresh?.(treeEnvironment.includeArchived ? undefined : sessions);
 }
 
 function lensFolderUri(lens: SessionLens): vscode.Uri {

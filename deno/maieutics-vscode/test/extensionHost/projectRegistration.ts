@@ -520,7 +520,10 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
           signal,
         );
         await expectActiveConversation(splitSession, true);
-        await expectActiveConversation(activeSession, false);
+        assert(
+          new Set(liveTabs().map((tab) => tab.group.viewColumn)).size === 2,
+          "the two conversations are not in split editor groups",
+        );
         cover.dispose();
         const selecting = Promise.resolve(
           vscode.commands.executeCommand("maieutics.selectModel"),

@@ -26,6 +26,21 @@ Other active architecture notes:
 - [Deferred JS Actor Boundaries](https://github.com/ghostflyby/Maieutics/blob/main/docs/deferred-js-actor-boundaries.md) — confirmed deferred untrusted and Kestrel-relayed JS Actor adoption boundaries (component worker, sandboxed plugin page `iframe`, and Kestrel-relayed plugin worker ↔ frontend channels).
 - [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md) — completed GUI Agent design documents, migration plans, and Architecture Decision Records (ADRs 0001–0059).
 
+## VS Code and conversation design proposals
+
+Each proposal scopes one independently reviewable pull request. Follow the dependencies
+in each document. The filter layout, workspace identity, command routing, status and
+rendering proposals can start independently.
+
+- [Equal-height session filters](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-filter-row.md)
+- [Session ownership by editor workspace](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-session-workspace.md)
+- [Session navigation and grouping](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-session-sidebar.md)
+- [Conversation commands, shortcuts and editor focus](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-conversation-commands.md)
+- [Anchored model and context pickers](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-composer-pickers.md)
+- [Connection status and conversation usage](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-status-and-usage.md)
+- [Find and highlight conversation text](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-conversation-search.md)
+- [Stable streaming output and scroll position](https://github.com/ghostflyby/Maieutics/blob/main/docs/conversation-rendering-stability.md)
+
 ## Build the documentation
 
 With Node.js 24 and Deno 2.9 installed, run `npm ci --prefix docs` and `npm run build --prefix docs` from the repository root. The build writes the site, SDK API reference, Markdown mirrors, `llms.txt`, and `llms-plugin-sdk.txt` to `docs/.vitepress/dist/`. Run `npm run preview --prefix docs` to preview the production build.

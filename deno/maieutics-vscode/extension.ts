@@ -43,7 +43,12 @@ let conversations: ConversationPanels | undefined;
 let pendingPluginsBadge: vscode.StatusBarItem | undefined;
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let terminalViews: TerminalViews | undefined;
-let treeRefresh: ((sessions?: readonly StoredSession[]) => void) | undefined;
+let treeRefreshFrom:
+  | ((
+    loadSessions: (signal: AbortSignal) => Promise<StoredSession[]>,
+    onStored: (sessions: readonly StoredSession[]) => void,
+  ) => Promise<void> | undefined)
+  | undefined;
 const treeEnvironment: SidebarEnvironment = {
   caseInsensitive: false,
   currentOnly: false,
@@ -157,7 +162,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.window.registerWebviewViewProvider("maieutics.sessions", treeProvider),
   );
-  treeRefresh = (sessions) => treeProvider.refresh(sessions);
+  treeRefreshFrom = (loadSessions, onStored) => treeProvider.refreshFrom(loadSessions, onStored);
   context.subscriptions.push(
     vscode.commands.registerCommand("maieutics.refreshSessions", () => treeProvider.refresh()),
     vscode.commands.registerCommand("maieutics.toggleCurrentWorkspaceFilter", () => {
@@ -1295,11 +1300,21 @@ function pickDescription(session: SessionLike): string {
  * materializes on demand when a file is opened, so this stays one HTTP call. */
 async function syncSessions(): Promise<void> {
   const client = await clientOf();
-  const sessions = await client.listSessions(undefined, treeEnvironment.includeArchived);
-  fsProvider?.syncSessions(
-    treeEnvironment.includeArchived ? sessions.filter((session) => !session.archived) : sessions,
+  const includeArchived = treeEnvironment.includeArchived;
+  const applyStored = (sessions: readonly StoredSession[]) => {
+    fsProvider?.syncSessions(
+      includeArchived ? sessions.filter((session) => !session.archived) : [...sessions],
+    );
+  };
+  const pending = treeRefreshFrom?.(
+    (signal) => client.listSessions(signal, includeArchived),
+    applyStored,
   );
-  treeRefresh?.(sessions);
+  if (pending) {
+    await pending;
+    return;
+  }
+  applyStored(await client.listSessions(undefined, includeArchived));
 }
 
 function lensFolderUri(lens: SessionLens): vscode.Uri {

@@ -77,15 +77,29 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     webview.html = this.documentHtml(webview, generation);
   }
 
-  refresh(sessions?: readonly StoredSession[]): void {
+  refresh(): void {
+    void this.startRefresh();
+  }
+
+  refreshFrom(
+    loadSessions: (signal: AbortSignal) => Promise<StoredSession[]>,
+    onStored: (sessions: readonly StoredSession[]) => void,
+  ): Promise<void> | undefined {
+    return this.startRefresh(loadSessions, onStored);
+  }
+
+  private startRefresh(
+    loadSessions?: (signal: AbortSignal) => Promise<StoredSession[]>,
+    onStored?: (sessions: readonly StoredSession[]) => void,
+  ): Promise<void> | undefined {
     const view = this.view;
-    if (!view || !view.visible) return;
+    if (!view || !view.visible) return undefined;
     this.cancelRefresh();
     const owner = new AbortController();
     this.refreshOwner = owner;
     const sequence = ++this.refreshSequence;
     const generation = this.generation;
-    void this.loadSnapshot(owner.signal, sessions).then((snapshot) => {
+    return this.loadSnapshot(owner.signal, loadSessions, onStored).then((snapshot) => {
       if (
         owner.signal.aborted || sequence !== this.refreshSequence || generation !== this.generation
       ) {
@@ -222,7 +236,8 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
 
   private async loadSnapshot(
     signal: AbortSignal,
-    sessions?: readonly StoredSession[],
+    loadSessions?: (signal: AbortSignal) => Promise<StoredSession[]>,
+    onStored?: (sessions: readonly StoredSession[]) => void,
   ): Promise<SessionsSnapshot> {
     const env = this.environment();
     let client: FrontendClient;
@@ -248,8 +263,8 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       };
     }
 
-    const storedRequest = sessions
-      ? Promise.resolve([...sessions])
+    const storedRequest = loadSessions
+      ? loadSessions(signal)
       : client.listSessions(signal, env.includeArchived);
     const [activeResult, storedResult] = await Promise.allSettled([
       client.session(signal),
@@ -264,6 +279,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
         groups: [],
       };
     }
+    if (storedResult.status === "fulfilled") onStored?.(storedResult.value);
 
     const active = activeResult.status === "fulfilled" ? activeResult.value : undefined;
     const stored = storedResult.status === "fulfilled" ? storedResult.value : [];

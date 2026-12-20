@@ -3,7 +3,12 @@ import { assertEquals, assertRejects } from "@std/assert";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { FrontendClient } from "./client.ts";
-import { localProjectPaths, ProjectMounts } from "./projectMounts.ts";
+import {
+  initialProjectStatuses,
+  localProjectPaths,
+  type ProjectFolder,
+  ProjectMounts,
+} from "./projectMounts.ts";
 
 const home = join(tmpdir(), "agent-home");
 const first = join(tmpdir(), "ide-project");
@@ -156,4 +161,80 @@ Deno.test("project paths containing command syntax are unambiguous and multiline
   } finally {
     await mounts.dispose();
   }
+});
+
+Deno.test("folder registration distinguishes pending, registered, failed, and unsupported outcomes", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const commands: string[] = [];
+  const mounts = new ProjectMounts(client(async (text) => {
+    commands.push(text);
+    if (text.endsWith(first)) {
+      entered.resolve();
+      await release.promise;
+      throw new Error("Bearer folder-secret failed at https://user:pass@example.test/x?token=abc");
+    }
+    return "";
+  }));
+  const folders: ProjectFolder[] = [
+    {
+      name: "first",
+      uri: { scheme: "file", fsPath: first, toString: () => `file://${first}` },
+    },
+    {
+      name: "remote",
+      uri: {
+        scheme: "vscode-remote",
+        fsPath: "/work",
+        toString: () => "vscode-remote://user:pass@host/work?token=secret",
+      },
+    },
+    {
+      name: "second",
+      uri: { scheme: "file", fsPath: second, toString: () => `file://${second}` },
+    },
+  ];
+  try {
+    const pending = mounts.syncFolders(folders);
+    await entered.promise;
+    assertEquals(mounts.statuses().map(({ name, state }) => [name, state]), [
+      ["first", "pending"],
+      ["remote", "unsupported"],
+      ["second", "pending"],
+    ]);
+    release.resolve();
+    await assertRejects(() => pending, AggregateError, "folder-secret");
+    const statuses = mounts.statuses();
+    assertEquals(statuses.map(({ name, state }) => [name, state]), [
+      ["first", "failed"],
+      ["remote", "unsupported"],
+      ["second", "registered"],
+    ]);
+    assertEquals(statuses[1].uri, "vscode-remote://host/work?token=%5Bredacted%5D");
+    const error = statuses[0].error ?? "";
+    assertEquals(error.includes("folder-secret"), false);
+    assertEquals(error.includes("user:pass"), false);
+    assertEquals(error.includes("token=abc"), false);
+    assertEquals(commands, [
+      `%workspace open ${first}`,
+      `%workspace open ${second}`,
+    ]);
+  } finally {
+    release.resolve();
+    await mounts.dispose();
+  }
+});
+
+Deno.test("initial folder status never marks a non-file URI registered", () => {
+  const statuses = initialProjectStatuses([{
+    name: "remote",
+    uri: { scheme: "vscode-remote", fsPath: "/work", toString: () => "vscode-remote://host/work" },
+  }, {
+    name: "local",
+    uri: { scheme: "file", fsPath: first, toString: () => `file://${first}` },
+  }]);
+  assertEquals(statuses.map(({ name, state }) => [name, state]), [
+    ["remote", "unsupported"],
+    ["local", "pending"],
+  ]);
 });

@@ -22,6 +22,8 @@
   "activationEvents": [
     "onCommand:maieutics.newSession",
     "onCommand:maieutics.showStatus",
+    "onCommand:maieutics.showConnectionDetails",
+    "onCommand:maieutics.showConversationUsage",
     "onCommand:maieutics.listSessions",
     "onCommand:maieutics.listTasks",
     "onCommand:maieutics.openTerminal",
@@ -77,6 +79,16 @@
       {
         "command": "maieutics.showStatus",
         "title": "Show Status",
+        "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.showConnectionDetails",
+        "title": "Show Connection Details",
+        "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.showConversationUsage",
+        "title": "Show Conversation Usage",
         "category": "Maieutics"
       },
       {

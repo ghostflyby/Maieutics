@@ -29,6 +29,8 @@ import { createFormSurface } from "./conversationFormsSurface.ts";
 import { WebviewActorServer } from "./webviewActorServer.ts";
 import type { ManagementSurface, SessionResult, SessionSurface } from "./actorProtocol.ts";
 import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
+import type { ContextUsage, UsageSummary } from "../maieutics-frontend/frontendProtocol.ts";
+import type { ConversationUsageInput } from "../maieutics-frontend/usageDetails.ts";
 import { SessionActivity } from "./runActivity.ts";
 import { SnapshotConversation } from "../maieutics-frontend/snapshotConversation.ts";
 import { VfsScheme } from "./vfs.ts";
@@ -426,6 +428,8 @@ export class ConversationPanel {
   private typedManagement = false;
   private historyEnabled = false;
   private managementEnabled = false;
+  private contextUsage: ContextUsage | undefined;
+  private sessionUsage: UsageSummary | undefined;
   private composerUi: ComposerState = EmptyComposerState;
   private checkpointFork = false;
   private branchUnknown = false;
@@ -470,9 +474,11 @@ export class ConversationPanel {
         visible: () => panel.visible,
         title: (value) => panel.title = value,
         contextChanged: (usage) => {
+          this.contextUsage = usage;
           if (this.actors) this.actors.state.sources.context.value = usage;
         },
         usageChanged: (usage) => {
+          this.sessionUsage = usage;
           if (this.actors) this.actors.state.sources.usage.value = usage ?? null;
         },
         planChanged: (plan) => {
@@ -756,6 +762,8 @@ export class ConversationPanel {
         session.persistenceEnabled && this.openBranch !== undefined;
       this.panel.title = session.title || "Maieutics";
       if (this.typedProfile) this.postProfile(session);
+      this.contextUsage = session.context;
+      this.sessionUsage = session.usage;
       if (this.actors) {
         const { context, usage, plan } = this.actors.state.sources;
         context.value = session.context ?? null;
@@ -1334,6 +1342,21 @@ export class ConversationPanel {
     await this.pickProfile(await waitForStartup(this.clientOf(), signal), signal);
   }
 
+  /** Usage projection for the active conversation, including recorded snapshot totals. */
+  usageInput(): ConversationUsageInput {
+    if (this.snapshot) {
+      return {
+        sessionId: this.snapshot.recordedSessionId ?? this.sessionId,
+        usage: this.snapshot.usage,
+      };
+    }
+    return {
+      sessionId: this.sessionId,
+      context: this.contextUsage,
+      usage: this.sessionUsage,
+    };
+  }
+
   private async pickProfile(client: FrontendClient, signal: AbortSignal): Promise<void> {
     if (!this.native || !this.typedProfile) {
       throw new FrontendError(
@@ -1820,9 +1843,9 @@ export class ConversationPanel {
 <body>${
         conversationChrome({
           conversation: vscode.l10n.t(messages.conversation),
-          connecting: vscode.l10n.t(this.isLive ? messages.connecting : messages.snapshot),
           actions: vscode.l10n.t(messages.actions),
-          reload: this.isLive ? vscode.l10n.t(messages.reload) : undefined,
+          status: this.isLive ? "" : vscode.l10n.t(messages.snapshot),
+          live: this.isLive,
           stop: this.isLive ? vscode.l10n.t(messages.stop) : undefined,
           queue: vscode.l10n.t("Queue"),
           pendingInput: vscode.l10n.t("Pending input"),

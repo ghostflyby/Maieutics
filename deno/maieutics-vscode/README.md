@@ -41,10 +41,18 @@ stream keeps tracking an active run through input and approval dialogs, even aft
 closes. Background terminal results appear in a VS Code notification and the Maieutics output
 channel. A detached session observer releases its stream after the run and its input work settle.
 
-Restored tabs and mounted session editors show a Reconnect button even if the executable is
-unavailable. Reconnecting obtains a fresh snapshot and document generation. Drafts survive hiding
-and reconnecting in host memory. Reloading the extension clears drafts. Restored tabs reopen at the
-newest history page. A confirmed submission clears the revision that was sent. An uncertain
+The Maieutics Connection status bar item reports disconnected, connecting, connected and failed
+states and opens details for the mode, Agent home and each editor folder's registration outcome.
+Its Reconnect action retries the owned connection and project registration, restores live
+subscriptions and preserves host-held drafts. Attached external kernels are never terminated.
+**Maieutics: Show Conversation Usage** reports context occupancy and session totals, while the
+indicator beside the model opens the same details in the composer. Saved snapshots provide
+recorded per-turn usage through the command.
+
+Restoring an unavailable tab shows its interruption notice until the connection is retried. A
+reload obtains a fresh snapshot and document generation. Drafts survive hiding, view reload and
+connection retry in host memory. Reloading the extension clears drafts. Restored tabs reopen at
+the newest history page. A confirmed submission clears the revision that was sent. An uncertain
 submission requires checking history before sending again.
 
 Accepted IDE actions belong to the shared connection. Releasing the session stream detaches its wait

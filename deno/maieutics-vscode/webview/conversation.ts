@@ -31,7 +31,6 @@ import {
   createRenderingClient,
   createSessionClient,
 } from "./actorClients.ts";
-import { usageIndicator } from "../../maieutics-frontend/usage.ts";
 import { DraftSync } from "../draftSync.ts";
 import type { PromptChoice } from "../../maieutics-frontend/frontendInput.ts";
 import type {
@@ -127,15 +126,15 @@ const readLabel = (selector: string, fallback: string) =>
 
 const labels: ConversationLabels = {
   actions: appRoot.querySelector(".conversation-actions")?.getAttribute("aria-label") || "Actions",
-  reload: readLabel("#reload", "Reload"),
   stop: readLabel("#cancel", "Stop"),
   queue: readLabel("#queue", "Queue"),
   pendingInput: readLabel("#reopen-input", "Pending input"),
 };
 
 const state = reactive<ConversationAppState>({
+  sessionId: config.sessionId,
   readonly: Boolean(config.readonly),
-  status: readLabel("#status", localize(messages.connecting)),
+  status: readLabel("#status", ""),
   notice: "",
   running: false,
   sending: false,
@@ -144,8 +143,8 @@ const state = reactive<ConversationAppState>({
   managementEnabled: false,
   profileVisible: false,
   profileText: "Model",
-  contextText: "",
-  usageText: "",
+  context: undefined,
+  usage: undefined,
   plan: undefined,
   view: undefined,
   host: undefined,
@@ -162,20 +161,6 @@ let frameQueue = Promise.resolve();
 let queuedFrames = 0;
 
 const MaximumUploadBytes = 24 * 1024 * 1024;
-const contextNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
-
-/** Compact token counts keep the header stable regardless of the model's window size. */
-function formatContext(
-  usage: { usedTokens: number; capacityTokens?: number; ratio?: number },
-): string {
-  const compact = (value: number) =>
-    value >= 1_000 ? `${contextNumber.format(Math.round(value / 100) / 10)}k` : String(value);
-  return usage.capacityTokens
-    ? `${compact(usage.usedTokens)} / ${compact(usage.capacityTokens)} (${
-      Math.round((usage.ratio ?? 0) * 100)
-    }%)`
-    : `${compact(usage.usedTokens)} tokens`;
-}
 
 let selectPlugin: ((id: string) => void) | undefined;
 let pendingPlugin: string | undefined;
@@ -325,11 +310,11 @@ function handleProfile(value: SessionProfile): void {
 }
 
 function handleContext(value: ContextUsage): void {
-  state.contextText = formatContext(value);
+  state.context = value;
 }
 
 function handleUsage(value: UsageSummary | null): void {
-  state.usageText = usageIndicator(value ?? undefined)?.text ?? "";
+  state.usage = value ?? undefined;
 }
 
 function handlePlan(value: PlanState | null): void {
@@ -363,7 +348,7 @@ async function apply(frame: ViewFrame): Promise<void> {
   if (owner.signal.aborted) return;
   state.running = !!frame.activeRunId;
   state.status = localize(
-    config.readonly ? messages.snapshot : frame.activeRunId ? messages.running : messages.connected,
+    config.readonly ? messages.snapshot : frame.activeRunId ? messages.running : "",
   );
   if (frame.type === "view.snapshot") {
     clear();
@@ -552,7 +537,7 @@ async function handleViewCommand(command: ConversationViewCommand): Promise<void
     return;
   }
   if (command.kind === "reload") {
-    clickVisible("#reload");
+    void session.reload().catch(fail);
     return;
   }
   if (!view || view.signal.aborted) return;
@@ -602,7 +587,6 @@ const app = createApp({
       state,
       labels,
       localize,
-      onReload: () => void session.reload().catch(fail),
       onCancel: () => void session.cancel().catch(fail),
       onQueue,
       onReopenInput: () => void session.reopenInput().catch(fail),

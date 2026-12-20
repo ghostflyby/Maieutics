@@ -18,10 +18,12 @@ for (
       );
       const chrome = conversationChrome({
         conversation: "Layout fixture",
-        connecting: "Connected",
         actions: "Toolbar actions",
-        reload: "Reconnect",
+        status: "",
+        live: true,
         stop: "Stop",
+        queue: "Queue",
+        pendingInput: "Pending input",
       });
       return {
         code,

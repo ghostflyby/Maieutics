@@ -363,18 +363,16 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       );
       await vscode.window.tabGroups.close(liveTabs());
 
-      const observeReconnect = (retry: boolean) =>
+      const observeReconnect = () =>
         probe.inspect(
           `new Promise(resolve => {
             const check = () => {
               const documents = [document, ...[...document.querySelectorAll("iframe")]
                 .map(frame => frame.contentDocument)];
               for (const doc of documents) {
-                const reconnect = doc?.querySelector("#reload");
-                if (reconnect && doc.querySelector("#status")?.textContent === "Connection interrupted" &&
+                if (doc?.querySelector("#status")?.textContent === "Connection interrupted" &&
                     doc.querySelector("[role=alert]")?.textContent?.includes("Kernel temporarily unavailable") &&
                     !doc.querySelector("#composer textarea")) {
-                  if (${retry}) reconnect.click();
                   resolve(true);
                   return;
                 }
@@ -391,8 +389,13 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
             const check = () => {
               const documents = [document, ...[...document.querySelectorAll("iframe")]
                 .map(frame => frame.contentDocument)];
-              if (documents.some(doc => doc?.querySelector("#status")?.textContent === "Connected" &&
-                  doc.querySelector("#composer textarea"))) resolve(true);
+              if (documents.some(doc =>
+                  doc?.querySelector("#composer textarea") &&
+                  !doc.querySelector("#reload") &&
+                  !doc.querySelector("#context-usage") &&
+                  !doc.querySelector("#session-usage") &&
+                  (!doc.querySelector("#status") ||
+                    doc.querySelector("#status")?.textContent === ""))) resolve(true);
               else requestAnimationFrame(check);
             };
             check();
@@ -407,9 +410,12 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       ) {
         capabilitiesUnavailable = true;
         await waitForStartup(Promise.resolve(open()), signal);
-        await observeReconnect(false);
+        await observeReconnect();
         capabilitiesUnavailable = false;
-        await expectOpen(mountedSession, () => observeReconnect(true));
+        await expectOpen(
+          mountedSession,
+          () => vscode.commands.executeCommand("maieutics.reconnectConnection"),
+        );
         await observeConnected();
         await vscode.window.tabGroups.close(liveTabs());
       }
@@ -535,7 +541,8 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
                     continue;
                   }
                   if (doc.querySelector("#composer textarea") &&
-                      doc.querySelector("#status")?.textContent === "Connected" &&
+                      (!doc.querySelector("#status") ||
+                        doc.querySelector("#status")?.textContent === "") &&
                       doc.querySelector("#app")?.dataset.conversationActive === expected) {
                     resolve(true);
                   }

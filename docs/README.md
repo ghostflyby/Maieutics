@@ -35,7 +35,6 @@ the workspace identity design.
 - [Session ownership by editor workspace](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-session-workspace.md)
 - [Session navigation and grouping](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-session-sidebar.md)
 - [Anchored model and context pickers](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-composer-pickers.md)
-- [Connection status and conversation usage](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-status-and-usage.md)
 - [Find and highlight conversation text](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-conversation-search.md)
 - [Stable streaming output and scroll position](https://github.com/ghostflyby/Maieutics/blob/main/docs/conversation-rendering-stability.md)
 

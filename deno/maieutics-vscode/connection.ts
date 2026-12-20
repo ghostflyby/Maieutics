@@ -16,7 +16,8 @@ import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FrontendClient } from "./client.ts";
-import { ProjectMounts } from "./projectMounts.ts";
+import type { ConnectionMode, ProjectFolderStatus } from "./connectionDiagnostics.ts";
+import { type ProjectFolder, ProjectMounts } from "./projectMounts.ts";
 import type { Capabilities } from "./protocol.ts";
 
 const LaunchTimeoutMs = 20_000;
@@ -36,8 +37,11 @@ export interface ConnectionOptions {
 export interface Connection {
   client: FrontendClient;
   readonly isDisposed: boolean;
+  readonly mode: ConnectionMode;
+  readonly agentHome: string | undefined;
   capabilities(signal?: AbortSignal): Promise<Capabilities>;
-  syncProjects(paths: readonly string[]): Promise<void>;
+  syncProjects(folders: readonly ProjectFolder[]): Promise<void>;
+  projectStatuses(): readonly ProjectFolderStatus[];
   dispose(): Promise<void>;
 }
 
@@ -65,6 +69,7 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
     }, options.signal);
     return ownConnection(
       FrontendClient.fromDiscovery(discovery),
+      "launch",
       () => disposeOwned(child, discoveryPath),
     );
   } catch (error) {
@@ -75,13 +80,25 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
 
 async function attach(discoveryPath: string, signal?: AbortSignal): Promise<Connection> {
   const discovery = await readDiscovery(discoveryPath, signal);
-  return ownConnection(FrontendClient.fromDiscovery(discovery), () => Promise.resolve());
+  return ownConnection(
+    FrontendClient.fromDiscovery(discovery),
+    "attach",
+    () => Promise.resolve(),
+  );
 }
 
-function ownConnection(client: FrontendClient, disposeTransport: () => Promise<void>): Connection {
+function ownConnection(
+  client: FrontendClient,
+  mode: ConnectionMode,
+  disposeTransport: () => Promise<void>,
+): Connection {
   let capabilities: Promise<Capabilities> | undefined;
+  let agentHome: string | undefined;
   const getCapabilities = (signal?: AbortSignal): Promise<Capabilities> =>
-    capabilities ??= client.capabilities(signal).catch((error) => {
+    capabilities ??= client.capabilities(signal).then((value) => {
+      agentHome = value.workspaceRoot ?? agentHome;
+      return value;
+    }).catch((error) => {
       capabilities = undefined;
       throw error;
     });
@@ -92,11 +109,16 @@ function ownConnection(client: FrontendClient, disposeTransport: () => Promise<v
   let disposal: Promise<void> | undefined;
   return {
     client,
+    mode,
     get isDisposed() {
       return disposal !== undefined;
     },
+    get agentHome() {
+      return agentHome;
+    },
     capabilities: getCapabilities,
-    syncProjects: (paths) => projects.sync(paths),
+    syncProjects: (folders) => projects.syncFolders(folders),
+    projectStatuses: () => projects.statuses(),
     dispose: () => {
       if (disposal) return disposal;
       const completion = Promise.withResolvers<void>();

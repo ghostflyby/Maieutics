@@ -192,7 +192,7 @@ export async function runBrowserConformance(): Promise<string[]> {
       doc,
       viewport,
       app,
-      requireElement<HTMLButtonElement>(doc, "#reload"),
+      requireElement<HTMLButtonElement>(doc, ".mui-submit"),
     );
     const submit = requireElement<HTMLButtonElement>(doc, ".mui-submit");
     app.dataset.conversationActive = "false";

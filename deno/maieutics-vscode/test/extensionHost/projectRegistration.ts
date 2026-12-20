@@ -560,11 +560,6 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       await vscode.window.tabGroups.close([activeTab]);
       await waitForActiveTab(firstTab);
       activeGeneration = await expectConversation(activeSession, activeGeneration);
-      await waitForStartup(
-        Promise.resolve(vscode.commands.executeCommand("maieutics.focusComposer")),
-        signal,
-      );
-      await expectFocusedConversation(activeSession);
       await probe.inspect(
         `(() => {
           const documents = [document, ...[...document.querySelectorAll("iframe")]

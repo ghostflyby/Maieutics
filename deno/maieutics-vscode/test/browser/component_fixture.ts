@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { createPluginHttpClient } from "../../../maieutics-output-client/pluginFetch.ts";
 import { ProtectedComponents } from "../../../maieutics-output-client/protectedComponent.ts";
+import { encodeActorResultGraph } from "../../../maieutics-plugin-sdk/actor_values.ts";
 import { componentChannel } from "../../webview/componentChannel.ts";
 
 export async function runBrowserConformance() {
@@ -96,6 +97,76 @@ export async function runBrowserConformance() {
       if (calls !== 2) throw new Error("unexpected request");
       passed.push(mode + " scopes fetch and cancels on disposal");
       passed.push(mode + " isolates network, document and extension API");
+      const actorContainer = document.createElement("div");
+      document.body.append(actorContainer);
+      let actorCalls = 0;
+      let actorAborted = false;
+      const actorDispose = await host.mount(
+        actorContainer,
+        `return {
+          setup() {
+            const state = Vue.ref("pending");
+            const card = Maieutics.importActor("@acme/rate#card");
+            (async () => {
+              const waiting = card.wait().catch(() => {});
+              try {
+                for (let i = 0; i < 200; i++) await card.ping(i);
+                await waiting;
+                state.value = "complete";
+              } catch (error) {
+                state.value = "error";
+              }
+            })();
+            return { state };
+          },
+          render() { return Vue.h("p", this.state); }
+        };`,
+        undefined,
+        owner.signal,
+        {
+          http,
+          sessionId: "test",
+          actor: {
+            call(request, signal) {
+              if (request.method === "wait") {
+                return new Promise((_, reject) => {
+                  signal?.addEventListener("abort", () => {
+                    actorAborted = true;
+                    reject(signal.reason);
+                  }, { once: true });
+                });
+              }
+              actorCalls++;
+              return Promise.resolve(encodeActorResultGraph(null));
+            },
+          },
+        },
+      );
+      try {
+        if (actorDispose.state?.() !== "failed") {
+          await new Promise<void>((resolve, reject) => {
+            const timeout = setTimeout(() => {
+              observer.disconnect();
+              reject(new Error(mode + " Actor rate limit did not fail the mount"));
+            }, 1500);
+            const observer = new MutationObserver(() => {
+              if (actorDispose.state?.() === "failed") {
+                clearTimeout(timeout);
+                observer.disconnect();
+                resolve();
+              }
+            });
+            observer.observe(actorContainer, { attributes: true, childList: true, subtree: true });
+          });
+        }
+        if (actorCalls >= 200 || !actorAborted) {
+          throw new Error(mode + " Actor rate limit did not cancel the in-flight call");
+        }
+        passed.push(mode + " fails promptly on Actor rate limit");
+      } finally {
+        actorDispose();
+        actorContainer.remove();
+      }
     } finally {
       owner.abort();
       host.dispose();

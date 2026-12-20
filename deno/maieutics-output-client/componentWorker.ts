@@ -305,6 +305,7 @@ function createImportActor(connection: ActorConnection<ComponentActorRpc> | unde
         },
       });
   }
+  let pendingCalls = 0;
   return (actorSpecifier: unknown) => {
     if (typeof actorSpecifier !== "string") throw new Error("invalid_actor_specifier");
     const separator = actorSpecifier.lastIndexOf("#");
@@ -319,34 +320,45 @@ function createImportActor(connection: ActorConnection<ComponentActorRpc> | unde
         if (property === "then") return undefined;
         if (typeof property !== "string") return undefined;
         return (...args: unknown[]) => {
+          if (pendingCalls >= 8) {
+            return Promise.reject(
+              actorErrorFromPayload({ code: "actor_call_limit" }, "actor_call_limit"),
+            );
+          }
+          pendingCalls++;
           let argumentsGraph: Uint8Array<ArrayBuffer>;
           try {
             argumentsGraph = encodeActorArguments(args);
           } catch (error) {
+            pendingCalls--;
             return Promise.reject(error);
           }
           return (async () => {
-            await connection.ready;
-            let reply: ActorCallReply;
             try {
-              reply = await connection.actor("plugin").invoke({
-                specifier,
-                actor,
-                method: property,
-                argumentsGraph,
-                argumentCount: args.length,
-              });
-            } catch (error) {
-              if (
-                error instanceof Error &&
-                error.message.includes("pending call budget exceeded")
-              ) {
-                throw actorErrorFromPayload({ code: "actor_call_limit" }, "actor_call_limit");
+              await connection.ready;
+              let reply: ActorCallReply;
+              try {
+                reply = await connection.actor("plugin").invoke({
+                  specifier,
+                  actor,
+                  method: property,
+                  argumentsGraph,
+                  argumentCount: args.length,
+                });
+              } catch (error) {
+                if (
+                  error instanceof Error &&
+                  error.message.includes("pending call budget exceeded")
+                ) {
+                  throw actorErrorFromPayload({ code: "actor_call_limit" }, "actor_call_limit");
+                }
+                throw error;
               }
-              throw error;
+              if (!reply.ok) throw actorErrorFromPayload(reply.error);
+              return decodeActorResultGraph(reply.result);
+            } finally {
+              pendingCalls--;
             }
-            if (!reply.ok) throw actorErrorFromPayload(reply.error);
-            return decodeActorResultGraph(reply.result);
           })();
         };
       },

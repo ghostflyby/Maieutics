@@ -101,23 +101,17 @@ export function decodeActorArguments(bytes: Uint8Array): unknown[] {
   return value;
 }
 
-function assertActorResultValue(value: unknown): void {
-  if (value === undefined) return;
+function encodeActorResultValue(value: unknown): Uint8Array<ArrayBuffer> {
   if (hasActorReference(value, new Set<object>())) {
     throw new ActorResultEncodingError("Actor references are not Actor result values.");
   }
   try {
-    valueCodec.encode(value);
+    return valueCodec.encode(value);
   } catch (error) {
     throw new ActorResultEncodingError(
       `Actor result is not a supported Actor value: ${valueError(error)}`,
     );
   }
-}
-
-function encodeActorResultValue(value: unknown): Uint8Array<ArrayBuffer> {
-  assertActorResultValue(value);
-  return valueCodec.encode(value);
 }
 
 export function encodeActorResultGraph(value: unknown): ActorResultGraph {

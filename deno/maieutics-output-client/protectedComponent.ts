@@ -3,6 +3,7 @@
 import { serveComponentFetch } from "./componentFetch.ts";
 import {
   type ActorConnection,
+  ActorTransportError,
   createActorConnection,
   fromMessagePort,
 } from "../maieutics-plugin-sdk/actor-runtime/browser.ts";
@@ -324,7 +325,7 @@ export class ProtectedComponents {
                     };
                   }
                   try {
-                    const result = await actorGrant.call(request, actorLifetime.signal);
+                    const result = await actorGrant.call(request, actorCallSignal);
                     if (!isActorResultGraph(result)) throw new ActorResultDecodingError();
                     return { ok: true, result };
                   } catch (error) {
@@ -336,9 +337,17 @@ export class ProtectedComponents {
             maxPendingCalls: 8,
           },
         );
+        const actorCallSignal = AbortSignal.any([actorLifetime.signal, connection.signal]);
         actorConnection = connection;
         void connection.ready.catch(() => {
           if (!actorLifetime.signal.aborted) fail();
+        });
+        void connection.closed.then((reason) => {
+          if (
+            actorLifetime.signal.aborted ||
+            (reason instanceof ActorTransportError && reason.code === "closed")
+          ) return;
+          fail();
         });
         void connection.completion.catch(() => {});
       }

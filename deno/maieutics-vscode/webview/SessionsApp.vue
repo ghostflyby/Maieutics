@@ -144,7 +144,7 @@ const handleSelect = (item: SessionExplorerItem) => {
           :aria-pressed="state.currentOnly"
           :data-active="state.currentOnly ? 'true' : undefined"
           @click="onToggleCurrentOnly"
-        >Current workspace</UiButton>
+        ><span class="vscode-filter-label">Current workspace</span></UiButton>
         <UiButton
           variant="composer"
           icon="archive"
@@ -152,7 +152,7 @@ const handleSelect = (item: SessionExplorerItem) => {
           :aria-pressed="includeArchived"
           :data-active="includeArchived ? 'true' : undefined"
           @click="onToggleArchived"
-        >Archived</UiButton>
+        ><span class="vscode-filter-label">Archived</span></UiButton>
       </div>
       <div v-if="state.error && groups.length > 0" class="vscode-sidebar-alert" role="alert">
         <span class="vscode-sidebar-error">{{ state.error }}</span>

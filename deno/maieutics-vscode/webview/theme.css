@@ -126,16 +126,25 @@ body.vscode-high-contrast #sessions-app {
 }
 .vscode-sidebar-filters {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: stretch;
   gap: 4px;
   padding-inline: 8px;
   margin-block-end: 4px;
 }
 .vscode-filter-pill {
+  /* Clamp flexible widths to content limits so controls wrap only after labels reach min-content. */
+  flex: 1 1 0;
+  block-size: auto;
+  min-inline-size: min-content;
+  max-inline-size: max-content;
   font-size: 11.5px;
   min-block-size: 24px;
   padding: 2px 7px;
   border-radius: var(--mui-control-radius);
+}
+.vscode-filter-label {
+  text-align: center;
 }
 .vscode-filter-pill[data-active="true"] {
   background: var(--vscode-list-inactiveSelectionBackground, var(--mui-accent-soft));

@@ -22,6 +22,7 @@ Jupyter libraries were extracted to the standalone JupyterSharp repository and a
 
 ## Frontend
 
+- [Equal-height session filters](vscode-filter-row.md) — VS Code sidebar filter wrapping, shared row height and keyboard focus
 - [Agent interaction design](frontend-agent-interaction-design.md) — user workflows, native VS Code surfaces, shared Web components, and proposed contracts
 - [Standalone browser application shell](browser-ui-shell-design.md) — implemented passive browser host, component boundaries, interaction states and [design-only page preview](mockups/browser-ui-shell.html)
 - [Browser frontend usage and component API](../deno/maieutics-web/README.md) — launch, authorization recovery, independent mounts and builds

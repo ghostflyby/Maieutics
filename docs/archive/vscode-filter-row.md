@@ -5,8 +5,8 @@
 Fix the VS Code sidebar filter row independently of session data or navigation changes.
 In `deno/maieutics-vscode/webview/SessionsApp.vue`, both filters already use the same
 `UiButton` variant. The longer label can wrap while the shorter label stays on one line.
-The row in `webview/theme.css` centers the two button boxes vertically, leaving unequal
-backgrounds, hit targets and focus outlines.
+Centering the two button boxes vertically would leave unequal backgrounds, hit targets
+and focus outlines.
 
 ## Layout contract
 

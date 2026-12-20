@@ -39,6 +39,18 @@ for (
               { headers: { "content-type": "text/html" } },
             );
           }
+          if (path === "/sessions") {
+            return new Response(
+              `<!doctype html><html><head><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/theme.css"></head><body><div id="sessions-app"></div><script type="module">
+              try {
+                const {mountSidebarLayoutFixture} = await import("/test.js");
+                await mountSidebarLayoutFixture();
+                parent.postMessage({sessionsLayoutReady:true}, location.origin);
+              } catch(error) { parent.postMessage({sessionsLayoutError:String(error.stack || error)}, location.origin); }
+            </script></body></html>`,
+              { headers: { "content-type": "text/html" } },
+            );
+          }
           if (path in stylesheetFiles) {
             return new Response(await Deno.readFile(stylesheetFiles[path]), {
               headers: { "content-type": "text/css" },

@@ -255,12 +255,30 @@ export async function runSidebarConformance(): Promise<string[]> {
       archived.button.getAttribute("aria-pressed") !== pressed,
       "Clicking the extra Archived area does not toggle it",
     );
+    assertAligned(current.button, archived.button);
+    assertUnclipped(doc, current.button, current.label);
+    assertUnclipped(doc, archived.button, archived.label);
     archived.button.click();
     await nextFrame(viewport);
     assert(
       archived.button.getAttribute("aria-pressed") === pressed,
       "Archived does not toggle back",
     );
+    assertAligned(current.button, archived.button);
+    assertUnclipped(doc, current.button, current.label);
+    assertUnclipped(doc, archived.button, archived.label);
+
+    setWidth(sidebar, 360);
+    await nextFrame(viewport);
+    assertAligned(current.button, archived.button);
+    assert(box(current.label).height <= lineHeight * 1.5, "Current workspace stays wrapped");
+    assert(box(archived.label).height <= lineHeight * 1.5, "Archived stays wrapped");
+    assert(
+      box(current.button).height <= 25 && box(archived.button).height <= 25,
+      "Widening the sidebar does not restore compact filter heights",
+    );
+    assertUnclipped(doc, current.button, current.label);
+    assertUnclipped(doc, archived.button, archived.label);
 
     const originalCurrent = current.label.textContent ?? "";
     const originalArchived = archived.label.textContent ?? "";

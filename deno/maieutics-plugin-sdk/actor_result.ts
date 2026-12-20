@@ -4,6 +4,20 @@ export type ActorResult =
   | { readonly kind: "void" }
   | { readonly kind: "value"; readonly value: unknown };
 
+export type ActorResultGraph =
+  | { readonly kind: "void" }
+  | { readonly kind: "value"; readonly valueGraph: Uint8Array<ArrayBuffer> };
+
+export function isActorResultGraph(value: unknown): value is ActorResultGraph {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as { kind?: unknown; valueGraph?: unknown };
+  const keys = Object.keys(value);
+  if (record.kind === "void") return keys.length === 1;
+  return record.kind === "value" && keys.length === 2 &&
+    Object.prototype.hasOwnProperty.call(value, "valueGraph") &&
+    record.valueGraph instanceof Uint8Array && record.valueGraph.length > 0;
+}
+
 export class ActorResultEncodingError extends Error {
   readonly code = "actor_result_encoding";
 

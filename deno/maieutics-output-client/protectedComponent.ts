@@ -1,7 +1,12 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 import { serveComponentFetch } from "./componentFetch.ts";
-import { decodeActorResult, serializeActorError } from "../maieutics-plugin-sdk/actor_result.ts";
+import {
+  ActorResultDecodingError,
+  type ActorResultGraph,
+  isActorResultGraph,
+  serializeActorError,
+} from "../maieutics-plugin-sdk/actor_result.ts";
 import type { PluginHttpClient, VueIslandDisposer } from "./types.d.ts";
 
 /** Only the host selects a plugin mount and the context shared with it. */
@@ -12,15 +17,16 @@ export interface ComponentGrant {
   readonly actor?: ComponentActorAccess;
 }
 
-/** Host-issued actor lookup scope for one plugin component mount. Implementations validate
- * Actor values before transport so no invalid value reaches an Actor method. */
+/** Host-issued actor lookup scope for one plugin component mount. Arguments and results
+ * cross this API as binary-graph bytes without a JSON or structured-clone value conversion. */
 export interface ComponentActorAccess {
   call(request: {
     readonly specifier: string;
     readonly actor: string;
     readonly method: string;
-    readonly args: readonly unknown[];
-  }, signal?: AbortSignal): Promise<unknown>;
+    readonly argumentsGraph: Uint8Array;
+    readonly argumentCount: number;
+  }, signal?: AbortSignal): Promise<ActorResultGraph>;
 }
 
 export interface ComponentChannel {
@@ -306,7 +312,9 @@ export class ProtectedComponents {
           if (
             typeof value.specifier !== "string" ||
             typeof value.actor !== "string" || typeof value.method !== "string" ||
-            !Array.isArray(value.args)
+            !(value.argumentsGraph instanceof Uint8Array) ||
+            typeof value.argumentCount !== "number" || !Number.isSafeInteger(value.argumentCount) ||
+            value.argumentCount < 0 || value.argumentCount > 64
           ) {
             reject({ code: "invalid_actor_call" }, "invalid_actor_call");
             return;
@@ -320,13 +328,17 @@ export class ProtectedComponents {
             specifier: value.specifier as string,
             actor: value.actor as string,
             method: value.method as string,
-            args: value.args as unknown[],
+            argumentsGraph: value.argumentsGraph as Uint8Array,
+            argumentCount: value.argumentCount as number,
           };
           Promise.resolve()
             .then(() => actorGrant.call(actorRequest, eventLifetime.signal))
-            .then(decodeActorResult)
+            .then((result) => {
+              if (!isActorResultGraph(result)) throw new ActorResultDecodingError();
+              return result;
+            })
             .then(
-              (result) => channel.port1.postMessage({ id: requestId, value: result }),
+              (result) => channel.port1.postMessage({ id: requestId, result }),
               (error: unknown) =>
                 channel.port1.postMessage({
                   id: requestId,

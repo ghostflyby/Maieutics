@@ -1,6 +1,10 @@
 import { vueWorkerSource } from "./dist/build/vue_worker_source.js";
 import { type CompiledVueComponent, VueComponentError } from "./vueComponent.ts";
-import { assertActorArguments, serializeActorError } from "../maieutics-plugin-sdk/actor_values.ts";
+import {
+  decodeActorArguments,
+  encodeActorResultGraph,
+  serializeActorError,
+} from "../maieutics-plugin-sdk/actor_values.ts";
 
 const workerUrl = new URL("data:application/javascript," + encodeURIComponent(vueWorkerSource));
 
@@ -185,7 +189,9 @@ async function evaluate(
             });
           if (
             typeof data.specifier !== "string" || typeof data.actor !== "string" ||
-            typeof data.method !== "string" || !Array.isArray(data.args)
+            typeof data.method !== "string" || !(data.argumentsGraph instanceof Uint8Array) ||
+            typeof data.argumentCount !== "number" || !Number.isSafeInteger(data.argumentCount) ||
+            data.argumentCount < 0 || data.argumentCount > 64
           ) {
             reject({ code: "invalid_actor_call" }, "invalid_actor_call");
             return;
@@ -194,10 +200,15 @@ async function evaluate(
             reject({ code: "actor_call_limit" }, "actor_call_limit");
             return;
           }
+          let args: unknown[];
           try {
-            assertActorArguments(data.args);
+            args = decodeActorArguments(data.argumentsGraph);
           } catch (error) {
             reject(error, "actor_invalid_argument");
+            return;
+          }
+          if (args.length !== data.argumentCount) {
+            reject({ code: "invalid_actor_call" }, "invalid_actor_call");
             return;
           }
           actorPending.add(requestId);
@@ -208,15 +219,24 @@ async function evaluate(
                   specifier: data.specifier,
                   actor: data.actor,
                   method: data.method,
-                  args: data.args,
+                  args,
                 },
                 actorSignal,
               )
             )
             .then(
               (value) => {
-                if (!evaluation.signal.aborted) {
-                  actorChannel.port1.postMessage({ id: requestId, value });
+                if (evaluation.signal.aborted) return;
+                try {
+                  actorChannel.port1.postMessage({
+                    id: requestId,
+                    result: encodeActorResultGraph(value),
+                  });
+                } catch (error) {
+                  actorChannel.port1.postMessage({
+                    id: requestId,
+                    error: serializeActorError(error),
+                  });
                 }
               },
               (error: unknown) => {

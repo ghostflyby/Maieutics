@@ -1,5 +1,5 @@
 import { finishCall, installCancelListener, startCall } from "./callCancellation.ts";
-import { assertActorArguments, encodeActorResult } from "./actor_values.ts";
+import { decodeActorArguments, decodeActorResultGraph } from "./actor_values.ts";
 import {
   ACTOR_BRAND,
   actorRefCodec,
@@ -251,19 +251,25 @@ async function initialize(entryUrl: string): Promise<void> {
   // call under that worker's own plugin identity and dependency permissions.
   servingApi["__maieuticsActorCall"] = async (request: unknown) => {
     if (!request || typeof request !== "object") throw new TypeError("invalid_actor_call");
-    const { specifier, actor, method, args, callId } = request as {
+    const { specifier, actor, method, argumentsGraph, argumentCount, callId } = request as {
       specifier?: unknown;
       actor?: unknown;
       method?: unknown;
-      args?: unknown;
+      argumentsGraph?: unknown;
+      argumentCount?: unknown;
       callId?: unknown;
     };
     if (
       typeof specifier !== "string" || typeof actor !== "string" || typeof method !== "string" ||
-      !Array.isArray(args) || actor.length === 0 || method.length === 0 ||
+      !(argumentsGraph instanceof Uint8Array) ||
+      typeof argumentCount !== "number" || !Number.isSafeInteger(argumentCount) ||
+      argumentCount < 0 || argumentCount > 64 ||
+      actor.length === 0 || method.length === 0 ||
       typeof callId !== "string" || callId.length === 0 || callId.length > 128
     ) throw new TypeError("invalid_actor_call");
-    assertActorArguments(args);
+    if (decodeActorArguments(argumentsGraph).length !== argumentCount) {
+      throw new TypeError("invalid_actor_call");
+    }
     const { signal } = startCall(callId);
     let temporary: ReturnType<typeof createTemporaryDependencyStub> | undefined;
     const abort = () => {
@@ -282,9 +288,10 @@ async function initialize(entryUrl: string): Promise<void> {
       const member = surface[actor];
       const call = member?.[method];
       if (typeof call !== "function") throw new Error("Actor method is unavailable.");
-      const result = await call(...args);
+      const result = await call(argumentsGraph);
       signal.throwIfAborted();
-      return encodeActorResult(result);
+      decodeActorResultGraph(result);
+      return result;
     } finally {
       signal.removeEventListener("abort", abort);
       const current = temporary;

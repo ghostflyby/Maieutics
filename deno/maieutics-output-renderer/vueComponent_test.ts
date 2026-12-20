@@ -218,6 +218,48 @@ onReplyServerOnce('load', async () => { result.value = String(await card.double(
   assertStringIncludes(result.html, ">42</p>");
 });
 
+Deno.test("importActor preserves Error properties and shared references through the SSR worker", async () => {
+  const component = compileVueComponent(
+    "actorgraph",
+    `<script setup>
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const result = ref('idle');
+const card = importActor('@acme/error#card');
+onReplyServerOnce('load', async () => {
+  const cause = { marker: 'shared' };
+  const error = new Error('outer', { cause });
+  error.code = 'ssr_specific';
+  const echoed = await card.echo({ error, cause });
+  result.value = String(
+    echoed.valid && echoed.error.code === 'ssr_specific' &&
+      echoed.error.cause === echoed.cause
+  );
+});
+</script><template><p>{{ result }}</p></template>`,
+  );
+  using pool = new VueWorkerPool();
+  const result = await pool.renderDetailed(
+    component,
+    { id: "actor-graph", completed: [] },
+    undefined,
+    {
+      call: (request) => {
+        const input = request.args[0] as {
+          error: Error & { code?: string };
+          cause: unknown;
+        };
+        return Promise.resolve({
+          valid: input.error.code === "ssr_specific" && input.error.cause === input.cause,
+          error: input.error,
+          cause: input.cause,
+        });
+      },
+    },
+  );
+  assertStringIncludes(result.html, ">true</p>");
+});
+
 Deno.test("concurrent SSR isolates globals, cancellation and waiting documents", async () => {
   using pool = new VueWorkerPool();
   const base = compileVueComponent("isolate", CounterSfc);

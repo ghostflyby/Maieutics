@@ -1049,7 +1049,10 @@ internal sealed partial class PluginHostManager
         }
         foreach (var (pluginId, epoch) in reloadEpochs)
         {
-            if (_lastPluginReloadEpochs.TryGetValue(pluginId, out var previous) && previous != epoch)
+            var previous = _lastPluginReloadEpochs.TryGetValue(pluginId, out var observed)
+                ? observed
+                : 0;
+            if (previous != epoch)
                 BumpPluginLifecycleLock(pluginId);
             _lastPluginReloadEpochs[pluginId] = epoch;
         }
@@ -1641,18 +1644,15 @@ internal sealed partial class PluginHostManager
     /// active descriptors and their tool exports are forced through a describe pass.</summary>
     internal void RefreshPluginEnablement()
     {
-        if (!_contributionsEnabled)
-        {
-            BumpGenerationEpoch();
-            lock (_gate) BumpAllPluginLifecyclesLock();
-            return;
-        }
-
         ContributionFrameInput? frame;
         lock (_gate)
         {
             frame = _contributions.RefreshEnablementLock(DescriptorsForPublicationLock());
-            BumpAllPluginLifecyclesLock();
+            if (frame is not null)
+            {
+                foreach (var pluginId in frame.PerPluginTargets)
+                    BumpPluginLifecycleLock(pluginId);
+            }
         }
         if (frame is not null)
             _contributions.OnRegistryFrame(frame);

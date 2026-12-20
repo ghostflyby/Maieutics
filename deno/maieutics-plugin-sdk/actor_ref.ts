@@ -51,7 +51,11 @@ import {
   setMainAcquire,
   triggerAcquire,
 } from "./actor-runtime/codec.ts";
-import { assertActorArguments, assertActorResultValue } from "./actor_values.ts";
+import {
+  ActorArgumentError,
+  decodeActorArguments,
+  encodeActorResultGraph,
+} from "./actor_values.ts";
 
 export const ACTOR_CODEC_TAG = "maieutics/actor";
 export const ACTOR_BRAND = Symbol.for("maieutics/actor/v1/surface");
@@ -229,11 +233,13 @@ function componentActorContractSurface(
   const flat = flattenSurface(surface);
   const wrapped: Record<string, (...args: unknown[]) => unknown> = {};
   for (const name of Object.keys(flat)) {
-    wrapped[name] = async (...args: unknown[]) => {
-      assertActorArguments(args);
+    wrapped[name] = async (...encoded: unknown[]) => {
+      if (encoded.length !== 1 || !(encoded[0] instanceof Uint8Array)) {
+        throw new ActorArgumentError("Actor arguments must be one encoded binary graph.");
+      }
+      const args = decodeActorArguments(encoded[0]);
       const value = await flat[name](...args);
-      assertActorResultValue(value);
-      return value;
+      return encodeActorResultGraph(value);
     };
   }
   return wrapped;

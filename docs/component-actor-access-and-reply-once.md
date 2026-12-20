@@ -64,7 +64,8 @@ binary HTTP bodies; on the kernel-to-plugin-host control channel they are binary
 frames. Every frame is a four-byte big-endian header length, a versioned UTF-8 JSON metadata
 header for routing and correlation, and the binary graph payload. Values never cross JSON and
 have no Base64 representation. Structured failures remain JSON messages because they contain
-no Actor value.
+no Actor value. Worker boundaries encode arguments before crossing and decode results only in
+the target realm, so decoded graphs do not pass through structured clone.
 
 An Actor result frame's `kind` distinguishes an omitted return value from every value the
 method actually returned.

@@ -230,6 +230,8 @@ values, and there is no Base64 fallback.
 The graph includes `Uint8Array`, `ArrayBuffer` and typed views, `Map`, `Set`, `Date`, `RegExp`,
 errors, `BigInt`, cycles and shared references. A result's `kind` distinguishes a method that
 returned no value (`void`, with an empty payload) from an explicit `null` or any other value.
+Worker boundaries encode arguments and results before crossing and decode them only in the target
+realm, so these values do not pass through structured clone in their decoded form.
 Functions, symbols, promises, arbitrary class instances and Actor references are rejected before
 dispatch or result encoding, and the hook does not record a completion for a rejected call.
 `importActor<typeof pluginUi>(...)` projects callable members to asynchronous methods. Rejected

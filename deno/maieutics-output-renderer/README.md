@@ -354,7 +354,8 @@ call through the renderer service to the host actor route; the host resolves ide
 permissions from the fragment's plugin principal. Without that scope every actor call rejects with
 `actor_access_unavailable`. Actor arguments and results cross the host route as bounded binary graph
 values on native binary frames. The frame has a small JSON metadata header for routing and
-correlation only; values never cross JSON and have no Base64 representation.
+correlation only; values never cross JSON and have no Base64 representation. The SSR worker encodes
+its arguments before the private MessagePort hop and decodes the result only after that hop.
 
 ## Reply-scoped SSR hooks
 

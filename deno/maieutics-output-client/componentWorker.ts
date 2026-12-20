@@ -3,7 +3,8 @@ import * as Vue from "vue";
 import {
   ACTOR_PROXY_BRAND,
   actorErrorFromPayload,
-  assertActorArguments,
+  decodeActorResultGraph,
+  encodeActorArguments,
 } from "../maieutics-plugin-sdk/actor_values.ts";
 
 type Handler = (event: Record<string, unknown>) => unknown;
@@ -300,7 +301,7 @@ function createImportActor(port: MessagePort | undefined) {
   >();
   port.onmessage = (event) => {
     const message = event.data as
-      | { id?: unknown; value?: unknown; error?: unknown }
+      | { id?: unknown; result?: unknown; error?: unknown }
       | null;
     if (
       message === null || typeof message !== "object" || typeof message.id !== "number" ||
@@ -310,7 +311,13 @@ function createImportActor(port: MessagePort | undefined) {
     pending.delete(message.id);
     if (entry === undefined) return;
     if (message.error !== undefined) entry.reject(actorErrorFromPayload(message.error));
-    else entry.resolve(message.value);
+    else {
+      try {
+        entry.resolve(decodeActorResultGraph(message.result));
+      } catch (error) {
+        entry.reject(error instanceof Error ? error : new Error("actor_call_failed"));
+      }
+    }
   };
   port.start();
   return (actorSpecifier: unknown) => {
@@ -327,8 +334,9 @@ function createImportActor(port: MessagePort | undefined) {
         if (property === "then") return undefined;
         if (typeof property !== "string") return undefined;
         return (...args: unknown[]) => {
+          let argumentsGraph: Uint8Array<ArrayBuffer>;
           try {
-            assertActorArguments(args);
+            argumentsGraph = encodeActorArguments(args);
           } catch (error) {
             return Promise.reject(error);
           }
@@ -341,7 +349,15 @@ function createImportActor(port: MessagePort | undefined) {
             const id = ++nextId;
             pending.set(id, { resolve, reject });
             try {
-              port.postMessage({ type: "call", id, specifier, actor, method: property, args });
+              port.postMessage({
+                type: "call",
+                id,
+                specifier,
+                actor,
+                method: property,
+                argumentsGraph,
+                argumentCount: args.length,
+              });
             } catch (error) {
               pending.delete(id);
               reject(error instanceof Error ? error : new Error("actor_call_failed"));

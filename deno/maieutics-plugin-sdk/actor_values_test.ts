@@ -7,9 +7,11 @@ import {
   assertActorArguments,
   decodeActorArguments,
   decodeActorResult,
+  decodeActorResultGraph,
   decodeActorResultValue,
   encodeActorArguments,
   encodeActorResult,
+  encodeActorResultGraph,
   encodeActorResultValue,
 } from "./actor_values.ts";
 
@@ -163,4 +165,28 @@ Deno.test("actor result graphs preserve binary values", () => {
   assertEquals(date.getTime(), value.date.getTime());
   assertEquals(encodeActorResult(false), { kind: "value", value: false });
   assert(encodeActorResult("").kind === "value");
+});
+
+Deno.test("encoded Actor result graphs distinguish void and reject malformed envelopes", () => {
+  const voidResult = encodeActorResultGraph(undefined);
+  assertEquals(voidResult, { kind: "void" });
+  assertEquals(decodeActorResultGraph(voidResult), undefined);
+  const nullResult = encodeActorResultGraph(null);
+  assertEquals(nullResult.kind, "value");
+  assertEquals(decodeActorResultGraph(nullResult), null);
+  for (
+    const graph of [
+      null,
+      [],
+      {},
+      { kind: "void", valueGraph: new Uint8Array([0]) },
+      { kind: "void", extra: true },
+      { kind: "value" },
+      { kind: "value", valueGraph: "not-bytes" },
+      { kind: "value", valueGraph: new Uint8Array(0) },
+      { kind: "value", value: null },
+    ]
+  ) {
+    assertThrows(() => decodeActorResultGraph(graph), ActorResultDecodingError);
+  }
 });

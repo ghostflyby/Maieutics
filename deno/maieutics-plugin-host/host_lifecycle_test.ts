@@ -1,6 +1,10 @@
 import { pathToFileURL } from "node:url";
 import { assertEquals, assertRejects } from "@std/assert";
 import { type PluginConfig, PluginHost } from "./host.ts";
+import {
+  decodeActorResultGraph,
+  encodeActorArguments,
+} from "../maieutics-plugin-sdk/actor_values.ts";
 
 // ADR 0035 — Service-Worker lifecycle: workers install at boot, stay running
 // while referenced, and are reclaimed after the idle grace with zero
@@ -351,14 +355,16 @@ Deno.test("the host actor bridge releases its temporary actor reference", async 
   );
   const host = fixture.start([plugin]);
   await host.startAll();
+  const argumentsGraph = encodeActorArguments([21]);
   const value = await host.invoke("bridge-owner", "./main", "__maieuticsActorCall", {
     specifier: "@maieutics/bridge-owner/main",
     actor: "math",
     method: "double",
-    args: [21],
+    argumentsGraph,
+    argumentCount: 1,
     callId: "bridge-call",
   });
-  assertEquals(value, { kind: "value", value: 42 });
+  assertEquals(decodeActorResultGraph(value), 42);
   const at = Date.now();
   await host.reclaimIdleWorkers(at);
   await host.reclaimIdleWorkers(at + IDLE_GRACE);

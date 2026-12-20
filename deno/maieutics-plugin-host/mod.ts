@@ -15,8 +15,11 @@ import {
 import type { HttpGatewayDescriptor } from "./http.ts";
 import type { ReplEnvelope } from "../shared/protocol.ts";
 import type { HostReplReport } from "./host_repl_protocol.ts";
-import { createBinaryGraphCodec } from "@maieutics/plugin-sdk/actor/binary-graph";
-import { decodeActorArguments } from "../maieutics-plugin-sdk/actor_values.ts";
+import {
+  type ActorResultGraph,
+  decodeActorArguments,
+  decodeActorResultGraph,
+} from "../maieutics-plugin-sdk/actor_values.ts";
 import {
   ACTOR_INVOKE_RESULT_WIRE_TYPE,
   ACTOR_INVOKE_WIRE_TYPE,
@@ -34,7 +37,6 @@ const SDK_ENV = "MAIEUTICS_PLUGIN_SDK";
 const WORKER_ENTRY_ENV = "MAIEUTICS_PLUGIN_WORKER_ENTRY";
 const REPL_ENTRY_ENV = "MAIEUTICS_REPL_PROCESS_ENTRY";
 const MODEL_COMPLETE_CAPABILITY_TIMEOUT = 35_000;
-const actorValueCodec = createBinaryGraphCodec();
 const KNOWN_CAPABILITY_ERROR_CODES = new Set([
   "capability_timeout",
   "capability_unavailable",
@@ -423,41 +425,23 @@ async function main(): Promise<void> {
       specifier,
       actor,
       method,
-      args,
+      argumentsGraph: frame.payload,
+      argumentCount,
       callId,
     }).then((value: unknown) => {
-      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      try {
+        decodeActorResultGraph(value);
+      } catch {
         sendActorInvokeError(correlationId, "actor_result_encoding", "Malformed Actor result.");
         return;
       }
-      const envelope = value as { kind?: unknown; value?: unknown };
-      let kind: "void" | "value";
-      let payload = new Uint8Array(0);
-      if (envelope.kind === "void" && !Object.prototype.hasOwnProperty.call(envelope, "value")) {
-        kind = "void";
-      } else if (
-        envelope.kind === "value" && Object.prototype.hasOwnProperty.call(envelope, "value")
-      ) {
-        kind = "value";
-        try {
-          payload = actorValueCodec.encode(envelope.value);
-        } catch {
-          sendActorInvokeError(
-            correlationId,
-            "actor_result_encoding",
-            "The Actor result is not a supported Actor value.",
-          );
-          return;
-        }
-      } else {
-        sendActorInvokeError(correlationId, "actor_result_encoding", "Malformed Actor result.");
-        return;
-      }
+      const result = value as ActorResultGraph;
+      const payload = result.kind === "value" ? result.valueGraph : new Uint8Array(0);
       busHolder.bus?.sendBinary(encodeActorWireFrame({
         version: ACTOR_WIRE_VERSION,
         type: ACTOR_INVOKE_RESULT_WIRE_TYPE,
         correlationId,
-        kind,
+        kind: result.kind,
       }, payload));
     }).catch((error: Error) => {
       const errorCode = (error as Error & { code?: unknown }).code;

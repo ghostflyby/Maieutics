@@ -3,6 +3,8 @@ import {
   type ActorResult,
   ActorResultDecodingError,
   ActorResultEncodingError,
+  type ActorResultGraph,
+  isActorResultGraph,
 } from "./actor_result.ts";
 
 export {
@@ -12,7 +14,7 @@ export {
   decodeActorResult,
   serializeActorError,
 } from "./actor_result.ts";
-export type { ActorErrorPayload, ActorResult } from "./actor_result.ts";
+export type { ActorErrorPayload, ActorResult, ActorResultGraph } from "./actor_result.ts";
 
 /** Brand shared by component Actor surfaces; Actor references are not data values. */
 export const ACTOR_PROXY_BRAND = Symbol.for("maieutics/actor/v1/ref-proxy");
@@ -124,6 +126,18 @@ export function assertActorResultValue(value: unknown): void {
 export function encodeActorResultValue(value: unknown): Uint8Array<ArrayBuffer> {
   assertActorResultValue(value);
   return valueCodec.encode(value);
+}
+
+export function encodeActorResultGraph(value: unknown): ActorResultGraph {
+  if (value === undefined) return { kind: "void" };
+  return { kind: "value", valueGraph: encodeActorResultValue(value) };
+}
+
+export function decodeActorResultGraph(graph: unknown): unknown {
+  if (!isActorResultGraph(graph)) {
+    throw new ActorResultDecodingError("Malformed encoded Actor result.");
+  }
+  return graph.kind === "void" ? undefined : decodeActorResultValue(graph.valueGraph);
 }
 
 export function decodeActorResultValue(bytes: Uint8Array): unknown {

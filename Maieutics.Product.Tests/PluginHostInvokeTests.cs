@@ -140,8 +140,8 @@ public sealed class PluginHostInvokeTests
             var fragment = await harness.Manager.GetSsrFragmentAsync(pluginId, "card", deadline.Token);
             Assert.NotNull(fragment);
             Assert.Equal("<template><p>card</p></template>", fragment.Source);
-            var grant = await harness.Manager.AcquireSsrFragmentGrantAsync(pluginId, "card", deadline.Token);
-            Assert.NotNull(grant);
+            var staleGrant = await harness.Manager.AcquireSsrFragmentGrantAsync(pluginId, "card", deadline.Token);
+            Assert.NotNull(staleGrant);
             var args = new byte[] { 1, 2, 3 };
             var unrelatedRegistry = JsonSerializer.Serialize(
                 new ReplEnvelope(
@@ -157,8 +157,35 @@ public sealed class PluginHostInvokeTests
                             }),
                         ReplControlJsonContext.Default.ExtensionRegistryPayload)),
                 ReplControlJsonContext.Default.ReplEnvelope);
+            var staleCall = harness.Manager.InvokeActorAsync(
+                staleGrant.Token,
+                pluginId,
+                "@maieutics/probe/main",
+                "math",
+                "double",
+                1,
+                args,
+                deadline.Token);
+            if (staleCall.IsCompleted)
+            {
+                var early = await staleCall;
+                Assert.Fail($"actor bridge stopped before host.invoke: {early.Code}: {early.Message}");
+            }
+            var (staleInvokeHeader, _) = await ReadActorInvokeAsync(harness.Host, deadline.Token);
             harness.Manager.HandleHostMessage(unrelatedRegistry);
+            QueueActorResult(
+                harness.Host,
+                Assert.IsType<string>(staleInvokeHeader.CorrelationId),
+                "value",
+                [42]);
+            var staleOutcome = await staleCall;
+            Assert.True(staleOutcome.IsError);
+            Assert.Equal("actor_grant_invalid", staleOutcome.Code);
+
+            var grant = await harness.Manager.AcquireSsrFragmentGrantAsync(pluginId, "card", deadline.Token);
+            Assert.NotNull(grant);
             harness.Manager.HandleHostMessage(unrelatedRegistry);
+            harness.Manager.RefreshPluginEnablement();
             var missingGrant = await harness.Manager.InvokeActorAsync(
                 "missing-grant", pluginId, "@maieutics/probe/main", "math", "double", 1, args, deadline.Token);
             Assert.True(missingGrant.IsError);

@@ -1,5 +1,10 @@
 import { assert, assertEquals, assertNotEquals, assertRejects } from "@std/assert";
 import { type PluginConfig, PluginHost } from "./host.ts";
+import {
+  type ActorResultGraph,
+  decodeActorResultGraph,
+  encodeActorArguments,
+} from "../maieutics-plugin-sdk/actor_values.ts";
 
 const SDK_URL = new URL("../maieutics-plugin-sdk/entry.ts", import.meta.url).href;
 const REACTIVE_URL = new URL("../maieutics-plugin-sdk/reactive.ts", import.meta.url).href;
@@ -56,6 +61,23 @@ function sdkImport(): string {
   return `import { defineActor, defineExtensionPoint as defineHostExtensionPoint } from ${
     JSON.stringify(SDK_URL)
   };`;
+}
+
+function actorBridgeRequest(
+  specifier: string,
+  actor: string,
+  method: string,
+  args: readonly unknown[],
+  callId: string,
+) {
+  return {
+    specifier,
+    actor,
+    method,
+    argumentsGraph: encodeActorArguments(args),
+    argumentCount: args.length,
+    callId,
+  };
 }
 
 /** Reactive contract identity + collection API, from the low-level reactive path. */
@@ -149,13 +171,12 @@ Deno.test("cancelling an Actor bridge call aborts its pending dispatch", async (
   });
   try {
     await host.startAll();
-    const call = host.invoke("cancel-actor", "./main", "__maieuticsActorCall", {
-      specifier: "@maieutics/cancel-actor/main",
-      actor: "slow",
-      method: "hold",
-      args: [],
-      callId: "cancel-1",
-    });
+    const call = host.invoke(
+      "cancel-actor",
+      "./main",
+      "__maieuticsActorCall",
+      actorBridgeRequest("@maieutics/cancel-actor/main", "slow", "hold", [], "cancel-1"),
+    );
     host.cancelInvoke("cancel-actor", "./main", "cancel-1");
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -175,14 +196,13 @@ Deno.test("cancelling an Actor bridge call aborts its pending dispatch", async (
       host.states().find((state) => state.pluginId === "cancel-actor")?.state,
       "running",
     );
-    const recovered = await host.invoke("cancel-actor", "./main", "__maieuticsActorCall", {
-      specifier: "@maieutics/cancel-actor/main",
-      actor: "slow",
-      method: "double",
-      args: [21],
-      callId: "cancel-2",
-    });
-    assertEquals(recovered, { kind: "value", value: 42 });
+    const recovered = await host.invoke(
+      "cancel-actor",
+      "./main",
+      "__maieuticsActorCall",
+      actorBridgeRequest("@maieutics/cancel-actor/main", "slow", "double", [21], "cancel-2"),
+    );
+    assertEquals(decodeActorResultGraph(recovered), 42);
   } finally {
     host.dispose();
     Deno.removeSync(root, { recursive: true });
@@ -210,17 +230,20 @@ Deno.test("Actor bridge reports void, null and unsupported result outcomes", asy
     plugins: [pluginConfig(plugin)],
   });
   const invoke = (method: string, callId: string) =>
-    host.invoke("actor-results", "./main", "__maieuticsActorCall", {
-      specifier: "@maieutics/actor-results/main",
-      actor: "odd",
-      method,
-      args: [],
-      callId,
-    });
+    host.invoke(
+      "actor-results",
+      "./main",
+      "__maieuticsActorCall",
+      actorBridgeRequest("@maieutics/actor-results/main", "odd", method, [], callId),
+    );
   try {
     await host.startAll();
-    assertEquals(await invoke("nothing", "result-1"), { kind: "void" });
-    assertEquals(await invoke("explicit", "result-2"), { kind: "value", value: null });
+    const nothing = await invoke("nothing", "result-1") as ActorResultGraph;
+    assertEquals(nothing.kind, "void");
+    assertEquals(decodeActorResultGraph(nothing), undefined);
+    const explicit = await invoke("explicit", "result-2") as ActorResultGraph;
+    assertEquals(explicit.kind, "value");
+    assertEquals(decodeActorResultGraph(explicit), null);
     const error = await assertRejects(() => invoke("bad", "result-3"), Error);
     assertEquals(error.name, "ActorResultEncodingError");
     const nested = await assertRejects(() => invoke("nested", "result-4"), Error);
@@ -229,7 +252,60 @@ Deno.test("Actor bridge reports void, null and unsupported result outcomes", asy
       host.states().find((state) => state.pluginId === "actor-results")?.state,
       "running",
     );
-    assertEquals(await invoke("stillAlive", "result-5"), { kind: "value", value: 42 });
+    assertEquals(decodeActorResultGraph(await invoke("stillAlive", "result-5")), 42);
+  } finally {
+    host.dispose();
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test("Actor bridge preserves Error properties and shared references through worker boundaries", async () => {
+  const root = Deno.makeTempDirSync();
+  const plugin = writePlugin(
+    root,
+    "actor-graph",
+    `${sdkImport()}
+    export const data = defineActor({
+      echo(input: { error: Error & { code?: string }; cause: { marker: string } }) {
+        return {
+          valid: input.error.code === "actor_specific" &&
+            input.error.cause === input.cause,
+          error: input.error,
+          cause: input.cause,
+        };
+      },
+    });
+    `,
+  );
+  const host = new PluginHost({
+    sdkUrl: SDK_URL,
+    workerEntryUrl: WORKER_ENTRY_URL,
+    plugins: [pluginConfig(plugin)],
+  });
+  try {
+    await host.startAll();
+    const cause = { marker: "shared" };
+    const error = new Error("outer", { cause }) as Error & { code?: string };
+    error.code = "actor_specific";
+    const argumentsGraph = encodeActorArguments([{ error, cause }]);
+    const encoded = await host.invoke("actor-graph", "./main", "__maieuticsActorCall", {
+      specifier: "@maieutics/actor-graph/main",
+      actor: "data",
+      method: "echo",
+      argumentsGraph,
+      argumentCount: 1,
+      callId: "graph-call",
+    });
+    const result = decodeActorResultGraph(encoded) as {
+      valid: boolean;
+      error: Error & { code?: string };
+      cause: { marker: string };
+    };
+    assert(result.valid);
+    assertEquals(result.error.message, "outer");
+    assertEquals(result.error.code, "actor_specific");
+    assert(result.error.cause === result.cause);
+    assertEquals(result.cause.marker, "shared");
   } finally {
     host.dispose();
     Deno.removeSync(root, { recursive: true });
@@ -1418,35 +1494,32 @@ Deno.test("same-plugin actor lookup works while an undeclared dependency is deni
       note?: string;
     };
     assertEquals(deniedValue.note, "Actor access is not approved for this plugin.");
-    const bridged = await host.invoke("self", "./main", "__maieuticsActorCall", {
-      specifier: "@maieutics/self/main",
-      actor: "math",
-      method: "double",
-      args: [21],
-      callId: "actor-call-1",
-    });
-    assertEquals(bridged, { kind: "value", value: 42 });
+    const bridged = await host.invoke(
+      "self",
+      "./main",
+      "__maieuticsActorCall",
+      actorBridgeRequest("@maieutics/self/main", "math", "double", [21], "actor-call-1"),
+    );
+    assertEquals(decodeActorResultGraph(bridged), 42);
     await assertRejects(
       () =>
-        host.invoke("denied", "./main", "__maieuticsActorCall", {
-          specifier: "@maieutics/dep/main",
-          actor: "math",
-          method: "double",
-          args: [21],
-          callId: "actor-call-2",
-        }),
+        host.invoke(
+          "denied",
+          "./main",
+          "__maieuticsActorCall",
+          actorBridgeRequest("@maieutics/dep/main", "math", "double", [21], "actor-call-2"),
+        ),
       Error,
       "Actor access is not approved for this plugin.",
     );
     await assertRejects(
       () =>
-        host.invoke("self", "./main", "__maieuticsActorCall", {
-          specifier: "@maieutics/missing/main",
-          actor: "math",
-          method: "double",
-          args: [21],
-          callId: "actor-call-3",
-        }),
+        host.invoke(
+          "self",
+          "./main",
+          "__maieuticsActorCall",
+          actorBridgeRequest("@maieutics/missing/main", "math", "double", [21], "actor-call-3"),
+        ),
       Error,
       "The requested actor is not available.",
     );

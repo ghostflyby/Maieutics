@@ -80,6 +80,7 @@ export class ConversationPanels implements vscode.Disposable {
   private readonly panels = new Set<ConversationPanel>();
   private readonly interactions = new Map<string, ConversationInteractions>();
   private readonly closing = new Set<Promise<void>>();
+  private readonly deferredBranchDrafts = new Map<string, DraftSnapshot>();
   private readonly registrations: vscode.Disposable[];
   private closed = false;
   private readonly recovery = new QueueDraftRecovery();
@@ -243,13 +244,15 @@ export class ConversationPanels implements vscode.Disposable {
       existing.panel.reveal();
       return;
     }
+    const pendingDraft = draft ?? this.deferredBranchDrafts.get(sessionId);
     const panel = offered ?? vscode.window.createWebviewPanel(
       PanelType,
       "Maieutics",
       vscode.ViewColumn.Active,
       { enableScripts: true },
     );
-    this.attach(panel, sessionId, undefined, draft);
+    this.attach(panel, sessionId, undefined, pendingDraft);
+    if (pendingDraft) this.deferredBranchDrafts.delete(sessionId);
   }
 
   async resetInteractions(): Promise<void> {
@@ -310,7 +313,13 @@ export class ConversationPanels implements vscode.Disposable {
       undefined,
       snapshot,
       snapshot ? undefined : this.nativeSession(sessionId),
-      (id, input) => this.openLive(id, undefined, input ? snapshotFromInput(input) : undefined),
+      (id, input, defer) => {
+        if (defer) {
+          if (input) this.deferredBranchDrafts.set(id, snapshotFromInput(input));
+          return;
+        }
+        this.openLive(id, undefined, input ? snapshotFromInput(input) : undefined);
+      },
       draft,
       this.showFileDiff,
       () => this.refreshContext(),
@@ -395,7 +404,7 @@ export class ConversationPanel {
     private readonly decorateHtml: (html: string) => string = (html) => html,
     private readonly snapshot?: SnapshotConversation,
     native?: ConversationInteractions,
-    private readonly openBranch?: (id: string, input?: StructuredInput) => void,
+    private readonly openBranch?: (id: string, input?: StructuredInput, defer?: boolean) => void,
     draft?: DraftSnapshot,
     private readonly showFileDiff?: (review: FileReview) => Promise<void>,
     private readonly contextChanged: () => void = () => {},
@@ -654,18 +663,20 @@ export class ConversationPanel {
       return null;
     }
     if (request.method === "draft") {
-      this.draft = params.snapshot
+      const nextDraft = params.snapshot
         ? readDraftSnapshot(params.snapshot)
         : { text: text(params.text, 64_000), items: [] };
-      if (this.actors) this.actors.state.sources.draft.value = this.draft;
-      if (params.saved) {
-        this.savedDrafts.push({ id: randomUUID(), snapshot: readDraftSnapshot(params.saved) });
-        if (this.savedDrafts.length > 8) this.savedDrafts.shift();
-      }
+      const saved = params.saved ? readDraftSnapshot(params.saved) : undefined;
       if (typeof params.savedDraftId === "string" && params.savedDraftId.length <= 128) {
         const restored = this.savedDrafts.findIndex((entry) => entry.id === params.savedDraftId);
         if (restored >= 0) this.savedDrafts.splice(restored, 1);
       }
+      if (saved) {
+        this.savedDrafts.push({ id: randomUUID(), snapshot: saved });
+        if (this.savedDrafts.length > 8) this.savedDrafts.shift();
+      }
+      this.draft = nextDraft;
+      if (this.actors) this.actors.state.sources.draft.value = this.draft;
       if (typeof params.recoveredItemId === "string") {
         this.native?.recovery.release(params.recoveredItemId);
       }
@@ -1101,7 +1112,7 @@ export class ConversationPanel {
       if (confirm !== label || selection.aborted) return;
       if (fork) {
         const created = await management.forkCheckpoint(review.checkpoint);
-        if (!signal.aborted) this.openBranch?.(created.id);
+        if (!signal.aborted) this.finishBranch(created.id, undefined, selection);
         return;
       }
       const restored = await management.restoreCheckpoint(review.checkpoint);
@@ -1428,11 +1439,32 @@ export class ConversationPanel {
         throw error;
       }
       if (!signal.aborted) {
-        this.openBranch(created.id, choice.action === "after" ? undefined : source.input);
+        this.finishBranch(
+          created.id,
+          choice.action === "after" ? undefined : source.input,
+          selection,
+        );
       }
     } finally {
       this.branching = false;
     }
+  }
+  private finishBranch(
+    id: string,
+    input: StructuredInput | undefined,
+    selection: AbortSignal,
+  ): void {
+    if (!this.openBranch) return;
+    if (selection.aborted) {
+      this.openBranch(id, input, true);
+      void vscode.window.showInformationMessage(
+        input
+          ? "Branch created. Its draft is preserved; open it from the Sessions list."
+          : "Branch created. Open it from the Sessions list.",
+      );
+      return;
+    }
+    this.openBranch(id, input);
   }
 
   private async pickContext(

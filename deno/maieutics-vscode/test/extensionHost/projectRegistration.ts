@@ -27,6 +27,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
   const submittedTurn = Promise.withResolvers<void>();
   let holdProfile = false;
   let profileAborted = true;
+  let activeProfile: string | undefined;
   const profileRequested = Promise.withResolvers<void>();
   const profileGate = Promise.withResolvers<void>();
   const profileDone = Promise.withResolvers<void>();
@@ -40,6 +41,9 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
     id,
     turns: 0,
     persistenceEnabled: true,
+    ...(activeProfile
+      ? { overrideProfileId: activeProfile, effectiveProfileId: activeProfile }
+      : {}),
   });
   let conversationSupported = true;
   let capabilitiesUnavailable = false;
@@ -113,7 +117,11 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         }
         profileAborted = aborted || response.destroyed;
         if (!profileAborted) {
-          reply(200, { overrideProfileId: null, effectiveProfileId: null });
+          activeProfile = "test-profile";
+          reply(200, {
+            overrideProfileId: activeProfile,
+            effectiveProfileId: activeProfile,
+          });
         }
         profileDone.resolve();
       });
@@ -602,11 +610,37 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
         await waitForStartup(profileRequested.promise, signal);
         await vscode.commands.executeCommand("workbench.action.focusSecondEditorGroup");
+        await expectActiveConversation(activeSession, false);
         profileGate.resolve();
         await waitForStartup(profileDone.promise, signal);
         assert(
           !profileAborted,
           "a confirmed profile write was cancelled when its editor lost focus",
+        );
+        await vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
+        await expectActiveConversation(activeSession, true);
+        await probe.inspect(
+          `new Promise(resolve => {
+            const check = () => {
+              const documents = [document, ...[...document.querySelectorAll("iframe")]
+                .map(frame => frame.contentDocument)];
+              for (const doc of documents) {
+                try {
+                  const configuration = doc?.getElementById("configuration");
+                  if (configuration &&
+                      JSON.parse(configuration.textContent).sessionId === ${
+            JSON.stringify(activeSession)
+          } &&
+                      doc.querySelector("#profile")?.textContent?.includes("test-profile")) {
+                    resolve(true);
+                  }
+                } catch {}
+              }
+              requestAnimationFrame(check);
+            };
+            check();
+          })`,
+          (value): value is true => value === true,
         );
         await waitForStartup(selectingConfirmed, signal);
       } finally {

@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { createServer } from "node:http";
 // @deno-types="@types/ws"
 import { WebSocketServer } from "ws";
-import { openWorkbenchProbe, waitForQuickPick } from "./workbenchProbe.ts";
+import { openWorkbenchProbe, waitForQuickPick, waitForQuickPickClosed } from "./workbenchProbe.ts";
 import { waitForStartup } from "../../startupWait.ts";
 
 function assert(value: unknown, message: string): asserts value {
@@ -21,8 +21,10 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
   const activeSession = "a".repeat(32);
   const mountedSession = "b".repeat(32);
   const newSession = "c".repeat(32);
+  const splitSession = "e".repeat(32);
   const resumed: string[] = [];
-  const submittedTurn = Promise.withResolvers<string>();
+  const submittedTurns: string[] = [];
+  const submittedTurn = Promise.withResolvers<void>();
   const mounts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   const stored = [
     { id: activeSession, turns: 1, title: "Stored session" },
@@ -83,7 +85,8 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       });
       request.on("end", () => {
         const turn = JSON.parse(body) as { text?: string };
-        submittedTurn.resolve(turn.text ?? "");
+        submittedTurns.push(turn.text ?? "");
+        submittedTurn.resolve();
         reply(202, { runId: "command-test-run" });
       });
       return;
@@ -457,10 +460,81 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         Promise.resolve(vscode.commands.executeCommand("maieutics.submitConversation")),
         signal,
       );
+      await waitForStartup(submittedTurn.promise, signal);
+      await probe.inspect(
+        `new Promise(resolve => {
+          const check = () => {
+            const documents = [document, ...[...document.querySelectorAll("iframe")]
+              .map(frame => frame.contentDocument)];
+            if (documents.some(doc => doc?.querySelector("#composer textarea")?.value === "")) {
+              resolve(true);
+            } else requestAnimationFrame(check);
+          };
+          check();
+        })`,
+        (value): value is true => value === true,
+      );
       assert(
-        await waitForStartup(submittedTurn.promise, signal) === "command draft",
+        submittedTurns.length === 1 && submittedTurns[0] === "command draft",
         "the send command reached the active conversation once",
       );
+      const expectActiveConversation = (sessionId: string, active: boolean) =>
+        probe.inspect(
+          `new Promise(resolve => {
+            const target = ${JSON.stringify(sessionId)};
+            const expected = ${JSON.stringify(active ? "true" : "false")};
+            const check = () => {
+              const documents = [document, ...[...document.querySelectorAll("iframe")]
+                .map(frame => frame.contentDocument)];
+              for (const doc of documents) {
+                try {
+                  const configuration = doc?.getElementById("configuration");
+                  if (!configuration || JSON.parse(configuration.textContent).sessionId !== target) {
+                    continue;
+                  }
+                  if (doc.querySelector("#composer textarea") &&
+                      doc.querySelector("#status")?.textContent === "Connected" &&
+                      doc.querySelector("#app")?.dataset.conversationActive === expected) {
+                    resolve(true);
+                  }
+                } catch {}
+              }
+              requestAnimationFrame(check);
+            };
+            check();
+          })`,
+          (value): value is true => value === true,
+        );
+      const cover = vscode.window.createWebviewPanel(
+        "maieutics.active-editor-cover",
+        "Active editor cover",
+        vscode.ViewColumn.Beside,
+        { enableScripts: false },
+      );
+      try {
+        await expectActiveConversation(activeSession, false);
+        await waitForStartup(
+          Promise.resolve(
+            vscode.commands.executeCommand("maieutics.openSessionConversation", splitSession),
+          ),
+          signal,
+        );
+        await expectActiveConversation(splitSession, true);
+        await expectActiveConversation(activeSession, false);
+        cover.dispose();
+        const selecting = Promise.resolve(
+          vscode.commands.executeCommand("maieutics.selectModel"),
+        );
+        void selecting.catch(() => {});
+        await waitForQuickPick(probe, "Model for the next turn");
+        await vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
+        await waitForQuickPickClosed(probe, "Model for the next turn");
+        await waitForStartup(selecting, signal);
+        await expectActiveConversation(activeSession, true);
+        await expectActiveConversation(splitSession, false);
+      } finally {
+        cover.dispose();
+      }
       await vscode.window.tabGroups.close(liveTabs());
 
       conversationSupported = false;

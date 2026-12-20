@@ -197,13 +197,19 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
     loadContextCatalog: (signal: AbortSignal) => session.catalog(signal),
     selectPrompt: async (prompt: PromptChoice): Promise<boolean> => {
       const selected = await session.selectPrompt(prompt, localView.signal);
-      if (!selected || localView.signal.aborted || view !== localView) return false;
+      if (
+        !selected || localView.signal.aborted || view !== localView ||
+        appRoot.dataset.conversationActive !== "true"
+      ) return false;
       localView.input.select(selected);
       return true;
     },
     pickContext: async () => {
       const selected = await session.context(localView.signal);
-      if (!selected || localView.signal.aborted || view !== localView) return;
+      if (
+        !selected || localView.signal.aborted || view !== localView ||
+        appRoot.dataset.conversationActive !== "true"
+      ) return;
       if (selected.kind === "file") {
         await localView.input.upload(
           selected.name,
@@ -430,7 +436,10 @@ const onQueue = () => {
   const localView = view;
   if (!localView) return;
   void session.queue(localView.signal).then((answer) => {
-    if (!answer || view !== localView || localView.signal.aborted) return;
+    if (
+      !answer || view !== localView || localView.signal.aborted ||
+      appRoot.dataset.conversationActive !== "true"
+    ) return;
     if (answer.releaseUnknown) {
       state.admissionUnknown = false;
       state.notice = "";
@@ -462,7 +471,10 @@ const onSearchHistory = () => {
   const current = view;
   if (!current) return;
   void management.search(current.signal).then((target) => {
-    if (!target?.available || view !== current || current.signal.aborted) return;
+    if (
+      !target?.available || view !== current || current.signal.aborted ||
+      appRoot.dataset.conversationActive !== "true"
+    ) return;
     if (target.epoch !== current.runtime.projection.epoch) {
       state.notice = "This message is outside the current view.";
       return;
@@ -505,7 +517,10 @@ async function inspectAttachments(): Promise<void> {
   if (!items.length) return;
   try {
     const selected = await session.pickAttachment(items, localView.signal);
-    if (!selected || view !== localView || localView.signal.aborted) return;
+    if (
+      !selected || view !== localView || localView.signal.aborted ||
+      appRoot.dataset.conversationActive !== "true"
+    ) return;
     if (localView.input.items.some((item) => item.id === selected)) {
       localView.input.remove(selected);
     }
@@ -516,6 +531,7 @@ async function inspectAttachments(): Promise<void> {
 
 async function handleViewCommand(command: ConversationViewCommand): Promise<void> {
   if (owner.signal.aborted || config.readonly) return;
+  if (appRoot.dataset.conversationActive === "false") return;
   if (command.kind === "focusComposer") {
     focusComposer();
     return;

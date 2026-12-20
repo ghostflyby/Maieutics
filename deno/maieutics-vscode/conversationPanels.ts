@@ -64,12 +64,26 @@ const EmptyComposerState: ComposerState = Object.freeze({
   hasAttachments: false,
 });
 
+const ActivePanelInteractionMethods = new Set([
+  "context",
+  "selectPrompt",
+  "pickAttachment",
+  "queue",
+  "profile",
+  "search",
+  "exportHistory",
+  "fileChanges",
+  "checkpoints",
+  "branch",
+]);
+
 interface ConversationCommandState {
   readonly running: boolean;
   readonly composer: ComposerState;
   readonly profile: boolean;
   readonly history: boolean;
   readonly management: boolean;
+  readonly pendingInput: boolean;
 }
 
 /** Editor-area host; browser code receives only addressed capabilities, never kernel credentials. */
@@ -92,6 +106,7 @@ export class ConversationPanels implements vscode.Disposable {
     this.showFileDiff = (review) => reviews.show(review);
     this.registrations = [
       reviews,
+      this.quickInputs.onDidChange(() => this.refreshContext()),
       vscode.window.registerWebviewPanelSerializer(PanelType, {
         deserializeWebviewPanel: (panel, state: unknown) => {
           const saved = state as { sessionId?: unknown } | undefined;
@@ -202,6 +217,10 @@ export class ConversationPanels implements vscode.Disposable {
     this.setContext("maieutics.conversationProfile", live && state?.profile === true);
     this.setContext("maieutics.conversationHistory", live && state?.history === true);
     this.setContext("maieutics.conversationManagement", live && state?.management === true);
+    this.setContext(
+      "maieutics.conversationPendingInput",
+      live && state?.pendingInput === true,
+    );
   }
 
   reload(): void {
@@ -341,6 +360,7 @@ interface ConversationDocument extends vscode.CustomDocument {
 export class ConversationPanel {
   private address: ViewAddress;
   private owner = new AbortController();
+  private activeInteraction = new AbortController();
   private readonly tasks = new Set<Promise<void>>();
   private readonly listeners: vscode.Disposable[] = [];
   private epoch = "";
@@ -423,6 +443,7 @@ export class ConversationPanel {
       if (envelope?.generation === this.address.generation) this.actors?.receive(value);
     }));
     this.listeners.push(panel.onDidChangeViewState(() => {
+      this.syncActiveInteraction();
       this.contextChanged();
       if (panel.visible) this.actors?.notifyView("active", panel.active);
       if (!panel.visible) this.stop();
@@ -434,6 +455,7 @@ export class ConversationPanel {
       this.native?.detach();
       for (const listener of this.listeners) listener.dispose();
     }));
+    this.syncActiveInteraction();
     this.render();
   }
 
@@ -452,6 +474,7 @@ export class ConversationPanel {
       profile: this.typedProfile,
       history: this.historyEnabled,
       management: this.managementEnabled,
+      pendingInput: this.native?.quickInputs.hasPaused(this.sessionId) === true,
     };
   }
 
@@ -481,6 +504,10 @@ export class ConversationPanel {
 
   private newAddress(): ViewAddress {
     return { version: 1, sessionId: this.sessionId, viewId: this.viewId, generation: randomUUID() };
+  }
+  private syncActiveInteraction(): void {
+    if (!this.panel.active) this.activeInteraction.abort();
+    else if (this.activeInteraction.signal.aborted) this.activeInteraction = new AbortController();
   }
   private stop(): void {
     if (this.submissions > 0) this.admissionUnknown = true;
@@ -523,7 +550,16 @@ export class ConversationPanel {
     params: Record<string, unknown> = {},
     signal?: AbortSignal,
   ): Promise<SessionResult<T>> {
-    const combined = signal ? AbortSignal.any([signal, this.owner.signal]) : this.owner.signal;
+    const interaction = ActivePanelInteractionMethods.has(method);
+    if (interaction) this.syncActiveInteraction();
+    const active = interaction ? this.activeInteraction : undefined;
+    const combined = signal
+      ? AbortSignal.any(
+        active ? [signal, this.owner.signal, active.signal] : [signal, this.owner.signal],
+      )
+      : active
+      ? AbortSignal.any([this.owner.signal, active.signal])
+      : this.owner.signal;
     try {
       combined.throwIfAborted();
       if (method === "submit") this.submissions++;
@@ -533,6 +569,9 @@ export class ConversationPanel {
         if (method === "submit") this.submissions--;
       }
     } catch (error) {
+      if (active?.signal.aborted && !this.owner.signal.aborted) {
+        return { ok: true, value: undefined as T };
+      }
       return {
         ok: false,
         error: {
@@ -776,7 +815,7 @@ export class ConversationPanel {
       );
     }
     if (request.method === "reopenInput") {
-      this.native?.quickInputs.reopen();
+      this.native?.quickInputs.reopen(this.sessionId);
       return null;
     }
     if (request.method === "context") return await this.pickContext(client, signal);
@@ -1191,7 +1230,9 @@ export class ConversationPanel {
   }
 
   async selectModel(): Promise<void> {
-    const signal = this.owner.signal;
+    this.syncActiveInteraction();
+    const signal = AbortSignal.any([this.owner.signal, this.activeInteraction.signal]);
+    if (signal.aborted) return;
     await this.pickProfile(await waitForStartup(this.clientOf(), signal), signal);
   }
 

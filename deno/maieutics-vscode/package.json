@@ -179,7 +179,7 @@
         "command": "maieutics.reopenInput",
         "title": "Reopen Pending Input",
         "category": "Maieutics",
-        "enablement": "maieutics.conversationLive"
+        "enablement": "maieutics.conversationLive && maieutics.conversationPendingInput"
       },
       {
         "command": "maieutics.selectModel",

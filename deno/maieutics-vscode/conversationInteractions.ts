@@ -291,6 +291,7 @@ export class ConversationInteractions {
       signal,
       scoped ? this.sessionId : undefined,
       this.quickInputs,
+      this.sessionId,
     )
       .catch((error) => {
         if (!signal.aborted && !(error instanceof FrontendError && error.status === 404)) {

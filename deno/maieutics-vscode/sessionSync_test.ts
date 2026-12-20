@@ -32,8 +32,13 @@ Deno.test("a newer session sync supersedes an older response", async () => {
   );
   const first = sync.sync(false);
   await firstStarted.promise;
+  assertEquals(sync.syncing, true);
+  assertEquals(sync.pending(false), first);
+  assertEquals(sync.pending(true), undefined);
   const second = sync.sync(true);
   await secondStarted.promise;
+  assertEquals(sync.pending(false), second);
+  assertEquals(sync.pending(true), second);
   assertEquals(signals[0]?.aborted, true);
   assertEquals(signals[1]?.aborted, false);
   assertEquals(sync.cached(true), undefined);
@@ -42,6 +47,8 @@ Deno.test("a newer session sync supersedes an older response", async () => {
   assertEquals((await first).map((session) => session.id), ["new"]);
   assertEquals((await second).map((session) => session.id), ["new"]);
   assertEquals(applied, [["new"]]);
+  assertEquals(sync.syncing, false);
+  assertEquals(sync.pending(true), undefined);
   assertEquals(sync.cached(true)?.map((session) => session.id), ["new"]);
 });
 

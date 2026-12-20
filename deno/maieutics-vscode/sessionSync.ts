@@ -6,6 +6,8 @@ export class SessionSynchronizer {
   private sequence = 0;
   private owner: AbortController | undefined;
   private current: Promise<readonly StoredSession[]> | undefined;
+  private currentIncludeArchived = false;
+  private currentSettled = true;
   private latest: readonly StoredSession[] | undefined;
   private latestIncludeArchived = false;
   constructor(
@@ -16,6 +18,14 @@ export class SessionSynchronizer {
     if (includeArchived && !this.latestIncludeArchived) return undefined;
     return this.latest;
   }
+  get syncing(): boolean {
+    return this.current !== undefined && !this.currentSettled;
+  }
+  pending(includeArchived: boolean): Promise<readonly StoredSession[]> | undefined {
+    if (!this.syncing) return undefined;
+    if (includeArchived && !this.currentIncludeArchived) return undefined;
+    return this.current;
+  }
   sync(includeArchived: boolean): Promise<readonly StoredSession[]> {
     this.owner?.abort();
     const owner = new AbortController();
@@ -23,6 +33,12 @@ export class SessionSynchronizer {
     const sequence = ++this.sequence;
     const current = this.load(owner, sequence, includeArchived);
     this.current = current;
+    this.currentIncludeArchived = includeArchived;
+    this.currentSettled = false;
+    const settle = () => {
+      if (this.current === current) this.currentSettled = true;
+    };
+    current.then(settle, settle);
     return current;
   }
   private async load(

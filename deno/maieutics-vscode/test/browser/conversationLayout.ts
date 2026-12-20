@@ -7,6 +7,8 @@ import {
   mountConversationHistory,
 } from "../../../maieutics-ui/mod.ts";
 import { FixtureConversation } from "../../../maieutics-ui/fixtures/conversation.ts";
+import { runSidebarConformance, runSingleFilterConformance } from "./sidebarLayout.ts";
+export { mountSidebarLayoutFixture } from "./sidebarLayout.ts";
 
 function requireElement<T extends Element>(root: ParentNode, selector: string): T {
   const element = root.querySelector<T>(selector);
@@ -159,6 +161,8 @@ export async function runBrowserConformance(): Promise<string[]> {
     return [
       "the conversation output stylesheet removes shadow content edge margins",
       "the conversation shell keeps actual editor and submit control visible at narrow and wide viewport sizes",
+      ...await runSidebarConformance(),
+      ...await runSingleFilterConformance(),
     ];
   } finally {
     owner.abort();

@@ -446,23 +446,23 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
           })`,
           (value): value is true => value === true,
         );
-      const expectConversation = (sessionId: string) =>
+      const expectConversation = (sessionId: string, previousGeneration?: string) =>
         probe.inspect(
           `new Promise(resolve => {
             const target = ${JSON.stringify(sessionId)};
+            const previous = ${JSON.stringify(previousGeneration ?? null)};
             const check = () => {
               const documents = [document, ...[...document.querySelectorAll("iframe")]
                 .map(frame => frame.contentDocument)];
               for (const doc of documents) {
                 try {
                   const configuration = doc?.getElementById("configuration");
-                  if (!configuration || JSON.parse(configuration.textContent).sessionId !== target) {
-                    continue;
-                  }
-                  if (doc.querySelector("#composer textarea") &&
+                  const config = configuration && JSON.parse(configuration.textContent);
+                  if (config?.sessionId === target && config.generation !== previous &&
+                      doc.querySelector("#composer textarea") &&
                       doc.querySelector("#status")?.textContent === "Connected" &&
                       doc.querySelector("#app")?.dataset.conversationActive === "true") {
-                    resolve(true);
+                    resolve(config.generation);
                   }
                 } catch {}
               }
@@ -470,8 +470,9 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
             };
             check();
           })`,
-          (value): value is true => value === true,
+          (value): value is string => typeof value === "string",
         );
+      let activeGeneration = await expectConversation(activeSession);
       const firstTab = vscode.window.tabGroups.activeTabGroup.activeTab;
       assert(firstTab, "the first conversation has no active tab");
       const waitForActiveTab = (tab: vscode.Tab) =>
@@ -532,7 +533,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       );
       const splitTab = await waitForNewTab(firstTab);
       await waitForActiveTab(splitTab);
-      await expectConversation(splitSession);
+      let splitGeneration = await expectConversation(splitSession);
       await waitForStartup(
         Promise.resolve(vscode.commands.executeCommand("maieutics.focusComposer")),
         signal,
@@ -540,7 +541,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       await expectFocusedConversation(splitSession);
       await vscode.commands.executeCommand("workbench.action.previousEditor");
       await waitForActiveTab(firstTab);
-      await expectConversation(activeSession);
+      activeGeneration = await expectConversation(activeSession, activeGeneration);
       await waitForStartup(
         Promise.resolve(vscode.commands.executeCommand("maieutics.focusComposer")),
         signal,
@@ -548,7 +549,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       await expectFocusedConversation(activeSession);
       await vscode.commands.executeCommand("workbench.action.nextEditor");
       await waitForActiveTab(splitTab);
-      await expectConversation(splitSession);
+      splitGeneration = await expectConversation(splitSession, splitGeneration);
       await waitForStartup(
         Promise.resolve(vscode.commands.executeCommand("maieutics.focusComposer")),
         signal,
@@ -558,7 +559,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       assert(activeTab === splitTab, "the second conversation tab is no longer active");
       await vscode.window.tabGroups.close([activeTab]);
       await waitForActiveTab(firstTab);
-      await expectConversation(activeSession);
+      activeGeneration = await expectConversation(activeSession, activeGeneration);
       await waitForStartup(
         Promise.resolve(vscode.commands.executeCommand("maieutics.focusComposer")),
         signal,

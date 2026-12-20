@@ -1295,9 +1295,11 @@ function pickDescription(session: SessionLike): string {
  * materializes on demand when a file is opened, so this stays one HTTP call. */
 async function syncSessions(): Promise<void> {
   const client = await clientOf();
-  const sessions = await client.listSessions();
-  fsProvider?.syncSessions(sessions);
-  treeRefresh?.(treeEnvironment.includeArchived ? undefined : sessions);
+  const sessions = await client.listSessions(undefined, treeEnvironment.includeArchived);
+  fsProvider?.syncSessions(
+    treeEnvironment.includeArchived ? sessions.filter((session) => !session.archived) : sessions,
+  );
+  treeRefresh?.(sessions);
 }
 
 function lensFolderUri(lens: SessionLens): vscode.Uri {

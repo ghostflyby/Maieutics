@@ -1,6 +1,10 @@
 import { assertEquals, assertRejects, assertStringIncludes, assertThrows } from "@std/assert";
 import { compileVueComponent, VueComponentError } from "./vueComponent.ts";
 import { renderVueComponent, VueWorkerPool } from "./vueSsr.ts";
+import {
+  decodeActorArguments,
+  encodeActorResultGraph,
+} from "../maieutics-plugin-sdk/actor_values.ts";
 
 export const CounterSfc = `<script setup lang="ts">
 import { ref } from 'vue';
@@ -205,8 +209,14 @@ onReplyServerOnce('load', async () => { result.value = String(await card.double(
   const calls: unknown[] = [];
   const result = await pool.renderDetailed(component, { id: "actor1", completed: [] }, undefined, {
     call: (request) => {
-      calls.push(request);
-      return Promise.resolve((request.args[0] as number) * 2);
+      const args = decodeActorArguments(request.argumentsGraph);
+      calls.push({
+        specifier: request.specifier,
+        actor: request.actor,
+        method: request.method,
+        args,
+      });
+      return Promise.resolve(encodeActorResultGraph((args[0] as number) * 2));
     },
   });
   assertEquals(calls, [{
@@ -245,15 +255,15 @@ onReplyServerOnce('load', async () => {
     undefined,
     {
       call: (request) => {
-        const input = request.args[0] as {
+        const input = decodeActorArguments(request.argumentsGraph)[0] as {
           error: Error & { code?: string };
           cause: unknown;
         };
-        return Promise.resolve({
+        return Promise.resolve(encodeActorResultGraph({
           valid: input.error.code === "ssr_specific" && input.error.cause === input.cause,
           error: input.error,
           cause: input.cause,
-        });
+        }));
       },
     },
   );

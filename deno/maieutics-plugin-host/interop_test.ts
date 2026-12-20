@@ -312,6 +312,44 @@ Deno.test("Actor bridge preserves Error properties and shared references through
   }
 });
 
+Deno.test("Actor bridge dispatches a business method named dispose with its encoded arguments", async () => {
+  const root = Deno.makeTempDirSync();
+  const plugin = writePlugin(
+    root,
+    "actor-dispose",
+    `${sdkImport()}
+    let count = 0;
+    export const state = defineActor({
+      inc() { count++; return count; },
+      read() { return count; },
+      dispose(delta: number) { count += delta; return count; },
+    });
+    `,
+  );
+  const host = new PluginHost({
+    sdkUrl: SDK_URL,
+    workerEntryUrl: WORKER_ENTRY_URL,
+    plugins: [pluginConfig(plugin)],
+  });
+  const call = (method: string, args: readonly unknown[], callId: string) =>
+    host.invoke(
+      "actor-dispose",
+      "./main",
+      "__maieuticsActorCall",
+      actorBridgeRequest("@maieutics/actor-dispose/main", "state", method, args, callId),
+    );
+  try {
+    await host.startAll();
+    assertEquals(decodeActorResultGraph(await call("inc", [], "dispose-1")), 1);
+    assertEquals(decodeActorResultGraph(await call("read", [], "dispose-2")), 1);
+    assertEquals(decodeActorResultGraph(await call("dispose", [2], "dispose-3")), 3);
+    assertEquals(decodeActorResultGraph(await call("read", [], "dispose-4")), 3);
+  } finally {
+    host.dispose();
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
 /** Polls the definer's collection snapshot until `predicate` holds or the timeout elapses. */
 async function waitForCollectionSnapshot(
   host: PluginHost,

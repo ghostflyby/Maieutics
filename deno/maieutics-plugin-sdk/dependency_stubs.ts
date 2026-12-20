@@ -248,9 +248,6 @@ function buildDependencyStub(
         const member = new Proxy({} as Record<string, (...a: unknown[]) => Promise<unknown>>, {
           get(_m, method) {
             if (method === "then") return undefined;
-            if (method === "dispose") {
-              return () => acquireAndCall(`${String(prop)}.dispose`, []);
-            }
             if (typeof method === "string") {
               return (...args: unknown[]) => {
                 const p = acquireAndCall(`${String(prop)}.${method}`, args);

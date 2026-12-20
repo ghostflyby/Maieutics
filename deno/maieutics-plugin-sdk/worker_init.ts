@@ -1,5 +1,9 @@
 import { finishCall, installCancelListener, startCall } from "./callCancellation.ts";
-import { decodeActorArguments, decodeActorResultGraph } from "./actor_values.ts";
+import {
+  ActorResultDecodingError,
+  isActorArgumentsGraph,
+  isActorResultGraph,
+} from "./actor_result.ts";
 import {
   ACTOR_BRAND,
   actorRefCodec,
@@ -259,17 +263,13 @@ async function initialize(entryUrl: string): Promise<void> {
       argumentCount?: unknown;
       callId?: unknown;
     };
+    const argumentsEnvelope = { argumentsGraph, argumentCount };
     if (
       typeof specifier !== "string" || typeof actor !== "string" || typeof method !== "string" ||
-      !(argumentsGraph instanceof Uint8Array) ||
-      typeof argumentCount !== "number" || !Number.isSafeInteger(argumentCount) ||
-      argumentCount < 0 || argumentCount > 64 ||
+      !isActorArgumentsGraph(argumentsEnvelope) ||
       actor.length === 0 || method.length === 0 ||
       typeof callId !== "string" || callId.length === 0 || callId.length > 128
     ) throw new TypeError("invalid_actor_call");
-    if (decodeActorArguments(argumentsGraph).length !== argumentCount) {
-      throw new TypeError("invalid_actor_call");
-    }
     const { signal } = startCall(callId);
     let temporary: ReturnType<typeof createTemporaryDependencyStub> | undefined;
     const abort = () => {
@@ -288,9 +288,9 @@ async function initialize(entryUrl: string): Promise<void> {
       const member = surface[actor];
       const call = member?.[method];
       if (typeof call !== "function") throw new Error("Actor method is unavailable.");
-      const result = await call(argumentsGraph);
+      const result = await call(argumentsEnvelope);
       signal.throwIfAborted();
-      decodeActorResultGraph(result);
+      if (!isActorResultGraph(result)) throw new ActorResultDecodingError();
       return result;
     } finally {
       signal.removeEventListener("abort", abort);

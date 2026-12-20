@@ -15,11 +15,7 @@ import {
 import type { HttpGatewayDescriptor } from "./http.ts";
 import type { ReplEnvelope } from "../shared/protocol.ts";
 import type { HostReplReport } from "./host_repl_protocol.ts";
-import {
-  type ActorResultGraph,
-  decodeActorArguments,
-  decodeActorResultGraph,
-} from "../maieutics-plugin-sdk/actor_values.ts";
+import { type ActorResultGraph, isActorResultGraph } from "../maieutics-plugin-sdk/actor_result.ts";
 import {
   ACTOR_INVOKE_RESULT_WIRE_TYPE,
   ACTOR_INVOKE_WIRE_TYPE,
@@ -406,21 +402,6 @@ async function main(): Promise<void> {
       sendActorInvokeError(correlationId, "invalid_actor_call", "Invalid actor call.");
       return;
     }
-    let args: unknown[];
-    try {
-      args = decodeActorArguments(frame.payload);
-    } catch (error) {
-      sendActorInvokeError(
-        correlationId,
-        "actor_invalid_argument",
-        error instanceof Error ? error.message : "Invalid Actor arguments.",
-      );
-      return;
-    }
-    if (args.length !== argumentCount) {
-      sendActorInvokeError(correlationId, "invalid_actor_call", "Invalid actor call.");
-      return;
-    }
     void host.invoke(pluginId, exportName, "__maieuticsActorCall", {
       specifier,
       actor,
@@ -429,9 +410,7 @@ async function main(): Promise<void> {
       argumentCount,
       callId,
     }).then((value: unknown) => {
-      try {
-        decodeActorResultGraph(value);
-      } catch {
+      if (!isActorResultGraph(value)) {
         sendActorInvokeError(correlationId, "actor_result_encoding", "Malformed Actor result.");
         return;
       }

@@ -29,7 +29,7 @@ export interface ActorWireFrame {
 
 export function encodeActorWireFrame(
   header: Record<string, unknown>,
-  payload: Uint8Array<ArrayBuffer> = new Uint8Array(0),
+  payload: Uint8Array = new Uint8Array(0),
 ): Uint8Array<ArrayBuffer> {
   let headerBytes: Uint8Array;
   try {

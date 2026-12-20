@@ -49,12 +49,19 @@ function hasActorReference(value: unknown, seen: Set<object>): boolean {
     for (const [key, item] of value) {
       if (hasActorReference(key, seen) || hasActorReference(item, seen)) return true;
     }
+    return false;
   } else if (value instanceof Set) {
     for (const item of value) {
       if (hasActorReference(item, seen)) return true;
     }
+    return false;
   }
-  for (const key of Object.keys(value)) {
+  if (
+    value instanceof ArrayBuffer || ArrayBuffer.isView(value) || value instanceof Date ||
+    value instanceof RegExp
+  ) return false;
+  const keys = value instanceof Error ? Object.getOwnPropertyNames(value) : Object.keys(value);
+  for (const key of keys) {
     const property = Object.getOwnPropertyDescriptor(value, key);
     if (property && "value" in property && hasActorReference(property.value, seen)) return true;
   }
@@ -96,9 +103,6 @@ export function decodeActorArguments(bytes: Uint8Array): unknown[] {
   }
   if (!Array.isArray(value) || value.length > 64) {
     throw new ActorArgumentError("Actor arguments must be an array of at most 64 values.");
-  }
-  if (hasActorReference(value, new Set<object>())) {
-    throw new ActorArgumentError("Actor references are not Actor argument values.");
   }
   return value;
 }

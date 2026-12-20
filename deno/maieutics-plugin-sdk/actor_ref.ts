@@ -56,6 +56,7 @@ import {
   decodeActorArguments,
   encodeActorResultGraph,
 } from "./actor_values.ts";
+import { isActorArgumentsGraph } from "./actor_result.ts";
 
 export const ACTOR_CODEC_TAG = "maieutics/actor";
 export const ACTOR_BRAND = Symbol.for("maieutics/actor/v1/surface");
@@ -234,10 +235,13 @@ function componentActorContractSurface(
   const wrapped: Record<string, (...args: unknown[]) => unknown> = {};
   for (const name of Object.keys(flat)) {
     wrapped[name] = async (...encoded: unknown[]) => {
-      if (encoded.length !== 1 || !(encoded[0] instanceof Uint8Array)) {
+      if (encoded.length !== 1 || !isActorArgumentsGraph(encoded[0])) {
         throw new ActorArgumentError("Actor arguments must be one encoded binary graph.");
       }
-      const args = decodeActorArguments(encoded[0]);
+      const args = decodeActorArguments(encoded[0].argumentsGraph);
+      if (args.length !== encoded[0].argumentCount) {
+        throw new ActorArgumentError("Actor argument count does not match the encoded arguments.");
+      }
       const value = await flat[name](...args);
       return encodeActorResultGraph(value);
     };

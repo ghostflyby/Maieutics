@@ -6,7 +6,20 @@ export type ActorResult =
 
 export type ActorResultGraph =
   | { readonly kind: "void" }
-  | { readonly kind: "value"; readonly valueGraph: Uint8Array<ArrayBuffer> };
+  | { readonly kind: "value"; readonly valueGraph: Uint8Array };
+
+export interface ActorArgumentsGraph {
+  readonly argumentsGraph: Uint8Array;
+  readonly argumentCount: number;
+}
+
+export function isActorArgumentsGraph(value: unknown): value is ActorArgumentsGraph {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as { argumentsGraph?: unknown; argumentCount?: unknown };
+  return record.argumentsGraph instanceof Uint8Array &&
+    typeof record.argumentCount === "number" && Number.isSafeInteger(record.argumentCount) &&
+    record.argumentCount >= 0 && record.argumentCount <= 64;
+}
 
 export function isActorResultGraph(value: unknown): value is ActorResultGraph {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;

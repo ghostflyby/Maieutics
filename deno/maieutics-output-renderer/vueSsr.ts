@@ -1,10 +1,12 @@
 import { vueWorkerSource } from "./dist/build/vue_worker_source.js";
 import { type CompiledVueComponent, VueComponentError } from "./vueComponent.ts";
 import {
-  decodeActorArguments,
-  encodeActorResultGraph,
+  ActorResultDecodingError,
+  type ActorResultGraph,
+  isActorArgumentsGraph,
+  isActorResultGraph,
   serializeActorError,
-} from "../maieutics-plugin-sdk/actor_values.ts";
+} from "../maieutics-plugin-sdk/actor_result.ts";
 
 const workerUrl = new URL("data:application/javascript," + encodeURIComponent(vueWorkerSource));
 
@@ -25,8 +27,9 @@ export interface SsrActorAccess {
     readonly specifier: string;
     readonly actor: string;
     readonly method: string;
-    readonly args: readonly unknown[];
-  }, signal?: AbortSignal): Promise<unknown>;
+    readonly argumentsGraph: Uint8Array;
+    readonly argumentCount: number;
+  }, signal?: AbortSignal): Promise<ActorResultGraph>;
 }
 
 function spawn(): Worker {
@@ -187,11 +190,16 @@ async function evaluate(
               id: requestId,
               error: serializeActorError(error, fallback),
             });
+          const specifier = data.specifier;
+          const actorName = data.actor;
+          const method = data.method;
+          const argumentsEnvelope = {
+            argumentsGraph: data.argumentsGraph,
+            argumentCount: data.argumentCount,
+          };
           if (
-            typeof data.specifier !== "string" || typeof data.actor !== "string" ||
-            typeof data.method !== "string" || !(data.argumentsGraph instanceof Uint8Array) ||
-            typeof data.argumentCount !== "number" || !Number.isSafeInteger(data.argumentCount) ||
-            data.argumentCount < 0 || data.argumentCount > 64
+            typeof specifier !== "string" || typeof actorName !== "string" ||
+            typeof method !== "string" || !isActorArgumentsGraph(argumentsEnvelope)
           ) {
             reject({ code: "invalid_actor_call" }, "invalid_actor_call");
             return;
@@ -200,26 +208,16 @@ async function evaluate(
             reject({ code: "actor_call_limit" }, "actor_call_limit");
             return;
           }
-          let args: unknown[];
-          try {
-            args = decodeActorArguments(data.argumentsGraph);
-          } catch (error) {
-            reject(error, "actor_invalid_argument");
-            return;
-          }
-          if (args.length !== data.argumentCount) {
-            reject({ code: "invalid_actor_call" }, "invalid_actor_call");
-            return;
-          }
           actorPending.add(requestId);
           const operation = Promise.resolve()
             .then(() =>
               actor.call(
                 {
-                  specifier: data.specifier,
-                  actor: data.actor,
-                  method: data.method,
-                  args,
+                  specifier,
+                  actor: actorName,
+                  method,
+                  argumentsGraph: argumentsEnvelope.argumentsGraph,
+                  argumentCount: argumentsEnvelope.argumentCount,
                 },
                 actorSignal,
               )
@@ -228,9 +226,10 @@ async function evaluate(
               (value) => {
                 if (evaluation.signal.aborted) return;
                 try {
+                  if (!isActorResultGraph(value)) throw new ActorResultDecodingError();
                   actorChannel.port1.postMessage({
                     id: requestId,
-                    result: encodeActorResultGraph(value),
+                    result: value,
                   });
                 } catch (error) {
                   actorChannel.port1.postMessage({

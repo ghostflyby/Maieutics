@@ -6,9 +6,8 @@ import type { SsrActorAccess } from "./vueSsr.ts";
 import {
   actorErrorFromPayload,
   ActorResultDecodingError,
-  decodeActorResultValue,
-  encodeActorArguments,
-} from "../maieutics-plugin-sdk/actor_values.ts";
+  type ActorResultGraph,
+} from "../maieutics-plugin-sdk/actor_result.ts";
 import {
   ACTOR_CALL_CONTENT_TYPE,
   ACTOR_CALL_WIRE_TYPE,
@@ -224,15 +223,14 @@ function createActorAccess(
   );
   return {
     async call(request, requestSignal) {
-      const argumentsGraph = encodeActorArguments(request.args);
       const body = encodeActorWireFrame({
         version: ACTOR_WIRE_VERSION,
         type: ACTOR_CALL_WIRE_TYPE,
         specifier: request.specifier,
         actor: request.actor,
         method: request.method,
-        argumentCount: request.args.length,
-      }, argumentsGraph);
+        argumentCount: request.argumentCount,
+      }, request.argumentsGraph);
       const callSignal = requestSignal === undefined
         ? signal
         : AbortSignal.any([signal, requestSignal]);
@@ -272,9 +270,14 @@ function createActorAccess(
         if (frame.payload.length !== 0) {
           throw new ActorResultDecodingError("A void Actor result cannot carry a value.");
         }
-        return undefined;
+        return { kind: "void" };
       }
-      if (frame.header.kind === "value") return decodeActorResultValue(frame.payload);
+      if (frame.header.kind === "value") {
+        if (frame.payload.length === 0) {
+          throw new ActorResultDecodingError("A value Actor result must carry a value.");
+        }
+        return { kind: "value", valueGraph: frame.payload } satisfies ActorResultGraph;
+      }
       throw new ActorResultDecodingError("The Actor result frame has an invalid kind.");
     },
   };

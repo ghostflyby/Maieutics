@@ -29,10 +29,9 @@ Other active architecture notes:
 ## VS Code and conversation design proposals
 
 Each proposal scopes one independently reviewable pull request. Follow the dependencies
-in each document. The filter layout, workspace identity, command routing, status and
+in each document. The workspace identity, command routing, status and
 rendering proposals can start independently.
 
-- [Equal-height session filters](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-filter-row.md)
 - [Session ownership by editor workspace](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-session-workspace.md)
 - [Session navigation and grouping](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-session-sidebar.md)
 - [Conversation commands, shortcuts and editor focus](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-conversation-commands.md)

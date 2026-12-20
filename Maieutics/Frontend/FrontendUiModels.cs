@@ -263,7 +263,17 @@ internal sealed record FrontendPluginSurfaceEntry(
 internal sealed record FrontendPluginSsrFragment(string Name, string Source);
 
 /// <summary>One kernel-issued render permit for an approved SSR fragment.</summary>
-internal sealed record FrontendPluginSsrFragmentGrant(string Token, string Source);
+internal sealed record FrontendPluginSsrFragmentGrant
+{
+    internal FrontendPluginSsrFragmentGrant(string token, string source)
+    {
+        Token = token;
+        Source = source;
+    }
+
+    internal string Token { get; }
+    internal string Source { get; }
+}
 
 /// <summary>One binary Actor result: void or a binary-graph encoded value.</summary>
 internal sealed record FrontendPluginActorResult(string Kind, byte[]? ValueGraph);

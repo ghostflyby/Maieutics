@@ -158,8 +158,6 @@ try {
 } catch {
   send({ error: true, replyOnce: replyOnceExecuted });
 } finally {
-  actorConnection?.close();
-  await actorConnection?.completion.catch(() => {});
   request.port.close();
   self.close();
 }

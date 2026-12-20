@@ -2,7 +2,6 @@ import { vueWorkerSource } from "./dist/build/vue_worker_source.js";
 import { type CompiledVueComponent, VueComponentError } from "./vueComponent.ts";
 import {
   type ActorConnection,
-  ActorTransportError,
   createActorConnection,
   fromMessagePort,
 } from "../maieutics-plugin-sdk/actor-runtime/browser.ts";
@@ -222,10 +221,8 @@ async function evaluate(
             );
           }
         });
-        void connection.closed.then((reason) => {
-          if (settled || (reason instanceof ActorTransportError && reason.code === "closed")) {
-            return;
-          }
+        void connection.closed.then(() => {
+          if (settled) return;
           finish(() => reject(new VueComponentError("component_failed", undefined, [...executed])));
         });
         void connection.completion.catch(() => {});

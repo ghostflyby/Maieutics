@@ -3,7 +3,6 @@
 import { serveComponentFetch } from "./componentFetch.ts";
 import {
   type ActorConnection,
-  ActorTransportError,
   createActorConnection,
   fromMessagePort,
 } from "../maieutics-plugin-sdk/actor-runtime/browser.ts";
@@ -342,11 +341,8 @@ export class ProtectedComponents {
         void connection.ready.catch(() => {
           if (!actorLifetime.signal.aborted) fail();
         });
-        void connection.closed.then((reason) => {
-          if (
-            actorLifetime.signal.aborted ||
-            (reason instanceof ActorTransportError && reason.code === "closed")
-          ) return;
+        void connection.closed.then(() => {
+          if (actorLifetime.signal.aborted) return;
           fail();
         });
         void connection.completion.catch(() => {});

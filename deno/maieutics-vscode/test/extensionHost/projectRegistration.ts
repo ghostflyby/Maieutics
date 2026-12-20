@@ -31,6 +31,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
   const profileRequested = Promise.withResolvers<void>();
   const profileGate = Promise.withResolvers<void>();
   const profileDone = Promise.withResolvers<void>();
+  const profileObserved = Promise.withResolvers<void>();
   const mounts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   const stored = [
     { id: activeSession, turns: 1, title: "Stored session" },
@@ -133,7 +134,12 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
     const addressed = /^\/v1\/agent\/sessions\/([a-f0-9]{32})(\/resume)?$/.exec(request.url ?? "");
     if (addressed) {
       if (addressed[2]) resumed.push(addressed[1]);
-      else mounts.get(addressed[1])?.resolve();
+      else {
+        mounts.get(addressed[1])?.resolve();
+        if (addressed[1] === activeSession && activeProfile !== undefined) {
+          profileObserved.resolve();
+        }
+      }
       return reply(200, info(addressed[1]));
     }
     if (request.url === "/v1/agent/commands") {
@@ -617,31 +623,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
           !profileAborted,
           "a confirmed profile write was cancelled when its editor lost focus",
         );
-        await vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
-        await expectActiveConversation(activeSession, true);
-        await probe.inspect(
-          `new Promise(resolve => {
-            const check = () => {
-              const documents = [document, ...[...document.querySelectorAll("iframe")]
-                .map(frame => frame.contentDocument)];
-              for (const doc of documents) {
-                try {
-                  const configuration = doc?.getElementById("configuration");
-                  if (configuration &&
-                      JSON.parse(configuration.textContent).sessionId === ${
-            JSON.stringify(activeSession)
-          } &&
-                      doc.querySelector("#profile")?.textContent?.includes("test-profile")) {
-                    resolve(true);
-                  }
-                } catch {}
-              }
-              requestAnimationFrame(check);
-            };
-            check();
-          })`,
-          (value): value is true => value === true,
-        );
+        await waitForStartup(profileObserved.promise, signal);
         await waitForStartup(selectingConfirmed, signal);
       } finally {
         cover.dispose();

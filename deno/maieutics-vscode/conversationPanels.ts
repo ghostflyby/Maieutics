@@ -52,6 +52,7 @@ import type { CheckpointReview, FileReview } from "../maieutics-frontend/fronten
 
 const PanelType = "maieutics.conversation";
 export const SnapshotEditorType = "maieutics.snapshot";
+export const InactiveEditorDimmingSetting = "maieutics.conversation.dimInactiveEditors";
 const MaximumSnapshotBytes = 32 * 1024 * 1024;
 
 const EmptyComposerState: ComposerState = Object.freeze({
@@ -107,6 +108,10 @@ export class ConversationPanels implements vscode.Disposable {
     this.registrations = [
       reviews,
       this.quickInputs.onDidChange(() => this.refreshContext()),
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        if (!event.affectsConfiguration(InactiveEditorDimmingSetting)) return;
+        for (const view of this.panels) view.refreshDimming();
+      }),
       vscode.window.registerWebviewPanelSerializer(PanelType, {
         deserializeWebviewPanel: (panel, state: unknown) => {
           const saved = state as { sessionId?: unknown } | undefined;
@@ -482,6 +487,10 @@ export class ConversationPanel {
     if (!this.isLive) return Promise.resolve();
     if (command.kind === "focusComposer") this.panel.reveal(this.panel.viewColumn, false);
     return this.actors?.postView("command", command) ?? Promise.resolve();
+  }
+
+  refreshDimming(): void {
+    if (this.isLive) this.actors?.notifyView("dimInactive", this.dimInactiveEnabled());
   }
 
   suspend(): void {
@@ -1650,6 +1659,7 @@ export class ConversationPanel {
         ...this.address,
         ...(this.snapshot ? { readonly: true } : {}),
         active: this.panel.active,
+        dimInactive: this.dimInactiveEnabled(),
       },
     ).replaceAll(
       "<",
@@ -1684,6 +1694,13 @@ export class ConversationPanel {
 <script id="configuration" nonce="${nonce}" type="application/json">${config}</script><script type="module" nonce="${nonce}" src="${
         uri("conversation.js")
       }"></script></body></html>`,
+    );
+  }
+
+  private dimInactiveEnabled(): boolean {
+    return vscode.workspace.getConfiguration("maieutics").get<boolean>(
+      "conversation.dimInactiveEditors",
+      true,
     );
   }
 }

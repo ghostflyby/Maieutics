@@ -187,6 +187,7 @@ export type ViewSurface = {
   presentation(value: OutputResponse): Promise<void>;
   form(value: FormRendererMessage): Promise<void>;
   active(value: boolean): Promise<void>;
+  dimInactive(value: boolean): Promise<void>;
   command(value: ConversationViewCommand): Promise<void>;
 };
 

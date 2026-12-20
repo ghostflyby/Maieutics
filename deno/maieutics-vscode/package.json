@@ -350,6 +350,11 @@
           "type": "string",
           "default": "",
           "markdownDescription": "Attach to an externally launched executable through this discovery file instead of launching one. Leave empty to let the extension own the process."
+        },
+        "maieutics.conversation.dimInactiveEditors": {
+          "type": "boolean",
+          "default": true,
+          "description": "Dim toolbar, message and composer buttons in inactive conversation editors."
         }
       }
     },

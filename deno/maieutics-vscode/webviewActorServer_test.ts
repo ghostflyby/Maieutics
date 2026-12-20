@@ -59,6 +59,7 @@ function viewSurface(onForm: (message: unknown) => Promise<void>): ViewSurface {
     presentation: noop,
     form: onForm,
     active: noop,
+    dimInactive: noop,
     command: noop,
   };
 }

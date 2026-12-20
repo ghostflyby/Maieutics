@@ -535,6 +535,40 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         await waitForStartup(selecting, signal);
         await expectActiveConversation(activeSession, true);
         await expectActiveConversation(splitSession, false);
+        const preference = vscode.workspace.getConfiguration("maieutics");
+        await preference.update(
+          "conversation.dimInactiveEditors",
+          false,
+          vscode.ConfigurationTarget.Workspace,
+        );
+        await probe.inspect(
+          `new Promise(resolve => {
+            const check = () => {
+              const documents = [document, ...[...document.querySelectorAll("iframe")]
+                .map(frame => frame.contentDocument)];
+              for (const doc of documents) {
+                try {
+                  const configuration = doc?.getElementById("configuration");
+                  if (!configuration ||
+                      JSON.parse(configuration.textContent).sessionId !== ${
+            JSON.stringify(activeSession)
+          }) {
+                    continue;
+                  }
+                  if (doc.querySelector("#app")?.dataset.dimInactive === "false") resolve(true);
+                } catch {}
+              }
+              requestAnimationFrame(check);
+            };
+            check();
+          })`,
+          (value): value is true => value === true,
+        );
+        await preference.update(
+          "conversation.dimInactiveEditors",
+          true,
+          vscode.ConfigurationTarget.Workspace,
+        );
       } finally {
         cover.dispose();
       }

@@ -50,7 +50,7 @@ declare function acquireVsCodeApi(): {
 const vscode = acquireVsCodeApi();
 const config = JSON.parse(document.getElementById("configuration")!.textContent!) as
   & ViewAddress
-  & { readonly?: boolean; active?: boolean };
+  & { readonly?: boolean; active?: boolean; dimInactive?: boolean };
 vscode.setState({ sessionId: config.sessionId, viewId: config.viewId });
 const owner = new AbortController();
 const actorTransport = messageTransport({
@@ -69,6 +69,7 @@ const connection = createActorConnection<ConversationActors>(actorTransport, {
       presentation: (value) => handlePresentation(value),
       form: (value) => handlePresentation(value),
       active: (value) => handleActive(value),
+      dimInactive: (value) => handleDimInactive(value),
       command: (value) => handleViewCommand(value),
     },
   },
@@ -117,6 +118,10 @@ const setActive = (active: boolean) => {
   appRoot.dataset.conversationActive = active ? "true" : "false";
 };
 setActive(config.active !== false);
+const setDimInactive = (dimmed: boolean) => {
+  appRoot.dataset.dimInactive = dimmed ? "true" : "false";
+};
+setDimInactive(config.dimInactive !== false);
 const readLabel = (selector: string, fallback: string) =>
   appRoot.querySelector(selector)?.textContent?.trim() || fallback;
 
@@ -303,6 +308,11 @@ function handleFailure(value: { message: string }): Promise<void> {
 
 function handleActive(value: boolean): Promise<void> {
   setActive(value);
+  return Promise.resolve();
+}
+
+function handleDimInactive(value: boolean): Promise<void> {
+  setDimInactive(value);
   return Promise.resolve();
 }
 

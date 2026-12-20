@@ -201,6 +201,13 @@ export async function runBrowserConformance(): Promise<string[]> {
       parseFloat(viewport.getComputedStyle(submit).opacity) < 1,
       "Inactive composer controls were not dimmed",
     );
+    app.dataset.dimInactive = "false";
+    await frame();
+    assert(
+      parseFloat(viewport.getComputedStyle(submit).opacity) === 1,
+      "Disabling inactive dimming did not restore full opacity",
+    );
+    delete app.dataset.dimInactive;
     app.dataset.conversationActive = "true";
     await frame();
     await assertOutputEdgeSpacing();

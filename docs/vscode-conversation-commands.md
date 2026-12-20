@@ -5,7 +5,6 @@
 Make the active conversation the single target for VS Code commands and keyboard
 shortcuts. This change owns the command routing and active-editor styling. Keep the
 existing interactive pickers until the [picker change](vscode-composer-pickers.md).
-User-facing behavior preferences are deferred to follow-up changes.
 
 ## Command surface
 
@@ -35,7 +34,9 @@ Expose the other actions for rebinding. Search owns its own shortcuts. Use VS Co
 Keyboard Shortcuts and scoped `when` clauses. Remove unconditional submission handling
 and hard-coded shortcut hints from the VS Code path in `ConversationComposerForm.vue`.
 Preserve browser shortcuts, IME confirmation and suggestion navigation. Keep key
-assignments in VS Code's keyboard configuration.
+assignments in VS Code's keyboard configuration. Use contributed `maieutics.*`
+settings for behavior defaults, respecting user and workspace overrides and configuration
+changes.
 
 ## Focus and acceptance
 

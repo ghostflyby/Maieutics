@@ -45,8 +45,7 @@ internal static class ReplControlMessageReader
         var frame = await ReadFrameAsync(
             socket,
             cancellationToken,
-            allowBinary: false,
-            ReplControlLimits.MaximumInboundMessageBytes).ConfigureAwait(false);
+            allowBinary: false).ConfigureAwait(false);
         return frame is null ? null : Encoding.UTF8.GetString(frame.Value.Bytes);
     }
 

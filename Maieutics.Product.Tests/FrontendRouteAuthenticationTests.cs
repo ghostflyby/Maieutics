@@ -50,7 +50,7 @@ public sealed class FrontendRouteAuthenticationTests
             string fragmentName,
             CancellationToken cancellationToken) =>
             Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName && Fragment is { } fragment
-                ? new FrontendPluginSsrFragmentGrant("test-grant", fragment.Name, fragment.Source)
+                ? new FrontendPluginSsrFragmentGrant("test-grant", fragment.Source)
                 : null);
         public Task<FrontendPluginActorResult> InvokePluginActorAsync(
             string grantToken,

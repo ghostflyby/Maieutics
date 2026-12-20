@@ -1335,7 +1335,7 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
             .ConfigureAwait(false);
         return grant is null
             ? null
-            : new FrontendPluginSsrFragmentGrant(grant.Token, grant.FragmentName, grant.Source);
+            : new FrontendPluginSsrFragmentGrant(grant.Token, grant.Source);
     }
 
     public ValueTask RevokeSsrFragmentGrantAsync(string token)

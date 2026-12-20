@@ -1,6 +1,16 @@
-import { assertEquals, assertRejects, assertStringIncludes, assertThrows } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "@std/assert";
 import { compileVueComponent, VueComponentError } from "./vueComponent.ts";
 import { renderVueComponent, VueWorkerPool } from "./vueSsr.ts";
+import {
+  decodeActorArguments,
+  encodeActorResultGraph,
+} from "../maieutics-plugin-sdk/actor_values.ts";
 
 export const CounterSfc = `<script setup lang="ts">
 import { ref } from 'vue';
@@ -168,6 +178,183 @@ const literal='import.meta.env.SSR';
       VueComponentError,
     );
   }
+});
+
+Deno.test("reply server hooks run in SSR and honor completed reply keys", async () => {
+  const component = compileVueComponent(
+    "replyonce",
+    `<script setup>
+import { ref } from 'vue';
+import { onReplyServerOnce } from '@maieutics/output-client';
+const count = ref(0);
+onReplyServerOnce('init', async () => { await Promise.resolve(); count.value++; });
+</script><template><p>Reply {{ count }}</p></template>`,
+  );
+  using pool = new VueWorkerPool();
+  const first = await pool.renderDetailed(component, { id: "reply1", completed: [] });
+  assertEquals(first.replyOnceExecuted, ["init"]);
+  assertStringIncludes(first.html, "Reply 1");
+  const second = await pool.renderDetailed(component, { id: "reply1", completed: ["init"] });
+  assertEquals(second.replyOnceExecuted, []);
+  assertStringIncludes(second.html, "Reply 0");
+  await assertRejects(() => pool.render(component), VueComponentError);
+});
+
+Deno.test("importActor delegates typed actor methods to the host access scope", async () => {
+  const component = compileVueComponent(
+    "actorimport",
+    `<script setup>
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const result = ref('idle');
+const card = importActor('@acme/card#card');
+onReplyServerOnce('load', async () => { result.value = String(await card.double(21)); });
+</script><template><p>{{ result }}</p></template>`,
+  );
+  using pool = new VueWorkerPool();
+  const calls: unknown[] = [];
+  const result = await pool.renderDetailed(component, { id: "actor1", completed: [] }, undefined, {
+    call: (request) => {
+      const args = decodeActorArguments(request.argumentsGraph);
+      calls.push({
+        specifier: request.specifier,
+        actor: request.actor,
+        method: request.method,
+        args,
+      });
+      return Promise.resolve(encodeActorResultGraph((args[0] as number) * 2));
+    },
+  });
+  assertEquals(calls, [{
+    specifier: "@acme/card",
+    actor: "card",
+    method: "double",
+    args: [21],
+  }]);
+  assertStringIncludes(result.html, ">42</p>");
+});
+
+Deno.test("importActor preserves Error properties and shared references through the SSR worker", async () => {
+  const component = compileVueComponent(
+    "actorgraph",
+    `<script setup>
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const result = ref('idle');
+const card = importActor('@acme/error#card');
+onReplyServerOnce('load', async () => {
+  const cause = { marker: 'shared' };
+  const error = new Error('outer', { cause });
+  error.code = 'ssr_specific';
+  const echoed = await card.echo({ error, cause });
+  result.value = String(
+    echoed.valid && echoed.error.code === 'ssr_specific' &&
+      echoed.error.cause === echoed.cause
+  );
+});
+</script><template><p>{{ result }}</p></template>`,
+  );
+  using pool = new VueWorkerPool();
+  const result = await pool.renderDetailed(
+    component,
+    { id: "actor-graph", completed: [] },
+    undefined,
+    {
+      call: (request) => {
+        const input = decodeActorArguments(request.argumentsGraph)[0] as {
+          error: Error & { code?: string };
+          cause: unknown;
+        };
+        return Promise.resolve(encodeActorResultGraph({
+          valid: input.error.code === "ssr_specific" && input.error.cause === input.cause,
+          error: input.error,
+          cause: input.cause,
+        }));
+      },
+    },
+  );
+  assertStringIncludes(result.html, ">true</p>");
+});
+
+Deno.test("SSR Actor admission rejects the ninth call before encoding its arguments", async () => {
+  const component = compileVueComponent(
+    "actoradmission",
+    `<script setup>
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const result = ref('idle');
+const card = importActor('@acme/limit#card');
+onReplyServerOnce('load', async () => {
+  let readNinth = false;
+  const ninth = { get value() { readNinth = true; return 1; } };
+  const requests = [];
+  for (let i = 0; i < 9; i++) requests.push(card.ping(i === 8 ? ninth : i));
+  const results = await Promise.allSettled(requests);
+  const last = results[8];
+  const limited = last.status === 'rejected' && last.reason && last.reason.code === 'actor_call_limit';
+  result.value = String(limited && !readNinth);
+});
+</script><template><p>{{ result }}</p></template>`,
+  );
+  using pool = new VueWorkerPool();
+  let calls = 0;
+  const result = await pool.renderDetailed(
+    component,
+    { id: "actor-admission", completed: [] },
+    undefined,
+    {
+      call: () => {
+        calls++;
+        return Promise.resolve(encodeActorResultGraph(null));
+      },
+    },
+  );
+  assertEquals(calls, 8);
+  assertStringIncludes(result.html, ">true</p>");
+});
+
+Deno.test("SSR Actor rate limits fail promptly and cancel in-flight calls", async () => {
+  const component = compileVueComponent(
+    "actorrate",
+    `<script setup>
+import { ref } from 'vue';
+import { importActor, onReplyServerOnce } from '@maieutics/output-client';
+const result = ref('idle');
+const card = importActor('@acme/rate#card');
+onReplyServerOnce('load', async () => {
+  const waiting = card.wait().catch(() => {});
+  for (let i = 0; i < 200; i++) await card.ping(i);
+  await waiting;
+  result.value = 'complete';
+});
+</script><template><p>{{ result }}</p></template>`,
+  );
+  using pool = new VueWorkerPool();
+  let calls = 0;
+  let aborted = false;
+  const started = performance.now();
+  const error = await assertRejects(
+    () =>
+      pool.renderDetailed(component, { id: "actor-rate", completed: [] }, undefined, {
+        call: (request, signal) => {
+          if (request.method === "wait") {
+            return new Promise((_, reject) => {
+              signal?.addEventListener("abort", () => {
+                aborted = true;
+                reject(signal.reason);
+              }, { once: true });
+            });
+          }
+          calls++;
+          return Promise.resolve(encodeActorResultGraph(null));
+        },
+      }),
+    VueComponentError,
+  );
+  assertEquals(error.code, "component_failed");
+  assert(calls < 200);
+  assert(aborted);
+  assert(performance.now() - started < 2000);
 });
 
 Deno.test("concurrent SSR isolates globals, cancellation and waiting documents", async () => {

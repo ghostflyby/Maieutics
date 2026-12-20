@@ -15,6 +15,15 @@ import {
 import type { HttpGatewayDescriptor } from "./http.ts";
 import type { ReplEnvelope } from "../shared/protocol.ts";
 import type { HostReplReport } from "./host_repl_protocol.ts";
+import { type ActorResultGraph, isActorResultGraph } from "../maieutics-plugin-sdk/actor_result.ts";
+import {
+  ACTOR_INVOKE_RESULT_WIRE_TYPE,
+  ACTOR_INVOKE_WIRE_TYPE,
+  ACTOR_WIRE_MAX_FRAME_BYTES,
+  ACTOR_WIRE_VERSION,
+  decodeActorWireFrame,
+  encodeActorWireFrame,
+} from "../maieutics-plugin-sdk/actor_wire.ts";
 
 const IPC_ENV = "MAIEUTICS_REPL_IPC";
 const PIPE_ENV = "MAIEUTICS_REPL_PIPE";
@@ -147,6 +156,8 @@ async function main(): Promise<void> {
       payload: { hostId },
     },
     onMessage: handleMessage,
+    onBinaryMessage: handleBinaryActorMessage,
+    maxMessageBytes: ACTOR_WIRE_MAX_FRAME_BYTES,
   }, pipeName);
   busHolder.bus!.send({
     type: "extension.registry",
@@ -301,10 +312,17 @@ async function main(): Promise<void> {
           });
         }).catch((error: Error) => {
           const errorCode = (error as Error & { code?: unknown }).code;
+          const actorErrorCode = payload.extensionPoint === "__maieuticsActorCall"
+            ? error.name === "ActorArgumentError"
+              ? "actor_invalid_argument"
+              : error.name === "ActorResultEncodingError"
+              ? "actor_result_encoding"
+              : undefined
+            : undefined;
           const code = typeof errorCode === "string" &&
               KNOWN_CAPABILITY_ERROR_CODES.has(errorCode)
             ? errorCode
-            : "host_invoke_failed";
+            : actorErrorCode ?? "host_invoke_failed";
           busHolder.bus!.send({
             type: "host.invokeError",
             payload: { code, message: error.message },
@@ -343,6 +361,80 @@ async function main(): Promise<void> {
       void repls.derive(envelope);
       return;
     }
+  }
+
+  function sendActorInvokeError(correlationId: string, code: string, message: string): void {
+    busHolder.bus?.send({
+      type: "host.invokeError",
+      payload: { code, message },
+      correlationId,
+    });
+  }
+
+  function handleBinaryActorMessage(bytes: Uint8Array): void {
+    let frame;
+    try {
+      frame = decodeActorWireFrame(bytes);
+    } catch {
+      return;
+    }
+    const header = frame.header;
+    if (header.type !== ACTOR_INVOKE_WIRE_TYPE || header.version !== ACTOR_WIRE_VERSION) return;
+    if (typeof header.correlationId !== "string" || header.correlationId.length === 0) return;
+    const correlationId = header.correlationId;
+    const pluginId = header.pluginId;
+    const exportName = header.exportName;
+    const specifier = header.specifier;
+    const actor = header.actor;
+    const method = header.method;
+    const callId = header.callId;
+    const argumentCount = header.argumentCount;
+    if (
+      typeof pluginId !== "string" || pluginId.length === 0 || pluginId.length > 128 ||
+      typeof exportName !== "string" || exportName.length === 0 || exportName.length > 512 ||
+      typeof specifier !== "string" || specifier.length === 0 || specifier.length > 512 ||
+      typeof actor !== "string" || actor.length === 0 || actor.length > 128 ||
+      typeof method !== "string" || method.length === 0 || method.length > 128 ||
+      typeof callId !== "string" || callId.length === 0 || callId.length > 128 ||
+      typeof argumentCount !== "number" || !Number.isSafeInteger(argumentCount) ||
+      argumentCount < 0 || argumentCount > 64
+    ) {
+      sendActorInvokeError(correlationId, "invalid_actor_call", "Invalid actor call.");
+      return;
+    }
+    void host.invoke(pluginId, exportName, "__maieuticsActorCall", {
+      specifier,
+      actor,
+      method,
+      argumentsGraph: frame.payload,
+      argumentCount,
+      callId,
+    }).then((value: unknown) => {
+      if (!isActorResultGraph(value)) {
+        sendActorInvokeError(correlationId, "actor_result_encoding", "Malformed Actor result.");
+        return;
+      }
+      const result = value as ActorResultGraph;
+      const payload = result.kind === "value" ? result.valueGraph : new Uint8Array(0);
+      busHolder.bus?.sendBinary(encodeActorWireFrame({
+        version: ACTOR_WIRE_VERSION,
+        type: ACTOR_INVOKE_RESULT_WIRE_TYPE,
+        correlationId,
+        kind: result.kind,
+      }, payload));
+    }).catch((error: Error) => {
+      const errorCode = (error as Error & { code?: unknown }).code;
+      const code = typeof errorCode === "string" &&
+          (KNOWN_CAPABILITY_ERROR_CODES.has(errorCode) ||
+            errorCode === "actor_invalid_argument" || errorCode === "actor_result_encoding")
+        ? errorCode
+        : error.name === "ActorArgumentError"
+        ? "actor_invalid_argument"
+        : error.name === "ActorResultEncodingError"
+        ? "actor_result_encoding"
+        : "host_invoke_failed";
+      sendActorInvokeError(correlationId, code, error.message);
+    });
   }
 }
 

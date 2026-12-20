@@ -51,8 +51,14 @@ public class TestWebSocket : WebSocket
     /// UTF-8 string.</summary>
     public async ValueTask<string> ReadSentAsync(CancellationToken cancellationToken)
     {
-        var frame = await _sent.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        var frame = await ReadSentFrameAsync(cancellationToken).ConfigureAwait(false);
         return Encoding.UTF8.GetString(frame.Bytes);
+    }
+
+    /// <summary>Reads the next message the peer sent, including its frame type.</summary>
+    public ValueTask<SentFrame> ReadSentFrameAsync(CancellationToken cancellationToken)
+    {
+        return _sent.Reader.ReadAsync(cancellationToken);
     }
 
     public override void Abort()

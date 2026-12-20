@@ -39,6 +39,8 @@ internal sealed class FrontendOutputRenderer(
     private Task? _shutdown;
     private int _queued;
     private bool _closed;
+    private readonly ReplyOnceLedger _replyOnceLedger = new();
+    private const int MaximumReplyOnceExecuted = 64;
     private static readonly Lazy<(string Version, string Css)> Styles = new(() =>
     {
         using var stream = OpenResource("styles.css");
@@ -96,7 +98,8 @@ internal sealed class FrontendOutputRenderer(
     }
 
     internal async Task<FrontendRenderedMarkdown> RenderAsync(
-        FrontendRenderMarkdown request, CancellationToken cancellationToken, bool template = false, bool vue = false, bool assistant = false)
+        FrontendRenderMarkdown request, CancellationToken cancellationToken, bool template = false, bool vue = false, bool assistant = false,
+        bool allowActor = false)
     {
         if (request.Version != 1 || request.DocumentId is not { Length: > 0 and <= 64 } ||
             !char.IsAsciiLetter(request.DocumentId[0]) ||
@@ -109,7 +112,28 @@ internal sealed class FrontendOutputRenderer(
             throw new FrontendFailureException("invalid_request", "Invalid Vue component request.");
         if ((request.Progressive is true && !assistant) || (request.CompileOnly is true && request.Progressive is not true))
             throw new FrontendFailureException("invalid_request", "Invalid progressive rendering request.");
+        if (request.ReplyId is not null &&
+            (!(assistant || (vue && allowActor && request.ActorPluginId is not null)) ||
+             request.ReplyId is not { Length: > 0 and <= 64 } ||
+             !char.IsAsciiLetterOrDigit(request.ReplyId[0]) ||
+             request.ReplyId.Any(character =>
+                 !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_')))
+            throw new FrontendFailureException("invalid_request", "Invalid reply identity.");
+        if (request.ReplyId is null && request.ReplyOnce is not null)
+            throw new FrontendFailureException("invalid_request", "Reply hooks require a reply identity.");
+        if (request.ActorPluginId is not null &&
+            (!vue || assistant || !allowActor || request.ActorPluginId is not { Length: > 0 and <= 128 } ||
+             request.ActorPluginId.Any(character =>
+                 !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '_' and not '-')))
+            throw new FrontendFailureException("invalid_request", "Invalid actor access scope.");
+        if (request.ActorPluginId is null
+                ? request.ActorGrant is not null
+                : request.ActorGrant is not { Length: > 0 and <= 256 } ||
+                  request.ActorGrant.Any(character =>
+                      !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
+            throw new FrontendFailureException("invalid_request", "Invalid actor access grant.");
         var lifetime = Admit();
+        ReplyOnceLease? replyLease = null;
         var entered = false;
         Generation? generation = null;
         try
@@ -117,6 +141,14 @@ internal sealed class FrontendOutputRenderer(
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var operation = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken, lifetime, budget.Token);
+            if (request.ReplyId is { } replyId)
+            {
+                var scope = request.ActorPluginId is { } pluginId
+                    ? $"plugin:{pluginId}"
+                    : "assistant";
+                replyLease = await _replyOnceLedger.AcquireAsync(
+                    new ReplyOnceKey(replyId, scope), operation.Token).ConfigureAwait(false);
+            }
             await _requests.WaitAsync(operation.Token).ConfigureAwait(false);
             entered = true;
             await _startup.WaitAsync(operation.Token).ConfigureAwait(false);
@@ -139,18 +171,32 @@ internal sealed class FrontendOutputRenderer(
             var endpoint = assistant ? "assistant" : vue ? "vue" : template ? "template" : "markdown";
             using var message = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/v1/{endpoint}");
             message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", generation.Nonce);
-            message.Content = JsonContent.Create(request, FrontendJsonContext.Default.FrontendRenderMarkdown);
+            message.Content = JsonContent.Create(
+                replyLease is null ? request : request with { ReplyOnce = replyLease.Completed() },
+                FrontendJsonContext.Default.FrontendRenderMarkdown);
             using var response = await _http.SendAsync(message, requestLifetime.Token).ConfigureAwait(false);
-            if (response.StatusCode == HttpStatusCode.BadRequest)
+            if (!response.IsSuccessStatusCode)
             {
-                var failure = await response.Content.ReadFromJsonAsync(
-                    FrontendJsonContext.Default.FrontendError, requestLifetime.Token).ConfigureAwait(false);
-                throw new FrontendFailureException("invalid_request", "Invalid render input.",
-                    ValidateDiagnostics(failure?.Diagnostics, request.Source));
+                FrontendRenderFailure? failure = null;
+                try
+                {
+                    failure = await response.Content.ReadFromJsonAsync(
+                        FrontendJsonContext.Default.FrontendRenderFailure,
+                        requestLifetime.Token).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is JsonException or NotSupportedException)
+                {
+                    // A non-JSON failure body still fails the render without a completion record.
+                }
+                RecordReplyOnce(replyLease, failure?.ReplyOnce);
+                if (response.StatusCode == HttpStatusCode.BadRequest)
+                    throw new FrontendFailureException("invalid_request", "Invalid render input.",
+                        ValidateDiagnostics(failure?.Diagnostics, request.Source));
+                throw Unavailable();
             }
-            if (!response.IsSuccessStatusCode) throw Unavailable();
             var result = await response.Content.ReadFromJsonAsync(
                 FrontendJsonContext.Default.FrontendRenderedMarkdown, requestLifetime.Token).ConfigureAwait(false);
+            if (result is not null) RecordReplyOnce(replyLease, result.ReplyOnce);
             if (result is null || result.Version != 1 || result.DocumentId != request.DocumentId ||
                 result.Html is null || result.Html.Length > 4_000_000 ||
                 (template && result.Expressions is not { Length: <= 256 }))
@@ -188,12 +234,45 @@ internal sealed class FrontendOutputRenderer(
         finally
         {
             if (entered) _requests.Release();
+            replyLease?.Dispose();
             lock (_stateGate)
             {
                 if (--_queued == 0 && _closed) _drained.TrySetResult();
             }
         }
     }
+
+    private static void RecordReplyOnce(ReplyOnceLease? lease, string[]? executed)
+    {
+        if (lease is null || executed is not { Length: > 0 }) return;
+        if (executed.Length > MaximumReplyOnceExecuted ||
+            executed.Any(static key =>
+                key.Length is 0 or > 64 || !char.IsAsciiLetterOrDigit(key[0]) ||
+                key.Any(character =>
+                    !char.IsAsciiLetterOrDigit(character) &&
+                    character is not '.' and not '_' and not ':' and not '-')))
+            throw Unavailable();
+        lease.Record(executed);
+    }
+
+    internal Task<FrontendRenderedMarkdown> RenderPluginFragmentAsync(
+        string pluginId,
+        string source,
+        string? replyId,
+        string grantToken,
+        CancellationToken cancellationToken) =>
+        RenderAsync(
+            new FrontendRenderMarkdown(
+                1,
+                "plugin-ssr-fragment",
+                source,
+                Vue: new FrontendVueRequest(1, "sfc"),
+                ActorPluginId: pluginId,
+                ActorGrant: grantToken,
+                ReplyId: replyId),
+            cancellationToken,
+            vue: true,
+            allowActor: true);
 
     private async Task<Generation> AcquireGenerationAsync(CancellationToken cancellationToken)
     {

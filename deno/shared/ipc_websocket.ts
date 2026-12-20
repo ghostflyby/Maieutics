@@ -151,6 +151,7 @@ class NativeTcpWebSocket implements IpcWebSocket {
       ? undefined
       : { Authorization: `Bearer ${credential}` };
     const socket = new NativeWebSocket(`ws://${address}${path}`, { headers });
+    socket.binaryType = "arraybuffer";
     await waitForNativeOpen(socket);
     return new NativeTcpWebSocket(socket, maxMessageBytesOf(options));
   }
@@ -266,6 +267,7 @@ class NativeUnixWebSocket implements IpcWebSocket {
       proxy: { transport: "unix", path: address },
     });
     const socket = new NativeWebSocket(`ws://localhost${path}`, { client: http });
+    socket.binaryType = "arraybuffer";
     const owner = new NativeUnixWebSocket(http, socket, maxMessageBytesOf(options));
     try {
       await waitForNativeOpen(socket);

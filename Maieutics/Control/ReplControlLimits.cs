@@ -36,9 +36,24 @@ internal static class ReplControlMessageReader
 {
     private const int ReceiveBufferBytes = 64 * 1024;
 
+    internal readonly record struct ReplControlFrame(WebSocketMessageType Type, byte[] Bytes);
+
     internal static async Task<string?> ReadAsync(
         WebSocket socket,
         CancellationToken cancellationToken)
+    {
+        var frame = await ReadFrameAsync(
+            socket,
+            cancellationToken,
+            allowBinary: false).ConfigureAwait(false);
+        return frame is null ? null : Encoding.UTF8.GetString(frame.Value.Bytes);
+    }
+
+    internal static async Task<ReplControlFrame?> ReadFrameAsync(
+        WebSocket socket,
+        CancellationToken cancellationToken,
+        bool allowBinary = false,
+        int maximumBytes = ReplControlLimits.MaximumInboundMessageBytes)
     {
         using var rented = MemoryPool<byte>.Shared.Rent(ReceiveBufferBytes);
         var writer = new ArrayBufferWriter<byte>();
@@ -55,28 +70,33 @@ internal static class ReplControlMessageReader
                 return null;
             }
 
-            if (result.MessageType != WebSocketMessageType.Text)
+            if (result.MessageType != WebSocketMessageType.Text &&
+                !(allowBinary && result.MessageType == WebSocketMessageType.Binary))
             {
+                var description = allowBinary
+                    ? "control messages must be text or binary"
+                    : "control messages must be text";
                 await CloseOutputAsync(
                     socket,
                     WebSocketCloseStatus.InvalidMessageType,
-                    "control messages must be text",
+                    description,
                     cancellationToken).ConfigureAwait(false);
                 return null;
             }
 
-            if (result.Count > ReplControlLimits.MaximumInboundMessageBytes - writer.WrittenCount)
+            if (result.Count > maximumBytes - writer.WrittenCount)
             {
                 await CloseOutputAsync(
                     socket,
                     WebSocketCloseStatus.MessageTooBig,
-                    $"control message exceeds {ReplControlLimits.MaximumInboundMessageBytes} bytes",
+                    $"control message exceeds {maximumBytes} bytes",
                     cancellationToken).ConfigureAwait(false);
                 return null;
             }
 
             writer.Write(rented.Memory.Span[..result.Count]);
-            if (result.EndOfMessage) return Encoding.UTF8.GetString(writer.WrittenSpan);
+            if (result.EndOfMessage)
+                return new ReplControlFrame(result.MessageType, writer.WrittenSpan.ToArray());
         }
     }
 

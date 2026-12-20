@@ -21,6 +21,7 @@ Evolving architecture plans and historical design records stay in the repository
 
 Other active architecture notes:
 
+- [Component Actor access and reply-scoped SSR hooks](https://github.com/ghostflyby/Maieutics/blob/main/docs/component-actor-access-and-reply-once.md) — proposed changes to Actor results, render admission, cancellation, plugin grants and shared worker connections.
 - [Agent Hooks & Loop Governance Follow-Ups](https://github.com/ghostflyby/Maieutics/blob/main/docs/agent-hooks-and-loop-governance-follow-ups.md) — deferred Web/VS Code composer & `settingsSchema` form UI, dedicated continuation wire frames, legacy prompt-option override parity, and expanded runtime/real-host test coverage following the archived hooks and loop governance work.
 - [Deferred JS Actor Boundaries](https://github.com/ghostflyby/Maieutics/blob/main/docs/deferred-js-actor-boundaries.md) — confirmed deferred untrusted and Kestrel-relayed JS Actor adoption boundaries (component worker, sandboxed plugin page `iframe`, and Kestrel-relayed plugin worker ↔ frontend channels).
 - [Historical Archive](https://github.com/ghostflyby/Maieutics/blob/main/docs/archive/README.md) — completed GUI Agent design documents, migration plans, and Architecture Decision Records (ADRs 0001–0059).

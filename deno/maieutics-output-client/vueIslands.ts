@@ -11,7 +11,10 @@ export function mountVueIsland(
   http?: PluginHttpClient,
 ): VueIslandDisposer {
   if (code.length > 400_000) throw new Error("invalid_vue_component");
-  const component = new Function("Vue", "Maieutics", code)(Vue, Object.freeze({ useFetch }));
+  const component = new Function("Vue", "Maieutics", code)(
+    Vue,
+    Object.freeze({ onReplyServerOnce: () => {}, useFetch }),
+  );
   const render = Vue.shallowRef(component.render);
   let lastRender = component.render;
   if (progressive) {

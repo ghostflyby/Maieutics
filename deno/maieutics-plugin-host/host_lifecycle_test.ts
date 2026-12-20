@@ -1,6 +1,10 @@
 import { pathToFileURL } from "node:url";
 import { assertEquals, assertRejects } from "@std/assert";
 import { type PluginConfig, PluginHost } from "./host.ts";
+import {
+  decodeActorResultGraph,
+  encodeActorArguments,
+} from "../maieutics-plugin-sdk/actor_values.ts";
 
 // ADR 0035 — Service-Worker lifecycle: workers install at boot, stay running
 // while referenced, and are reclaimed after the idle grace with zero
@@ -149,19 +153,12 @@ Deno.test("an in-flight invocation pins its worker until the call settles", asyn
 
 Deno.test("an acquired Actor channel pins its provider until the holder releases it", async () => {
   await using fixture = new LifecycleFixture();
-  const provider = fixture.plugin(
-    "channel-provider",
+  const plugin = fixture.plugin(
+    "channel-owner",
     `
-    import { defineActor } from ${JSON.stringify(SDK_URL)};
+    import { capabilities, defineActor, defineDependency } from ${JSON.stringify(SDK_URL)};
     export const math = defineActor({ double: (value) => value * 2 });
-  `,
-  );
-  // No declared dependency: the provider's only reference is the acquired channel.
-  const holder = fixture.plugin(
-    "channel-holder",
-    `
-    import { capabilities, defineDependency } from ${JSON.stringify(SDK_URL)};
-    const remote = defineDependency(${JSON.stringify(provider.workers[0].specifier)});
+    const remote = defineDependency("@maieutics/channel-owner/main");
     export const hook = defineExtensionPoint("ToolPreInvoke", {
       async handler({ hold }) {
         await hold(await remote.math.double(21));
@@ -172,15 +169,15 @@ Deno.test("an acquired Actor channel pins its provider until the holder releases
         return { action: "pass" };
       },
     });
-  `,
+    `,
   );
-  const host = fixture.start([provider, holder]);
+  const host = fixture.start([plugin]);
   host.setCapabilityCaller(() => Promise.resolve({ status: "ok", value: null }));
   await host.startAll();
 
   const opened = Promise.withResolvers<number>();
   const release = Promise.withResolvers<void>();
-  const call = host.invoke("channel-holder", "./main", "ToolPreInvoke", {
+  const call = host.invoke("channel-owner", "./main", "ToolPreInvoke", {
     hold: (value: number) => {
       opened.resolve(value);
       return release.promise;
@@ -194,7 +191,7 @@ Deno.test("an acquired Actor channel pins its provider until the holder releases
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("Actor channel did not acquire or release")), 15_000);
   });
-  const providerState = () => host.states().find(({ pluginId }) => pluginId === provider.id)?.state;
+  const providerState = () => host.states().find(({ pluginId }) => pluginId === plugin.id)?.state;
   let settled = false;
   try {
     assertEquals(
@@ -345,4 +342,34 @@ Deno.test("stop cascades to dependents and an upsert reload restarts the closure
     action: string;
   };
   assertEquals(decision.action, "pass");
+});
+
+Deno.test("the host actor bridge releases its temporary actor reference", async () => {
+  await using fixture = new LifecycleFixture();
+  const plugin = fixture.plugin(
+    "bridge-owner",
+    `
+    import { defineActor } from ${JSON.stringify(SDK_URL)};
+    export const math = defineActor({ double: (value) => value * 2 });
+    `,
+  );
+  const host = fixture.start([plugin]);
+  await host.startAll();
+  const argumentsGraph = encodeActorArguments([21]);
+  const value = await host.invoke("bridge-owner", "./main", "__maieuticsActorCall", {
+    specifier: "@maieutics/bridge-owner/main",
+    actor: "math",
+    method: "double",
+    argumentsGraph,
+    argumentCount: 1,
+    callId: "bridge-call",
+  });
+  assertEquals(decodeActorResultGraph(value), 42);
+  const at = Date.now();
+  await host.reclaimIdleWorkers(at);
+  await host.reclaimIdleWorkers(at + IDLE_GRACE);
+  assertEquals(
+    host.states().find((state) => state.pluginId === "bridge-owner")?.state,
+    "stopped",
+  );
 });

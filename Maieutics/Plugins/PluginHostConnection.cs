@@ -90,12 +90,17 @@ internal sealed class PluginHostConnection(ILogger logger)
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ExtensionCallOutcome>> _pendingInvokes =
         new(StringComparer.Ordinal);
 
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<ActorCallOutcome>> _pendingActorInvokes =
+        new(StringComparer.Ordinal);
+
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ReplDeriveOutcome>> _pendingDerives =
         new(StringComparer.Ordinal);
 
     private const int OutboundCapacity = 512;
 
-    private Channel<byte[]>? _outbound;
+    private Channel<OutboundFrame>? _outbound;
+
+    private readonly record struct OutboundFrame(WebSocketMessageType Type, byte[] Bytes);
 
     internal Task HostConnectionReleased
     {
@@ -184,6 +189,79 @@ internal sealed class PluginHostConnection(ILogger logger)
         finally
         {
             _pendingInvokes.TryRemove(KeyValuePair.Create(correlationId, tcs));
+        }
+    }
+
+    internal async Task<ActorCallOutcome> InvokeActorAsync(
+        string pluginId,
+        string exportName,
+        string specifier,
+        string actor,
+        string method,
+        int argumentCount,
+        byte[] argumentsGraph,
+        string callId,
+        CancellationToken cancellationToken,
+        CancellationTokenSource lifetime)
+    {
+        var socket = Socket;
+        var correlationId = Guid.NewGuid().ToString("N");
+        var tcs = new TaskCompletionSource<ActorCallOutcome>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingActorInvokes[correlationId] = tcs;
+        try
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
+            budget.CancelAfter(CallWaitBudget(TimeSpan.FromSeconds(30)));
+            await using var registration = budget.Token.Register(
+                static state => (state as TaskCompletionSource<ActorCallOutcome>)?.TrySetCanceled(),
+                tcs);
+            var frame = ActorWireProtocol.Encode(
+                new ActorWireHeader(
+                    Version: ActorWireProtocol.Version,
+                    Type: ActorWireProtocol.InvokeType,
+                    CorrelationId: correlationId,
+                    PluginId: pluginId,
+                    ExportName: exportName,
+                    Specifier: specifier,
+                    Actor: actor,
+                    Method: method,
+                    CallId: callId,
+                    ArgumentCount: argumentCount),
+                argumentsGraph);
+            var delivered = await PushBinaryAsync(
+                socket ?? throw new InvalidOperationException("The plugin host is not connected."),
+                frame,
+                budget.Token).ConfigureAwait(false);
+            if (!delivered)
+                return ActorCallOutcome.Error(
+                    "plugin_unavailable",
+                    "The plugin host connection is not available.");
+            return await tcs.Task.WaitAsync(budget.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+            await RequestCallCancellationAsync(socket, lifetime, pluginId, exportName, callId)
+                .ConfigureAwait(false);
+            return ActorCallOutcome.Error(
+                "plugin_unavailable",
+                "The plugin host stopped before the call completed.");
+        }
+        catch (ObjectDisposedException)
+        {
+            return ActorCallOutcome.Error(
+                "plugin_unavailable",
+                "The plugin host stopped before the call completed.");
+        }
+        catch (OperationCanceledException)
+        {
+            await RequestCallCancellationAsync(socket, lifetime, pluginId, exportName, callId)
+                .ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            _pendingActorInvokes.TryRemove(KeyValuePair.Create(correlationId, tcs));
         }
     }
 
@@ -287,7 +365,8 @@ internal sealed class PluginHostConnection(ILogger logger)
     }
 
     internal async Task AttachAsync(WebSocket socket, CancellationToken cancellationToken,
-        CancellationToken generation, Func<bool> isCurrent, Action<string> handle, Action release)
+        CancellationToken generation, Func<bool> isCurrent, Action<string> handle, Action release,
+        Action<byte[]>? handleBinary = null)
     {
         using var receive = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation);
         bool refused;
@@ -309,7 +388,7 @@ internal sealed class PluginHostConnection(ILogger logger)
                 // serialized through this bounded channel instead of concurrent direct
                 // sends, which would fault with "already one outstanding send" the
                 // moment a capability reply raced a hook request.
-                _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(OutboundCapacity)
+                _outbound = Channel.CreateBounded<OutboundFrame>(new BoundedChannelOptions(OutboundCapacity)
                 {
                     SingleReader = true,
                     SingleWriter = false,
@@ -335,13 +414,20 @@ internal sealed class PluginHostConnection(ILogger logger)
         {
             while (socket.State == WebSocketState.Open)
             {
-                var text = await ReplControlMessageReader
-                    .ReadAsync(socket, receive.Token)
+                var frame = await ReplControlMessageReader
+                    .ReadFrameAsync(
+                        socket,
+                        receive.Token,
+                        allowBinary: true,
+                        ActorWireProtocol.MaximumFrameBytes)
                     .ConfigureAwait(false);
-                if (text is null) break;
+                if (frame is null) break;
                 if (generation.IsCancellationRequested || !isCurrent()) break;
 
-                handle(text);
+                if (frame.Value.Type == WebSocketMessageType.Text)
+                    handle(Encoding.UTF8.GetString(frame.Value.Bytes));
+                else
+                    handleBinary?.Invoke(frame.Value.Bytes);
             }
         }
         catch (OperationCanceledException) when (generation.IsCancellationRequested)
@@ -419,17 +505,17 @@ internal sealed class PluginHostConnection(ILogger logger)
     /// loop and the disconnect path takes over.</summary>
     private async Task WriteOutboundAsync(
         WebSocket socket,
-        Channel<byte[]> channel,
+        Channel<OutboundFrame> channel,
         CancellationToken cancellationToken)
     {
         try
         {
-            await foreach (var payload in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (var frame in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
                 using var sendBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 sendBudget.CancelAfter(TimeSpan.FromSeconds(15));
                 await socket
-                    .SendAsync(payload, WebSocketMessageType.Text, true, sendBudget.Token)
+                    .SendAsync(frame.Bytes, frame.Type, true, sendBudget.Token)
                     .ConfigureAwait(false);
             }
         }
@@ -512,9 +598,26 @@ internal sealed class PluginHostConnection(ILogger logger)
 
     private void CompletePending(ReplEnvelope envelope)
     {
-        if (envelope.CorrelationId is not { } correlationId ||
-            !_pendingInvokes.TryRemove(correlationId, out var completion))
+        if (envelope.CorrelationId is not { } correlationId) return;
+
+        if (envelope.Type == ReplMessageType.HostInvokeError &&
+            _pendingActorInvokes.TryRemove(correlationId, out var actorFailure))
+        {
+            var failure = ParsePayload<HostInvokeErrorPayload>(envelope);
+            actorFailure.TrySetResult(ActorCallOutcome.Error(
+                failure?.Code ?? "host_invoke_failed",
+                failure?.Message ?? "the extension failed"));
             return;
+        }
+        if (envelope.Type == ReplMessageType.HostInvokeResult &&
+            _pendingActorInvokes.TryRemove(correlationId, out var wrongActorResult))
+        {
+            wrongActorResult.TrySetResult(ActorCallOutcome.Error(
+                "actor_result_encoding",
+                "The Actor result was not encoded natively."));
+            return;
+        }
+        if (!_pendingInvokes.TryRemove(correlationId, out var completion)) return;
 
         if (envelope.Type == ReplMessageType.HostInvokeResult)
         {
@@ -534,9 +637,37 @@ internal sealed class PluginHostConnection(ILogger logger)
             if (_pendingInvokes.TryRemove(entry))
                 entry.Value.TrySetResult(ExtensionCallOutcome.Error("host_disconnected", message));
 
+        foreach (var entry in _pendingActorInvokes)
+            if (_pendingActorInvokes.TryRemove(entry))
+                entry.Value.TrySetResult(ActorCallOutcome.Error("host_disconnected", message));
+
         foreach (var entry in _pendingDerives)
             if (_pendingDerives.TryRemove(entry))
                 entry.Value.TrySetResult(ReplDeriveOutcome.DeriveFailed(message));
+    }
+
+    internal void HandleBinaryMessage(byte[] bytes)
+    {
+        if (!ActorWireProtocol.TryDecode(bytes, out var header, out var payload) || header is null) return;
+        if (header.Type != ActorWireProtocol.InvokeResultType ||
+            header.CorrelationId is not { } correlationId ||
+            !_pendingActorInvokes.TryRemove(correlationId, out var completion))
+            return;
+        if (header.Kind == "void")
+        {
+            completion.TrySetResult(payload.Length == 0
+                ? ActorCallOutcome.Result("void", null)
+                : ActorCallOutcome.Error("actor_result_encoding", "A void Actor result carried a value."));
+            return;
+        }
+        if (header.Kind == "value" && payload.Length is > 0 and <= ActorWireProtocol.MaximumValueGraphBytes)
+        {
+            completion.TrySetResult(ActorCallOutcome.Result("value", payload));
+            return;
+        }
+        completion.TrySetResult(ActorCallOutcome.Error(
+            "actor_result_encoding",
+            "Malformed Actor result."));
     }
 
     internal static T? ParsePayload<T>(ReplEnvelope envelope)
@@ -583,7 +714,26 @@ internal sealed class PluginHostConnection(ILogger logger)
     internal async Task<bool> PushAsync(WebSocket socket, ReplEnvelope envelope, CancellationToken cancellationToken)
     {
         var json = JsonSerializer.Serialize(envelope, ReplControlJsonContext.Default.ReplEnvelope);
-        ChannelWriter<byte[]>? writer;
+        return await EnqueueAsync(
+            socket,
+            new OutboundFrame(WebSocketMessageType.Text, Encoding.UTF8.GetBytes(json)),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    internal Task<bool> PushBinaryAsync(WebSocket socket, byte[] frame, CancellationToken cancellationToken)
+    {
+        return EnqueueAsync(
+            socket,
+            new OutboundFrame(WebSocketMessageType.Binary, frame),
+            cancellationToken);
+    }
+
+    private async Task<bool> EnqueueAsync(
+        WebSocket socket,
+        OutboundFrame frame,
+        CancellationToken cancellationToken)
+    {
+        ChannelWriter<OutboundFrame>? writer;
         lock (_gate)
         {
             // Same lock as the capture: the frame is enqueued only while the connection it
@@ -603,7 +753,7 @@ internal sealed class PluginHostConnection(ILogger logger)
         {
             // Bounded with backpressure: a host that stops reading applies pressure to the
             // enqueueing callers instead of growing the queue without bound.
-            await writer.WriteAsync(Encoding.UTF8.GetBytes(json), cancellationToken).ConfigureAwait(false);
+            await writer.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
             return true;
         }
         catch (ChannelClosedException)

@@ -1,7 +1,14 @@
 import { assertEquals, assertRejects } from "@std/assert";
-import { connectChannel, PayloadCodecRegistry } from "./actor-runtime/codec.ts";
+import {
+  CODEC_PLACEHOLDER_KEY,
+  connectChannel,
+  type ControlFrame,
+  type DecodeContext,
+  dispatchControlFrame,
+  PayloadCodecRegistry,
+} from "./actor-runtime/codec.ts";
 import { RemoteError } from "./actor-runtime/mod.ts";
-import { createRefRpc } from "./actor_ref.ts";
+import { actorRefCodec, createRefRpc, setSpecifierAcquire } from "./actor_ref.ts";
 
 Deno.test("reference calls correlate out-of-order replies and preserve remote errors", async () => {
   const { port1, port2 } = new MessageChannel();
@@ -119,3 +126,39 @@ for (const failure of ["disposed stub", "closed registry"]) {
     }
   });
 }
+
+Deno.test("a denied pending actor reference rejects every later call", async () => {
+  const registry = new PayloadCodecRegistry();
+  setSpecifierAcquire(() => {});
+  try {
+    const proxy = actorRefCodec.decode(
+      {
+        [CODEC_PLACEHOLDER_KEY]: actorRefCodec.tag,
+        refId: "denied-ref",
+        specifier: "jsr:@example/math",
+      } as never,
+      { registry } as unknown as DecodeContext,
+    ) as unknown as {
+      call(): Promise<unknown>;
+      dispose(): Promise<void>;
+    };
+    const first = proxy.call();
+    dispatchControlFrame(
+      {
+        type: "__ref-denied",
+        refId: "denied-ref",
+        code: "actor_forbidden",
+      } as unknown as ControlFrame,
+    );
+    await assertRejects(() => first, Error, "Actor access is not approved for this plugin.");
+    const second = proxy.call();
+    const outcome = await Promise.race([
+      second.then(() => "resolved", () => "rejected"),
+      new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 100)),
+    ]);
+    assertEquals(outcome, "rejected");
+    await proxy.dispose();
+  } finally {
+    setSpecifierAcquire(undefined);
+  }
+});

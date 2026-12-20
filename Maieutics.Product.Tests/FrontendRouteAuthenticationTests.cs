@@ -6,6 +6,7 @@ using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Commands;
 using Maieutics.Frontend;
+using Maieutics.Plugins;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -34,11 +35,142 @@ public sealed class FrontendRouteAuthenticationTests
     private sealed class PageSurface(string url) : IFrontendPluginSurface
     {
         public bool Approved { get; set; } = true;
+        public FrontendPluginSsrFragment? Fragment { get; set; }
+        public FrontendPluginActorResult ActorResult { get; set; } = new("void", null);
         public FrontendPluginGateway? GetHttpGateway() => null;
         public IReadOnlyList<FrontendPluginSurfaceEntry> GetPluginSurfaces() =>
             [new("demo", "Demo", Approved ? "Approved" : "PendingApproval", null, null, url)];
+        public Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
+            string pluginId,
+            string fragmentName,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName ? Fragment : null);
+        public Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
+            string pluginId,
+            string fragmentName,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(pluginId == "demo" && Fragment?.Name == fragmentName && Fragment is { } fragment
+                ? new FrontendPluginSsrFragmentGrant("test-grant", fragment.Source)
+                : null);
+        public Task<FrontendPluginActorResult> InvokePluginActorAsync(
+            string grantToken,
+            string routePluginId,
+            string specifier,
+            string actor,
+            string method,
+            int argumentCount,
+            byte[] argumentsGraph,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(grantToken == "test-grant" && routePluginId == "demo"
+                ? ActorResult
+                : new FrontendPluginActorResult("void", null));
         public ValueTask PublishUiFormAsync(string pluginId, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
+    }
+
+    private static ByteArrayContent ActorCallContent()
+    {
+        var body = ActorWireProtocol.Encode(
+            new ActorWireHeader(
+                ActorWireProtocol.Version,
+                Type: ActorWireProtocol.CallType,
+                Specifier: "@acme/demo",
+                Actor: "ui",
+                Method: "double",
+                ArgumentCount: 1),
+            [1, 2, 3]);
+        var content = new ByteArrayContent(body);
+        content.Headers.ContentType = new MediaTypeHeaderValue(ActorWireProtocol.CallContentType);
+        return content;
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PluginSsrFragmentRouteRequiresAuthenticationAndServesDeclaredSource()
+    {
+        var surface = new PageSurface("http://127.0.0.1:1/")
+        {
+            Fragment = new FrontendPluginSsrFragment("card", "export default 1;"),
+        };
+        await using var fixture = await FrontendFixture.StartAsync(TestContext.Current.CancellationToken, surface);
+        using var client = fixture.Client;
+        using var anonymous = await client.GetAsync("/v1/plugins/demo/ssr-fragments/card", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        using var response = await client.GetAsync(
+            "/v1/plugins/demo/ssr-fragments/card",
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/plain", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("export default 1;", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PluginActorRouteReturnsTheHostInvocationValue()
+    {
+        var surface = new PageSurface("http://127.0.0.1:1/")
+        {
+            ActorResult = new FrontendPluginActorResult("value", [1, 2, 3]),
+        };
+        await using var fixture = await FrontendFixture.StartAsync(TestContext.Current.CancellationToken, surface);
+        using var client = fixture.Client;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        client.DefaultRequestHeaders.Add(PluginFragmentRenderer.ActorGrantHeader, "test-grant");
+        using var content = ActorCallContent();
+        using var response = await client.PostAsync(
+            "/v1/plugins/demo/actor-calls", content, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(ActorWireProtocol.TryDecode(
+            await response.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken),
+            out var resultHeader,
+            out var resultPayload));
+        Assert.Equal(ActorWireProtocol.ResultType, resultHeader?.Type);
+        Assert.Equal("value", resultHeader?.Kind);
+        Assert.Equal(new byte[] { 1, 2, 3 }, resultPayload);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PluginActorRouteRejectsTheLegacyJsonCallBody()
+    {
+        await using var fixture = await FrontendFixture.StartAsync(
+            TestContext.Current.CancellationToken,
+            new PageSurface("http://127.0.0.1:1/") { ActorResult = new("value", [1]) });
+        using var client = fixture.Client;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        client.DefaultRequestHeaders.Add(PluginFragmentRenderer.ActorGrantHeader, "test-grant");
+        using var content = JsonContent.Create(new
+        {
+            specifier = "@acme/demo",
+            actor = "ui",
+            method = "double",
+            args = new[] { 21 },
+        });
+        using var response = await client.PostAsync(
+            "/v1/plugins/demo/actor-calls", content, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(
+            "invalid_request",
+            (await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+            .GetProperty("code").GetString());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task PluginActorRouteRequiresAFragmentGrant()
+    {
+        await using var fixture = await FrontendFixture.StartAsync(
+            TestContext.Current.CancellationToken,
+            new PageSurface("http://127.0.0.1:1/") { ActorResult = new("value", [1]) });
+        using var client = fixture.Client;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Token);
+        using var content = ActorCallContent();
+        using var response = await client.PostAsync(
+            "/v1/plugins/demo/actor-calls", content, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(
+            "actor_grant_required",
+            (await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken))
+            .GetProperty("code").GetString());
     }
 
     [Fact(Timeout = 60_000)]

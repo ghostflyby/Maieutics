@@ -169,6 +169,17 @@ const disposeIsland = await components.mount(element, verifiedCompiledCode, unde
 // On plugin host-context close: http.dispose(). This aborts every request in the client.
 ```
 
+`ComponentGrant.actor` is the optional host-issued `ComponentActorAccess` scope for a plugin
+component. The worker exposes it through the compiler-linked `importActor` helper; the host selects
+the plugin principal and permission check. Without this grant every actor lookup rejects. The Web
+and VS Code conversation mounts do not create plugin-scoped grants; this is the low-level API for a
+plugin component host. `ComponentActorAccess.call(request, signal)` receives validated
+`argumentsGraph` bytes and returns an encoded result graph. The signal is aborted when the current
+mount generation ends. The component worker encodes before the private MessagePort hop and decodes
+only after the hop, so binary views, maps, sets, dates, `Error` properties, cycles and shared
+references survive without a JSON or structured-clone value conversion. An explicit `null` remains
+distinct from `undefined` for an omitted result.
+
 An explicitly compiled component uses the virtual import linked by the kernel compiler:
 
 ```vue

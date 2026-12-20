@@ -1001,6 +1001,47 @@ public sealed class PluginManifestTests
         Assert.True(mcp.DeclarationInterpolation, "the data path joins the interpolation parity");
     }
 
+    [Fact]
+    public void LoadsSsrFragmentsWithinThePluginRoot()
+    {
+        var descriptor = LoadPlugin(
+            """
+            { "name": "@maieutics/example", "version": "0.1.0" }
+            """,
+            """
+            { "ssrFragments": { "card": "./ui/card.js", "panel": "ui/panel.mjs" } }
+            """);
+
+        Assert.Equal(["card", "panel"], descriptor.SsrFragments.Select(fragment => fragment.Name));
+        Assert.EndsWith("/ui/card.js", descriptor.SsrFragments[0].EntryUrl);
+        Assert.EndsWith("/ui/panel.mjs", descriptor.SsrFragments[1].EntryUrl);
+    }
+
+    [Fact]
+    public void RejectsSsrFragmentsWhosePathEscapesThePluginRoot()
+    {
+        var directory = CreatePluginDirectory(
+            """{ "name": "@maieutics/example", "version": "0.1.0" }""",
+            """{ "ssrFragments": { "card": "../escape.js" } }""");
+
+        Assert.False(PluginManifest.TryLoad(directory, out _, out var error));
+        Assert.Contains("escapes the plugin root", error);
+    }
+
+    [Theory]
+    [InlineData("""{ "ssrFragments": [] }""")]
+    [InlineData("""{ "ssrFragments": { "Card": "ui/card.js" } }""")]
+    [InlineData("""{ "ssrFragments": { "card": 1 } }""")]
+    public void RejectsMalformedSsrFragmentDeclarations(string manifest)
+    {
+        var directory = CreatePluginDirectory(
+            """{ "name": "@maieutics/example", "version": "0.1.0" }""",
+            manifest);
+
+        Assert.False(PluginManifest.TryLoad(directory, out _, out var error));
+        Assert.Contains("ssrFragments", error);
+    }
+
     private static PluginDescriptor LoadPlugin(string denoJson, string? maieuticsJson)
     {
         if (PluginManifest.TryLoad(

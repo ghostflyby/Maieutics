@@ -13,7 +13,7 @@ This reference documents the complete public plugin contract supported by the Ma
 
 A Maieutics plugin is a directory containing a `maieutics.json` manifest and an optional `deno.json` package file.
 
-- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `capabilities`, `extensions`, `inspections`, `settingsSchema`, `toolResultTransformFailurePolicy`, `triggers`, `dependencies`, and `isolation`.
+- **`maieutics.json`** (authoritative plugin declaration): declares worker entrypoints, data entrypoints (`mcp`, `ui`), `ssrFragments`, `capabilities`, `extensions`, `inspections`, `settingsSchema`, `toolResultTransformFailurePolicy`, `triggers`, `dependencies`, and `isolation`.
 - **`deno.json`** (package metadata and Deno runtime permissions): declares `name`, `imports`, and `permissions.default` (`env`, `net`, `read`, `write`, `run`, `ffi`, `sys`, `import`). Exports in `deno.json` never start workers; only `maieutics.json` entrypoints do.
 - **Namespace**: Third-party plugin directory names cannot use the reserved `builtin:` prefix. Built-in plugins materialized by the kernel carry `builtin:<id>` identifiers (`builtin:agents-md`, `builtin:output-target`, `builtin:compaction`, `builtin:session-title`, `builtin:subagent-profiles`).
 - **Approval & fingerprinting**: Every non-empty declaration enters `PluginDeclarationFingerprint`. Third-party plugins start in `PendingApproval` until approved via `%plugin approve <id>` (or the management UI). Any change to entrypoints, capabilities, extensions, inspections, settingsSchema, toolResultTransformFailurePolicy, MCP servers, or Deno permissions changes the fingerprint and requires re-approval. Use `%plugin list`, `%plugin review <id>`, and `%plugin revoke <id>` to inspect or withdraw access.
@@ -66,6 +66,9 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
     "additionalProperties": false
   },
   "dependencies": [],
+  "ssrFragments": {
+    "card": "./ui/card.vue"
+  },
   "isolation": "worker",
   "triggers": []
 }
@@ -88,6 +91,7 @@ A Maieutics plugin is a directory containing a `maieutics.json` manifest and an 
 | `toolResultTransformFailurePolicy` | `"failOpen" \| "failClosed"` | Per-plugin transform failure handling. `failOpen` (default) keeps the last valid envelope; `failClosed` replaces output with a bounded status-preserving withheld envelope. |
 | `settingsSchema` | `object` | Optional bounded JSON Schema subset for declarative plugin settings: object/array/string/number/integer/boolean/null, properties, required, additionalProperties, items, default, enum, minimum, maximum, maxLength, description, title, writeOnly. Defaults fill missing keys, invalid settings fall back with diagnostics, and `writeOnly` values stay available to the worker but are masked from management/status snapshots. |
 | `dependencies` | `string[]` | Declared plugin package dependencies for cross-plugin Actor/service interop. |
+| `ssrFragments` | `Record<string, string>` | Named SSR Vue components at plugin-root-relative paths. The host exposes only declared files, for approved plugins, and includes the declaration in the approval fingerprint. |
 | `isolation` | `string` | Worker isolation mode. |
 | `triggers` | `object[]` | Declarative activation triggers. |
 
@@ -189,6 +193,62 @@ export const editDoc = defineTool({
 - **Actors**: `defineActor`, `defineDependency`, `depActor`, `defineService`, `defineServiceExtensionPoint`.
 - **Reactive collections**: `collection`, `provide`, `unprovide`, `snapshot`, `subscribe`, `values`, `providerCount`, `markCollectionStream`.
 - **Reactivity primitives**: `ref`, `shallowRef`, `reactive`, `shallowReactive`, `readonly`, `shallowReadonly`, `computed`, `watch`, `effectScope`, `onScopeDispose`.
+
+Actor acquisition is checked by plugin principal: actors owned by the requesting plugin are always allowed, while actors owned by another plugin require that plugin in the requester's declared `dependencies`. The dependency list is part of the plugin approval fingerprint.
+
+Declared `ssrFragments` are served only to authenticated frontend requests:
+`GET /v1/plugins/{pluginId}/ssr-fragments/{fragmentName}` returns the declared source and
+`POST /v1/plugins/{pluginId}/ssr-fragments/{fragmentName}/render` returns a rendered
+`FrontendRenderedMarkdown` response for an approved, enabled plugin. That render receives a
+host-issued `importActor` closure. An SSR
+component imports it from `@maieutics/output-client` and names an actor as
+`"<module specifier>#<actor export>"`:
+
+```ts
+import { importActor } from "@maieutics/output-client";
+
+const ui = importActor<typeof pluginUi>("@acme/my-plugin/main#pluginUi");
+const card = await ui.loadCard("demo");
+```
+
+The actor surface resolves under the fragment's plugin principal through the worker host bridge;
+components cannot pass a plugin id. The fragment render request may include a JSON body
+`{"replyId":"..."}`; the host then supplies the matching reply-once ledger, so an SSR callback may
+use `importActor`. Reply-once completions are scoped to that plugin principal and reply; assistant
+replies keep a separate scope. A callback that completes before rendering fails is still recorded.
+A browser plugin host that creates a plugin-scoped `ComponentGrant` can pass
+`ComponentGrant.actor`; ordinary conversation mounts create no such grant.
+
+Actor arguments and results use the shared bounded binary graph codec on native binary frames.
+The renderer posts an `application/vnd.maieutics.actor-call-v1` body to
+`/v1/plugins/{pluginId}/actor-calls` and receives an `application/vnd.maieutics.actor-result-v1`
+response. The kernel and plugin host exchange `host.actorInvoke` and `host.actorResult` binary
+WebSocket frames. Every frame is a four-byte big-endian header length, a small UTF-8 JSON
+metadata header for routing and correlation, and the binary graph payload. JSON carries no
+values, and there is no Base64 fallback.
+
+The graph includes `Uint8Array`, `ArrayBuffer` and typed views, `Map`, `Set`, `Date`, `RegExp`,
+errors, `BigInt`, cycles and shared references. A result's `kind` distinguishes a method that
+returned no value (`void`, with an empty payload) from an explicit `null` or any other value.
+Worker boundaries encode arguments and results before crossing and decode them only in the target
+realm, so these values do not pass through structured clone in their decoded form. The host route
+and plugin-host control layer forward the graph bytes without decoding or re-encoding them.
+Functions, symbols, promises, arbitrary class instances and Actor references are rejected before
+dispatch or result encoding, and the hook does not record a completion for a rejected call.
+`importActor<typeof pluginUi>(...)` projects callable members to asynchronous methods. Rejected
+component Actor calls retain a stable `Error.code` such as `actor_grant_invalid`,
+`actor_invalid_argument` or `actor_result_encoding`.
+
+Fragment rendering requires a short-lived kernel-issued grant bound to the approved plugin
+declaration, fragment, active plugin generation and permitted targets (the plugin's own workers and
+its approved direct dependencies). The grant stays in the renderer adapter; the
+`/v1/plugins/{pluginId}/actor-calls` route requires it in addition to frontend authentication. It
+is revoked when the render ends and becomes stale on reload, disablement or approval withdrawal.
+A single-worker plugin uses that worker as the requester; a multi-worker plugin has no implicit
+Actor requester and remains unavailable until an explicit, approved requester declaration exists.
+Actor calls are bounded by the render budget and the mount lifetime; cancellation is cooperative
+and an accepted method cannot be undone. Retrying an unknown Actor outcome can repeat side
+effects, so persistent mutations should use a business-level idempotency key.
 
 ---
 

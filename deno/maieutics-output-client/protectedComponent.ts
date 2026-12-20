@@ -1,6 +1,21 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 import { serveComponentFetch } from "./componentFetch.ts";
+import {
+  type ActorConnection,
+  createActorConnection,
+  fromMessagePort,
+} from "../maieutics-plugin-sdk/actor-runtime/browser.ts";
+import { ACTOR_WIRE_MAX_FRAME_BYTES } from "../maieutics-plugin-sdk/actor_wire.ts";
+import {
+  type ActorCallReply,
+  type ActorCallRequest,
+  ActorResultDecodingError,
+  type ActorResultGraph,
+  isActorCallRequest,
+  isActorResultGraph,
+  serializeActorError,
+} from "../maieutics-plugin-sdk/actor_result.ts";
 import type { PluginHttpClient, VueIslandDisposer } from "./types.d.ts";
 
 /** Only the host selects a plugin mount and the context shared with it. */
@@ -8,10 +23,23 @@ export interface ComponentGrant {
   readonly http: PluginHttpClient;
   readonly sessionId?: string;
   readonly theme?: "light" | "dark" | "high-contrast";
+  readonly actor?: ComponentActorAccess;
+}
+
+/** Host-issued actor lookup scope for one plugin component mount. Arguments and results
+ * cross this API as binary-graph bytes without a JSON or structured-clone value conversion. */
+export interface ComponentActorAccess {
+  call(request: ActorCallRequest, signal?: AbortSignal): Promise<ActorResultGraph>;
+}
+
+interface ComponentActorRpc {
+  plugin: {
+    invoke(request: ActorCallRequest): Promise<ActorCallReply>;
+  };
 }
 
 export interface ComponentChannel {
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
   terminate(): void;
   onmessage: ((event: MessageEvent) => void) | null;
   onmessageerror: ((event: MessageEvent) => void) | null;
@@ -182,6 +210,7 @@ export class ProtectedComponents {
     let eventLifetime = new AbortController();
     let deadline: ReturnType<typeof setTimeout> | undefined,
       heartbeat: ReturnType<typeof setInterval> | undefined;
+    let actorConnection: ActorConnection<ComponentActorRpc> | undefined;
     const pending = new Map<number, { resolve(): void; reject(error: Error): void }>();
     const stopWorker = () => {
       generation++;
@@ -190,6 +219,9 @@ export class ProtectedComponents {
       clearTimeout(deadline);
       clearInterval(heartbeat);
       eventLifetime.abort();
+      actorConnection?.close();
+      if (actorConnection !== undefined) void actorConnection.completion.catch(() => {});
+      actorConnection = undefined;
       for (const entry of pending.values()) entry.reject(new Error("component_stopped"));
       pending.clear();
       nodes.clear();
@@ -248,7 +280,7 @@ export class ProtectedComponents {
       }, { signal: joined });
       container.append(notice, retry);
     };
-    const request = (value: Record<string, unknown>) => {
+    const request = (value: Record<string, unknown>, transfer?: Transferable[]) => {
       if (!worker || joined.aborted) return Promise.reject(new Error("component_closed"));
       if (pending.size >= 64) {
         fail();
@@ -258,7 +290,7 @@ export class ProtectedComponents {
       const result = Promise.withResolvers<void>();
       pending.set(id, result);
       if (pending.size === 1) deadline = setTimeout(fail, 1500);
-      worker.postMessage({ ...value, id, version: 1 });
+      worker.postMessage({ ...value, id, version: 1 }, transfer);
       return result.promise;
     };
     const start = async () => {
@@ -272,7 +304,49 @@ export class ProtectedComponents {
       nodes = new Map([[0, staging]]);
       eventLifetime = new AbortController();
       worker = this.open();
+      const actorLifetime = eventLifetime;
       const serve = serveComponentFetch(grant?.http, eventLifetime.signal);
+      const actorGrant = grant?.actor;
+      const channel = actorGrant === undefined ? undefined : new MessageChannel();
+      if (channel !== undefined && actorGrant !== undefined) {
+        const connection = createActorConnection<ComponentActorRpc>(
+          fromMessagePort(channel.port1, {
+            peerLimits: { maxFrameBytes: ACTOR_WIRE_MAX_FRAME_BYTES },
+          }),
+          {
+            actors: {
+              plugin: {
+                invoke: async (request) => {
+                  if (!isActorCallRequest(request)) {
+                    return {
+                      ok: false,
+                      error: { code: "invalid_actor_call", message: "invalid_actor_call" },
+                    };
+                  }
+                  try {
+                    const result = await actorGrant.call(request, actorCallSignal);
+                    if (!isActorResultGraph(result)) throw new ActorResultDecodingError();
+                    return { ok: true, result };
+                  } catch (error) {
+                    return { ok: false, error: serializeActorError(error) };
+                  }
+                },
+              },
+            },
+            maxPendingCalls: 8,
+          },
+        );
+        const actorCallSignal = AbortSignal.any([actorLifetime.signal, connection.signal]);
+        actorConnection = connection;
+        void connection.ready.catch(() => {
+          if (!actorLifetime.signal.aborted) fail();
+        });
+        void connection.closed.then(() => {
+          if (actorLifetime.signal.aborted) return;
+          fail();
+        });
+        void connection.completion.catch(() => {});
+      }
       worker.onerror = (event) => {
         event.preventDefault();
         fail();
@@ -420,12 +494,16 @@ export class ProtectedComponents {
           fail();
         }
       };
-      await request({
-        type: "mount",
-        code,
-        setupKey: progressive?.setupKey,
-        context: grant && { sessionId: grant.sessionId, theme: grant.theme },
-      });
+      await request(
+        {
+          type: "mount",
+          code,
+          setupKey: progressive?.setupKey,
+          context: grant && { sessionId: grant.sessionId, theme: grant.theme },
+          ...(channel === undefined ? {} : { actorPort: channel.port2 }),
+        },
+        channel === undefined ? undefined : [channel.port2],
+      );
       if (current !== generation || joined.aborted) return;
       heartbeat = setInterval(() => {
         messageCount = 0;

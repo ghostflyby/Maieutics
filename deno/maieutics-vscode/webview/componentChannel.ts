@@ -11,8 +11,9 @@ export function componentChannel(source: string, nonce: string): ComponentChanne
   const { port1, port2 } = new MessageChannel();
   let closed = false;
   const channel: ComponentChannel = {
-    postMessage(message) {
-      port1.postMessage(message);
+    postMessage(message, transfer) {
+      if (transfer === undefined) port1.postMessage(message);
+      else port1.postMessage(message, transfer);
     },
     onmessage: null,
     onmessageerror: null,
@@ -38,7 +39,7 @@ export function componentChannel(source: string, nonce: string): ComponentChanne
       const worker = new Worker(url);
       worker.onmessage = event => port.postMessage(event.data, [...event.ports]);
       worker.onerror = worker.onmessageerror = () => port.postMessage({type:"failed",version:1});
-      port.onmessage = event => worker.postMessage(event.data);
+      port.onmessage = event => worker.postMessage(event.data, [...event.ports]);
       addEventListener("pagehide", () => { worker.terminate(); URL.revokeObjectURL(url); }, {once:true});
     }, {once:true});
     </script>`;

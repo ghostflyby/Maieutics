@@ -38,6 +38,7 @@ import { type Codec, PayloadCodecRegistry } from "./core/codec.ts";
 import { type Channel, connectChannel, connectToken } from "./core/channel.ts";
 import { fromMessagePort, fromNodeIpc, type Transport } from "./core/transport.ts";
 import {
+  type ControlFrame,
   dispatchControlFrame,
   setActiveRegistry,
   setActiveTransport,
@@ -325,8 +326,12 @@ function createRuntime(
       dispatchControlFrame({ type: "__worker-id", refId: frame.id });
       return;
     }
-    if (frame.type === "__serve-ref" || frame.type === "__ref-acquired") {
-      dispatchControlFrame(frame);
+    const controlType = (frame as { type: string }).type;
+    if (
+      controlType === "__serve-ref" || controlType === "__ref-acquired" ||
+      controlType === "__ref-denied"
+    ) {
+      dispatchControlFrame(frame as ControlFrame);
       return;
     }
     if (frame.type === "dispose") {

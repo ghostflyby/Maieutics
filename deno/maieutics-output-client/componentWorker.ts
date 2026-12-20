@@ -1,5 +1,18 @@
 import { componentFetch } from "./componentFetch.ts";
 import * as Vue from "vue";
+import {
+  type ActorConnection,
+  createActorConnection,
+  fromMessagePort,
+} from "../maieutics-plugin-sdk/actor-runtime/browser.ts";
+import { ACTOR_WIRE_MAX_FRAME_BYTES } from "../maieutics-plugin-sdk/actor_wire.ts";
+import {
+  ACTOR_PROXY_BRAND,
+  actorErrorFromPayload,
+  decodeActorResultGraph,
+  encodeActorArguments,
+} from "../maieutics-plugin-sdk/actor_values.ts";
+import type { ActorCallReply, ActorCallRequest } from "../maieutics-plugin-sdk/actor_result.ts";
 
 type Handler = (event: Record<string, unknown>) => unknown;
 type Command = readonly unknown[];
@@ -276,6 +289,83 @@ async function compile(code: string) {
   }
 }
 
+interface ComponentActorRpc {
+  plugin: { invoke(request: ActorCallRequest): Promise<ActorCallReply> };
+}
+
+function createImportActor(connection: ActorConnection<ComponentActorRpc> | undefined) {
+  if (connection === undefined) {
+    return () =>
+      new Proxy({} as Record<string, (...args: unknown[]) => Promise<never>>, {
+        get(_target, property) {
+          if (property === ACTOR_PROXY_BRAND) return true;
+          if (property === "then") return undefined;
+          if (typeof property !== "string") return undefined;
+          return () => Promise.reject(new Error("actor_access_unavailable"));
+        },
+      });
+  }
+  let pendingCalls = 0;
+  return (actorSpecifier: unknown) => {
+    if (typeof actorSpecifier !== "string") throw new Error("invalid_actor_specifier");
+    const separator = actorSpecifier.lastIndexOf("#");
+    if (separator <= 0 || separator === actorSpecifier.length - 1) {
+      throw new Error("invalid_actor_specifier");
+    }
+    const specifier = actorSpecifier.slice(0, separator);
+    const actor = actorSpecifier.slice(separator + 1);
+    return new Proxy({} as Record<string, (...args: unknown[]) => Promise<unknown>>, {
+      get(_target, property) {
+        if (property === ACTOR_PROXY_BRAND) return true;
+        if (property === "then") return undefined;
+        if (typeof property !== "string") return undefined;
+        return (...args: unknown[]) => {
+          if (pendingCalls >= 8) {
+            return Promise.reject(
+              actorErrorFromPayload({ code: "actor_call_limit" }, "actor_call_limit"),
+            );
+          }
+          pendingCalls++;
+          let argumentsGraph: Uint8Array<ArrayBuffer>;
+          try {
+            argumentsGraph = encodeActorArguments(args);
+          } catch (error) {
+            pendingCalls--;
+            return Promise.reject(error);
+          }
+          return (async () => {
+            try {
+              await connection.ready;
+              let reply: ActorCallReply;
+              try {
+                reply = await connection.actor("plugin").invoke({
+                  specifier,
+                  actor,
+                  method: property,
+                  argumentsGraph,
+                  argumentCount: args.length,
+                });
+              } catch (error) {
+                if (
+                  error instanceof Error &&
+                  error.message.includes("pending call budget exceeded")
+                ) {
+                  throw actorErrorFromPayload({ code: "actor_call_limit" }, "actor_call_limit");
+                }
+                throw error;
+              }
+              if (!reply.ok) throw actorErrorFromPayload(reply.error);
+              return decodeActorResultGraph(reply.result);
+            } finally {
+              pendingCalls--;
+            }
+          })();
+        };
+      },
+    });
+  };
+}
+
 scope.onmessage = async (event: MessageEvent) => {
   if (failed) return;
   const message = event.data;
@@ -289,10 +379,20 @@ scope.onmessage = async (event: MessageEvent) => {
       message.type === "mount" && !app && typeof message.code === "string" &&
       message.code.length <= 400_000
     ) {
+      const actorConnection = message.actorPort instanceof MessagePort
+        ? createActorConnection<ComponentActorRpc>(
+          fromMessagePort(message.actorPort, {
+            peerLimits: { maxFrameBytes: ACTOR_WIRE_MAX_FRAME_BYTES },
+          }),
+          { maxPendingCalls: 8 },
+        )
+        : undefined;
       const component = (await compile(message.code))(
         workerVue,
         Object.freeze({
           context: Object.freeze(message.context ?? {}),
+          onReplyServerOnce: () => {},
+          importActor: createImportActor(actorConnection),
           useFetch: () => {
             if (!Vue.getCurrentInstance()) throw new Error("plugin_fetch_requires_setup");
             const owner = new AbortController();

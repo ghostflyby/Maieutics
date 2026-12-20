@@ -348,6 +348,39 @@ includes it. MSBuild tracks sources and generated outputs; source tests check sc
 self-containment and the CSS budget, and CI runs the offline SSR smoke. No new runtime permissions
 or dependencies are required.
 
+Live components may also import `importActor` from `@maieutics/output-client`. When the render
+carries a host-issued actor scope (plugin SSR fragments), the returned typed proxy sends each method
+call through the renderer service to the host actor route; the host resolves identity and
+permissions from the fragment's plugin principal. Without that scope every actor call rejects with
+`actor_access_unavailable`. Actor arguments and results cross the host route as bounded binary graph
+values on native binary frames. The frame has a small JSON metadata header for routing and
+correlation only; values never cross JSON and have no Base64 representation. The SSR worker encodes
+its arguments before the private MessagePort hop and decodes the result only after that hop.
+
+## Reply-scoped SSR hooks
+
+Live assistant components may import `onReplyServerOnce` from `@maieutics/output-client`. Calling it
+from setup with a stable key and callback registers an SSR-only reply effect. The host supplies the
+canonical reply identity and the keys already completed for that reply; the first SSR pass that has
+not completed a key awaits the callback before rendering, and each completed key is reported to the
+host incrementally, including when rendering later fails or times out. Explicit request cancellation
+or a worker exit before a completion is reported can repeat that callback on retry. Completion keys
+are scoped per assistant reply and per plugin principal. Later SSR passes with that key completed
+skip the callback, and client setup receives a no-op registration. The host owns the once record;
+the renderer service keeps no reply state between requests. The record lives for the host process
+lifetime and is not persisted across restarts. A missing reply context makes the hook fail instead
+of silently running unowned. The effect is not a way to recreate hydration state: client setup
+cannot observe a server-only callback or its result.
+
+An approved fragment render receives Actor access only through a short-lived kernel-issued grant.
+The binary graph preserves `Uint8Array`, `ArrayBuffer` and typed views, `Map`, `Set`, `Date`,
+`RegExp`, errors, `BigInt`, cycles and shared references. An omitted result resolves to `undefined`
+while an explicit `null` is preserved. The supervisor creates one AbortController per evaluation,
+linked to caller cancellation, pool disposal and the five-second worker deadline, and passes its
+signal to every host fetch. Timeout aborts outgoing Actor calls and preserves reply-hook completions
+already reported. Explicit cancellation or a worker exit before a completion is reported can repeat
+an Actor mutation on retry; use a business-level idempotency key for persistent effects.
+
 ## Client-only regions and SSR target flag
 
 `<ClientOnly>` (also `client-only`) is a locally registered component in each compiled live output.

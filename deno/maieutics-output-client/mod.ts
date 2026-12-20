@@ -9,7 +9,30 @@ import {
 
 export const renderSubagents: typeof import("./types.d.ts").renderSubagents = renderSubagentsMarkup;
 export const renderTurn: typeof import("./types.d.ts").renderTurn = renderTurnMarkup;
-export { type ComponentGrant, ProtectedComponents } from "./protectedComponent.ts";
+
+/** Virtual component import linked by the output compiler: SSR-only reply hook. */
+export declare function onReplyServerOnce(
+  key: string,
+  callback: () => void | Promise<void>,
+): void;
+
+type ComponentActor<T extends object> = {
+  [K in keyof T]: T[K] extends (...args: infer A) => infer R
+    ? R extends AsyncIterable<unknown> ? never
+    : (...args: A) => Promise<Awaited<R>>
+    : never;
+};
+
+/** Virtual component import linked by the output compiler: host-issued actor lookup. */
+export declare function importActor<T extends object>(
+  actorSpecifier: string,
+): ComponentActor<T>;
+
+export {
+  type ComponentActorAccess,
+  type ComponentGrant,
+  ProtectedComponents,
+} from "./protectedComponent.ts";
 export { mountVueIsland, vueUpdatesComplete } from "./vueIslands.ts";
 export { createFormRenderer } from "./forms.ts";
 export { formatOutputMessage } from "./localization.ts";

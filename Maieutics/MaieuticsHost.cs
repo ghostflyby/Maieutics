@@ -1316,6 +1316,58 @@ internal sealed class FrontendPluginSurfaceAdapter(PluginHostManager manager) : 
         ];
     }
 
+    public async Task<FrontendPluginSsrFragment?> GetSsrFragmentAsync(
+        string pluginId,
+        string fragmentName,
+        CancellationToken cancellationToken)
+    {
+        var fragment = await manager.GetSsrFragmentAsync(pluginId, fragmentName, cancellationToken)
+            .ConfigureAwait(false);
+        return fragment is null ? null : new FrontendPluginSsrFragment(fragment.Name, fragment.Source);
+    }
+
+    public async Task<FrontendPluginSsrFragmentGrant?> AcquireSsrFragmentGrantAsync(
+        string pluginId,
+        string fragmentName,
+        CancellationToken cancellationToken)
+    {
+        var grant = await manager.AcquireSsrFragmentGrantAsync(pluginId, fragmentName, cancellationToken)
+            .ConfigureAwait(false);
+        return grant is null
+            ? null
+            : new FrontendPluginSsrFragmentGrant(grant.Token, grant.Source);
+    }
+
+    public ValueTask RevokeSsrFragmentGrantAsync(string token)
+    {
+        manager.RevokeSsrFragmentGrant(token);
+        return ValueTask.CompletedTask;
+    }
+
+    public async Task<FrontendPluginActorResult> InvokePluginActorAsync(
+        string grantToken,
+        string routePluginId,
+        string specifier,
+        string actor,
+        string method,
+        int argumentCount,
+        byte[] argumentsGraph,
+        CancellationToken cancellationToken)
+    {
+        var outcome = await manager.InvokeActorAsync(
+            grantToken,
+            routePluginId,
+            specifier,
+            actor,
+            method,
+            argumentCount,
+            argumentsGraph,
+            cancellationToken).ConfigureAwait(false);
+        if (outcome.IsError)
+            throw new FrontendFailureException(outcome.Code, outcome.Message);
+        return new FrontendPluginActorResult(outcome.Kind, outcome.ValueGraph);
+    }
+
     public async Task<FrontendPluginViewResponse> ChangeViewAsync(string pluginId, string sessionId, string? workspace,
         FrontendPluginViewRequest request, CancellationToken cancellationToken)
     {

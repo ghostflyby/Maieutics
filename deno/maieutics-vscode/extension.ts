@@ -6,8 +6,8 @@ import { localProjectPaths } from "./projectMounts.ts";
 import { transcriptOutput } from "../maieutics-frontend/transcriptView.ts";
 import { platform } from "node:os";
 import { FrontendClient } from "./client.ts";
-import type { StoredSession } from "../maieutics-frontend/frontendProtocol.ts";
 import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.ts";
+import { SessionSynchronizer } from "./sessionSync.ts";
 import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import { MaieuticsSessionsViewProvider, type SidebarEnvironment } from "./sessionsView.ts";
 import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPicks.ts";
@@ -43,12 +43,8 @@ let conversations: ConversationPanels | undefined;
 let pendingPluginsBadge: vscode.StatusBarItem | undefined;
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let terminalViews: TerminalViews | undefined;
-let treeRefreshFrom:
-  | ((
-    loadSessions: (signal: AbortSignal) => Promise<StoredSession[]>,
-    onStored: (sessions: readonly StoredSession[]) => void,
-  ) => Promise<void> | undefined)
-  | undefined;
+let sessionSynchronizer: SessionSynchronizer | undefined;
+let refreshSessionsView: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
   caseInsensitive: false,
   currentOnly: false,
@@ -135,6 +131,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   });
   fsProvider = fs;
+  const sessionSync = new SessionSynchronizer(clientOf, (storedSessions) => {
+    fs.syncSessions(storedSessions.filter((session) => !session.archived));
+  });
+  sessionSynchronizer = sessionSync;
   context.subscriptions.push(
     vscode.workspace.registerFileSystemProvider(VfsScheme, fs, {
       isCaseSensitive: true,
@@ -154,6 +154,7 @@ export function activate(context: vscode.ExtensionContext): void {
     clientOf,
     () => treeEnvironment,
     conversations.activity,
+    sessionSync,
   );
   context.subscriptions.push(
     treeProvider,
@@ -162,7 +163,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.window.registerWebviewViewProvider("maieutics.sessions", treeProvider),
   );
-  treeRefreshFrom = (loadSessions, onStored) => treeProvider.refreshFrom(loadSessions, onStored);
+  refreshSessionsView = () => treeProvider.refreshFromCache();
   context.subscriptions.push(
     vscode.commands.registerCommand("maieutics.refreshSessions", () => treeProvider.refresh()),
     vscode.commands.registerCommand("maieutics.toggleCurrentWorkspaceFilter", () => {
@@ -173,7 +174,7 @@ export function activate(context: vscode.ExtensionContext): void {
         "maieutics.currentOnly",
         treeEnvironment.currentOnly,
       );
-      treeProvider.refresh();
+      treeProvider.refreshFromCache();
     }),
   );
 
@@ -192,7 +193,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("maieutics.toggleArchivedSessions", () => {
       treeEnvironment.includeArchived = !treeEnvironment.includeArchived;
       void context.workspaceState.update(ArchivedStateKey, treeEnvironment.includeArchived)
-        .then(() => treeProvider.refresh(), (error) => {
+        .then(() => treeProvider.refreshFromCache(), (error) => {
           output?.appendLine(`Archived-session filter could not persist: ${String(error)}`);
         });
     }),
@@ -1299,22 +1300,10 @@ function pickDescription(session: SessionLike): string {
 /** Refreshes the descriptor cache and re-lists every mounted lens. Content
  * materializes on demand when a file is opened, so this stays one HTTP call. */
 async function syncSessions(): Promise<void> {
-  const client = await clientOf();
-  const includeArchived = treeEnvironment.includeArchived;
-  const applyStored = (sessions: readonly StoredSession[]) => {
-    fsProvider?.syncSessions(
-      includeArchived ? sessions.filter((session) => !session.archived) : [...sessions],
-    );
-  };
-  const pending = treeRefreshFrom?.(
-    (signal) => client.listSessions(signal, includeArchived),
-    applyStored,
-  );
-  if (pending) {
-    await pending;
-    return;
-  }
-  applyStored(await client.listSessions(undefined, includeArchived));
+  const synchronizer = sessionSynchronizer;
+  if (!synchronizer) throw new Error("Session synchronization is not ready");
+  await synchronizer.sync(treeEnvironment.includeArchived);
+  refreshSessionsView?.();
 }
 
 function lensFolderUri(lens: SessionLens): vscode.Uri {

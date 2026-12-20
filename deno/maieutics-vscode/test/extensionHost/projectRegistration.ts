@@ -480,11 +480,9 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
             resolve();
             return;
           }
-          let tabSubscription: vscode.Disposable | undefined;
-          let groupSubscription: vscode.Disposable | undefined;
+          const subscriptions: vscode.Disposable[] = [];
           const cleanup = () => {
-            tabSubscription?.dispose();
-            groupSubscription?.dispose();
+            for (const subscription of subscriptions) subscription.dispose();
             signal.removeEventListener("abort", onAbort);
           };
           const onChange = () => {
@@ -496,8 +494,8 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
             cleanup();
             reject(signal.reason ?? new Error("the active conversation tab did not change"));
           };
-          tabSubscription = vscode.window.tabGroups.onDidChangeTabs(onChange);
-          groupSubscription = vscode.window.tabGroups.onDidChangeTabGroups(onChange);
+          subscriptions.push(vscode.window.tabGroups.onDidChangeTabs(onChange));
+          subscriptions.push(vscode.window.tabGroups.onDidChangeTabGroups(onChange));
           signal.addEventListener("abort", onAbort, { once: true });
         });
       const waitForNewTab = (known: vscode.Tab) =>
@@ -508,9 +506,9 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
             resolve(initial);
             return;
           }
-          let subscription: vscode.Disposable | undefined;
+          const subscriptions: vscode.Disposable[] = [];
           const cleanup = () => {
-            subscription?.dispose();
+            for (const subscription of subscriptions) subscription.dispose();
             signal.removeEventListener("abort", onAbort);
           };
           const onChange = () => {
@@ -523,7 +521,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
             cleanup();
             reject(signal.reason ?? new Error("the second conversation tab did not appear"));
           };
-          subscription = vscode.window.tabGroups.onDidChangeTabs(onChange);
+          subscriptions.push(vscode.window.tabGroups.onDidChangeTabs(onChange));
           signal.addEventListener("abort", onAbort, { once: true });
         });
       await waitForStartup(

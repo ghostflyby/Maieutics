@@ -25,6 +25,11 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
   const resumed: string[] = [];
   const submittedTurns: string[] = [];
   const submittedTurn = Promise.withResolvers<void>();
+  let holdProfile = false;
+  let profileAborted = true;
+  const profileRequested = Promise.withResolvers<void>();
+  const profileGate = Promise.withResolvers<void>();
+  const profileDone = Promise.withResolvers<void>();
   const mounts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   const stored = [
     { id: activeSession, turns: 1, title: "Stored session" },
@@ -88,6 +93,29 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         submittedTurns.push(turn.text ?? "");
         submittedTurn.resolve();
         reply(202, { runId: "command-test-run" });
+      });
+      return;
+    }
+    if (
+      request.method === "PUT" &&
+      /^\/v1\/agent\/sessions\/[a-f0-9]{32}\/profile$/.test(request.url ?? "")
+    ) {
+      let aborted = false;
+      request.on("aborted", () => aborted = true);
+      response.on("close", () => {
+        if (!response.writableEnded) aborted = true;
+      });
+      request.on("data", () => {});
+      request.on("end", async () => {
+        if (holdProfile) {
+          profileRequested.resolve();
+          await profileGate.promise;
+        }
+        profileAborted = aborted || response.destroyed;
+        if (!profileAborted) {
+          reply(200, { overrideProfileId: null, effectiveProfileId: null });
+        }
+        profileDone.resolve();
       });
       return;
     }
@@ -569,6 +597,22 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
           true,
           vscode.ConfigurationTarget.Workspace,
         );
+        holdProfile = true;
+        const selectingConfirmed = Promise.resolve(
+          vscode.commands.executeCommand("maieutics.selectModel"),
+        );
+        void selectingConfirmed.catch(() => {});
+        await waitForQuickPick(probe, "Model for the next turn");
+        await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+        await waitForStartup(profileRequested.promise, signal);
+        await vscode.commands.executeCommand("workbench.action.focusSecondEditorGroup");
+        profileGate.resolve();
+        await waitForStartup(profileDone.promise, signal);
+        assert(
+          !profileAborted,
+          "a confirmed profile write was cancelled when its editor lost focus",
+        );
+        await waitForStartup(selectingConfirmed, signal);
       } finally {
         cover.dispose();
       }

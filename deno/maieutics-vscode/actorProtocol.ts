@@ -59,6 +59,7 @@ export interface QueueRecovery {
   draft?: DraftSnapshot;
   itemId?: string;
   releaseUnknown?: boolean;
+  savedDraftId?: string;
 }
 
 export interface PluginViewsState {
@@ -71,6 +72,7 @@ export interface DraftUpdate {
   text?: string;
   saved?: unknown;
   recoveredItemId?: string;
+  savedDraftId?: string;
 }
 
 export interface AttachmentChoice {
@@ -127,6 +129,7 @@ export type SessionSurface = {
   uploadUri(uri: string, signal?: AbortSignal): Rpc<InputContext>;
   complete(text: string, cursor: number, signal?: AbortSignal): Rpc<CommandCompletion>;
   queue(signal?: AbortSignal): Rpc<QueueRecovery | undefined>;
+  confirmAdmissionUnknown(): Rpc<void>;
   reopenInput(): Rpc<void>;
   pickAttachment(
     items: readonly AttachmentChoice[],

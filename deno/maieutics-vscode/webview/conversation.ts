@@ -451,8 +451,12 @@ const onQueue = () => {
       appRoot.dataset.conversationActive !== "true"
     ) return;
     if (answer.releaseUnknown) {
-      state.admissionUnknown = false;
-      state.notice = "";
+      void session.confirmAdmissionUnknown().then(() => {
+        if (view === localView && !localView.signal.aborted) {
+          state.admissionUnknown = false;
+          state.notice = "";
+        }
+      }).catch(fail);
     }
     const recovered = answer.draft ??
       (answer.input
@@ -473,6 +477,7 @@ const onQueue = () => {
       snapshot: localView.input.snapshot(),
       saved,
       recoveredItemId: answer.itemId,
+      savedDraftId: answer.savedDraftId,
     }).catch(fail);
   }).catch(fail);
 };

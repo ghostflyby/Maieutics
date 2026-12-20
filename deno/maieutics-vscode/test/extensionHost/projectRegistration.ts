@@ -460,7 +460,8 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
                     continue;
                   }
                   if (doc.querySelector("#composer textarea") &&
-                      doc.querySelector("#status")?.textContent === "Connected") {
+                      doc.querySelector("#status")?.textContent === "Connected" &&
+                      doc.querySelector("#app")?.dataset.conversationActive === "true") {
                     resolve(true);
                   }
                 } catch {}
@@ -471,12 +472,68 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
           })`,
           (value): value is true => value === true,
         );
+      const firstTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+      assert(firstTab, "the first conversation has no active tab");
+      const waitForActiveTab = (tab: vscode.Tab) =>
+        new Promise<void>((resolve, reject) => {
+          if (vscode.window.tabGroups.activeTabGroup.activeTab === tab) {
+            resolve();
+            return;
+          }
+          let tabSubscription: vscode.Disposable | undefined;
+          let groupSubscription: vscode.Disposable | undefined;
+          const cleanup = () => {
+            tabSubscription?.dispose();
+            groupSubscription?.dispose();
+            signal.removeEventListener("abort", onAbort);
+          };
+          const onChange = () => {
+            if (vscode.window.tabGroups.activeTabGroup.activeTab !== tab) return;
+            cleanup();
+            resolve();
+          };
+          const onAbort = () => {
+            cleanup();
+            reject(signal.reason ?? new Error("the active conversation tab did not change"));
+          };
+          tabSubscription = vscode.window.tabGroups.onDidChangeTabs(onChange);
+          groupSubscription = vscode.window.tabGroups.onDidChangeTabGroups(onChange);
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+      const waitForNewTab = (known: vscode.Tab) =>
+        new Promise<vscode.Tab>((resolve, reject) => {
+          const find = () => liveTabs().find((tab) => tab !== known);
+          const initial = find();
+          if (initial) {
+            resolve(initial);
+            return;
+          }
+          let subscription: vscode.Disposable | undefined;
+          const cleanup = () => {
+            subscription?.dispose();
+            signal.removeEventListener("abort", onAbort);
+          };
+          const onChange = () => {
+            const found = find();
+            if (!found) return;
+            cleanup();
+            resolve(found);
+          };
+          const onAbort = () => {
+            cleanup();
+            reject(signal.reason ?? new Error("the second conversation tab did not appear"));
+          };
+          subscription = vscode.window.tabGroups.onDidChangeTabs(onChange);
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
       await waitForStartup(
         Promise.resolve(
           vscode.commands.executeCommand("maieutics.openSessionConversation", splitSession),
         ),
         signal,
       );
+      const splitTab = await waitForNewTab(firstTab);
+      await waitForActiveTab(splitTab);
       await expectConversation(splitSession);
       await waitForStartup(
         Promise.resolve(vscode.commands.executeCommand("maieutics.focusComposer")),
@@ -484,6 +541,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       );
       await expectFocusedConversation(splitSession);
       await vscode.commands.executeCommand("workbench.action.previousEditor");
+      await waitForActiveTab(firstTab);
       await expectConversation(activeSession);
       await waitForStartup(
         Promise.resolve(vscode.commands.executeCommand("maieutics.focusComposer")),
@@ -491,6 +549,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       );
       await expectFocusedConversation(activeSession);
       await vscode.commands.executeCommand("workbench.action.nextEditor");
+      await waitForActiveTab(splitTab);
       await expectConversation(splitSession);
       await waitForStartup(
         Promise.resolve(vscode.commands.executeCommand("maieutics.focusComposer")),
@@ -498,8 +557,9 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       );
       await expectFocusedConversation(splitSession);
       const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
-      assert(activeTab, "the second conversation has no active tab");
+      assert(activeTab === splitTab, "the second conversation tab is no longer active");
       await vscode.window.tabGroups.close([activeTab]);
+      await waitForActiveTab(firstTab);
       await expectConversation(activeSession);
       await waitForStartup(
         Promise.resolve(vscode.commands.executeCommand("maieutics.focusComposer")),

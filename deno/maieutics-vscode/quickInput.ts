@@ -4,6 +4,7 @@ interface Ticket {
   priority: boolean;
   paused: boolean;
   preempted: boolean;
+  scope?: string;
   input: vscode.QuickInput;
   hiddenNotice?: vscode.Disposable;
   cancel(): void;
@@ -13,20 +14,29 @@ export interface InputPriority {
   pendingOnHide?: boolean;
   cancelButton?: boolean;
   signal?: AbortSignal;
+  scope?: string;
 }
 
 /** One extension window owns all Quick Inputs. Hiding pending Agent input never submits an answer. */
 export class QuickInputCoordinator implements vscode.Disposable {
   private readonly tickets: Ticket[] = [];
+  private readonly changeEmitter = new vscode.EventEmitter<void>();
   private active: Ticket | undefined;
   private closed = false;
+  readonly onDidChange = this.changeEmitter.event;
   get pending(): number {
     return this.tickets.filter((ticket) => ticket.priority).length;
   }
-  reopen(): void {
-    const ticket = this.tickets.find((item) => item.priority && item.paused);
+  hasPaused(scope: string): boolean {
+    return this.tickets.some((item) => item.priority && item.paused && item.scope === scope);
+  }
+  reopen(scope?: string): void {
+    const ticket = this.tickets.find((item) =>
+      item.priority && item.paused && (scope === undefined || item.scope === scope)
+    );
     if (ticket) {
       ticket.paused = false;
+      this.changeEmitter.fire();
       this.schedule();
     }
   }
@@ -105,6 +115,7 @@ export class QuickInputCoordinator implements vscode.Disposable {
         for (const listener of listeners) listener.dispose();
         input.dispose();
         error ? reject(error) : resolve(result);
+        this.changeEmitter.fire();
         this.schedule();
       };
       const abort = () => finish(undefined, new DOMException("Input retired", "AbortError"));
@@ -122,6 +133,7 @@ export class QuickInputCoordinator implements vscode.Disposable {
         priority: priority.priority ?? false,
         paused: false,
         preempted: false,
+        scope: priority.scope,
         input,
         cancel: () => finish(undefined, new DOMException("Input owner disposed", "AbortError")),
       };
@@ -164,12 +176,14 @@ export class QuickInputCoordinator implements vscode.Disposable {
             ),
             8000,
           );
+          this.changeEmitter.fire();
           this.schedule();
         } else finish(undefined);
       }));
       if (token) listeners.push(token.onCancellationRequested(abort));
       priority.signal?.addEventListener("abort", abort, { once: true });
       this.tickets.push(ticket);
+      this.changeEmitter.fire();
       this.schedule();
     });
   }
@@ -193,5 +207,6 @@ export class QuickInputCoordinator implements vscode.Disposable {
     if (this.closed) return;
     this.closed = true;
     for (const ticket of [...this.tickets]) ticket.cancel();
+    this.changeEmitter.dispose();
   }
 }

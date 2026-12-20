@@ -17,6 +17,7 @@ export { type IconName, uiIcon } from "./vue/icons.ts";
 export type {
   ActionMenuItem,
   ComposerActions,
+  ComposerState,
   ConversationAnchorRestoration,
   ConversationBlockSurface,
   ConversationHost,

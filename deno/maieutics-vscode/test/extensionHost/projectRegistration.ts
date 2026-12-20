@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { createServer } from "node:http";
 // @deno-types="@types/ws"
 import { WebSocketServer } from "ws";
-import { openWorkbenchProbe, waitForQuickPick } from "./workbenchProbe.ts";
+import { openWorkbenchProbe, waitForQuickPick, waitForQuickPickClosed } from "./workbenchProbe.ts";
 import { waitForStartup } from "../../startupWait.ts";
 
 function assert(value: unknown, message: string): asserts value {
@@ -21,7 +21,17 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
   const activeSession = "a".repeat(32);
   const mountedSession = "b".repeat(32);
   const newSession = "c".repeat(32);
+  const splitSession = "e".repeat(32);
   const resumed: string[] = [];
+  const submittedTurns: string[] = [];
+  const submittedTurn = Promise.withResolvers<void>();
+  let holdProfile = false;
+  let profileAborted = true;
+  let activeProfile: string | undefined;
+  const profileRequested = Promise.withResolvers<void>();
+  const profileGate = Promise.withResolvers<void>();
+  const profileDone = Promise.withResolvers<void>();
+  const profileObserved = Promise.withResolvers<void>();
   const mounts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   const stored = [
     { id: activeSession, turns: 1, title: "Stored session" },
@@ -32,6 +42,9 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
     id,
     turns: 0,
     persistenceEnabled: true,
+    ...(activeProfile
+      ? { overrideProfileId: activeProfile, effectiveProfileId: activeProfile }
+      : {}),
   });
   let conversationSupported = true;
   let capabilitiesUnavailable = false;
@@ -58,6 +71,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         workspaceRoot: root.fsPath + "-home",
         session: { id: activeSession, turns: 0, persistenceEnabled: false },
         ...(conversationSupported ? { conversationView: { version: 1 } } : {}),
+        sessionProfile: { version: 1 },
       });
     }
     if (request.url === "/v1/status") {
@@ -67,13 +81,65 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
     if (request.url === "/v1/agent/sessions") {
       return reply(200, request.method === "POST" ? info(newSession) : stored);
     }
+    if (request.url === "/v1/model/profiles") {
+      return reply(200, [{ id: "test-profile", provider: "test", model: "test-model" }]);
+    }
+    if (
+      request.method === "POST" &&
+      /^\/v1\/agent\/sessions\/[a-f0-9]{32}\/turns$/.test(request.url ?? "")
+    ) {
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        const turn = JSON.parse(body) as { text?: string };
+        submittedTurns.push(turn.text ?? "");
+        submittedTurn.resolve();
+        reply(202, { runId: "command-test-run" });
+      });
+      return;
+    }
+    if (
+      request.method === "PUT" &&
+      /^\/v1\/agent\/sessions\/[a-f0-9]{32}\/profile$/.test(request.url ?? "")
+    ) {
+      let aborted = false;
+      request.on("aborted", () => aborted = true);
+      response.on("close", () => {
+        if (!response.writableEnded) aborted = true;
+      });
+      request.on("data", () => {});
+      request.on("end", async () => {
+        if (holdProfile) {
+          profileRequested.resolve();
+          await profileGate.promise;
+        }
+        profileAborted = aborted || response.destroyed;
+        if (!profileAborted) {
+          activeProfile = "test-profile";
+          reply(200, {
+            overrideProfileId: activeProfile,
+            effectiveProfileId: activeProfile,
+          });
+        }
+        profileDone.resolve();
+      });
+      return;
+    }
     if (request.url === `/v1/agent/sessions/${mountedSession}/transcript`) {
       return reply(200, { sessionId: mountedSession, turns: [], version: 1 });
     }
     const addressed = /^\/v1\/agent\/sessions\/([a-f0-9]{32})(\/resume)?$/.exec(request.url ?? "");
     if (addressed) {
       if (addressed[2]) resumed.push(addressed[1]);
-      else mounts.get(addressed[1])?.resolve();
+      else {
+        mounts.get(addressed[1])?.resolve();
+        if (addressed[1] === activeSession && activeProfile !== undefined) {
+          profileObserved.resolve();
+        }
+      }
       return reply(200, info(addressed[1]));
     }
     if (request.url === "/v1/agent/commands") {
@@ -347,6 +413,222 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         await observeConnected();
         await vscode.window.tabGroups.close(liveTabs());
       }
+
+      await expectOpen(
+        activeSession,
+        () => vscode.commands.executeCommand("maieutics.openSessionConversation", activeSession),
+      );
+      await observeConnected();
+      await probe.inspect(
+        `(() => {
+          const documents = [document, ...[...document.querySelectorAll("iframe")]
+            .map(frame => frame.contentDocument)];
+          return documents.some(doc =>
+            doc?.getElementById("app")?.dataset.conversationActive === "true"
+          );
+        })()`,
+        (value): value is true => value === true,
+      );
+      const selecting = Promise.resolve(
+        vscode.commands.executeCommand("maieutics.selectModel"),
+      );
+      void selecting.catch(() => {});
+      await waitForQuickPick(probe, "Model for the next turn");
+      await probe.inspect(
+        `(() => {
+          const documents = [document, ...[...document.querySelectorAll("iframe")]
+            .map(frame => frame.contentDocument)];
+          return documents.some(doc =>
+            doc?.getElementById("app")?.dataset.conversationActive === "true"
+          );
+        })()`,
+        (value): value is true => value === true,
+      );
+      await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+      await waitForStartup(selecting, signal);
+      await waitForStartup(
+        Promise.resolve(vscode.commands.executeCommand("maieutics.focusComposer")),
+        signal,
+      );
+      await probe.inspect(
+        `new Promise(resolve => {
+          const check = () => {
+            const documents = [document, ...[...document.querySelectorAll("iframe")]
+              .map(frame => frame.contentDocument)];
+            if (documents.some(doc => {
+              const editor = doc?.querySelector("#composer textarea");
+              return editor && doc.activeElement === editor;
+            })) resolve(true);
+            else requestAnimationFrame(check);
+          };
+          check();
+        })`,
+        (value): value is true => value === true,
+      );
+      await probe.inspect(
+        `(() => {
+          const documents = [document, ...[...document.querySelectorAll("iframe")]
+            .map(frame => frame.contentDocument)];
+          for (const doc of documents) {
+            const editor = doc?.querySelector("#composer textarea");
+            if (editor) {
+              editor.value = "command draft";
+              editor.dispatchEvent(new Event("input", { bubbles: true }));
+              return true;
+            }
+          }
+          return false;
+        })()`,
+        (value): value is true => value === true,
+      );
+      await waitForStartup(
+        Promise.resolve(vscode.commands.executeCommand("maieutics.toggleDraftPreview")),
+        signal,
+      );
+      await probe.inspect(
+        `new Promise(resolve => {
+          const check = () => {
+            const documents = [document, ...[...document.querySelectorAll("iframe")]
+              .map(frame => frame.contentDocument)];
+            if (documents.some(doc => !!doc?.querySelector(".mui-composer-preview"))) {
+              resolve(true);
+            } else requestAnimationFrame(check);
+          };
+          check();
+        })`,
+        (value): value is true => value === true,
+      );
+      await waitForStartup(
+        Promise.resolve(vscode.commands.executeCommand("maieutics.submitConversation")),
+        signal,
+      );
+      await waitForStartup(submittedTurn.promise, signal);
+      await probe.inspect(
+        `new Promise(resolve => {
+          const check = () => {
+            const documents = [document, ...[...document.querySelectorAll("iframe")]
+              .map(frame => frame.contentDocument)];
+            if (documents.some(doc => doc?.querySelector("#composer textarea")?.value === "")) {
+              resolve(true);
+            } else requestAnimationFrame(check);
+          };
+          check();
+        })`,
+        (value): value is true => value === true,
+      );
+      assert(
+        submittedTurns.length === 1 && submittedTurns[0] === "command draft",
+        "the send command reached the active conversation once",
+      );
+      const expectActiveConversation = (sessionId: string, active: boolean) =>
+        probe.inspect(
+          `new Promise(resolve => {
+            const target = ${JSON.stringify(sessionId)};
+            const expected = ${JSON.stringify(active ? "true" : "false")};
+            const check = () => {
+              const documents = [document, ...[...document.querySelectorAll("iframe")]
+                .map(frame => frame.contentDocument)];
+              for (const doc of documents) {
+                try {
+                  const configuration = doc?.getElementById("configuration");
+                  if (!configuration || JSON.parse(configuration.textContent).sessionId !== target) {
+                    continue;
+                  }
+                  if (doc.querySelector("#composer textarea") &&
+                      doc.querySelector("#status")?.textContent === "Connected" &&
+                      doc.querySelector("#app")?.dataset.conversationActive === expected) {
+                    resolve(true);
+                  }
+                } catch {}
+              }
+              requestAnimationFrame(check);
+            };
+            check();
+          })`,
+          (value): value is true => value === true,
+        );
+      const cover = vscode.window.createWebviewPanel(
+        "maieutics.active-editor-cover",
+        "Active editor cover",
+        vscode.ViewColumn.Beside,
+        { enableScripts: false },
+      );
+      try {
+        await expectActiveConversation(activeSession, false);
+        await waitForStartup(
+          Promise.resolve(
+            vscode.commands.executeCommand("maieutics.openSessionConversation", splitSession),
+          ),
+          signal,
+        );
+        await expectActiveConversation(splitSession, true);
+        cover.dispose();
+        const selecting = Promise.resolve(
+          vscode.commands.executeCommand("maieutics.selectModel"),
+        );
+        void selecting.catch(() => {});
+        await waitForQuickPick(probe, "Model for the next turn");
+        await vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
+        await waitForQuickPickClosed(probe, "Model for the next turn");
+        await waitForStartup(selecting, signal);
+        await expectActiveConversation(activeSession, true);
+        await expectActiveConversation(splitSession, false);
+        const preference = vscode.workspace.getConfiguration("maieutics");
+        await preference.update(
+          "conversation.dimInactiveEditors",
+          false,
+          vscode.ConfigurationTarget.Workspace,
+        );
+        await probe.inspect(
+          `new Promise(resolve => {
+            const check = () => {
+              const documents = [document, ...[...document.querySelectorAll("iframe")]
+                .map(frame => frame.contentDocument)];
+              for (const doc of documents) {
+                try {
+                  const configuration = doc?.getElementById("configuration");
+                  if (!configuration ||
+                      JSON.parse(configuration.textContent).sessionId !== ${
+            JSON.stringify(activeSession)
+          }) {
+                    continue;
+                  }
+                  if (doc.querySelector("#app")?.dataset.dimInactive === "false") resolve(true);
+                } catch {}
+              }
+              requestAnimationFrame(check);
+            };
+            check();
+          })`,
+          (value): value is true => value === true,
+        );
+        await preference.update(
+          "conversation.dimInactiveEditors",
+          true,
+          vscode.ConfigurationTarget.Workspace,
+        );
+        holdProfile = true;
+        const selectingConfirmed = Promise.resolve(
+          vscode.commands.executeCommand("maieutics.selectModel"),
+        );
+        void selectingConfirmed.catch(() => {});
+        await waitForQuickPick(probe, "Model for the next turn");
+        await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+        await waitForStartup(profileRequested.promise, signal);
+        await vscode.commands.executeCommand("workbench.action.focusSecondEditorGroup");
+        await expectActiveConversation(activeSession, false);
+        profileGate.resolve();
+        await waitForStartup(profileDone.promise, signal);
+        assert(
+          !profileAborted,
+          "a confirmed profile write was cancelled when its editor lost focus",
+        );
+        await waitForStartup(profileObserved.promise, signal);
+        await waitForStartup(selectingConfirmed, signal);
+      } finally {
+        cover.dispose();
+      }
+      await vscode.window.tabGroups.close(liveTabs());
 
       conversationSupported = false;
       await waitForStartup(

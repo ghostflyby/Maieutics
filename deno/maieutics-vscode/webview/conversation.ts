@@ -22,6 +22,7 @@ import {
   ACTOR_ENVELOPE,
   actorEnvelope,
   type ConversationActors,
+  type ConversationViewCommand,
   readActorEnvelope,
 } from "../actorProtocol.ts";
 import { createConnectionFormRenderer, createDetachedFormRenderer } from "./formActors.ts";
@@ -49,7 +50,7 @@ declare function acquireVsCodeApi(): {
 const vscode = acquireVsCodeApi();
 const config = JSON.parse(document.getElementById("configuration")!.textContent!) as
   & ViewAddress
-  & { readonly?: boolean };
+  & { readonly?: boolean; active?: boolean; dimInactive?: boolean };
 vscode.setState({ sessionId: config.sessionId, viewId: config.viewId });
 const owner = new AbortController();
 const actorTransport = messageTransport({
@@ -67,6 +68,9 @@ const connection = createActorConnection<ConversationActors>(actorTransport, {
       plugin: (value) => handlePlugin(value),
       presentation: (value) => handlePresentation(value),
       form: (value) => handlePresentation(value),
+      active: (value) => handleActive(value),
+      dimInactive: (value) => handleDimInactive(value),
+      command: (value) => handleViewCommand(value),
     },
   },
   signal: owner.signal,
@@ -110,6 +114,14 @@ const surfaces = createConversationSurfaces(
 );
 
 const appRoot = document.getElementById("app")!;
+const setActive = (active: boolean) => {
+  appRoot.dataset.conversationActive = active ? "true" : "false";
+};
+setActive(config.active !== false);
+const setDimInactive = (dimmed: boolean) => {
+  appRoot.dataset.dimInactive = dimmed ? "true" : "false";
+};
+setDimInactive(config.dimInactive !== false);
 const readLabel = (selector: string, fallback: string) =>
   appRoot.querySelector(selector)?.textContent?.trim() || fallback;
 
@@ -190,13 +202,19 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
     loadContextCatalog: (signal: AbortSignal) => session.catalog(signal),
     selectPrompt: async (prompt: PromptChoice): Promise<boolean> => {
       const selected = await session.selectPrompt(prompt, localView.signal);
-      if (!selected || localView.signal.aborted || view !== localView) return false;
+      if (
+        !selected || localView.signal.aborted || view !== localView ||
+        appRoot.dataset.conversationActive !== "true"
+      ) return false;
       localView.input.select(selected);
       return true;
     },
     pickContext: async () => {
       const selected = await session.context(localView.signal);
-      if (!selected || localView.signal.aborted || view !== localView) return;
+      if (
+        !selected || localView.signal.aborted || view !== localView ||
+        appRoot.dataset.conversationActive !== "true"
+      ) return;
       if (selected.kind === "file") {
         await localView.input.upload(
           selected.name,
@@ -262,6 +280,9 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
     },
     renderPreview: (text: string, element: HTMLElement, signal: AbortSignal) =>
       renderMarkdownPreview(text, element, signal, outputThemeHref),
+    stateChanged: (value) => {
+      if (!localView.signal.aborted) void session.composerState(value).catch(fail);
+    },
   };
 }
 
@@ -282,6 +303,16 @@ function handleFrame(value: ViewFrame): Promise<void> {
 function handleFailure(value: { message: string }): Promise<void> {
   state.status = localize(messages.interrupted);
   fail(value.message);
+  return Promise.resolve();
+}
+
+function handleActive(value: boolean): Promise<void> {
+  setActive(value);
+  return Promise.resolve();
+}
+
+function handleDimInactive(value: boolean): Promise<void> {
+  setDimInactive(value);
   return Promise.resolve();
 }
 
@@ -415,10 +446,17 @@ const onQueue = () => {
   const localView = view;
   if (!localView) return;
   void session.queue(localView.signal).then((answer) => {
-    if (!answer || view !== localView || localView.signal.aborted) return;
+    if (
+      !answer || view !== localView || localView.signal.aborted ||
+      appRoot.dataset.conversationActive !== "true"
+    ) return;
     if (answer.releaseUnknown) {
-      state.admissionUnknown = false;
-      state.notice = "";
+      void session.confirmAdmissionUnknown().then(() => {
+        if (view === localView && !localView.signal.aborted) {
+          state.admissionUnknown = false;
+          state.notice = "";
+        }
+      }).catch(fail);
     }
     const recovered = answer.draft ??
       (answer.input
@@ -439,6 +477,7 @@ const onQueue = () => {
       snapshot: localView.input.snapshot(),
       saved,
       recoveredItemId: answer.itemId,
+      savedDraftId: answer.savedDraftId,
     }).catch(fail);
   }).catch(fail);
 };
@@ -447,7 +486,10 @@ const onSearchHistory = () => {
   const current = view;
   if (!current) return;
   void management.search(current.signal).then((target) => {
-    if (!target?.available || view !== current || current.signal.aborted) return;
+    if (
+      !target?.available || view !== current || current.signal.aborted ||
+      appRoot.dataset.conversationActive !== "true"
+    ) return;
     if (target.epoch !== current.runtime.projection.epoch) {
       state.notice = "This message is outside the current view.";
       return;
@@ -455,6 +497,104 @@ const onSearchHistory = () => {
     current.reveal(target);
   }).catch(fail);
 };
+
+function clickVisible(selector: string): void {
+  for (const control of appRoot.querySelectorAll<HTMLButtonElement>(selector)) {
+    if (control.disabled || control.hidden || control.getClientRects().length === 0) continue;
+    control.click();
+    return;
+  }
+}
+
+function focusComposer(): void {
+  if (!view || view.signal.aborted) return;
+  globalThis.focus();
+  const preview = appRoot.querySelector<HTMLElement>(".mui-composer-preview");
+  if (preview && preview.getClientRects().length > 0) {
+    preview.focus();
+    return;
+  }
+  const editor = appRoot.querySelector<HTMLTextAreaElement>(".mui-editor");
+  if (editor && !editor.disabled && editor.getClientRects().length > 0) editor.focus();
+}
+
+async function inspectAttachments(): Promise<void> {
+  const localView = view;
+  if (
+    !localView || localView.signal.aborted || state.sending || state.admissionUnknown
+  ) return;
+  const items = localView.input.items.map((item) => ({
+    id: item.id,
+    label: item.label,
+    state: item.state,
+    ...(item.error !== undefined ? { error: item.error } : {}),
+  }));
+  if (!items.length) return;
+  try {
+    const selected = await session.pickAttachment(items, localView.signal);
+    if (
+      !selected || view !== localView || localView.signal.aborted ||
+      appRoot.dataset.conversationActive !== "true"
+    ) return;
+    if (localView.input.items.some((item) => item.id === selected)) {
+      localView.input.remove(selected);
+    }
+  } catch (error) {
+    if (!localView.signal.aborted) fail(error);
+  }
+}
+
+async function handleViewCommand(command: ConversationViewCommand): Promise<void> {
+  if (owner.signal.aborted || config.readonly) return;
+  if (appRoot.dataset.conversationActive === "false") return;
+  if (command.kind === "focusComposer") {
+    focusComposer();
+    return;
+  }
+  if (command.kind === "reload") {
+    clickVisible("#reload");
+    return;
+  }
+  if (!view || view.signal.aborted) return;
+  switch (command.kind) {
+    case "selectModel":
+      clickVisible("#profile");
+      return;
+    case "addContext":
+      clickVisible(".mui-add-context");
+      return;
+    case "inspectAttachments":
+      await inspectAttachments();
+      return;
+    case "togglePreview":
+      clickVisible(".mui-composer-preview-toggle");
+      return;
+    case "submit":
+      clickVisible(".mui-submit");
+      return;
+    case "manageQueue":
+      clickVisible("#queue");
+      return;
+    case "reopenInput":
+      clickVisible("#reopen-input");
+      return;
+    case "stop":
+      clickVisible("#cancel");
+      return;
+    case "searchHistory":
+      clickVisible("#search-history");
+      return;
+    case "exportHistory":
+      clickVisible("#export-history");
+      return;
+    case "fileChanges":
+      clickVisible("#file-changes");
+      return;
+    case "checkpoints":
+      clickVisible("#checkpoints");
+      return;
+  }
+}
 
 const app = createApp({
   render: () =>

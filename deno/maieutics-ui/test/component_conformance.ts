@@ -485,6 +485,8 @@ export async function runComponentConformance(artifact: Artifact): Promise<strin
   passed.push(
     "composer supports inline skill/prompt completion, drag-and-drop uploads, and markdown preview",
   );
+  await checkHostComposerShortcuts(artifact);
+  passed.push("host-owned shortcuts suppress local submission and IME confirmation");
   return passed;
 }
 
@@ -790,6 +792,73 @@ async function checkComposerEnhancements(artifact: Artifact): Promise<void> {
       () => !root.querySelector(".mui-composer-preview") && document.activeElement === editor,
       "leaving preview did not restore focus to the editor",
     );
+  } finally {
+    mounted.unmount();
+    view.dispose();
+    await runtime.dispose();
+    root.remove();
+  }
+}
+
+async function checkHostComposerShortcuts(artifact: Artifact): Promise<void> {
+  const runtime = new ConversationRuntime(
+    "host-composer-shortcuts",
+    new FixtureConversation("host-composer-shortcuts", 1),
+  );
+  const view = runtime.attachView("host-composer-shortcuts");
+  const root = document.createElement("div");
+  document.body.append(root);
+  const submitted: string[] = [];
+  const states: import("../mod.ts").ComposerState[] = [];
+  const paint = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  const mounted = artifact.mountConversationComposer(root, {
+    view,
+    hostShortcuts: true,
+    actions: { stateChanged: (state) => states.push(state) },
+    onSubmit: (submission) => submitted.push(submission.text),
+  });
+  try {
+    await waitFor(() => !!root.querySelector("textarea"), "host-shortcut composer did not mount");
+    const editor = root.querySelector<HTMLTextAreaElement>("textarea");
+    const form = root.querySelector<HTMLFormElement>("form");
+    const submit = root.querySelector<HTMLButtonElement>(".mui-submit");
+    assert(editor && form && submit, "host-shortcut composer elements missing");
+    equal(
+      root.querySelector(".mui-composer-hint"),
+      null,
+      "the host-owned shortcut still rendered the browser hint",
+    );
+    await paint();
+    equal(states.at(-1)?.focused, false, "the composer did not report initial focus");
+    equal(states.at(-1)?.canSubmit, false, "the composer did not report initial availability");
+    editor.value = "host shortcut draft";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    await paint();
+    equal(states.at(-1)?.canSubmit, true, "the composer did not report a submittable draft");
+    equal(states.at(-1)?.hasDraft, true, "the composer did not report its draft");
+    editor.focus();
+    await paint();
+    equal(states.at(-1)?.focused, true, "composer focus was not reported");
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+    );
+    equal(submitted.length, 0, "a host-owned shortcut still submitted inside the component");
+
+    editor.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    await paint();
+    equal(states.at(-1)?.composing, true, "composition was not reported");
+    equal(states.at(-1)?.canSubmit, false, "composition did not disable submission");
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    equal(submitted.length, 0, "submission ran while composing");
+    editor.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    equal(submitted.length, 0, "IME-confirming Enter submitted the draft");
+    await paint();
+    await paint();
+    equal(states.at(-1)?.composing, false, "composition completion was not reported");
+    equal(states.at(-1)?.canSubmit, true, "composition completion did not restore submission");
+    submit.click();
+    await waitFor(() => submitted.length === 1, "the submit control did not submit once");
   } finally {
     mounted.unmount();
     view.dispose();

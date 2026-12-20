@@ -7,6 +7,7 @@ import { transcriptOutput } from "../maieutics-frontend/transcriptView.ts";
 import { platform } from "node:os";
 import { FrontendClient } from "./client.ts";
 import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.ts";
+import { SessionSynchronizer } from "./sessionSync.ts";
 import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import { MaieuticsSessionsViewProvider, type SidebarEnvironment } from "./sessionsView.ts";
 import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPicks.ts";
@@ -25,6 +26,7 @@ import {
 } from "./managementViews.ts";
 import { TerminalViews } from "./terminalView.ts";
 import { manageModelProbes } from "./modelProbes.ts";
+import type { ConversationViewCommand } from "./actorProtocol.ts";
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
@@ -41,7 +43,8 @@ let conversations: ConversationPanels | undefined;
 let pendingPluginsBadge: vscode.StatusBarItem | undefined;
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let terminalViews: TerminalViews | undefined;
-let treeRefresh: (() => void) | undefined;
+let sessionSynchronizer: SessionSynchronizer | undefined;
+let refreshSessionsView: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
   caseInsensitive: false,
   currentOnly: false,
@@ -50,10 +53,7 @@ const treeEnvironment: SidebarEnvironment = {
 
 export function activate(context: vscode.ExtensionContext): void {
   const quickInputs = new QuickInputCoordinator();
-  context.subscriptions.push(
-    quickInputs,
-    vscode.commands.registerCommand("maieutics.reopenInput", () => quickInputs.reopen()),
-  );
+  context.subscriptions.push(quickInputs);
   output = vscode.window.createOutputChannel("Maieutics");
   pendingPluginsBadge = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   pendingPluginsBadge.command = "maieutics.listPlugins";
@@ -68,11 +68,32 @@ export function activate(context: vscode.ExtensionContext): void {
     clientOf,
     (message) => output?.appendLine(message),
     quickInputs,
+    () => {
+      void syncSessions().catch((error) => output?.appendLine(`Session sync failed: ${error}`));
+    },
   );
-  context.subscriptions.push(
-    conversations,
-    vscode.commands.registerCommand("maieutics.selectModel", () => conversations?.selectModel()),
-  );
+  context.subscriptions.push(conversations);
+  const conversationCommands: readonly (readonly [string, ConversationViewCommand])[] = [
+    ["maieutics.focusComposer", { kind: "focusComposer" }],
+    ["maieutics.selectModel", { kind: "selectModel" }],
+    ["maieutics.addContext", { kind: "addContext" }],
+    ["maieutics.inspectAttachments", { kind: "inspectAttachments" }],
+    ["maieutics.toggleDraftPreview", { kind: "togglePreview" }],
+    ["maieutics.submitConversation", { kind: "submit" }],
+    ["maieutics.manageQueue", { kind: "manageQueue" }],
+    ["maieutics.reopenInput", { kind: "reopenInput" }],
+    ["maieutics.stopGeneration", { kind: "stop" }],
+    ["maieutics.reloadConversation", { kind: "reload" }],
+    ["maieutics.searchConversationHistory", { kind: "searchHistory" }],
+    ["maieutics.exportConversationHistory", { kind: "exportHistory" }],
+    ["maieutics.reviewFileChanges", { kind: "fileChanges" }],
+    ["maieutics.workspaceCheckpoints", { kind: "checkpoints" }],
+  ];
+  for (const [name, command] of conversationCommands) {
+    context.subscriptions.push(
+      vscode.commands.registerCommand(name, () => conversations?.command(command)),
+    );
+  }
 
   const fs = new MaieuticsFileSystemProvider({
     listSessions: () => clientOf().then((client) => client.listSessions()),
@@ -110,6 +131,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   });
   fsProvider = fs;
+  const sessionSync = new SessionSynchronizer(clientOf, (storedSessions) => {
+    fs.syncSessions(storedSessions.filter((session) => !session.archived));
+  });
+  sessionSynchronizer = sessionSync;
   context.subscriptions.push(
     vscode.workspace.registerFileSystemProvider(VfsScheme, fs, {
       isCaseSensitive: true,
@@ -129,6 +154,7 @@ export function activate(context: vscode.ExtensionContext): void {
     clientOf,
     () => treeEnvironment,
     conversations.activity,
+    sessionSync,
   );
   context.subscriptions.push(
     treeProvider,
@@ -137,7 +163,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.window.registerWebviewViewProvider("maieutics.sessions", treeProvider),
   );
-  treeRefresh = () => treeProvider.refresh();
+  refreshSessionsView = () => treeProvider.refreshFromCache();
   context.subscriptions.push(
     vscode.commands.registerCommand("maieutics.refreshSessions", () => treeProvider.refresh()),
     vscode.commands.registerCommand("maieutics.toggleCurrentWorkspaceFilter", () => {
@@ -148,7 +174,7 @@ export function activate(context: vscode.ExtensionContext): void {
         "maieutics.currentOnly",
         treeEnvironment.currentOnly,
       );
-      treeProvider.refresh();
+      treeProvider.refreshFromCache();
     }),
   );
 
@@ -167,7 +193,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("maieutics.toggleArchivedSessions", () => {
       treeEnvironment.includeArchived = !treeEnvironment.includeArchived;
       void context.workspaceState.update(ArchivedStateKey, treeEnvironment.includeArchived)
-        .then(() => treeProvider.refresh(), (error) => {
+        .then(() => treeProvider.refreshFromCache(), (error) => {
           output?.appendLine(`Archived-session filter could not persist: ${String(error)}`);
         });
     }),
@@ -873,6 +899,7 @@ export function activate(context: vscode.ExtensionContext): void {
         try {
           const answer = await client.deleteSession(session.id);
           treeProvider.refresh();
+          conversations?.forgetBranchDraft(session.id);
           if (conversations?.activeSessionId === session.id && answer.session?.id) {
             conversations.open(answer.session.id);
           }
@@ -1273,10 +1300,10 @@ function pickDescription(session: SessionLike): string {
 /** Refreshes the descriptor cache and re-lists every mounted lens. Content
  * materializes on demand when a file is opened, so this stays one HTTP call. */
 async function syncSessions(): Promise<void> {
-  const client = await clientOf();
-  const sessions = await client.listSessions();
-  fsProvider?.syncSessions(sessions);
-  treeRefresh?.();
+  const synchronizer = sessionSynchronizer;
+  if (!synchronizer) throw new Error("Session synchronization is not ready");
+  await synchronizer.sync(treeEnvironment.includeArchived);
+  refreshSessionsView?.();
 }
 
 function lensFolderUri(lens: SessionLens): vscode.Uri {

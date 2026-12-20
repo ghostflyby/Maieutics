@@ -7,6 +7,8 @@
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import type { FrontendClient } from "./client.ts";
+import type { StoredSession } from "../maieutics-frontend/frontendProtocol.ts";
+import type { SessionSynchronizer } from "./sessionSync.ts";
 import { escapeHtml } from "./conversationChrome.ts";
 import { groupSessions, sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import {
@@ -48,6 +50,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     private readonly clientOf: () => Promise<FrontendClient>,
     private readonly environment: () => SidebarEnvironment,
     private readonly activity?: { isBusy(sessionId: string): boolean },
+    private readonly sessionSync?: SessionSynchronizer,
   ) {}
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -77,14 +80,39 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
   }
 
   refresh(): void {
+    void this.startRefresh();
+  }
+
+  refreshFromCache(): void {
+    const includeArchived = this.environment().includeArchived;
+    const pending = this.sessionSync?.pending(includeArchived);
+    if (pending) {
+      void this.startRefresh(() => pending);
+      return;
+    }
+    const sessions = this.sessionSync?.cached(includeArchived);
+    if (sessions && !this.sessionSync?.syncing) {
+      void this.startRefresh(() => Promise.resolve(sessions));
+      return;
+    }
+    void this.startRefresh();
+  }
+
+  private startRefresh(
+    loadSessions?: () => Promise<readonly StoredSession[]>,
+  ): Promise<void> | undefined {
     const view = this.view;
-    if (!view || !view.visible) return;
+    if (!view || !view.visible) return undefined;
     this.cancelRefresh();
     const owner = new AbortController();
     this.refreshOwner = owner;
     const sequence = ++this.refreshSequence;
     const generation = this.generation;
-    void this.loadSnapshot(owner.signal).then((snapshot) => {
+    return this.loadSnapshot(
+      owner.signal,
+      loadSessions ? loadSessions() : this.sessionSync?.sync(this.environment().includeArchived) ??
+        Promise.reject(new Error("Session synchronization is not available")),
+    ).then((snapshot) => {
       if (
         owner.signal.aborted || sequence !== this.refreshSequence || generation !== this.generation
       ) {
@@ -219,34 +247,14 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     void Promise.resolve(view.webview.postMessage(event)).catch(() => {});
   }
 
-  private async loadSnapshot(signal: AbortSignal): Promise<SessionsSnapshot> {
+  private async loadSnapshot(
+    signal: AbortSignal,
+    storedRequest: Promise<readonly StoredSession[]>,
+  ): Promise<SessionsSnapshot> {
     const env = this.environment();
-    let client: FrontendClient;
-    try {
-      client = await this.clientOf();
-    } catch (error) {
-      return {
-        workspaceRoot: env.workspaceRoot,
-        currentOnly: env.currentOnly,
-        includeArchived: env.includeArchived,
-        loading: false,
-        error: error instanceof Error ? error.message : String(error),
-        groups: [],
-      };
-    }
-    if (signal.aborted) {
-      return {
-        workspaceRoot: env.workspaceRoot,
-        currentOnly: env.currentOnly,
-        includeArchived: env.includeArchived,
-        loading: false,
-        groups: [],
-      };
-    }
-
-    const [activeResult, storedResult] = await Promise.allSettled([
-      client.session(signal),
-      client.listSessions(signal, env.includeArchived),
+    const [clientResult, storedResult] = await Promise.allSettled([
+      this.clientOf(),
+      storedRequest,
     ]);
     if (signal.aborted) {
       return {
@@ -257,14 +265,37 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
         groups: [],
       };
     }
-
-    const active = activeResult.status === "fulfilled" ? activeResult.value : undefined;
-    const stored = storedResult.status === "fulfilled" ? storedResult.value : [];
-    const failure = storedResult.status === "rejected"
-      ? storedResult.reason
-      : activeResult.status === "rejected"
-      ? activeResult.reason
-      : undefined;
+    if (clientResult.status === "rejected") {
+      const error = clientResult.reason;
+      return {
+        workspaceRoot: env.workspaceRoot,
+        currentOnly: env.currentOnly,
+        includeArchived: env.includeArchived,
+        loading: false,
+        error: error instanceof Error ? error.message : String(error),
+        groups: [],
+      };
+    }
+    const client = clientResult.value;
+    let active: Awaited<ReturnType<FrontendClient["session"]>> | undefined;
+    let activeFailure: unknown;
+    try {
+      active = await client.session(signal);
+    } catch (error) {
+      activeFailure = error;
+    }
+    if (signal.aborted) {
+      return {
+        workspaceRoot: env.workspaceRoot,
+        currentOnly: env.currentOnly,
+        includeArchived: env.includeArchived,
+        loading: false,
+        groups: [],
+      };
+    }
+    const stored = (storedResult.status === "fulfilled" ? storedResult.value : [])
+      .filter((session) => env.includeArchived || !session.archived);
+    const failure = storedResult.status === "rejected" ? storedResult.reason : activeFailure;
     const error = failure === undefined
       ? undefined
       : failure instanceof Error

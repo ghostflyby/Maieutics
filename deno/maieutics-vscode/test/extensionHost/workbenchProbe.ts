@@ -184,6 +184,31 @@ export function waitForQuickPick(
   );
 }
 
+export function waitForQuickPickClosed(
+  probe: Awaited<ReturnType<typeof openWorkbenchProbe>>,
+  title: string,
+): Promise<true> {
+  return probe.inspect(
+    `new Promise(resolve => {
+    if (location.protocol !== "vscode-file:") return resolve(null);
+    const inspect = () => {
+      const widget = document.querySelector(".quick-input-widget");
+      const labels = [widget?.querySelector(".quick-input-title")?.textContent,
+        widget?.querySelector("input")?.placeholder];
+      if (!widget?.getBoundingClientRect().height ||
+          !labels.some(label => label?.includes(${JSON.stringify(title)}))) {
+        observer.disconnect();
+        resolve(true);
+      }
+    };
+    const observer = new MutationObserver(inspect);
+    observer.observe(document, { attributes: true, subtree: true, childList: true, characterData: true });
+    inspect();
+  })`,
+    (value): value is true => value === true,
+  );
+}
+
 /** Snapshot of a loaded conversation Webview for failure diagnostics. */
 export async function inspectConversationWebview(signal: AbortSignal): Promise<string> {
   const probe = await openWorkbenchProbe(signal);

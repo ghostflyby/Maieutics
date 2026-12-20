@@ -212,6 +212,15 @@ body.vscode-high-contrast #sessions-app {
 .conversation-actions button:hover:not(:disabled) {
   color: var(--mui-text);
 }
+#app[data-conversation-active="false"]:not([data-dim-inactive="false"]) button:not(:disabled) {
+  opacity: var(--maieutics-inactive-button-opacity, .62);
+}
+#app[data-conversation-active="false"]:not([data-dim-inactive="false"]) button:not(:disabled):is(:hover, :focus-visible) {
+  opacity: 1;
+}
+#app[data-conversation-active="false"]:not([data-dim-inactive="false"]) {
+  --maieutics-inactive-button-opacity: .62;
+}
 #history {
   min-block-size: 0;
   min-inline-size: 0;

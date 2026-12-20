@@ -21,20 +21,22 @@ equivalent, with the same availability rules and validation.
 | Send or queue                                       | Submit once using the current running state    |
 | Manage queue, reopen pending input, stop generation | Respect session capabilities and pending state |
 
-## Routing and settings
+## Routing and shortcuts
 
-Use `conversationPanels.ts` to route by active panel instance, including split editors
-showing the same session. Refresh context keys on activation, visibility, capability
-changes and disposal. Recheck the target after asynchronous choices. Reject stale
-requests without redirecting them. A snapshot cannot send input.
+Use `conversationPanels.ts` to route by active panel instance, including split editors.
+Duplicate opens of one session reveal its existing view. Refresh context keys on
+activation, visibility, capability changes and disposal. Recheck the target after
+asynchronous choices. Reject stale requests without redirecting them. A snapshot cannot
+send input.
 
 Contribute Ctrl+Enter (Cmd+Enter on macOS) for submission only in the composer.
 Expose the other actions for rebinding. Search owns its own shortcuts. Use VS Code
 Keyboard Shortcuts and scoped `when` clauses. Remove unconditional submission handling
 and hard-coded shortcut hints from the VS Code path in `ConversationComposerForm.vue`.
-Preserve browser shortcuts, IME confirmation and suggestion navigation. Use contributed
-`maieutics.*` settings for behavior defaults, respecting user and workspace overrides and
-configuration changes. Keep key assignments in VS Code's keyboard configuration.
+Preserve browser shortcuts, IME confirmation and suggestion navigation. Keep key
+assignments in VS Code's keyboard configuration. Use contributed `maieutics.*`
+settings for behavior defaults, respecting user and workspace overrides and configuration
+changes.
 
 ## Focus and acceptance
 

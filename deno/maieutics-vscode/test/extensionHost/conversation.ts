@@ -242,7 +242,7 @@ export async function testConversationPanelAsync(): Promise<void> {
             assert(document.getElementById('reload').textContent === locale.reload, 'VS Code did not translate the host toolbar label');
             assert(document.querySelector('textarea').placeholder === locale.placeholder, 'The injected catalog did not translate the shared composer');
           }
-          assert(Object.keys(JSON.parse(document.getElementById('configuration').textContent)).sort().join(',') === 'generation,sessionId,version,viewId', 'configuration exposed more than the view address');
+          assert(Object.keys(JSON.parse(document.getElementById('configuration').textContent)).sort().join(',') === 'active,dimInactive,generation,sessionId,version,viewId', 'configuration exposed unexpected fields');
           const viewport = document.querySelector('.mui-viewport'); viewport.scrollTop = 0; viewport.dispatchEvent(new Event('scroll'));
           await wait(
             () => document.querySelector('[data-entry-id="entry-0"] .mui-text')?.textContent === '已加载 entry-0',

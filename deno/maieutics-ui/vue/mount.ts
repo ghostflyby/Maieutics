@@ -40,6 +40,8 @@ export interface ConversationComposerBinding {
   readonly actions?: ComposerActions;
   /** Disable submission while preserving an editable draft. */
   readonly disabled?: boolean;
+  /** Let the embedding host own submission shortcuts and the hint. */
+  readonly hostShortcuts?: boolean;
   /** Optional host-selected action label, for example an explicit server queue admission. */
   readonly submitLabel?: string;
   readonly view: ConversationViewState;

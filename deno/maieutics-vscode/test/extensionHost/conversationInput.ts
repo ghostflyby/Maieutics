@@ -12,6 +12,7 @@ export async function testQuickInputCoordination(): Promise<void> {
   const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]);
   const probe = await openWorkbenchProbe(signal);
   const ui = new QuickInputCoordinator();
+  const scope = "session-a";
   let answered = false;
   try {
     const navigation = ui.input(
@@ -24,7 +25,7 @@ export async function testQuickInputCoordination(): Promise<void> {
       [{ label: "Explicitly accept", action: "accept" }],
       { title: "Maieutics priority request" },
       undefined,
-      { signal, priority: true, pendingOnHide: true },
+      { signal, priority: true, pendingOnHide: true, scope },
     ).then((value) => {
       answered = true;
       return value;
@@ -32,10 +33,14 @@ export async function testQuickInputCoordination(): Promise<void> {
     await waitForQuickPick(probe, "Maieutics priority request");
     await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
     await waitForQuickPick(probe, "Maieutics navigation draft");
-    if (answered || ui.pending !== 1) {
+    if (
+      answered || ui.pending !== 1 || !ui.hasPaused(scope) || ui.hasPaused("session-b")
+    ) {
       throw new Error("Hiding a pending request submitted an implicit answer.");
     }
-    ui.reopen();
+    ui.reopen("session-b");
+    if (!ui.hasPaused(scope)) throw new Error("Reopening another session consumed the request.");
+    ui.reopen(scope);
     await waitForQuickPick(probe, "Maieutics priority request");
     await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
     if ((await approval)?.action !== "accept") throw new Error("Explicit approval was lost.");

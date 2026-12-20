@@ -24,6 +24,7 @@ export function presentFrontendInput(
   signal?: AbortSignal,
   sessionId?: string,
   coordinator?: QuickInputCoordinator,
+  ownerSessionId?: string,
 ): Promise<void> {
   const id = frame.requestId;
   if (!id || answered.has(id) || signal?.aborted) return Promise.resolve();
@@ -31,15 +32,24 @@ export function presentFrontendInput(
   if (existing) {
     return existing.catch((error) => {
       if (error instanceof DOMException && error.name === "AbortError" && !signal?.aborted) {
-        return presentFrontendInput(frame, client, signal, sessionId, coordinator);
+        return presentFrontendInput(
+          frame,
+          client,
+          signal,
+          sessionId,
+          coordinator,
+          ownerSessionId,
+        );
       }
       throw error;
     });
   }
   if (pending.size >= 64) return Promise.reject(new Error("Too many pending input dialogs"));
-  const task = present(frame, id, client, signal, sessionId, coordinator).catch((error) => {
-    if (!(error instanceof FrontendError && error.status === 404)) throw error;
-  }).then(() => {
+  const task = present(frame, id, client, signal, sessionId, coordinator, ownerSessionId).catch(
+    (error) => {
+      if (!(error instanceof FrontendError && error.status === 404)) throw error;
+    },
+  ).then(() => {
     if (signal?.aborted) return;
     answered.add(id);
     if (answered.size > 2048) answered.delete(answered.values().next().value!);
@@ -55,9 +65,16 @@ async function present(
   signal?: AbortSignal,
   sessionId?: string,
   coordinator?: QuickInputCoordinator,
+  ownerSessionId?: string,
 ): Promise<void> {
   const ui = coordinator ?? new QuickInputCoordinator();
-  const priority = { priority: true, pendingOnHide: true, cancelButton: true, signal };
+  const priority = {
+    priority: true,
+    pendingOnHide: true,
+    cancelButton: true,
+    signal,
+    scope: ownerSessionId,
+  };
   const owner = new vscode.CancellationTokenSource();
   const abort = () => owner.cancel();
   signal?.addEventListener("abort", abort, { once: true });
@@ -199,6 +216,7 @@ async function present(
         `${plan.prompt}${plan.serverId === undefined ? "" : ` (server ${plan.serverId})`}`,
         owner.token,
         ui,
+        ownerSessionId,
       );
       if (raw === undefined) {
         await answer("", "cancel");
@@ -228,6 +246,7 @@ async function promptField(
   prompt: string,
   token: vscode.CancellationToken,
   ui: QuickInputCoordinator,
+  ownerSessionId?: string,
 ): Promise<string | undefined> {
   const title = `${prompt} — ${field.title}${field.required ? "" : " (optional)"}`;
   if (field.enumValues) {
@@ -242,7 +261,7 @@ async function promptField(
         ignoreFocusOut: true,
       },
       token,
-      { priority: true, pendingOnHide: true, cancelButton: true },
+      { priority: true, pendingOnHide: true, cancelButton: true, scope: ownerSessionId },
     ))?.label;
   }
   if (field.type === "boolean") {
@@ -250,7 +269,7 @@ async function promptField(
       [{ label: "$(check) Yes", value: "true" }, { label: "$(circle-slash) No", value: "false" }],
       { title, placeHolder: field.description, ignoreFocusOut: true },
       token,
-      { priority: true, pendingOnHide: true, cancelButton: true },
+      { priority: true, pendingOnHide: true, cancelButton: true, scope: ownerSessionId },
     );
     return pick?.value;
   }
@@ -266,6 +285,6 @@ async function promptField(
       ignoreFocusOut: true,
     },
     token,
-    { priority: true, pendingOnHide: true, cancelButton: true },
+    { priority: true, pendingOnHide: true, cancelButton: true, scope: ownerSessionId },
   );
 }

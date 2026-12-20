@@ -2,7 +2,7 @@
 
 ## Scope and dependency
 
-Use [active-panel command routing](vscode-conversation-commands.md) for Find, Next Match,
+Use [active-panel command routing](archive/vscode-conversation-commands.md) for Find, Next Match,
 Previous Match and Close Find. Search committed conversation history, including messages
 outside the mounted viewport. Keep sidebar session filtering independent.
 

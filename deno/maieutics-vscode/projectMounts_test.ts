@@ -238,3 +238,65 @@ Deno.test("initial folder status never marks a non-file URI registered", () => {
     ["local", "pending"],
   ]);
 });
+
+Deno.test("concurrent syncs started before registration begins share one project task", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const commands: string[] = [];
+  const mounts = new ProjectMounts(client(async (text) => {
+    commands.push(text);
+    entered.resolve();
+    await release.promise;
+    return "";
+  }));
+  try {
+    const a = mounts.sync([first]);
+    const b = mounts.sync([first]);
+    let firstSettled = false;
+    let secondSettled = false;
+    void a.then(() => firstSettled = true, () => firstSettled = true);
+    void b.then(() => secondSettled = true, () => secondSettled = true);
+    await entered.promise;
+    await Promise.resolve();
+    assertEquals([firstSettled, secondSettled], [false, false]);
+    release.resolve();
+    await Promise.all([a, b]);
+    assertEquals(commands, [`%workspace open ${first}`]);
+    assertEquals(mounts.statuses().map(({ state }) => state), ["registered"]);
+  } finally {
+    release.resolve();
+    await mounts.dispose();
+  }
+});
+
+Deno.test("registration timeouts mark every hanging project failed", async () => {
+  const commands: string[] = [];
+  const mounts = new ProjectMounts(
+    client((_text, signal) => {
+      commands.push(_text);
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }),
+    20,
+  );
+  try {
+    await assertRejects(
+      () => mounts.sync([first, second]),
+      AggregateError,
+      "timed out",
+    );
+    assertEquals(commands, [
+      `%workspace open ${first}`,
+      `%workspace open ${second}`,
+    ]);
+    const statuses = mounts.statuses();
+    assertEquals(statuses.map(({ name, state }) => [name, state]), [
+      [first.split("/").pop(), "failed"],
+      [second.split("/").pop(), "failed"],
+    ]);
+    assertEquals(statuses.every(({ error }) => error?.includes("timed out")), true);
+  } finally {
+    await mounts.dispose();
+  }
+});

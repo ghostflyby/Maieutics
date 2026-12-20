@@ -37,8 +37,10 @@ export interface ConnectionOptions {
 export interface Connection {
   client: FrontendClient;
   readonly isDisposed: boolean;
+  readonly isAlive: boolean;
   readonly mode: ConnectionMode;
   readonly agentHome: string | undefined;
+  onDidExit(listener: (reason: string) => void): { dispose(): void };
   capabilities(signal?: AbortSignal): Promise<Capabilities>;
   syncProjects(folders: readonly ProjectFolder[]): Promise<void>;
   projectStatuses(): readonly ProjectFolderStatus[];
@@ -71,6 +73,7 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
       FrontendClient.fromDiscovery(discovery),
       "launch",
       () => disposeOwned(child, discoveryPath),
+      (notify) => watchChildExit(child, notify),
     );
   } catch (error) {
     await stopChild(child);
@@ -91,9 +94,24 @@ function ownConnection(
   client: FrontendClient,
   mode: ConnectionMode,
   disposeTransport: () => Promise<void>,
+  watchExit?: (notify: (reason: string) => void) => () => void,
 ): Connection {
   let capabilities: Promise<Capabilities> | undefined;
   let agentHome: string | undefined;
+  let disposed = false;
+  let exitReason: string | undefined;
+  const exitListeners = new Set<(reason: string) => void>();
+  let detachExit: (() => void) | undefined;
+  const notifyExit = (reason: string) => {
+    if (disposed || exitReason !== undefined) return;
+    exitReason = reason;
+    detachExit?.();
+    detachExit = undefined;
+    const listeners = [...exitListeners];
+    exitListeners.clear();
+    for (const listener of listeners) listener(reason);
+  };
+  if (watchExit !== undefined) detachExit = watchExit(notifyExit);
   const getCapabilities = (signal?: AbortSignal): Promise<Capabilities> =>
     capabilities ??= client.capabilities(signal).then((value) => {
       agentHome = value.workspaceRoot ?? agentHome;
@@ -111,16 +129,36 @@ function ownConnection(
     client,
     mode,
     get isDisposed() {
-      return disposal !== undefined;
+      return disposed;
+    },
+    get isAlive() {
+      return !disposed && exitReason === undefined;
     },
     get agentHome() {
       return agentHome;
+    },
+    onDidExit: (listener) => {
+      if (exitReason !== undefined) {
+        queueMicrotask(() => listener(exitReason ?? "process exited"));
+        return { dispose: () => {} };
+      }
+      if (disposed) return { dispose: () => {} };
+      exitListeners.add(listener);
+      return {
+        dispose: () => {
+          exitListeners.delete(listener);
+        },
+      };
     },
     capabilities: getCapabilities,
     syncProjects: (folders) => projects.syncFolders(folders),
     projectStatuses: () => projects.statuses(),
     dispose: () => {
       if (disposal) return disposal;
+      disposed = true;
+      detachExit?.();
+      detachExit = undefined;
+      exitListeners.clear();
       const completion = Promise.withResolvers<void>();
       disposal = completion.promise;
       const finish = async () => {
@@ -141,6 +179,34 @@ function ownConnection(
       finish().then(completion.resolve, completion.reject);
       return disposal;
     },
+  };
+}
+
+function watchChildExit(
+  child: ChildProcess,
+  notify: (reason: string) => void,
+): () => void {
+  let active = true;
+  const listener = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (!active) return;
+    active = false;
+    notify(describeExit({ code, signal }));
+  };
+  const exited = exitNow(child);
+  if (exited !== undefined) {
+    queueMicrotask(() => {
+      if (!active) return;
+      active = false;
+      notify(describeExit(exited));
+    });
+    return () => {
+      active = false;
+    };
+  }
+  child.once("exit", listener);
+  return () => {
+    active = false;
+    child.off("exit", listener);
   };
 }
 

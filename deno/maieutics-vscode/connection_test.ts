@@ -128,3 +128,40 @@ Deno.test("connect reports a signal kill before discovery", async () => {
     await Deno.remove(exe).catch(() => {});
   }
 });
+
+Deno.test("a launched connection publishes unexpected child exit and becomes unavailable", async () => {
+  const control = await Deno.makeTempFile({ prefix: "maieutics-exit-control-" });
+  await Deno.remove(control);
+  const exe = await makeExecutable(`
+printf '${fakeDiscovery}' > "$2"
+while [ ! -f '${control}' ]; do sleep 0.01; done
+exit 0`);
+  try {
+    const connection = await connect({ executablePath: exe });
+    assert(connection.isAlive);
+    const exited = Promise.withResolvers<string>();
+    connection.onDidExit((reason) => exited.resolve(reason));
+    await Deno.writeTextFile(control, "exit");
+    assertEquals(await exited.promise, "code 0");
+    assert(!connection.isAlive);
+    await connection.dispose();
+  } finally {
+    await Deno.remove(control).catch(() => {});
+    await Deno.remove(exe).catch(() => {});
+  }
+});
+
+Deno.test("intentional disposal does not publish an unexpected exit", async () => {
+  const exe = await makeExecutable(`printf '${fakeDiscovery}' > "$2"; exec sleep 5`);
+  try {
+    const connection = await connect({ executablePath: exe });
+    let exits = 0;
+    connection.onDidExit(() => exits++);
+    await connection.dispose();
+    await Promise.resolve();
+    assertEquals(exits, 0);
+    assert(!connection.isAlive);
+  } finally {
+    await Deno.remove(exe).catch(() => {});
+  }
+});

@@ -213,12 +213,10 @@ body.vscode-high-contrast #sessions-app {
   background: var(--mui-hover);
 }
 .conversation-usage-popover {
-  position: absolute;
-  inset-inline-start: 0;
-  inset-block-end: calc(100% + 6px);
-  z-index: 5;
+  position: fixed;
+  z-index: 100;
   box-sizing: border-box;
-  inline-size: min(21rem, calc(100vw - 24px));
+  inline-size: min(21rem, calc(100vw - 16px));
   max-block-size: min(24rem, 55vh);
   overflow: auto;
   padding: 10px 12px;

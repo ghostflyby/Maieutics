@@ -1451,6 +1451,16 @@ function startConnection(): Promise<Connection> {
       (handle) => void refreshPendingPluginsBadge(handle),
     );
     connection = attached;
+    attached.onDidExit((reason) => handleConnectionExit(attached, reason));
+    if (!attached.isAlive) {
+      connection = undefined;
+      void attached.dispose().catch((error) =>
+        output?.appendLine(
+          `Kernel cleanup failed: ${sanitizeDiagnostic(String(error))}`,
+        )
+      );
+      throw new Error("The Maieutics kernel exited during startup.");
+    }
     setConnectionPhase("connected");
     return attached;
   }).catch((error) => {
@@ -1469,6 +1479,18 @@ function startConnection(): Promise<Connection> {
   }).finally(() => {
     if (connectionStartup === startup) connectionStartup = undefined;
     refreshConnectionStatusBar();
+  });
+}
+
+function handleConnectionExit(handle: Connection, reason: string): void {
+  if (connection !== handle) return;
+  connection = undefined;
+  connecting = undefined;
+  const detail = `The Maieutics kernel exited (${reason}).`;
+  setConnectionPhase("failed", detail);
+  output?.appendLine(detail);
+  void handle.dispose().catch((error) => {
+    output?.appendLine(`Kernel cleanup failed: ${sanitizeDiagnostic(String(error))}`);
   });
 }
 
@@ -1494,12 +1516,13 @@ async function stopConnection(): Promise<void> {
 const projectWarnings = new WeakMap<Connection, string>();
 
 /** Project availability is advisory; a broken editor root must not disable the kernel. */
-async function syncEditorProjects(handle: Connection): Promise<void> {
+async function syncEditorProjects(handle: Connection): Promise<boolean> {
   const task = handle.syncProjects(editorProjectFolders());
   if (connection === handle) refreshConnectionStatusBar();
   try {
     await task;
     projectWarnings.delete(handle);
+    return true;
   } catch (error) {
     if (handle.isDisposed) throw error;
     const warning = sanitizeDiagnostic(String(error));
@@ -1507,6 +1530,7 @@ async function syncEditorProjects(handle: Connection): Promise<void> {
       projectWarnings.set(handle, warning);
       output?.appendLine(`IDE project registration warning (kernel remains available): ${warning}`);
     }
+    return false;
   } finally {
     if (connection === handle) refreshConnectionStatusBar();
   }
@@ -1515,19 +1539,34 @@ async function syncEditorProjects(handle: Connection): Promise<void> {
 function reconnectConnection(): Promise<boolean> {
   if (reconnectAttempt !== undefined) return reconnectAttempt;
   const attempt = (async () => {
+    const existing = connection !== undefined && connection.isAlive ? connection : undefined;
     setConnectionPhase("connecting");
     try {
-      await stopConnection();
-      setConnectionPhase("connecting");
-      fsProvider?.reset();
-      await clientOf();
-      const attached = connection;
-      if (!attached || attached.isDisposed) {
-        throw new Error("The replacement connection is not available.");
+      if (existing !== undefined) {
+        await syncEditorProjects(existing);
+        if (connection !== existing || !existing.isAlive) {
+          throw new Error("The connection changed during reconnect.");
+        }
+      } else {
+        if (connection !== undefined || connecting !== undefined) {
+          await stopConnection();
+        }
+        setConnectionPhase("connecting");
+        fsProvider?.reset();
+        await clientOf();
+        const attached = connection;
+        if (!attached || !attached.isAlive) {
+          throw new Error("The replacement connection is not available.");
+        }
+        await conversations?.resetInteractions();
+      }
+      await syncSessions();
+      conversations?.reload();
+      const active = connection;
+      if (!active || !active.isAlive) {
+        throw new Error("The connection ended during reconnect.");
       }
       setConnectionPhase("connected");
-      await conversations?.resetInteractions();
-      conversations?.reload();
       return true;
     } catch (error) {
       const detail = sanitizeDiagnostic(error instanceof Error ? error.message : String(error));

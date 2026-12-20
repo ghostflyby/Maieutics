@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   ConversationComposer,
   ConversationDock,
@@ -32,6 +32,7 @@ const props = defineProps<{
 const usageOpen = ref(false);
 const usageAnchor = ref<HTMLElement>();
 const usageDialog = ref<HTMLElement>();
+const usageStyle = ref<Record<string, string>>({});
 const contextIndicator = computed(() => contextUsageIndicator(props.state.context));
 const usage = computed(() =>
   usageDetails({
@@ -43,6 +44,63 @@ const usage = computed(() =>
 const toggleUsage = () => {
   usageOpen.value = !usageOpen.value;
 };
+
+const positionUsagePopover = () => {
+  const anchor = usageAnchor.value;
+  const dialog = usageDialog.value;
+  if (!usageOpen.value || !anchor || !dialog) return;
+  const anchorRect = anchor.getBoundingClientRect();
+  const rect = dialog.getBoundingClientRect();
+  const margin = 8;
+  const gap = 6;
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const preferredMaxHeight = Math.min(384, viewportHeight * 0.55);
+  const width = Math.min(
+    rect.width || Math.min(336, viewportWidth - margin * 2),
+    Math.max(0, viewportWidth - margin * 2),
+  );
+  const left = Math.min(
+    Math.max(anchorRect.left, margin),
+    Math.max(margin, viewportWidth - width - margin),
+  );
+  const naturalHeight = Math.max(dialog.scrollHeight, rect.height);
+  const aboveSpace = Math.max(0, anchorRect.top - gap - margin);
+  const belowSpace = Math.max(0, viewportHeight - anchorRect.bottom - gap - margin);
+  let maxHeight = Math.min(naturalHeight, preferredMaxHeight);
+  let above = true;
+  if (aboveSpace >= maxHeight) {
+    above = true;
+  } else if (belowSpace >= maxHeight) {
+    above = false;
+  } else {
+    above = aboveSpace >= belowSpace;
+    maxHeight = Math.min(preferredMaxHeight, above ? aboveSpace : belowSpace);
+  }
+  const height = Math.min(naturalHeight, maxHeight);
+  const top = above
+    ? Math.max(margin, anchorRect.top - gap - height)
+    : Math.min(viewportHeight - margin - height, anchorRect.bottom + gap);
+  usageStyle.value = {
+    left: `${Math.round(left)}px`,
+    top: `${Math.round(Math.max(0, top))}px`,
+    maxHeight: `${Math.floor(Math.max(0, maxHeight))}px`,
+  };
+};
+
+watch(usageOpen, async (open) => {
+  if (open) {
+    await nextTick();
+    positionUsagePopover();
+  } else {
+    usageStyle.value = {};
+  }
+});
+watch(usage, async () => {
+  if (!usageOpen.value) return;
+  await nextTick();
+  positionUsagePopover();
+});
 
 const closeUsage = (restoreFocus = false) => {
   if (!usageOpen.value) return;
@@ -70,10 +128,12 @@ const onKeyDown = (event: KeyboardEvent) => {
 onMounted(() => {
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("resize", positionUsagePopover);
 });
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onPointerDown, true);
   document.removeEventListener("keydown", onKeyDown, true);
+  window.removeEventListener("resize", positionUsagePopover);
 });
 </script>
 
@@ -176,6 +236,7 @@ onBeforeUnmount(() => {
             role="dialog"
             aria-label="Conversation usage"
             tabindex="-1"
+            :style="usageStyle"
           >
             <p class="conversation-usage-session">
               <span>Session</span><code>{{ usage.sessionId }}</code>

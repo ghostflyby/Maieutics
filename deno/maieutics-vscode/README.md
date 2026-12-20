@@ -43,8 +43,10 @@ channel. A detached session observer releases its stream after the run and its i
 
 The Maieutics Connection status bar item reports disconnected, connecting, connected and failed
 states and opens details for the mode, Agent home and each editor folder's registration outcome.
-Its Reconnect action retries the owned connection and project registration, restores live
-subscriptions and preserves host-held drafts. Attached external kernels are never terminated.
+Its Reconnect action retries project registration and restores live subscriptions without
+terminating a healthy kernel, starting a replacement only when no live connection exists. It also
+resyncs sessions after clearing the virtual file system, preserves host-held drafts, and leaves
+explicit termination to Restart Server. Attached external kernels are never terminated.
 **Maieutics: Show Conversation Usage** reports context occupancy and session totals, while the
 indicator beside the model opens the same details in the composer. Saved snapshots provide
 recorded per-turn usage through the command.

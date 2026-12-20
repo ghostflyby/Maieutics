@@ -66,6 +66,9 @@ export function activate(context: vscode.ExtensionContext): void {
     clientOf,
     (message) => output?.appendLine(message),
     quickInputs,
+    () => {
+      void syncSessions().catch((error) => output?.appendLine(`Session sync failed: ${error}`));
+    },
   );
   context.subscriptions.push(conversations);
   const conversationCommands: readonly (readonly [string, ConversationViewCommand])[] = [
@@ -889,6 +892,7 @@ export function activate(context: vscode.ExtensionContext): void {
         try {
           const answer = await client.deleteSession(session.id);
           treeProvider.refresh();
+          conversations?.forgetBranchDraft(session.id);
           if (conversations?.activeSessionId === session.id && answer.session?.id) {
             conversations.open(answer.session.id);
           }

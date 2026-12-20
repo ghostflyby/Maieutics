@@ -65,6 +65,43 @@ const EmptyComposerState: ComposerState = Object.freeze({
   hasAttachments: false,
 });
 
+const DeferredBranchDraftLimit = 32;
+const DeferredBranchDraftLifetime = 30 * 60_000;
+
+class DeferredBranchDrafts {
+  private readonly drafts = new Map<string, { snapshot: DraftSnapshot; expires: number }>();
+  constructor(private readonly now: () => number = Date.now) {}
+  put(sessionId: string, snapshot: DraftSnapshot): void {
+    this.prune();
+    this.drafts.delete(sessionId);
+    this.drafts.set(sessionId, {
+      snapshot,
+      expires: this.now() + DeferredBranchDraftLifetime,
+    });
+    while (this.drafts.size > DeferredBranchDraftLimit) {
+      const oldest = this.drafts.keys().next().value;
+      if (oldest === undefined) break;
+      this.drafts.delete(oldest);
+    }
+  }
+  get(sessionId: string): DraftSnapshot | undefined {
+    this.prune();
+    return this.drafts.get(sessionId)?.snapshot;
+  }
+  delete(sessionId: string): void {
+    this.drafts.delete(sessionId);
+  }
+  clear(): void {
+    this.drafts.clear();
+  }
+  private prune(): void {
+    const now = this.now();
+    for (const [sessionId, entry] of this.drafts) {
+      if (entry.expires <= now) this.drafts.delete(sessionId);
+    }
+  }
+}
+
 interface ConversationCommandState {
   readonly running: boolean;
   readonly composer: ComposerState;
@@ -80,7 +117,7 @@ export class ConversationPanels implements vscode.Disposable {
   private readonly panels = new Set<ConversationPanel>();
   private readonly interactions = new Map<string, ConversationInteractions>();
   private readonly closing = new Set<Promise<void>>();
-  private readonly deferredBranchDrafts = new Map<string, DraftSnapshot>();
+  private readonly deferredBranchDrafts = new DeferredBranchDrafts();
   private readonly registrations: vscode.Disposable[];
   private closed = false;
   private readonly recovery = new QueueDraftRecovery();
@@ -90,6 +127,7 @@ export class ConversationPanels implements vscode.Disposable {
     private readonly clientOf: () => Promise<FrontendClient>,
     private readonly log: (message: string) => void,
     readonly quickInputs = new QuickInputCoordinator(),
+    private readonly sessionsChanged: () => void = () => {},
   ) {
     const reviews = new FileReviewDocuments();
     this.showFileDiff = (review) => reviews.show(review);
@@ -235,6 +273,10 @@ export class ConversationPanels implements vscode.Disposable {
     await this.find(sessionId)?.selectPlugin(plugin);
   }
 
+  forgetBranchDraft(sessionId: string): void {
+    this.deferredBranchDrafts.delete(sessionId);
+  }
+
   private openLive(sessionId: string, offered?: vscode.WebviewPanel, draft?: DraftSnapshot): void {
     if (this.closed) return;
     if (!/^[a-f0-9]{32}$/.test(sessionId)) throw new Error(vscode.l10n.t(messages.invalidSession));
@@ -314,8 +356,9 @@ export class ConversationPanels implements vscode.Disposable {
       snapshot,
       snapshot ? undefined : this.nativeSession(sessionId),
       (id, input, defer) => {
+        this.sessionsChanged();
         if (defer) {
-          if (input) this.deferredBranchDrafts.set(id, snapshotFromInput(input));
+          if (input) this.deferredBranchDrafts.put(id, snapshotFromInput(input));
           return;
         }
         this.openLive(id, undefined, input ? snapshotFromInput(input) : undefined);
@@ -340,6 +383,7 @@ export class ConversationPanels implements vscode.Disposable {
   dispose(): void {
     if (this.closed) return;
     this.closed = true;
+    this.deferredBranchDrafts.clear();
     for (const registration of this.registrations) registration.dispose();
     for (const view of this.panels) view.panel.dispose();
     this.panels.clear();
@@ -1458,10 +1502,11 @@ export class ConversationPanel {
     if (selection.aborted) {
       this.openBranch(id, input, true);
       void vscode.window.showInformationMessage(
-        input
-          ? "Branch created. Its draft is preserved; open it from the Sessions list."
-          : "Branch created. Open it from the Sessions list.",
-      );
+        input ? "Branch created. Its draft is preserved." : "Branch created.",
+        "Open Branch",
+      ).then((action) => {
+        if (action === "Open Branch") this.openBranch?.(id, input);
+      });
       return;
     }
     this.openBranch(id, input);

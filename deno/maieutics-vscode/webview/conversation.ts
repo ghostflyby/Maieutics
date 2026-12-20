@@ -481,7 +481,7 @@ function clickVisible(selector: string): void {
 
 function focusComposer(): void {
   if (!view || view.signal.aborted) return;
-  window.focus();
+  globalThis.focus();
   const preview = appRoot.querySelector<HTMLElement>(".mui-composer-preview");
   if (preview && preview.getClientRects().length > 0) {
     preview.focus();

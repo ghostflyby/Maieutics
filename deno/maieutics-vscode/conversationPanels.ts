@@ -17,7 +17,11 @@ import type { FrontendClient } from "./client.ts";
 import { FrontendError } from "./protocol.ts";
 import { type ViewAddress } from "./conversationProtocol.ts";
 import { waitForStartup } from "./startupWait.ts";
-import { readActorEnvelope } from "./actorProtocol.ts";
+import {
+  type AttachmentChoice,
+  type ConversationViewCommand,
+  readActorEnvelope,
+} from "./actorProtocol.ts";
 
 import { ConversationInteractions } from "./conversationInteractions.ts";
 import { ConversationPresentation } from "./conversationPresentation.ts";
@@ -42,12 +46,31 @@ import {
   readStructuredInput,
   type StructuredInput,
 } from "../maieutics-frontend/frontendInput.ts";
+import type { ComposerState } from "../maieutics-ui/vue/contracts.ts";
 import { FileReviewDocuments } from "./managementDocuments.ts";
 import type { CheckpointReview, FileReview } from "../maieutics-frontend/frontendManagement.ts";
 
 const PanelType = "maieutics.conversation";
 export const SnapshotEditorType = "maieutics.snapshot";
 const MaximumSnapshotBytes = 32 * 1024 * 1024;
+
+const EmptyComposerState: ComposerState = Object.freeze({
+  focused: false,
+  composing: false,
+  canSubmit: false,
+  canPreview: false,
+  canAddContext: false,
+  hasDraft: false,
+  hasAttachments: false,
+});
+
+interface ConversationCommandState {
+  readonly running: boolean;
+  readonly composer: ComposerState;
+  readonly profile: boolean;
+  readonly history: boolean;
+  readonly management: boolean;
+}
 
 /** Editor-area host; browser code receives only addressed capabilities, never kernel credentials. */
 export class ConversationPanels implements vscode.Disposable {
@@ -58,6 +81,7 @@ export class ConversationPanels implements vscode.Disposable {
   private readonly registrations: vscode.Disposable[];
   private closed = false;
   private readonly recovery = new QueueDraftRecovery();
+  private readonly contextValues = new Map<string, boolean>();
   constructor(
     private readonly root: vscode.Uri,
     private readonly clientOf: () => Promise<FrontendClient>,
@@ -114,17 +138,70 @@ export class ConversationPanels implements vscode.Disposable {
         } satisfies vscode.CustomReadonlyEditorProvider<ConversationDocument>,
       ),
     ];
+    this.refreshContext();
   }
 
   private readonly showFileDiff: (review: FileReview) => Promise<void>;
 
+  get activePanel(): ConversationPanel | undefined {
+    return [...this.panels].find((view) =>
+      !view.isDisposed && view.panel.active && view.panel.visible
+    );
+  }
+
   get activeSessionId(): string | undefined {
-    return [...this.panels].find((view) => view.isLive && view.panel.active)?.sessionId;
+    const panel = this.activePanel;
+    return panel?.isLive ? panel.sessionId : undefined;
+  }
+
+  async command(command: ConversationViewCommand): Promise<void> {
+    const panel = this.activePanel;
+    if (!panel?.isLive) return;
+    try {
+      await panel.command(command);
+    } catch (error) {
+      if (!this.closed) this.log(`Conversation command failed: ${String(error)}`);
+    }
   }
 
   async selectModel(): Promise<void> {
-    const id = this.activeSessionId;
-    if (id) await this.find(id)?.selectModel();
+    await this.command({ kind: "selectModel" });
+  }
+
+  private setContext(key: string, value: boolean): void {
+    if (this.contextValues.get(key) === value) return;
+    this.contextValues.set(key, value);
+    void vscode.commands.executeCommand("setContext", key, value);
+  }
+
+  private refreshContext(): void {
+    const panel = this.activePanel;
+    const live = panel?.isLive === true;
+    const state = panel?.commandState;
+    this.setContext("maieutics.conversationLive", live);
+    this.setContext("maieutics.conversationRunning", live && state?.running === true);
+    this.setContext("maieutics.composerFocus", live && state?.composer.focused === true);
+    this.setContext(
+      "maieutics.composerComposing",
+      live && state?.composer.composing === true,
+    );
+    this.setContext("maieutics.conversationCanSubmit", live && state?.composer.canSubmit === true);
+    this.setContext(
+      "maieutics.conversationCanPreview",
+      live && state?.composer.canPreview === true,
+    );
+    this.setContext(
+      "maieutics.conversationCanAddContext",
+      live && state?.composer.canAddContext === true,
+    );
+    this.setContext("maieutics.conversationHasDraft", live && state?.composer.hasDraft === true);
+    this.setContext(
+      "maieutics.conversationHasAttachments",
+      live && state?.composer.hasAttachments === true,
+    );
+    this.setContext("maieutics.conversationProfile", live && state?.profile === true);
+    this.setContext("maieutics.conversationHistory", live && state?.history === true);
+    this.setContext("maieutics.conversationManagement", live && state?.management === true);
   }
 
   reload(): void {
@@ -225,10 +302,13 @@ export class ConversationPanels implements vscode.Disposable {
       (id, input) => this.openLive(id, undefined, input ? snapshotFromInput(input) : undefined),
       draft,
       this.showFileDiff,
+      () => this.refreshContext(),
     );
     this.panels.add(view);
+    this.refreshContext();
     panel.onDidDispose(() => {
       this.panels.delete(view);
+      this.refreshContext();
     });
   }
   private track(task: Promise<void>): void {
@@ -243,6 +323,7 @@ export class ConversationPanels implements vscode.Disposable {
     for (const registration of this.registrations) registration.dispose();
     for (const view of this.panels) view.panel.dispose();
     this.panels.clear();
+    this.refreshContext();
     for (const session of this.interactions.values()) this.track(session.stop());
     this.interactions.clear();
   }
@@ -273,6 +354,9 @@ export class ConversationPanel {
   private profileRead = 0;
   private typedProfile = false;
   private typedManagement = false;
+  private historyEnabled = false;
+  private managementEnabled = false;
+  private composerUi: ComposerState = EmptyComposerState;
   private checkpointFork = false;
   private branchUnknown = false;
   private branching = false;
@@ -280,6 +364,7 @@ export class ConversationPanel {
   private actors: WebviewActorServer | undefined;
   private ready = false;
   private suspended = false;
+  private disposed = false;
   private readonly native?: ConversationInteractions;
   private readonly viewId = randomUUID();
 
@@ -296,6 +381,7 @@ export class ConversationPanel {
     private readonly openBranch?: (id: string, input?: StructuredInput) => void,
     draft?: DraftSnapshot,
     private readonly showFileDiff?: (review: FileReview) => Promise<void>,
+    private readonly contextChanged: () => void = () => {},
   ) {
     if (draft) this.draft = draft;
     this.address = this.newAddress();
@@ -337,10 +423,13 @@ export class ConversationPanel {
       if (envelope?.generation === this.address.generation) this.actors?.receive(value);
     }));
     this.listeners.push(panel.onDidChangeViewState(() => {
+      this.contextChanged();
+      if (panel.visible) this.actors?.notifyView("active", panel.active);
       if (!panel.visible) this.stop();
       else if (!this.suspended && this.owner.signal.aborted) this.reload();
     }));
     this.listeners.push(panel.onDidDispose(() => {
+      this.disposed = true;
       this.stop();
       this.native?.detach();
       for (const listener of this.listeners) listener.dispose();
@@ -350,6 +439,25 @@ export class ConversationPanel {
 
   get isLive(): boolean {
     return this.snapshot === undefined;
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  get commandState(): ConversationCommandState {
+    return {
+      running: this.activeRunId !== undefined,
+      composer: this.composerUi,
+      profile: this.typedProfile,
+      history: this.historyEnabled,
+      management: this.managementEnabled,
+    };
+  }
+
+  command(command: ConversationViewCommand): Promise<void> {
+    if (!this.isLive) return Promise.resolve();
+    return this.actors?.postView("command", command) ?? Promise.resolve();
   }
 
   suspend(): void {
@@ -378,6 +486,13 @@ export class ConversationPanel {
     this.owner.abort();
     this.activeRunId = undefined;
     this.epoch = "";
+    this.structured = false;
+    this.typedProfile = false;
+    this.typedManagement = false;
+    this.historyEnabled = false;
+    this.managementEnabled = false;
+    this.composerUi = EmptyComposerState;
+    this.contextChanged();
     if (this.presentation) {
       this.closing(this.presentation.dispose());
       this.presentation = undefined;
@@ -455,6 +570,8 @@ export class ConversationPanel {
       complete: (text, cursor, signal) => this.run("complete", { text, cursor }, signal),
       queue: (signal) => this.run("queue", {}, signal),
       reopenInput: () => this.run("reopenInput", {}),
+      pickAttachment: (items, signal) => this.run("pickAttachment", { items }, signal),
+      composerState: (value) => this.run("composerState", { value }),
       branch: (runId, signal) => this.run("branch", { runId }, signal),
       switchBranch: (sessionId, signal) => this.run("switchBranch", { sessionId }, signal),
       continueTurn: (runId, signal) => this.run("continueTurn", { runId }, signal),
@@ -484,6 +601,11 @@ export class ConversationPanel {
       await this.presentation?.revokeUpload(text(params.attempt, 36));
       return null;
     }
+    if (request.method === "composerState") {
+      this.composerUi = readComposerState(params.value);
+      this.contextChanged();
+      return null;
+    }
     if (request.method === "draft") {
       this.draft = params.snapshot
         ? readDraftSnapshot(params.snapshot)
@@ -496,6 +618,7 @@ export class ConversationPanel {
       if (typeof params.recoveredItemId === "string") {
         this.native?.recovery.release(params.recoveredItemId);
       }
+      this.contextChanged();
       return null;
     }
     if (request.method === "ready") {
@@ -511,6 +634,8 @@ export class ConversationPanel {
       this.structured = capabilities.structuredInput?.version === 1;
       this.typedProfile = capabilities.sessionProfile?.version === 1;
       this.typedManagement = capabilities.management?.version === 1;
+      this.historyEnabled = capabilities.history?.version === 1;
+      this.managementEnabled = this.typedManagement && this.showFileDiff !== undefined;
       if (capabilities.conversationView?.version !== 1) {
         throw new FrontendError(
           "conversation_view_unsupported",
@@ -534,10 +659,11 @@ export class ConversationPanel {
       // The native stream announces IDE capability before the browser can submit.
       await this.native?.ready(client, signal);
       this.track(this.pump(client, this.owner.signal), this.address);
+      this.contextChanged();
       return {
         admissionUnknown: this.admissionUnknown,
-        history: capabilities.history?.version === 1,
-        management: this.typedManagement && this.showFileDiff !== undefined,
+        history: this.historyEnabled,
+        management: this.managementEnabled,
       };
     }
     if (!this.epoch) {
@@ -740,6 +866,31 @@ export class ConversationPanel {
       return await uploadAttachment(client, this.sessionId, vscode.Uri.file(realFile), signal);
     }
     if (request.method === "queue") return await this.showQueue(client, signal);
+    if (request.method === "pickAttachment") {
+      if (!this.native) return undefined;
+      const choices = readAttachmentChoices(params.items);
+      if (!choices.length) return undefined;
+      const selected = await this.native.quickInputs.pick(
+        choices.map((item) => ({
+          label: item.label.replaceAll("$(", "\\u0024("),
+          description: item.state === "pending"
+            ? "Uploading"
+            : item.state === "failed"
+            ? "Failed"
+            : "Ready",
+          ...(item.error ? { detail: item.error.replaceAll("$(", "\\u0024(") } : {}),
+          id: item.id,
+        })),
+        {
+          title: "Attachments",
+          placeHolder: "Select an attachment to remove",
+        },
+        undefined,
+        { signal },
+      );
+      signal.throwIfAborted();
+      return selected?.id;
+    }
     if (request.method === "branch") {
       return await this.branch(client, text(params.runId, 32), signal);
     }
@@ -1363,7 +1514,9 @@ export class ConversationPanel {
     for await (const frame of client.conversationEvents(this.sessionId, signal)) {
       if (signal.aborted) return;
       if (frame.type === "view.snapshot") this.epoch = frame.page.epoch;
+      const wasRunning = this.activeRunId !== undefined;
       this.activeRunId = frame.activeRunId;
+      if (wasRunning !== (this.activeRunId !== undefined)) this.contextChanged();
       if (frame.activeRunId) this.native?.observeRun(frame.activeRunId);
       await this.actors?.postView("frame", frame);
     }
@@ -1451,7 +1604,11 @@ export class ConversationPanel {
       webview.asWebviewUri(vscode.Uri.joinPath(this.root, "dist", "webview", name)).toString();
     const nonce = randomUUID();
     const config = JSON.stringify(
-      this.snapshot ? { ...this.address, readonly: true } : this.address,
+      {
+        ...this.address,
+        ...(this.snapshot ? { readonly: true } : {}),
+        active: this.panel.active,
+      },
     ).replaceAll(
       "<",
       "\\u003c",
@@ -1487,6 +1644,53 @@ export class ConversationPanel {
       }"></script></body></html>`,
     );
   }
+}
+
+function readComposerState(value: unknown): ComposerState {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("invalid_composer_state");
+  }
+  const record = value as Record<string, unknown>;
+  const boolean = (key: string): boolean => {
+    if (typeof record[key] !== "boolean") throw new Error("invalid_composer_state");
+    return record[key];
+  };
+  return {
+    focused: boolean("focused"),
+    composing: boolean("composing"),
+    canSubmit: boolean("canSubmit"),
+    canPreview: boolean("canPreview"),
+    canAddContext: boolean("canAddContext"),
+    hasDraft: boolean("hasDraft"),
+    hasAttachments: boolean("hasAttachments"),
+  };
+}
+
+function readAttachmentChoices(value: unknown): AttachmentChoice[] {
+  if (!Array.isArray(value) || value.length > 64) {
+    throw new Error("invalid_attachment_choices");
+  }
+  return value.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error("invalid_attachment_choice");
+    }
+    const record = entry as Record<string, unknown>;
+    const state = record.state;
+    if (state !== "pending" && state !== "ready" && state !== "failed") {
+      throw new Error("invalid_attachment_choice");
+    }
+    const error = record.error;
+    if (
+      error !== undefined &&
+      (typeof error !== "string" || error.length > 256)
+    ) throw new Error("invalid_attachment_choice");
+    return {
+      id: text(record.id, 128),
+      label: text(record.label, 1024),
+      state,
+      ...(error !== undefined ? { error } : {}),
+    };
+  });
 }
 
 function pageParameters(params: Record<string, unknown>): { offset?: number; limit: number } {

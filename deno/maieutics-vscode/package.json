@@ -178,12 +178,86 @@
       {
         "command": "maieutics.reopenInput",
         "title": "Reopen Pending Input",
-        "category": "Maieutics"
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive"
       },
       {
         "command": "maieutics.selectModel",
         "title": "Select Model for Next Turn",
-        "category": "Maieutics"
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive && maieutics.conversationProfile"
+      },
+      {
+        "command": "maieutics.focusComposer",
+        "title": "Focus Composer",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive"
+      },
+      {
+        "command": "maieutics.addContext",
+        "title": "Add Context",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive && maieutics.conversationCanAddContext"
+      },
+      {
+        "command": "maieutics.inspectAttachments",
+        "title": "Inspect or Remove Attachment",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive && maieutics.conversationHasAttachments"
+      },
+      {
+        "command": "maieutics.toggleDraftPreview",
+        "title": "Preview or Edit Draft",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive && maieutics.conversationCanPreview"
+      },
+      {
+        "command": "maieutics.submitConversation",
+        "title": "Send or Queue Message",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive && maieutics.conversationCanSubmit"
+      },
+      {
+        "command": "maieutics.manageQueue",
+        "title": "Manage Session Queue",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive"
+      },
+      {
+        "command": "maieutics.stopGeneration",
+        "title": "Stop Generation",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive && maieutics.conversationRunning"
+      },
+      {
+        "command": "maieutics.reloadConversation",
+        "title": "Reload Conversation",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive"
+      },
+      {
+        "command": "maieutics.searchConversationHistory",
+        "title": "Search Conversation History",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive && maieutics.conversationHistory"
+      },
+      {
+        "command": "maieutics.exportConversationHistory",
+        "title": "Export Conversation History",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive && maieutics.conversationHistory"
+      },
+      {
+        "command": "maieutics.reviewFileChanges",
+        "title": "Review File Changes",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive && maieutics.conversationManagement"
+      },
+      {
+        "command": "maieutics.workspaceCheckpoints",
+        "title": "Workspace Checkpoints",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationLive && maieutics.conversationManagement"
       },
       {
         "command": "maieutics.managePermissions",
@@ -378,7 +452,15 @@
           "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
         }
       ]
-    }
+    },
+    "keybindings": [
+      {
+        "command": "maieutics.submitConversation",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "maieutics.composerFocus && maieutics.conversationLive && maieutics.conversationCanSubmit && !maieutics.composerComposing"
+      }
+    ]
   },
   "repository": {
     "type": "git",

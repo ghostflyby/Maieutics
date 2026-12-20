@@ -25,6 +25,7 @@ import {
 } from "./managementViews.ts";
 import { TerminalViews } from "./terminalView.ts";
 import { manageModelProbes } from "./modelProbes.ts";
+import type { ConversationViewCommand } from "./actorProtocol.ts";
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
@@ -50,10 +51,7 @@ const treeEnvironment: SidebarEnvironment = {
 
 export function activate(context: vscode.ExtensionContext): void {
   const quickInputs = new QuickInputCoordinator();
-  context.subscriptions.push(
-    quickInputs,
-    vscode.commands.registerCommand("maieutics.reopenInput", () => quickInputs.reopen()),
-  );
+  context.subscriptions.push(quickInputs);
   output = vscode.window.createOutputChannel("Maieutics");
   pendingPluginsBadge = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   pendingPluginsBadge.command = "maieutics.listPlugins";
@@ -69,10 +67,28 @@ export function activate(context: vscode.ExtensionContext): void {
     (message) => output?.appendLine(message),
     quickInputs,
   );
-  context.subscriptions.push(
-    conversations,
-    vscode.commands.registerCommand("maieutics.selectModel", () => conversations?.selectModel()),
-  );
+  context.subscriptions.push(conversations);
+  const conversationCommands: readonly (readonly [string, ConversationViewCommand])[] = [
+    ["maieutics.focusComposer", { kind: "focusComposer" }],
+    ["maieutics.selectModel", { kind: "selectModel" }],
+    ["maieutics.addContext", { kind: "addContext" }],
+    ["maieutics.inspectAttachments", { kind: "inspectAttachments" }],
+    ["maieutics.toggleDraftPreview", { kind: "togglePreview" }],
+    ["maieutics.submitConversation", { kind: "submit" }],
+    ["maieutics.manageQueue", { kind: "manageQueue" }],
+    ["maieutics.reopenInput", { kind: "reopenInput" }],
+    ["maieutics.stopGeneration", { kind: "stop" }],
+    ["maieutics.reloadConversation", { kind: "reload" }],
+    ["maieutics.searchConversationHistory", { kind: "searchHistory" }],
+    ["maieutics.exportConversationHistory", { kind: "exportHistory" }],
+    ["maieutics.reviewFileChanges", { kind: "fileChanges" }],
+    ["maieutics.workspaceCheckpoints", { kind: "checkpoints" }],
+  ];
+  for (const [name, command] of conversationCommands) {
+    context.subscriptions.push(
+      vscode.commands.registerCommand(name, () => conversations?.command(command)),
+    );
+  }
 
   const fs = new MaieuticsFileSystemProvider({
     listSessions: () => clientOf().then((client) => client.listSessions()),

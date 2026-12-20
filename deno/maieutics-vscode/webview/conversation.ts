@@ -22,6 +22,7 @@ import {
   ACTOR_ENVELOPE,
   actorEnvelope,
   type ConversationActors,
+  type ConversationViewCommand,
   readActorEnvelope,
 } from "../actorProtocol.ts";
 import { createConnectionFormRenderer, createDetachedFormRenderer } from "./formActors.ts";
@@ -49,7 +50,7 @@ declare function acquireVsCodeApi(): {
 const vscode = acquireVsCodeApi();
 const config = JSON.parse(document.getElementById("configuration")!.textContent!) as
   & ViewAddress
-  & { readonly?: boolean };
+  & { readonly?: boolean; active?: boolean };
 vscode.setState({ sessionId: config.sessionId, viewId: config.viewId });
 const owner = new AbortController();
 const actorTransport = messageTransport({
@@ -67,6 +68,8 @@ const connection = createActorConnection<ConversationActors>(actorTransport, {
       plugin: (value) => handlePlugin(value),
       presentation: (value) => handlePresentation(value),
       form: (value) => handlePresentation(value),
+      active: (value) => handleActive(value),
+      command: (value) => handleViewCommand(value),
     },
   },
   signal: owner.signal,
@@ -110,6 +113,10 @@ const surfaces = createConversationSurfaces(
 );
 
 const appRoot = document.getElementById("app")!;
+const setActive = (active: boolean) => {
+  appRoot.dataset.conversationActive = active ? "true" : "false";
+};
+setActive(config.active !== false);
 const readLabel = (selector: string, fallback: string) =>
   appRoot.querySelector(selector)?.textContent?.trim() || fallback;
 
@@ -262,6 +269,9 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
     },
     renderPreview: (text: string, element: HTMLElement, signal: AbortSignal) =>
       renderMarkdownPreview(text, element, signal, outputThemeHref),
+    stateChanged: (value) => {
+      if (!localView.signal.aborted) void session.composerState(value).catch(fail);
+    },
   };
 }
 
@@ -282,6 +292,11 @@ function handleFrame(value: ViewFrame): Promise<void> {
 function handleFailure(value: { message: string }): Promise<void> {
   state.status = localize(messages.interrupted);
   fail(value.message);
+  return Promise.resolve();
+}
+
+function handleActive(value: boolean): Promise<void> {
+  setActive(value);
   return Promise.resolve();
 }
 
@@ -455,6 +470,99 @@ const onSearchHistory = () => {
     current.reveal(target);
   }).catch(fail);
 };
+
+function clickVisible(selector: string): void {
+  for (const control of appRoot.querySelectorAll<HTMLButtonElement>(selector)) {
+    if (control.disabled || control.hidden || control.getClientRects().length === 0) continue;
+    control.click();
+    return;
+  }
+}
+
+function focusComposer(): void {
+  if (!view || view.signal.aborted) return;
+  const preview = appRoot.querySelector<HTMLElement>(".mui-composer-preview");
+  if (preview && preview.getClientRects().length > 0) {
+    preview.focus();
+    return;
+  }
+  const editor = appRoot.querySelector<HTMLTextAreaElement>(".mui-editor");
+  if (editor && !editor.disabled && editor.getClientRects().length > 0) editor.focus();
+}
+
+async function inspectAttachments(): Promise<void> {
+  const localView = view;
+  if (
+    !localView || localView.signal.aborted || state.sending || state.admissionUnknown
+  ) return;
+  const items = localView.input.items.map((item) => ({
+    id: item.id,
+    label: item.label,
+    state: item.state,
+    ...(item.error !== undefined ? { error: item.error } : {}),
+  }));
+  if (!items.length) return;
+  try {
+    const selected = await session.pickAttachment(items, localView.signal);
+    if (!selected || view !== localView || localView.signal.aborted) return;
+    if (localView.input.items.some((item) => item.id === selected)) {
+      localView.input.remove(selected);
+    }
+  } catch (error) {
+    if (!localView.signal.aborted) fail(error);
+  }
+}
+
+async function handleViewCommand(command: ConversationViewCommand): Promise<void> {
+  if (owner.signal.aborted || config.readonly) return;
+  if (command.kind === "focusComposer") {
+    focusComposer();
+    return;
+  }
+  if (command.kind === "reload") {
+    clickVisible("#reload");
+    return;
+  }
+  if (!view || view.signal.aborted) return;
+  switch (command.kind) {
+    case "selectModel":
+      clickVisible("#profile");
+      return;
+    case "addContext":
+      clickVisible(".mui-add-context");
+      return;
+    case "inspectAttachments":
+      await inspectAttachments();
+      return;
+    case "togglePreview":
+      clickVisible(".mui-composer-preview-toggle");
+      return;
+    case "submit":
+      clickVisible(".mui-submit");
+      return;
+    case "manageQueue":
+      clickVisible("#queue");
+      return;
+    case "reopenInput":
+      clickVisible("#reopen-input");
+      return;
+    case "stop":
+      clickVisible("#cancel");
+      return;
+    case "searchHistory":
+      clickVisible("#search-history");
+      return;
+    case "exportHistory":
+      clickVisible("#export-history");
+      return;
+    case "fileChanges":
+      clickVisible("#file-changes");
+      return;
+    case "checkpoints":
+      clickVisible("#checkpoints");
+      return;
+  }
+}
 
 const app = createApp({
   render: () =>

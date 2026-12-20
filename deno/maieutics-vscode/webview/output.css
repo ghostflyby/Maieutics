@@ -25,3 +25,9 @@
 :host a {
   color: var(--vscode-textLink-foreground, var(--mui-accent));
 }
+:host button:not(:disabled) {
+  opacity: var(--maieutics-inactive-button-opacity, 1);
+}
+:host button:not(:disabled):is(:hover, :focus-visible) {
+  opacity: 1;
+}

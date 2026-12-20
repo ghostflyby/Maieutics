@@ -25,6 +25,7 @@ import type {
 } from "../maieutics-frontend/frontendProtocol.ts";
 import type { ComposerContextCatalog } from "../maieutics-ui/core/completion.ts";
 import type { DraftSnapshot } from "../maieutics-ui/core/draft.ts";
+import type { ComposerState } from "../maieutics-ui/vue/contracts.ts";
 import type { FormRendererMessage } from "../maieutics-output-client/formBridge.ts";
 import type { OutputMessage, OutputResponse } from "../maieutics-output-client/types.d.ts";
 
@@ -70,6 +71,13 @@ export interface DraftUpdate {
   text?: string;
   saved?: unknown;
   recoveredItemId?: string;
+}
+
+export interface AttachmentChoice {
+  id: string;
+  label: string;
+  state: "pending" | "ready" | "failed";
+  error?: string;
 }
 
 /** Business failures cross as data; actor errors would lose the frontend code/status. */
@@ -120,6 +128,11 @@ export type SessionSurface = {
   complete(text: string, cursor: number, signal?: AbortSignal): Rpc<CommandCompletion>;
   queue(signal?: AbortSignal): Rpc<QueueRecovery | undefined>;
   reopenInput(): Rpc<void>;
+  pickAttachment(
+    items: readonly AttachmentChoice[],
+    signal?: AbortSignal,
+  ): Rpc<string | undefined>;
+  composerState(value: ComposerState): Rpc<void>;
   branch(runId: string, signal?: AbortSignal): Rpc<void>;
   switchBranch(sessionId: string, signal?: AbortSignal): Rpc<void>;
   continueTurn(runId: string, signal?: AbortSignal): Rpc<void>;
@@ -150,6 +163,22 @@ export type RenderingSurface = {
   deliver(message: OutputMessage): Promise<void>;
 };
 
+export type ConversationViewCommand =
+  | { kind: "focusComposer" }
+  | { kind: "selectModel" }
+  | { kind: "addContext" }
+  | { kind: "inspectAttachments" }
+  | { kind: "togglePreview" }
+  | { kind: "submit" }
+  | { kind: "manageQueue" }
+  | { kind: "reopenInput" }
+  | { kind: "stop" }
+  | { kind: "reload" }
+  | { kind: "searchHistory" }
+  | { kind: "exportHistory" }
+  | { kind: "fileChanges" }
+  | { kind: "checkpoints" };
+
 /** Host-to-Webview events and rendering responses. */
 export type ViewSurface = {
   frame(value: ViewFrame): Promise<void>;
@@ -157,6 +186,8 @@ export type ViewSurface = {
   plugin(value: string): Promise<void>;
   presentation(value: OutputResponse): Promise<void>;
   form(value: FormRendererMessage): Promise<void>;
+  active(value: boolean): Promise<void>;
+  command(value: ConversationViewCommand): Promise<void>;
 };
 
 /** Surfaces each side advertises during the connection handshake. */

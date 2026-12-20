@@ -79,6 +79,37 @@ async function assertOutputEdgeSpacing(): Promise<void> {
   }
 }
 
+async function assertInactiveControlStyling(
+  doc: Document,
+  viewport: Window,
+  app: HTMLElement,
+  button: HTMLButtonElement,
+): Promise<void> {
+  const content = doc.querySelector(".mui-text") ?? requireElement(doc, "#status");
+  const contentColor = viewport.getComputedStyle(content).color;
+  const activeOpacity = parseFloat(viewport.getComputedStyle(button).opacity);
+  app.dataset.conversationActive = "false";
+  await frame();
+  assert(
+    parseFloat(viewport.getComputedStyle(button).opacity) < activeOpacity,
+    "Inactive conversation controls were not dimmed",
+  );
+  assert(
+    viewport.getComputedStyle(content).color === contentColor,
+    "Inactive conversation styling changed message content",
+  );
+  button.focus();
+  await frame();
+  assert(button.matches(":focus-visible"), "Inactive control did not expose keyboard focus");
+  assert(
+    parseFloat(viewport.getComputedStyle(button).opacity) === 1,
+    "Focused inactive control did not restore emphasis",
+  );
+  button.blur();
+  app.dataset.conversationActive = "true";
+  await frame();
+}
+
 export async function runBrowserConformance(): Promise<string[]> {
   const iframe = document.createElement("iframe");
   iframe.style.cssText = "width:320px;height:520px;border:0;display:block";
@@ -105,7 +136,7 @@ export async function runBrowserConformance(): Promise<string[]> {
     const doc = iframe.contentDocument;
     const viewport = iframe.contentWindow;
     assert(doc && viewport);
-    const app = requireElement(doc, "#app");
+    const app = requireElement<HTMLElement>(doc, "#app");
     const editor = requireElement<HTMLTextAreaElement>(doc, ".mui-editor");
     const composer = requireElement(doc, "#composer");
     const send = requireElement<HTMLButtonElement>(doc, ".mui-submit");
@@ -157,10 +188,26 @@ export async function runBrowserConformance(): Promise<string[]> {
       viewport.getComputedStyle(editor).outlineStyle === "none",
       "Input focus draws through the footer",
     );
+    await assertInactiveControlStyling(
+      doc,
+      viewport,
+      app,
+      requireElement<HTMLButtonElement>(doc, "#reload"),
+    );
+    const submit = requireElement<HTMLButtonElement>(doc, ".mui-submit");
+    app.dataset.conversationActive = "false";
+    await frame();
+    assert(
+      parseFloat(viewport.getComputedStyle(submit).opacity) < 1,
+      "Inactive composer controls were not dimmed",
+    );
+    app.dataset.conversationActive = "true";
+    await frame();
     await assertOutputEdgeSpacing();
     return [
       "the conversation output stylesheet removes shadow content edge margins",
       "the conversation shell keeps actual editor and submit control visible at narrow and wide viewport sizes",
+      "inactive conversation controls dim without changing message content and restore keyboard emphasis",
       ...await runSidebarConformance(),
       ...await runSingleFilterConformance(),
     ];

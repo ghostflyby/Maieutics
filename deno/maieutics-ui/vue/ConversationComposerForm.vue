@@ -20,12 +20,14 @@ const props = withDefaults(
   defineProps<{
     actions?: ComposerActions;
     disabled?: boolean;
+    hostShortcuts?: boolean;
     submitLabel?: string;
     view: ConversationViewState;
     localize?: ConversationLocalizer;
   }>(),
   {
     disabled: false,
+    hostShortcuts: false,
   },
 );
 
@@ -40,6 +42,7 @@ const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘Enter" : "Ctrl
 const draft = ref(props.view.draft);
 const items = shallowRef(props.view.input.items);
 const editor = ref<HTMLTextAreaElement>();
+const form = ref<HTMLFormElement>();
 const previewHost = ref<HTMLElement>();
 const suggestions = shallowRef<readonly ComposerSuggestion[]>([]);
 const previewing = ref(false);
@@ -48,9 +51,12 @@ const dragging = computed(() => dragDepth.value > 0);
 const pendingPrompts = ref(0);
 const notice = ref("");
 const closed = ref(props.view.signal.aborted);
+const composerFocused = ref(false);
+const composing = ref(false);
 
 let completion: AbortController | undefined;
 let previewAbort: AbortController | undefined;
+let compositionFrame: number | undefined;
 let completionRevision = -1;
 let completionCaret = -1;
 let observedRevision = props.view.input.revision;
@@ -71,6 +77,44 @@ const showError = (error: unknown) => {
   notice.value = error instanceof Error && error.message
     ? error.message
     : localize(messages.invalidSubmission);
+};
+
+const onFocusIn = () => {
+  composerFocused.value = true;
+};
+
+const onFocusOut = (event: FocusEvent) => {
+  const current = event.currentTarget;
+  if (!(current instanceof HTMLElement) || !current.contains(event.relatedTarget as Node | null)) {
+    composerFocused.value = false;
+  }
+};
+
+const onWindowBlur = () => {
+  composerFocused.value = false;
+};
+
+const onWindowFocus = () => {
+  composerFocused.value = Boolean(
+    form.value && document.activeElement && form.value.contains(document.activeElement),
+  );
+};
+
+window.addEventListener("blur", onWindowBlur);
+window.addEventListener("focus", onWindowFocus);
+
+const onCompositionStart = () => {
+  composing.value = true;
+  if (compositionFrame !== undefined) cancelAnimationFrame(compositionFrame);
+  compositionFrame = undefined;
+};
+
+const onCompositionEnd = () => {
+  // The confirming Enter can follow compositionend before the next frame.
+  compositionFrame = requestAnimationFrame(() => {
+    composing.value = false;
+    compositionFrame = undefined;
+  });
 };
 
 const readCatalog = async (signal: AbortSignal): Promise<ComposerContextCatalog | undefined> => {
@@ -256,6 +300,10 @@ const stop = closed.value ? () => {} : props.view.subscribe(() => {
 
 const close = () => {
   closed.value = true;
+  composerFocused.value = false;
+  composing.value = false;
+  if (compositionFrame !== undefined) cancelAnimationFrame(compositionFrame);
+  compositionFrame = undefined;
   draft.value = "";
   items.value = [];
   previewing.value = false;
@@ -270,6 +318,10 @@ props.view.signal.addEventListener("abort", close, { once: true });
 onScopeDispose(() => {
   invalidate();
   previewAbort?.abort();
+  window.removeEventListener("blur", onWindowBlur);
+  window.removeEventListener("focus", onWindowFocus);
+  if (compositionFrame !== undefined) cancelAnimationFrame(compositionFrame);
+  compositionFrame = undefined;
   cachedCatalog = undefined;
   props.view.signal.removeEventListener("abort", close);
   stop();
@@ -365,6 +417,7 @@ const onEditorPaste = (event: ClipboardEvent) => {
 
 const onPreviewKeydown = (event: KeyboardEvent) => {
   if (
+    !props.hostShortcuts &&
     event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
     !props.view.signal.aborted && !props.disabled && pendingPrompts.value === 0
   ) {
@@ -374,13 +427,40 @@ const onPreviewKeydown = (event: KeyboardEvent) => {
 };
 
 const submitDisabled = computed(() =>
-  closed.value || props.disabled || pendingPrompts.value > 0 ||
+  composing.value || closed.value || props.disabled || pendingPrompts.value > 0 ||
   (!draft.value.trim() && !items.value.length) ||
   items.value.some((item) => item.state !== "ready")
 );
 
+const canAddContext = computed(() =>
+  !closed.value && !props.disabled && Boolean(props.actions?.pickContext)
+);
+
+const canPreview = computed(() =>
+  !closed.value && Boolean(props.actions?.renderPreview) &&
+  (previewing.value || Boolean(draft.value.trim()))
+);
+
+watch(
+  [composerFocused, composing, submitDisabled, previewing, canAddContext, canPreview, draft, items],
+  () => {
+    props.actions?.stateChanged?.({
+      focused: composerFocused.value,
+      composing: composing.value,
+      canSubmit: !submitDisabled.value,
+      canPreview: canPreview.value,
+      canAddContext: canAddContext.value,
+      hasDraft: Boolean(draft.value.trim()) || items.value.length > 0,
+      hasAttachments: items.value.length > 0,
+    });
+  },
+  { immediate: true, flush: "post" },
+);
+
 const onSubmit = () => {
-  if (props.view.signal.aborted || props.disabled || pendingPrompts.value > 0) return;
+  if (
+    composing.value || props.view.signal.aborted || props.disabled || pendingPrompts.value > 0
+  ) return;
   if (props.view.input.empty || !props.view.input.ready) return;
   try {
     const submission = props.view.captureSubmission();
@@ -419,6 +499,7 @@ const onEditorKeydown = (event: KeyboardEvent) => {
     }
   }
   if (
+    !props.hostShortcuts &&
     event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
     // WebKit can emit compositionend before the IME-confirming Enter.
     !event.isComposing && event.keyCode !== 229 && !props.view.signal.aborted &&
@@ -469,11 +550,14 @@ const onPickContext = () => {
   <PluginViews v-if="actions?.pluginViews" :host="actions.pluginViews" :localize="localize"
     :signal="view.signal" />
   <form
+    ref="form"
     class="mui-composer"
     :data-composer-view-id="view.id"
     :data-dragging="dragging ? 'true' : undefined"
     :aria-label="localize(messages.composer)"
     @submit.prevent="onSubmit"
+    @focusin="onFocusIn"
+    @focusout="onFocusOut"
     @dragenter="onDragEnter"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
@@ -536,6 +620,8 @@ const onPickContext = () => {
       maxlength="64000"
       :placeholder="localize(messages.placeholder)"
       :aria-label="localize(messages.messageInput)"
+      @compositionstart="onCompositionStart"
+      @compositionend="onCompositionEnd"
       @keydown="onEditorKeydown"
       @input="onEditorInput"
       @paste="onEditorPaste"
@@ -571,7 +657,8 @@ const onPickContext = () => {
       @click="togglePreview"
     ><UiIcon :name="previewing ? 'edit' : 'eye'" :size="14" />{{ previewing ? localize(messages.edit) : localize(messages.preview) }}</button>
     <slot name="leading-actions" />
-    <small class="mui-composer-hint">{{ localize(messages.sendShortcut, shortcut) }}</small>
+    <small v-if="!hostShortcuts"
+      class="mui-composer-hint">{{ localize(messages.sendShortcut, shortcut) }}</small>
     <slot name="trailing-actions" />
     <button
       class="mui-button mui-submit"

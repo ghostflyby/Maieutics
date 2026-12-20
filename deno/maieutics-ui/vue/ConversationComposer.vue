@@ -9,12 +9,14 @@ const props = withDefaults(
   defineProps<{
     actions?: ComposerActions;
     disabled?: boolean;
+    hostShortcuts?: boolean;
     submitLabel?: string;
     view: ConversationViewState;
     localize?: ConversationLocalizer;
   }>(),
   {
     disabled: false,
+    hostShortcuts: false,
   },
 );
 
@@ -33,6 +35,7 @@ watch(() => props.view, () => {
     :key="bindingKey"
     :actions="actions"
     :disabled="disabled"
+    :host-shortcuts="hostShortcuts"
     :submit-label="submitLabel"
     :view="view"
     :localize="localize"

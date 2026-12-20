@@ -110,6 +110,7 @@ defineProps<{
       :view="state.view"
       :localize="localize"
       :disabled="state.sending || state.admissionUnknown"
+      :host-shortcuts="true"
       :submit-label="state.running ? localize('Queue') : undefined"
       :actions="state.composerActions"
       @submit="onSubmit"

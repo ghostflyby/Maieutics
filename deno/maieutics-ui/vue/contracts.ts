@@ -33,6 +33,17 @@ export interface ConversationSubmission {
   readonly context?: readonly InputContext[];
 }
 
+/** Host-visible availability and focus of one composer instance. */
+export interface ComposerState {
+  readonly focused: boolean;
+  readonly composing: boolean;
+  readonly canSubmit: boolean;
+  readonly canPreview: boolean;
+  readonly canAddContext: boolean;
+  readonly hasDraft: boolean;
+  readonly hasAttachments: boolean;
+}
+
 /** Explicit host actions; components receive no credentials or native file paths. */
 export interface ComposerActions {
   pluginViews?: import("../../maieutics-frontend/frontendProtocol.ts").PluginViews;
@@ -43,6 +54,7 @@ export interface ComposerActions {
   uploadFiles?(files: readonly File[]): Promise<void>;
   dropUris?(uris: readonly string[]): Promise<void>;
   renderPreview?(text: string, element: HTMLElement, signal: AbortSignal): Promise<void> | void;
+  stateChanged?(state: ComposerState): void;
 }
 
 /** A projection or gesture correction applied its scroll write; unloaded anchors have no entry ID yet. */

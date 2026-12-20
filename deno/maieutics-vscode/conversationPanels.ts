@@ -457,6 +457,7 @@ export class ConversationPanel {
 
   command(command: ConversationViewCommand): Promise<void> {
     if (!this.isLive) return Promise.resolve();
+    if (command.kind === "focusComposer") this.panel.reveal(this.panel.viewColumn, false);
     return this.actors?.postView("command", command) ?? Promise.resolve();
   }
 

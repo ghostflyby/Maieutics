@@ -1,8 +1,4 @@
-/** In-process tagged Actor result envelopes and structured error payloads. */
-
-export type ActorResult =
-  | { readonly kind: "void" }
-  | { readonly kind: "value"; readonly value: unknown };
+/** Tagged Actor argument/result envelopes and structured error payloads. */
 
 export type ActorResultGraph =
   | { readonly kind: "void" }
@@ -20,6 +16,23 @@ export function isActorArgumentsGraph(value: unknown): value is ActorArgumentsGr
     typeof record.argumentCount === "number" && Number.isSafeInteger(record.argumentCount) &&
     record.argumentCount >= 0 && record.argumentCount <= 64;
 }
+
+export interface ActorCallRequest extends ActorArgumentsGraph {
+  readonly specifier: string;
+  readonly actor: string;
+  readonly method: string;
+}
+
+export function isActorCallRequest(value: unknown): value is ActorCallRequest {
+  if (!isActorArgumentsGraph(value)) return false;
+  const record = value as unknown as Record<string, unknown>;
+  return typeof record.specifier === "string" && typeof record.actor === "string" &&
+    typeof record.method === "string";
+}
+
+export type ActorCallReply =
+  | { readonly ok: true; readonly result: ActorResultGraph }
+  | { readonly ok: false; readonly error: ActorErrorPayload };
 
 export function isActorResultGraph(value: unknown): value is ActorResultGraph {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -89,21 +102,4 @@ export function actorErrorFromPayload(
     : fallbackCode;
   Object.assign(error, { code });
   return error;
-}
-
-export function decodeActorResult(value: unknown): unknown {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new ActorResultDecodingError();
-  }
-  const envelope = value as { kind?: unknown; value?: unknown };
-  if (envelope.kind === "void") {
-    if (Object.prototype.hasOwnProperty.call(envelope, "value")) {
-      throw new ActorResultDecodingError("A void actor result cannot carry a value.");
-    }
-    return undefined;
-  }
-  if (envelope.kind !== "value" || !Object.prototype.hasOwnProperty.call(envelope, "value")) {
-    throw new ActorResultDecodingError();
-  }
-  return envelope.value;
 }

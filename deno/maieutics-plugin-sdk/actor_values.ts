@@ -1,6 +1,5 @@
 import { createBinaryGraphCodec } from "./actor-runtime/binary_graph.ts";
 import {
-  type ActorResult,
   ActorResultDecodingError,
   ActorResultEncodingError,
   type ActorResultGraph,
@@ -11,10 +10,9 @@ export {
   actorErrorFromPayload,
   ActorResultDecodingError,
   ActorResultEncodingError,
-  decodeActorResult,
   serializeActorError,
 } from "./actor_result.ts";
-export type { ActorErrorPayload, ActorResult, ActorResultGraph } from "./actor_result.ts";
+export type { ActorErrorPayload, ActorResultGraph } from "./actor_result.ts";
 
 /** Brand shared by component Actor surfaces; Actor references are not data values. */
 export const ACTOR_PROXY_BRAND = Symbol.for("maieutics/actor/v1/ref-proxy");
@@ -90,10 +88,6 @@ export function encodeActorArguments(args: unknown): Uint8Array<ArrayBuffer> {
   }
 }
 
-export function assertActorArguments(args: unknown): asserts args is unknown[] {
-  encodeActorArguments(args);
-}
-
 export function decodeActorArguments(bytes: Uint8Array): unknown[] {
   let value: unknown;
   try {
@@ -107,13 +101,7 @@ export function decodeActorArguments(bytes: Uint8Array): unknown[] {
   return value;
 }
 
-export function encodeActorResult(value: unknown): ActorResult {
-  if (value === undefined) return { kind: "void" };
-  assertActorResultValue(value);
-  return { kind: "value", value };
-}
-
-export function assertActorResultValue(value: unknown): void {
+function assertActorResultValue(value: unknown): void {
   if (value === undefined) return;
   if (hasActorReference(value, new Set<object>())) {
     throw new ActorResultEncodingError("Actor references are not Actor result values.");
@@ -127,7 +115,7 @@ export function assertActorResultValue(value: unknown): void {
   }
 }
 
-export function encodeActorResultValue(value: unknown): Uint8Array<ArrayBuffer> {
+function encodeActorResultValue(value: unknown): Uint8Array<ArrayBuffer> {
   assertActorResultValue(value);
   return valueCodec.encode(value);
 }
@@ -144,7 +132,7 @@ export function decodeActorResultGraph(graph: unknown): unknown {
   return graph.kind === "void" ? undefined : decodeActorResultValue(graph.valueGraph);
 }
 
-export function decodeActorResultValue(bytes: Uint8Array): unknown {
+function decodeActorResultValue(bytes: Uint8Array): unknown {
   try {
     return valueCodec.decode(bytes);
   } catch (error) {

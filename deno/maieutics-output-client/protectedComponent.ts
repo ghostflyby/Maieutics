@@ -2,8 +2,17 @@
 /// <reference lib="dom.iterable" />
 import { serveComponentFetch } from "./componentFetch.ts";
 import {
+  type ActorConnection,
+  createActorConnection,
+  fromMessagePort,
+} from "../maieutics-plugin-sdk/actor-runtime/browser.ts";
+import { ACTOR_WIRE_MAX_FRAME_BYTES } from "../maieutics-plugin-sdk/actor_wire.ts";
+import {
+  type ActorCallReply,
+  type ActorCallRequest,
   ActorResultDecodingError,
   type ActorResultGraph,
+  isActorCallRequest,
   isActorResultGraph,
   serializeActorError,
 } from "../maieutics-plugin-sdk/actor_result.ts";
@@ -20,13 +29,13 @@ export interface ComponentGrant {
 /** Host-issued actor lookup scope for one plugin component mount. Arguments and results
  * cross this API as binary-graph bytes without a JSON or structured-clone value conversion. */
 export interface ComponentActorAccess {
-  call(request: {
-    readonly specifier: string;
-    readonly actor: string;
-    readonly method: string;
-    readonly argumentsGraph: Uint8Array;
-    readonly argumentCount: number;
-  }, signal?: AbortSignal): Promise<ActorResultGraph>;
+  call(request: ActorCallRequest, signal?: AbortSignal): Promise<ActorResultGraph>;
+}
+
+interface ComponentActorRpc {
+  plugin: {
+    invoke(request: ActorCallRequest): Promise<ActorCallReply>;
+  };
 }
 
 export interface ComponentChannel {
@@ -201,7 +210,7 @@ export class ProtectedComponents {
     let eventLifetime = new AbortController();
     let deadline: ReturnType<typeof setTimeout> | undefined,
       heartbeat: ReturnType<typeof setInterval> | undefined;
-    let actorChannel: MessageChannel | undefined;
+    let actorConnection: ActorConnection<ComponentActorRpc> | undefined;
     const pending = new Map<number, { resolve(): void; reject(error: Error): void }>();
     const stopWorker = () => {
       generation++;
@@ -210,9 +219,9 @@ export class ProtectedComponents {
       clearTimeout(deadline);
       clearInterval(heartbeat);
       eventLifetime.abort();
-      actorChannel?.port1.close();
-      actorChannel?.port2.close();
-      actorChannel = undefined;
+      actorConnection?.close();
+      if (actorConnection !== undefined) void actorConnection.completion.catch(() => {});
+      actorConnection = undefined;
       for (const entry of pending.values()) entry.reject(new Error("component_stopped"));
       pending.clear();
       nodes.clear();
@@ -295,60 +304,44 @@ export class ProtectedComponents {
       nodes = new Map([[0, staging]]);
       eventLifetime = new AbortController();
       worker = this.open();
+      const actorLifetime = eventLifetime;
       const serve = serveComponentFetch(grant?.http, eventLifetime.signal);
       const actorGrant = grant?.actor;
       const channel = actorGrant === undefined ? undefined : new MessageChannel();
       if (channel !== undefined && actorGrant !== undefined) {
-        const actorPending = new Set<number>();
-        channel.port1.onmessage = (event) => {
-          const value = event.data;
-          if (!record(value) || !Number.isSafeInteger(value.id)) return;
-          const requestId = value.id as number;
-          const reject = (error: unknown, fallback = "actor_call_failed") =>
-            channel.port1.postMessage({
-              id: requestId,
-              error: serializeActorError(error, fallback),
-            });
-          if (
-            typeof value.specifier !== "string" ||
-            typeof value.actor !== "string" || typeof value.method !== "string" ||
-            !(value.argumentsGraph instanceof Uint8Array) ||
-            typeof value.argumentCount !== "number" || !Number.isSafeInteger(value.argumentCount) ||
-            value.argumentCount < 0 || value.argumentCount > 64
-          ) {
-            reject({ code: "invalid_actor_call" }, "invalid_actor_call");
-            return;
-          }
-          if (actorPending.has(requestId) || actorPending.size >= 8) {
-            reject({ code: "actor_call_limit" }, "actor_call_limit");
-            return;
-          }
-          actorPending.add(requestId);
-          const actorRequest = {
-            specifier: value.specifier as string,
-            actor: value.actor as string,
-            method: value.method as string,
-            argumentsGraph: value.argumentsGraph as Uint8Array,
-            argumentCount: value.argumentCount as number,
-          };
-          Promise.resolve()
-            .then(() => actorGrant.call(actorRequest, eventLifetime.signal))
-            .then((result) => {
-              if (!isActorResultGraph(result)) throw new ActorResultDecodingError();
-              return result;
-            })
-            .then(
-              (result) => channel.port1.postMessage({ id: requestId, result }),
-              (error: unknown) =>
-                channel.port1.postMessage({
-                  id: requestId,
-                  error: serializeActorError(error),
-                }),
-            )
-            .finally(() => actorPending.delete(requestId));
-        };
+        const connection = createActorConnection<ComponentActorRpc>(
+          fromMessagePort(channel.port1, {
+            peerLimits: { maxFrameBytes: ACTOR_WIRE_MAX_FRAME_BYTES },
+          }),
+          {
+            actors: {
+              plugin: {
+                invoke: async (request) => {
+                  if (!isActorCallRequest(request)) {
+                    return {
+                      ok: false,
+                      error: { code: "invalid_actor_call", message: "invalid_actor_call" },
+                    };
+                  }
+                  try {
+                    const result = await actorGrant.call(request, actorLifetime.signal);
+                    if (!isActorResultGraph(result)) throw new ActorResultDecodingError();
+                    return { ok: true, result };
+                  } catch (error) {
+                    return { ok: false, error: serializeActorError(error) };
+                  }
+                },
+              },
+            },
+            maxPendingCalls: 8,
+          },
+        );
+        actorConnection = connection;
+        void connection.ready.catch(() => {
+          if (!actorLifetime.signal.aborted) fail();
+        });
+        void connection.completion.catch(() => {});
       }
-      actorChannel = channel;
       worker.onerror = (event) => {
         event.preventDefault();
         fail();

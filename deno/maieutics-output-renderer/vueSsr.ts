@@ -1,9 +1,17 @@
 import { vueWorkerSource } from "./dist/build/vue_worker_source.js";
 import { type CompiledVueComponent, VueComponentError } from "./vueComponent.ts";
 import {
+  type ActorConnection,
+  createActorConnection,
+  fromMessagePort,
+} from "../maieutics-plugin-sdk/actor-runtime/browser.ts";
+import { ACTOR_WIRE_MAX_FRAME_BYTES } from "../maieutics-plugin-sdk/actor_wire.ts";
+import {
+  type ActorCallReply,
+  type ActorCallRequest,
   ActorResultDecodingError,
   type ActorResultGraph,
-  isActorArgumentsGraph,
+  isActorCallRequest,
   isActorResultGraph,
   serializeActorError,
 } from "../maieutics-plugin-sdk/actor_result.ts";
@@ -23,13 +31,13 @@ export interface VueSSRResult {
 
 /** One host-issued actor lookup scope for an SSR document. */
 export interface SsrActorAccess {
-  call(request: {
-    readonly specifier: string;
-    readonly actor: string;
-    readonly method: string;
-    readonly argumentsGraph: Uint8Array;
-    readonly argumentCount: number;
-  }, signal?: AbortSignal): Promise<ActorResultGraph>;
+  call(request: ActorCallRequest, signal?: AbortSignal): Promise<ActorResultGraph>;
+}
+
+interface SsrActorRpc {
+  plugin: {
+    invoke(request: ActorCallRequest): Promise<ActorCallReply>;
+  };
 }
 
 function spawn(): Worker {
@@ -125,7 +133,7 @@ async function evaluate(
   const actorChannel = actor === undefined ? undefined : new MessageChannel();
   const evaluation = new AbortController();
   const actorSignal = signal ? AbortSignal.any([evaluation.signal, signal]) : evaluation.signal;
-  const actorCalls = new Set<Promise<void>>();
+  let actorConnection: ActorConnection<SsrActorRpc> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
   try {
@@ -177,80 +185,42 @@ async function evaluate(
         }
       };
       if (actorChannel !== undefined && actor !== undefined) {
-        const actorPending = new Set<number>();
-        actorChannel.port1.onmessage = ({ data }) => {
-          if (settled) return;
-          if (
-            data === null || typeof data !== "object" || typeof data.id !== "number" ||
-            !Number.isSafeInteger(data.id)
-          ) return;
-          const requestId = data.id as number;
-          const reject = (error: unknown, fallback = "actor_call_failed") =>
-            actorChannel.port1.postMessage({
-              id: requestId,
-              error: serializeActorError(error, fallback),
-            });
-          const specifier = data.specifier;
-          const actorName = data.actor;
-          const method = data.method;
-          const argumentsEnvelope = {
-            argumentsGraph: data.argumentsGraph,
-            argumentCount: data.argumentCount,
-          };
-          if (
-            typeof specifier !== "string" || typeof actorName !== "string" ||
-            typeof method !== "string" || !isActorArgumentsGraph(argumentsEnvelope)
-          ) {
-            reject({ code: "invalid_actor_call" }, "invalid_actor_call");
-            return;
-          }
-          if (actorPending.has(requestId) || actorPending.size >= 8) {
-            reject({ code: "actor_call_limit" }, "actor_call_limit");
-            return;
-          }
-          actorPending.add(requestId);
-          const operation = Promise.resolve()
-            .then(() =>
-              actor.call(
-                {
-                  specifier,
-                  actor: actorName,
-                  method,
-                  argumentsGraph: argumentsEnvelope.argumentsGraph,
-                  argumentCount: argumentsEnvelope.argumentCount,
+        const connection = createActorConnection<SsrActorRpc>(
+          fromMessagePort(actorChannel.port1, {
+            peerLimits: { maxFrameBytes: ACTOR_WIRE_MAX_FRAME_BYTES },
+          }),
+          {
+            actors: {
+              plugin: {
+                invoke: async (request) => {
+                  if (!isActorCallRequest(request)) {
+                    return {
+                      ok: false,
+                      error: { code: "invalid_actor_call", message: "invalid_actor_call" },
+                    };
+                  }
+                  try {
+                    const result = await actor.call(request, actorSignal);
+                    if (!isActorResultGraph(result)) throw new ActorResultDecodingError();
+                    return { ok: true, result };
+                  } catch (error) {
+                    return { ok: false, error: serializeActorError(error) };
+                  }
                 },
-                actorSignal,
-              )
-            )
-            .then(
-              (value) => {
-                if (evaluation.signal.aborted) return;
-                try {
-                  if (!isActorResultGraph(value)) throw new ActorResultDecodingError();
-                  actorChannel.port1.postMessage({
-                    id: requestId,
-                    result: value,
-                  });
-                } catch (error) {
-                  actorChannel.port1.postMessage({
-                    id: requestId,
-                    error: serializeActorError(error),
-                  });
-                }
               },
-              (error: unknown) => {
-                if (!evaluation.signal.aborted) {
-                  actorChannel.port1.postMessage({
-                    id: requestId,
-                    error: serializeActorError(error),
-                  });
-                }
-              },
-            )
-            .finally(() => actorPending.delete(requestId));
-          actorCalls.add(operation);
-          void operation.catch(() => {});
-        };
+            },
+            maxPendingCalls: 8,
+          },
+        );
+        actorConnection = connection;
+        void connection.ready.catch(() => {
+          if (!settled) {
+            finish(() =>
+              reject(new VueComponentError("component_failed", undefined, [...executed]))
+            );
+          }
+        });
+        void connection.completion.catch(() => {});
       }
       timer = setTimeout(
         () =>
@@ -273,9 +243,10 @@ async function evaluate(
     if (timer !== undefined) clearTimeout(timer);
     if (abort) signal?.removeEventListener("abort", abort);
     evaluation.abort();
-    if (actorCalls.size > 0) {
+    actorConnection?.close();
+    if (actorConnection !== undefined) {
       await Promise.race([
-        Promise.allSettled([...actorCalls]),
+        actorConnection.completion.catch(() => {}),
         new Promise<void>((resolve) => setTimeout(resolve, 100)),
       ]);
     }

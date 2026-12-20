@@ -153,10 +153,9 @@ hook keys on timeout. Cancellation of a dispatch cannot undo work that the owner
 Avoid killing a shared plugin worker to cancel one view. Propagate cooperative cancellation to
 methods that support it, and treat an unconfirmed outcome as unknown.
 
-While the adapters still use manual correlation, bound outstanding calls and reject invalid
-requests with a correlated error. An argument list over 64 entries must fail immediately.
-Silently dropping it strands the caller. Use the restricted runtime's concurrency budget
-below as the initial limit for both adapters.
+The SSR and browser worker ports use the Actor runtime's connection correlation and pending
+call budget. An argument list over 64 entries must fail immediately. Silently dropping it
+strands the caller.
 
 **Acceptance.** Block an Actor method on a controlled signal. Exercise cancellation before
 worker startup, during acquisition and during dispatch. Verify timeout aborts the outgoing
@@ -207,26 +206,26 @@ requester stays stable. A fragment with no worker must still render static marku
 ### Reuse the restricted Actor runtime on private ports
 
 Typed component calls meet the adoption condition in
-[Deferred JS Actor Boundaries](deferred-js-actor-boundaries.md). Share one component adapter
-between SSR and browser workers. Replace the duplicate request maps and dispatchers with
+[Deferred JS Actor Boundaries](deferred-js-actor-boundaries.md). Both the SSR and browser
+workers use one
 [`createActorConnection`](../deno/maieutics-plugin-sdk/actor-runtime/core/connection.ts)
-over `fromMessagePort(port, { peerLimits: {} })` at both ends before the handshake.
-Advertise only `plugin.invoke({ specifier, actor, method, args })`. The adapter closes over
-the trusted context. Keep `importActor` as the public proxy.
+over `fromMessagePort(port, { peerLimits: { maxFrameBytes: ACTOR_WIRE_MAX_FRAME_BYTES } })`
+at both ends before the handshake. The connection advertises only
+`plugin.invoke({ specifier, actor, method, argumentsGraph, argumentCount })`. The adapter
+closes over the trusted context. Keep `importActor` as the public proxy.
 
-Start with the [restricted defaults](../deno/maieutics-plugin-sdk/actor-runtime/core/peer_limits.ts)
-of eight concurrent calls, 64 channels, 512 KiB per frame and 128 messages per second.
-Set an explicit pending-call cap and fit handshake time inside the owner deadline. Disable
-callbacks and custom codecs. Enforce the bounded binary Actor graph contract even where the
-runtime supports richer values. Protocol or quota violations terminate the affected worker.
-Observe connection `completion` during cleanup.
+Use the runtime's per-connection restricted mode with an eight-call pending budget; keep
+the binary graph frame budget large enough for the existing two-megabyte Actor frames.
+Callbacks and custom codecs are therefore disabled. The worker encodes Actor arguments
+once before the call and the target Actor surface decodes them once, so intermediate
+worker boundaries never reconstruct the graph. A protocol or quota violation terminates
+the affected connection. Observe connection `completion` during cleanup.
 
-Migrate the SSR port first, then the browser port with the same conformance cases. Keep
+Keep
 batched DOM commands, heartbeat, private completion messages and native Fetch streams on
 their existing paths. Preserve [browser isolation](archive/architecture/decisions/0059-shared-browser-presentation-and-owned-component-workers.md)
 and the [Actor connection lifecycle](archive/architecture/decisions/0053-browser-actor-connections.md).
-Remove each old dispatcher when its replacement passes the same checks. Never retry an
-Actor operation over a fallback transport.
+Never retry an Actor operation over a fallback transport.
 
 **Release order.** Land the result envelope with both readers and writers together. Move
 admission and cancellation into the render scope before extracting the ledger. Bind grants

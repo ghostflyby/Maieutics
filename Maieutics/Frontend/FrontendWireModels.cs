@@ -35,7 +35,11 @@ internal sealed record FrontendCapabilities(
     FrontendManagementCapability? Management = null,
     FrontendContextCapability? Context = null,
     FrontendMemoryCapability? Memory = null,
-    FrontendTerminalCapability? Terminal = null);
+    FrontendTerminalCapability? Terminal = null,
+    FrontendProvidersCapability? Providers = null);
+
+/// <summary>Advertises the provider and profile configuration management endpoints.</summary>
+internal sealed record FrontendProvidersCapability(int Version);
 
 /// <summary>Advertises the session-owned terminal view surface: list, streaming screen
 /// frames, input, interrupt, and resize.</summary>
@@ -1109,6 +1113,21 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendEndpointProbeRequest))]
 [JsonSerializable(typeof(FrontendEndpointProbe))]
 [JsonSerializable(typeof(FrontendEndpointProbe[]))]
+[JsonSerializable(typeof(FrontendChatGptAccount))]
+[JsonSerializable(typeof(FrontendChatGptAccountsResponse))]
+[JsonSerializable(typeof(FrontendChatGptLoginRequest))]
+[JsonSerializable(typeof(FrontendChatGptLoginStartResponse))]
+[JsonSerializable(typeof(FrontendChatGptLoginFlowStatus))]
+[JsonSerializable(typeof(FrontendChatGptManualCallbackRequest))]
+[JsonSerializable(typeof(FrontendProvidersCapability))]
+[JsonSerializable(typeof(FrontendProviderSource))]
+[JsonSerializable(typeof(FrontendProviderProfile))]
+[JsonSerializable(typeof(FrontendProviderConfigResponse))]
+[JsonSerializable(typeof(FrontendProviderSourceUpsertRequest))]
+[JsonSerializable(typeof(FrontendProviderProfileUpsertRequest))]
+[JsonSerializable(typeof(FrontendProviderProfileBatchUpsert))]
+[JsonSerializable(typeof(FrontendProviderProfileBatchRequest))]
+[JsonSerializable(typeof(FrontendDefaultProfileRequest))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(FrontendStatusResponse))]
 [JsonSerializable(typeof(FrontendInputAnswer))]
@@ -1169,3 +1188,144 @@ internal sealed record FrontendPluginFormPublished(
     [property: JsonPropertyName("pluginId")]
     string PluginId,
     [property: JsonPropertyName("commId")] string CommId);
+
+internal sealed record FrontendChatGptAccount(
+    string Account,
+    bool SignedIn,
+    bool NeedsReauth,
+    string? AccountId,
+    string? Email,
+    string? PlanType,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset UpdatedAt);
+
+internal sealed record FrontendChatGptAccountsResponse(
+    string StorageBackend,
+    bool IsNativeProtected,
+    FrontendChatGptAccount[] Accounts);
+
+internal sealed record FrontendChatGptLoginRequest(
+    string? Account = null,
+    string? Mode = null);
+
+internal sealed record FrontendChatGptLoginStartResponse(
+    string FlowId,
+    string Account,
+    string Mode,
+    string? AuthorizeUrl,
+    string? VerificationUrl,
+    string? UserCode,
+    DateTimeOffset ExpiresAt);
+
+internal sealed record FrontendChatGptLoginFlowStatus(
+    string FlowId,
+    string Account,
+    string Mode,
+    string Status,
+    string? ErrorCode,
+    string? ErrorDetail,
+    FrontendChatGptAccount? AccountSummary,
+    DateTimeOffset ExpiresAt);
+
+internal sealed record FrontendChatGptManualCallbackRequest(string CallbackUrl);
+
+internal sealed record FrontendProviderSource(
+    string Id,
+    string Provider,
+    string Origin,
+    bool Editable,
+    string CredentialSource,
+    bool HasApiKey,
+    bool SupportsDiscovery,
+    bool SupportsProbe,
+    string? Endpoint,
+    string? Vendor,
+    string? ApiFlavor,
+    string? Authentication,
+    string? Deployment,
+    string? ApiVersion,
+    bool? RequestReasoningSummary,
+    int? MaxOutputTokens,
+    string? ReasoningEffort,
+    int? ThinkingBudgetTokens,
+    string? ThinkingEffort,
+    string? ThinkingLevel,
+    bool? PromptCaching,
+    bool? IncludeThoughts,
+    bool? GoogleSearch,
+    string? CachedContent,
+    string[] CachedModels);
+
+internal sealed record FrontendProviderProfile(
+    string Id,
+    string SourceId,
+    string Model,
+    string Provider,
+    bool IsDefault,
+    bool Editable,
+    bool Synthetic,
+    int? MaxOutputTokens,
+    string? ReasoningEffort,
+    long? ContextWindow,
+    bool EnableWebFetch,
+    bool EnableCodeInterpreter,
+    string? FileSearchVectorStoreId);
+
+internal sealed record FrontendProviderConfigResponse(
+    string? ConfigPath,
+    bool Writable,
+    bool UsesLegacySchema,
+    string StorageBackend,
+    bool IsNativeProtected,
+    string DefaultProfile,
+    string SelectedProfile,
+    long ConfigurationVersion,
+    string ConfigFingerprint,
+    string ReloadOutcome,
+    FrontendProviderSource[] Sources,
+    FrontendProviderProfile[] Profiles);
+
+internal sealed record FrontendProviderSourceUpsertRequest(
+    string Provider,
+    string? ApiKey = null,
+    bool ClearApiKey = false,
+    string? Endpoint = null,
+    string? Vendor = null,
+    string? ApiFlavor = null,
+    string? Authentication = null,
+    string? Deployment = null,
+    string? ApiVersion = null,
+    bool? RequestReasoningSummary = null,
+    int? MaxOutputTokens = null,
+    string? ReasoningEffort = null,
+    int? ThinkingBudgetTokens = null,
+    string? ThinkingEffort = null,
+    string? ThinkingLevel = null,
+    bool? PromptCaching = null,
+    bool? IncludeThoughts = null,
+    bool? GoogleSearch = null,
+    string? CachedContent = null);
+
+internal sealed record FrontendProviderProfileUpsertRequest(
+    string SourceId,
+    string Model,
+    int? MaxOutputTokens = null,
+    string? ReasoningEffort = null,
+    long? ContextWindow = null,
+    bool EnableWebFetch = false,
+    bool EnableCodeInterpreter = false,
+    string? FileSearchVectorStoreId = null,
+    bool SetAsDefault = false);
+
+internal sealed record FrontendProviderProfileBatchUpsert(
+    string ProfileId,
+    FrontendProviderProfileUpsertRequest Request,
+    bool CreateOnly = false);
+
+internal sealed record FrontendProviderProfileBatchRequest(
+    FrontendProviderProfileBatchUpsert[]? Upserts = null,
+    string[]? Deletes = null,
+    string? ExpectedSourceId = null,
+    string? ExpectedConfigFingerprint = null);
+
+internal sealed record FrontendDefaultProfileRequest(string ProfileId);

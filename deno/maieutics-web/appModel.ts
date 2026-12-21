@@ -1,4 +1,5 @@
 import type {
+  ApiManagementHost,
   ComposerActions as ComposerActionCallbacks,
   ConversationHost,
   ConversationLocalizer,
@@ -14,6 +15,7 @@ import type {
   AppearanceModel,
   ArtifactListModel,
   ArtifactPreviewModel,
+  ChatGptAuthModel,
   ConnectionModel,
   HeaderModel,
   QueueModel,
@@ -178,6 +180,17 @@ export interface BrowserConnectedShellModel {
   readonly noticeText?: string;
   readonly onAllowUncertainSubmission?: () => void;
   readonly appearance: AppearanceModel;
+  readonly apiManagement?: {
+    readonly host: ApiManagementHost;
+    readonly initialTab: "chatgpt" | "providers" | "profiles";
+  };
+  readonly chatGptAuth?: ChatGptAuthModel;
+  readonly chatGptOnboarding?: {
+    readonly busy: boolean;
+    readonly onSignIn: () => void;
+    readonly onConfigureApi: () => void;
+    readonly onOpenSettings: () => void;
+  };
   readonly sessionSettings?: SettingsModel;
   readonly connectionInfo: {
     readonly workspace: string;

@@ -101,7 +101,7 @@
     margin: 0;
   }
 
-  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details, .mweb-dialog, .mweb-management) :where(button:not(.mui-button, .mui-session-item, .mui-session-group-toggle, .mui-menu-item), input, select, textarea) {
+  :where(.mweb-application, .mweb-sessions, .mweb-header, .mweb-request, .mweb-run-controls, .mweb-queue, .mweb-settings, .mweb-artifacts, .mweb-authorize, .mweb-composer-actions, .mweb-run-details, .mweb-dialog, .mweb-management) :where(button:not(.mui-button, .mui-session-item, .mui-session-group-toggle, .mui-menu-item), input:not(.mui-api-input, [type="checkbox"]), select:not(.mui-api-input), textarea) {
     font: inherit;
     font-size: 13px;
     line-height: 1.3;
@@ -518,7 +518,7 @@
     border-color: transparent;
     background: transparent;
     color: var(--mui-muted);
-    max-inline-size: 220px;
+    max-inline-size: min(340px, 48vw);
   }
   .mweb-compose-area .mweb-profile select:hover:not(:disabled) {
     background: var(--mui-hover);
@@ -718,6 +718,12 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+  .mweb-settings-page > .mui-api {
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-radius);
+    background: var(--mui-surface-elevated);
+    padding: 18px 20px;
   }
   .mweb-settings h2 {
     margin: 0;
@@ -1031,4 +1037,86 @@
   margin: 0.25rem 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.mweb-chatgpt-accounts {
+  list-style: none;
+  margin: 0 0 var(--mui-space-3);
+  padding: 0;
+  display: grid;
+  gap: var(--mui-space-2);
+}
+
+.mweb-chatgpt-account-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mui-space-2);
+  padding: 8px 10px;
+  border: 1px solid var(--mui-border-subtle);
+  border-radius: var(--mui-control-radius);
+}
+
+.mweb-chatgpt-badge {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 1px 6px;
+  font-size: 11px;
+  border-radius: 999px;
+  background: var(--mui-accent-soft);
+  color: var(--mui-accent);
+  text-transform: uppercase;
+}
+
+.mweb-chatgpt-flow {
+  display: grid;
+  gap: var(--mui-space-2);
+  padding: 12px;
+  border: 1px solid var(--mui-border);
+  border-radius: var(--mui-control-radius);
+  background: var(--mui-surface-subtle);
+}
+
+.mweb-chatgpt-steps {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  display: grid;
+  gap: 4px;
+}
+
+.mweb-chatgpt-code-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mui-space-2);
+  margin: 4px 0;
+}
+
+.mweb-chatgpt-code-box code {
+  font-family: var(--mui-font-family-mono);
+  font-size: 1.15rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 6px 10px;
+  border-radius: var(--mui-control-radius);
+  background: var(--mui-code-surface);
+  border: 1px solid var(--mui-border-subtle);
+}
+
+.mweb-chatgpt-manual {
+  margin-top: var(--mui-space-2);
+}
+
+.mweb-chatgpt-manual input {
+  flex: 1;
+  min-width: 14rem;
+}
+
+.mweb-link-button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  padding: 6px 12px;
+  border-radius: var(--mui-control-radius);
 }

@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Providers.Probing;
+using Maieutics.Secrets;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -19,15 +20,18 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
     private readonly EndpointProbeStore? _probes;
     private readonly ILogger? _logger;
     private readonly IAzureOpenAiTokenProvider? _azureTokens;
+    private readonly ApiKeySecretStore? _apiKeySecrets;
 
     public OpenAiChatClientFactory(
         EndpointProbeStore? probes = null,
         ILoggerFactory? loggerFactory = null,
-        IAzureOpenAiTokenProvider? azureTokens = null)
+        IAzureOpenAiTokenProvider? azureTokens = null,
+        ApiKeySecretStore? apiKeySecrets = null)
     {
         _probes = probes;
         _logger = loggerFactory?.CreateLogger("Maieutics.Providers.OpenAI");
         _azureTokens = azureTokens;
+        _apiKeySecrets = apiKeySecrets;
     }
 
     public string ProviderName => "OpenAI";
@@ -38,6 +42,18 @@ internal sealed class OpenAiChatClientFactory : IConfiguredChatClientFactory
         ArgumentNullException.ThrowIfNull(configuration);
         var options = new OpenAiSourceOptions();
         configuration.Bind(options, static binder => binder.ErrorOnUnknownConfiguration = true);
+        if (options.Authentication == OpenAiAuthentication.ApiKey &&
+            string.IsNullOrWhiteSpace(options.ApiKey) &&
+            !string.IsNullOrWhiteSpace(options.ApiKeySecret))
+        {
+            if (_apiKeySecrets is null)
+                throw new InvalidOperationException("API key secret storage is not available in this host.");
+            var secret = _apiKeySecrets.TryGet(options.ApiKeySecret);
+            if (string.IsNullOrWhiteSpace(secret))
+                throw new InvalidOperationException(
+                    $"API key secret '{options.ApiKeySecret}' for source '{sourceId}' was not found in secret storage.");
+            options.ApiKey = secret;
+        }
         options.Validate();
         return new OpenAiSource(
             options,
@@ -643,6 +659,9 @@ internal sealed class OpenAiSourceOptions
 
     public string ApiKey { get; set; } = string.Empty;
 
+    /// <summary>Optional secret name resolved from the platform secret store when <see cref="ApiKey" /> is absent.</summary>
+    public string? ApiKeySecret { get; set; }
+
     public Uri? Endpoint { get; set; }
 
     public string? Vendor { get; set; }
@@ -706,6 +725,9 @@ internal sealed class OpenAiSourceOptions
                 nameof(Authentication),
                 Authentication,
                 "Unsupported OpenAI authentication mode.");
+
+        if (ApiKeySecret is not null)
+            SecretKey.ValidateSegment(ApiKeySecret.Trim(), nameof(ApiKeySecret));
 
         if (Authentication == OpenAiAuthentication.ApiKey)
             ArgumentException.ThrowIfNullOrWhiteSpace(ApiKey);

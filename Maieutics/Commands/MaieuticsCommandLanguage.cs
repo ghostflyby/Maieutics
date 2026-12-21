@@ -10,6 +10,7 @@ namespace Maieutics.Commands;
 internal static class MaieuticsCommandLanguage
 {
     internal const string LegacyRoot = "%maieutics";
+    private const string CanonicalAuthCommand = "%auth";
     private const string CanonicalMcpCommand = "%mcp";
     private const string CanonicalModelCommand = "%model";
     private const string CanonicalPermissionsCommand = "%permissions";
@@ -20,6 +21,7 @@ internal static class MaieuticsCommandLanguage
     private const string CanonicalStatusCommand = "%status";
     private const string CanonicalWorkspaceCommand = "%workspace";
     private const string SlashLeader = "/";
+    internal const string Auth = "auth";
     internal const string Mcp = "mcp";
     internal const string Model = "model";
     internal const string Permissions = "permissions";
@@ -49,25 +51,31 @@ internal static class MaieuticsCommandLanguage
     internal const string Gc = "gc";
     internal const string Available = "available";
     internal const string RefreshFlag = "--refresh";
+    internal const string Login = "login";
+    internal const string Logout = "logout";
+    internal const string ChatGpt = "chatgpt";
+    internal const string DeviceFlag = "--device";
 
     private static readonly string[] CommandPrefixes =
     [
-        CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand,
+        CanonicalAuthCommand, CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand,
         CanonicalPromptsCommand, CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, LegacyRoot,
         CanonicalCompactCommand
     ];
 
     private static readonly string[] RootCompletionMatches =
     [
-        CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand,
+        CanonicalAuthCommand, CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand,
         CanonicalPromptsCommand, CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, LegacyRoot,
         CanonicalCompactCommand
     ];
 
     private static readonly string[] SlashCompletionMatches =
-        [CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand, CanonicalPromptsCommand, CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, CanonicalCompactCommand];
+        [CanonicalAuthCommand, CanonicalMcpCommand, CanonicalModelCommand, CanonicalPermissionsCommand, CanonicalPluginCommand, CanonicalPromptsCommand, CanonicalSessionCommand, CanonicalStatusCommand, CanonicalWorkspaceCommand, CanonicalCompactCommand];
 
-    private static readonly string[] RootCommandMatches = [Mcp, Model, Permissions, Plugin, Prompts, Session, Workspace];
+    private static readonly string[] RootCommandMatches = [Auth, Mcp, Model, Permissions, Plugin, Prompts, Session, Workspace];
+    private static readonly string[] AuthCommandMatches = [Status, Login, Logout];
+    private static readonly string[] AuthProviderMatches = [ChatGpt];
     private static readonly string[] McpCommandMatches = [List];
     private static readonly string[] ModelCommandMatches = [Current, List, Use, Reset, Available];
     private static readonly string[] PermissionsCommandMatches = [Current, Allow, Deny, Clear];
@@ -102,6 +110,9 @@ internal static class MaieuticsCommandLanguage
         if (arguments[0].Equals(CanonicalCompactCommand, StringComparison.OrdinalIgnoreCase))
             return arguments.Length == 1 ? [LegacyRoot, Session, Compact] : null;
 
+        if (arguments[0].Equals(CanonicalAuthCommand, StringComparison.OrdinalIgnoreCase))
+            return [LegacyRoot, Auth, .. arguments[1..]];
+
         if (arguments[0].Equals(CanonicalModelCommand, StringComparison.OrdinalIgnoreCase))
             return [LegacyRoot, Model, .. arguments[1..]];
 
@@ -128,7 +139,8 @@ internal static class MaieuticsCommandLanguage
 
         if (arguments[0].Equals(LegacyRoot, StringComparison.OrdinalIgnoreCase))
             if (arguments.Length >= 2 &&
-                (arguments[1].Equals(Mcp, StringComparison.OrdinalIgnoreCase) ||
+                (arguments[1].Equals(Auth, StringComparison.OrdinalIgnoreCase) ||
+                 arguments[1].Equals(Mcp, StringComparison.OrdinalIgnoreCase) ||
                  arguments[1].Equals(Model, StringComparison.OrdinalIgnoreCase) ||
                  arguments[1].Equals(Permissions, StringComparison.OrdinalIgnoreCase) ||
                  arguments[1].Equals(Plugin, StringComparison.OrdinalIgnoreCase) ||
@@ -215,6 +227,18 @@ internal static class MaieuticsCommandLanguage
         return precedingTokens switch
         {
             [] => RootCompletionMatches,
+            [var command] when command.Equals(CanonicalAuthCommand, StringComparison.OrdinalIgnoreCase) =>
+                AuthCommandMatches,
+            [var command, var subcommand]
+                when command.Equals(CanonicalAuthCommand, StringComparison.OrdinalIgnoreCase) &&
+                     (subcommand.Equals(Login, StringComparison.OrdinalIgnoreCase) ||
+                      subcommand.Equals(Logout, StringComparison.OrdinalIgnoreCase)) =>
+                AuthProviderMatches,
+            [var command, var subcommand, var provider]
+                when command.Equals(CanonicalAuthCommand, StringComparison.OrdinalIgnoreCase) &&
+                     subcommand.Equals(Login, StringComparison.OrdinalIgnoreCase) &&
+                     provider.Equals(ChatGpt, StringComparison.OrdinalIgnoreCase) =>
+                [DeviceFlag],
             [var command] when command.Equals(CanonicalMcpCommand, StringComparison.OrdinalIgnoreCase) =>
                 McpCommandMatches,
             [var command] when command.Equals(CanonicalModelCommand, StringComparison.OrdinalIgnoreCase) =>
@@ -237,6 +261,16 @@ internal static class MaieuticsCommandLanguage
                 new[] { RefreshFlag }.Concat(sourceIds),
             [var command] when command.Equals(LegacyRoot, StringComparison.OrdinalIgnoreCase) =>
                 RootCommandMatches,
+            [var command, var family]
+                when command.Equals(LegacyRoot, StringComparison.OrdinalIgnoreCase) &&
+                     family.Equals(Auth, StringComparison.OrdinalIgnoreCase) =>
+                AuthCommandMatches,
+            [var command, var family, var subcommand]
+                when command.Equals(LegacyRoot, StringComparison.OrdinalIgnoreCase) &&
+                     family.Equals(Auth, StringComparison.OrdinalIgnoreCase) &&
+                     (subcommand.Equals(Login, StringComparison.OrdinalIgnoreCase) ||
+                      subcommand.Equals(Logout, StringComparison.OrdinalIgnoreCase)) =>
+                AuthProviderMatches,
             [var command, var family]
                 when command.Equals(LegacyRoot, StringComparison.OrdinalIgnoreCase) &&
                      family.Equals(Mcp, StringComparison.OrdinalIgnoreCase) =>

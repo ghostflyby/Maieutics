@@ -52,6 +52,10 @@
     "onCommand:maieutics.deleteSession",
     "onCommand:maieutics.refreshModelDiscovery",
     "onCommand:maieutics.manageModelProbes",
+    "onCommand:maieutics.manageProviders",
+    "onCommand:maieutics.signInChatGpt",
+    "onCommand:maieutics.signOutChatGpt",
+    "onCommand:maieutics.chatGptAuthStatus",
     "onCommand:maieutics.mountProject",
     "onCommand:maieutics.unmountProject",
     "onCommand:maieutics.manageMemory",
@@ -321,6 +325,28 @@
         "category": "Maieutics"
       },
       {
+        "command": "maieutics.manageProviders",
+        "title": "Manage API & Providers",
+        "category": "Maieutics",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "maieutics.signInChatGpt",
+        "title": "Sign in with ChatGPT",
+        "category": "Maieutics",
+        "icon": "$(account)"
+      },
+      {
+        "command": "maieutics.signOutChatGpt",
+        "title": "Sign out of ChatGPT",
+        "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.chatGptAuthStatus",
+        "title": "Show ChatGPT Subscription Status",
+        "category": "Maieutics"
+      },
+      {
         "command": "maieutics.mountProject",
         "title": "Mount Project",
         "category": "Maieutics",
@@ -418,6 +444,11 @@
         },
         {
           "command": "maieutics.mountSessionsFolder",
+          "group": "navigation",
+          "when": "view == maieutics.sessions"
+        },
+        {
+          "command": "maieutics.manageProviders",
           "group": "navigation",
           "when": "view == maieutics.sessions"
         },

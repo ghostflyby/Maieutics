@@ -81,7 +81,7 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
     if (request.url === "/v1/agent/sessions") {
       return reply(200, request.method === "POST" ? info(newSession) : stored);
     }
-    if (request.url === "/v1/model/profiles") {
+    if (request.url === "/v1/model/profiles" || request.url?.startsWith("/v1/model/profiles?")) {
       return reply(200, [{ id: "test-profile", provider: "test", model: "test-model" }]);
     }
     if (

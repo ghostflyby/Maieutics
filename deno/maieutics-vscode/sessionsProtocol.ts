@@ -54,6 +54,7 @@ export type SessionsMethod =
   | "refresh"
   | "openTasks"
   | "openPlugins"
+  | "openProviders"
   | "pin"
   | "archive"
   | "delete"
@@ -78,6 +79,7 @@ const allowedMethods = new Set<SessionsMethod>([
   "refresh",
   "openTasks",
   "openPlugins",
+  "openProviders",
   "pin",
   "archive",
   "delete",

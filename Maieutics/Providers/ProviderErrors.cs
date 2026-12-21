@@ -48,12 +48,16 @@ internal static class ProviderErrors
     {
         var kind = code switch
         {
-            "invalid_api_key" or "authentication_error" => AgentProviderFailureKind.Authentication,
+            "invalid_api_key" or "authentication_error" or "token_expired" or "invalid_token" or
+                "refresh_token_reused" or "not_signed_in" or "token_refresh_failed" or "secret_backend_mismatch"
+                => AgentProviderFailureKind.Authentication,
             "permission_denied" or "permission_error" => AgentProviderFailureKind.PermissionDenied,
             "model_not_found" or "not_found_error" => AgentProviderFailureKind.NotFound,
             "context_length_exceeded" => AgentProviderFailureKind.ContextLimit,
             "rate_limit_exceeded" or "rate_limit_error" => AgentProviderFailureKind.RateLimited,
-            "insufficient_quota" or "billing_hard_limit_reached" or "billing_error" => AgentProviderFailureKind.QuotaExceeded,
+            "insufficient_quota" or "billing_hard_limit_reached" or "billing_error" or
+                "usage_limit_reached" or "usage_not_included"
+                => AgentProviderFailureKind.QuotaExceeded,
             "overloaded_error" or "server_error" or "api_error" => AgentProviderFailureKind.Unavailable,
             "invalid_request_error" or "unsupported_reasoning" or "unsupported_apply_patch" or
                 "unsupported_prompt_caching" or "unsupported_route" or "unsupported_strict_schema"
@@ -118,6 +122,21 @@ internal static class ProviderErrors
                 reason is "Thinking is not supported for this model." or
                     "Invalid JSON payload received. Unknown name \"thinkingConfig\" at 'generation_config': Cannot find field.")
                 return "unsupported_reasoning";
+        }
+        if (root.TryGetProperty("detail", out var detailElement) && detailElement.ValueKind == JsonValueKind.String)
+        {
+            var detail = detailElement.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(detail))
+            {
+                if (detail.Contains("reasoning", StringComparison.OrdinalIgnoreCase) &&
+                    (detail.Contains("unsupported", StringComparison.OrdinalIgnoreCase) ||
+                     detail.Contains("not supported", StringComparison.OrdinalIgnoreCase)))
+                    return "unsupported_reasoning";
+                if (detail.Contains("apply_patch", StringComparison.OrdinalIgnoreCase) &&
+                    (detail.Contains("unsupported", StringComparison.OrdinalIgnoreCase) ||
+                     detail.Contains("not supported", StringComparison.OrdinalIgnoreCase)))
+                    return "unsupported_apply_patch";
+            }
         }
         if (root.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)
         {

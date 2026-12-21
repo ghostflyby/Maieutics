@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatModelProfileDisplay } from "../../maieutics-frontend/frontendProtocol.ts";
 import { UiIcon } from "../../maieutics-ui/mod.ts";
 import { defaultLocalizer, type Localizer } from "../localize.ts";
 
@@ -56,7 +57,7 @@ const onModelChange = (event: Event) => {
       <select :disabled="disabled" value="" @change="onModelChange">
         <option value="">{{ t("selectModel") }}</option>
         <option v-for="profile in profiles" :key="profile.id" :value="profile.id">
-          {{ profile.id }}
+          {{ formatModelProfileDisplay(profile).inline }}
         </option>
       </select>
     </label>

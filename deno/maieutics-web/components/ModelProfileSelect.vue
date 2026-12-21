@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import {
+  formatModelProfileDisplay,
+  formatProfileIdFallback,
+  resolveDefaultModelProfileLabel,
+} from "../../maieutics-frontend/frontendProtocol.ts";
 import { defaultLocalizer, type Localizer } from "../localize.ts";
 import type { SettingsModel } from "../contracts.ts";
 
@@ -22,6 +27,10 @@ const hasFallbackOption = computed(() =>
   !props.model.profiles.some((profile) => profile.id === selectedValue.value)
 );
 
+const defaultProfileLabel = computed(() =>
+  resolveDefaultModelProfileLabel(props.model.profiles, props.model.profileId)
+);
+
 const onChange = (event: Event) => {
   props.model.onProfile((event.target as HTMLSelectElement).value || null);
 };
@@ -32,13 +41,13 @@ const onChange = (event: Event) => {
     <span class="mweb-profile-label">{{ t("modelProfile") }}</span>
     <select :value="selectedValue" :disabled="model.disabled" @change="onChange">
       <option value="" :disabled="!model.typedProfile">
-        {{ model.profileId ? t("defaultProfileWithId", model.profileId) : t("chooseModelProfile") }}
+        {{ defaultProfileLabel ? t("defaultProfileWithId", defaultProfileLabel) : t("chooseModelProfile") }}
       </option>
       <option v-if="hasFallbackOption" :value="selectedValue">
-        {{ t("profileFallbackOption", selectedValue, model.profileId ?? t("defaultProfile")) }}
+        {{ t("profileFallbackOption", formatProfileIdFallback(selectedValue), defaultProfileLabel || t("defaultProfile")) }}
       </option>
       <option v-for="profile in model.profiles" :key="profile.id" :value="profile.id">
-        {{ profile.id }} · {{ profile.provider }}/{{ profile.model }}
+        {{ formatModelProfileDisplay(profile).inline }}
       </option>
     </select>
   </label>

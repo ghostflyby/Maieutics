@@ -22,6 +22,7 @@ export interface Capabilities {
   context?: { version: number };
   /** Session-owned terminal list, streaming screen frames, input, interrupt, and resize. */
   terminal?: { version: number; resize?: boolean; close?: boolean; scrollback?: boolean };
+  providers?: { version: number };
   structuredInput?: { version: number; maxContextItems: number };
   protocolVersion: number;
   serverVersion: string;
@@ -52,6 +53,7 @@ export interface Capabilities {
 export interface SessionProfile {
   overrideProfileId: string | null;
   effectiveProfileId: string | null;
+  effectiveLabel?: string | null;
 }
 
 export interface ContextUsage {
@@ -208,6 +210,306 @@ export interface ModelIdentity {
   profileId: string;
   provider: string;
   model: string;
+}
+
+export interface ChatGptAccount {
+  account: string;
+  signedIn: boolean;
+  needsReauth: boolean;
+  accountId?: string | null;
+  email?: string | null;
+  planType?: string | null;
+  expiresAt?: string | null;
+  updatedAt: string;
+}
+
+export interface ChatGptAccountsResponse {
+  storageBackend: string;
+  isNativeProtected: boolean;
+  accounts: readonly ChatGptAccount[];
+}
+
+export interface ChatGptLoginStart {
+  flowId: string;
+  account: string;
+  mode: "pkce" | "device";
+  authorizeUrl?: string | null;
+  verificationUrl?: string | null;
+  userCode?: string | null;
+  expiresAt: string;
+}
+
+export interface ChatGptLoginFlowStatus {
+  flowId: string;
+  account: string;
+  mode: "pkce" | "device";
+  status: "pending" | "completed" | "failed" | "cancelled" | "expired";
+  errorCode?: string | null;
+  errorDetail?: string | null;
+  accountSummary?: ChatGptAccount | null;
+  expiresAt: string;
+}
+
+export interface DiscoveredModelEntry {
+  id: string;
+  displayName?: string | null;
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
+}
+
+export interface ModelProfileDisplay {
+  readonly label: string;
+  readonly detail: string;
+  readonly inline: string;
+}
+
+/** Extracts a clean model label from a raw profile ID when catalog metadata is unavailable. */
+export function formatProfileIdFallback(profileId: string): string {
+  const trimmed = profileId.trim();
+  if (trimmed.startsWith("@")) {
+    const slash = trimmed.indexOf("/");
+    if (slash > 1 && slash + 1 < trimmed.length) return trimmed.slice(slash + 1);
+  }
+  return trimmed;
+}
+
+/**
+ * Formats any selectable model profile with a consistent model-first label across Web UI
+ * dropdowns and VS Code QuickPicks, regardless of whether the entry is a synthetic default
+ * (e.g. `chatgpt`), an automatic `@source/model` selector, or a custom profile.
+ */
+export function formatModelProfileDisplay(profile: {
+  readonly id: string;
+  readonly provider: string;
+  readonly model: string;
+}): ModelProfileDisplay {
+  const model = profile.model.trim() || profile.id.trim();
+  const provider = profile.provider.trim();
+  const id = profile.id.trim();
+
+  let sourceTag = "";
+  let customAlias = "";
+  if (id.startsWith("@")) {
+    const slash = id.indexOf("/");
+    if (slash > 1) sourceTag = id.slice(1, slash);
+  } else if (
+    id.toLowerCase() === "chatgpt" ||
+    id.toLowerCase().startsWith("chatgpt-")
+  ) {
+    sourceTag = id;
+  } else if (id.toLowerCase() !== model.toLowerCase()) {
+    customAlias = id;
+  }
+
+  const detailParts: string[] = [];
+  if (customAlias) detailParts.push(customAlias);
+  if (sourceTag && sourceTag.toLowerCase() !== provider.toLowerCase()) {
+    detailParts.push(sourceTag);
+  }
+  if (provider) detailParts.push(provider);
+
+  const detail = detailParts.join(" · ");
+  const inline = detail ? `${model} · ${detail}` : model;
+  return { label: model, detail, inline };
+}
+
+/**
+ * Resolves the label of the process-level default model profile for "Follow default" options,
+ * preferring the globally selected profile over any session-scoped override fallback.
+ */
+export function resolveDefaultModelProfileLabel(
+  profiles: readonly {
+    readonly id: string;
+    readonly provider: string;
+    readonly model: string;
+    readonly selected?: boolean;
+  }[],
+  fallbackProfileId?: string | null,
+): string {
+  const globalDefault = profiles.find((profile) => profile.selected);
+  if (globalDefault) return formatModelProfileDisplay(globalDefault).label;
+  if (!fallbackProfileId) return "";
+  const match = profiles.find((profile) => profile.id === fallbackProfileId);
+  return match
+    ? formatModelProfileDisplay(match).label
+    : formatProfileIdFallback(fallbackProfileId);
+}
+
+export interface ModelDiscoveryGroup {
+  sourceId: string;
+  provider: string;
+  failure?: string | null;
+  models: readonly DiscoveredModelEntry[];
+}
+
+export interface ProviderSource {
+  id: string;
+  provider: string;
+  origin: "config" | "environment" | "chatgpt" | "plugin" | string;
+  editable: boolean;
+  credentialSource:
+    | "secret-store"
+    | "config-plaintext"
+    | "environment"
+    | "entra-id"
+    | "oauth"
+    | "plugin"
+    | "none"
+    | string;
+  hasApiKey: boolean;
+  supportsDiscovery: boolean;
+  supportsProbe: boolean;
+  endpoint?: string | null;
+  vendor?: string | null;
+  apiFlavor?: string | null;
+  authentication?: string | null;
+  deployment?: string | null;
+  apiVersion?: string | null;
+  requestReasoningSummary?: boolean | null;
+  maxOutputTokens?: number | null;
+  reasoningEffort?: string | null;
+  thinkingBudgetTokens?: number | null;
+  thinkingEffort?: string | null;
+  thinkingLevel?: string | null;
+  promptCaching?: boolean | null;
+  includeThoughts?: boolean | null;
+  googleSearch?: boolean | null;
+  cachedContent?: string | null;
+  cachedModels: readonly string[];
+}
+
+export interface ProviderProfile {
+  id: string;
+  sourceId: string;
+  model: string;
+  provider: string;
+  isDefault: boolean;
+  editable: boolean;
+  synthetic: boolean;
+  maxOutputTokens?: number | null;
+  reasoningEffort?: string | null;
+  contextWindow?: number | null;
+  enableWebFetch: boolean;
+  enableCodeInterpreter: boolean;
+  fileSearchVectorStoreId?: string | null;
+}
+
+export interface ProviderConfigSnapshot {
+  configPath?: string | null;
+  writable: boolean;
+  usesLegacySchema: boolean;
+  storageBackend: string;
+  isNativeProtected: boolean;
+  defaultProfile: string;
+  selectedProfile: string;
+  configurationVersion: number;
+  configFingerprint?: string;
+  reloadOutcome: string;
+  sources: readonly ProviderSource[];
+  profiles: readonly ProviderProfile[];
+}
+
+export interface ProviderSourceUpsertRequest {
+  provider: "OpenAI" | "Anthropic" | "Google";
+  apiKey?: string | null;
+  clearApiKey?: boolean;
+  endpoint?: string | null;
+  vendor?: string | null;
+  apiFlavor?: "Responses" | "ChatCompletions" | null;
+  authentication?: "ApiKey" | "EntraId" | null;
+  deployment?: string | null;
+  apiVersion?: string | null;
+  requestReasoningSummary?: boolean | null;
+  maxOutputTokens?: number | null;
+  reasoningEffort?: string | null;
+  thinkingBudgetTokens?: number | null;
+  thinkingEffort?: string | null;
+  thinkingLevel?: string | null;
+  promptCaching?: boolean | null;
+  includeThoughts?: boolean | null;
+  googleSearch?: boolean | null;
+  cachedContent?: string | null;
+}
+
+export interface ProviderProfileUpsertRequest {
+  sourceId: string;
+  model: string;
+  maxOutputTokens?: number | null;
+  reasoningEffort?: string | null;
+  contextWindow?: number | null;
+  enableWebFetch?: boolean;
+  enableCodeInterpreter?: boolean;
+  fileSearchVectorStoreId?: string | null;
+  setAsDefault?: boolean;
+}
+
+export interface ProviderProfileBatchUpsert {
+  readonly profileId: string;
+  readonly request: ProviderProfileUpsertRequest;
+  readonly createOnly?: boolean;
+}
+
+export interface ProviderProfileBatchRequest {
+  readonly upserts: readonly ProviderProfileBatchUpsert[];
+  readonly deletes: readonly string[];
+  readonly expectedSourceId?: string;
+  readonly expectedConfigFingerprint?: string;
+}
+
+export type ModelPickerValidationResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly kind: "empty_id"; readonly model: string }
+  | {
+    readonly ok: false;
+    readonly kind: "existing_conflict" | "duplicate_in_batch";
+    readonly profileId: string;
+  };
+
+/**
+ * Validates that every selected row in a model-picker batch has a non-empty, case-insensitively
+ * unique profile ID that will not overwrite any pre-existing profile outside the current batch's
+ * own deletions.
+ */
+export function validateModelPickerBatch(
+  allProfileIds: readonly string[],
+  rows: readonly {
+    readonly model: string;
+    readonly existingProfileId: string | null;
+    readonly profileId: string;
+    readonly selected: boolean;
+  }[],
+): ModelPickerValidationResult {
+  const managedExisting = new Set<string>();
+  for (const row of rows) {
+    if (row.existingProfileId) {
+      managedExisting.add(row.existingProfileId.trim().toLowerCase());
+    }
+  }
+
+  const externalExisting = new Set<string>();
+  for (const id of allProfileIds) {
+    const lower = id.trim().toLowerCase();
+    if (lower && !managedExisting.has(lower)) externalExisting.add(lower);
+  }
+
+  const seenInBatch = new Set<string>();
+  for (const row of rows) {
+    if (!row.selected) continue;
+    const effectiveId = (row.existingProfileId ?? row.profileId).trim();
+    if (!effectiveId) {
+      return { ok: false, kind: "empty_id", model: row.model };
+    }
+    const lower = effectiveId.toLowerCase();
+    if (row.existingProfileId === null && externalExisting.has(lower)) {
+      return { ok: false, kind: "existing_conflict", profileId: effectiveId };
+    }
+    if (seenInBatch.has(lower)) {
+      return { ok: false, kind: "duplicate_in_batch", profileId: effectiveId };
+    }
+    seenInBatch.add(lower);
+  }
+
+  return { ok: true };
 }
 
 /** One waiting item of the server-owned session turn queue. `text` and

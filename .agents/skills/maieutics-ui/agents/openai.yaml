@@ -1,0 +1,4 @@
+interface:
+  display_name: "Maieutics UI Architecture"
+  short_description: "Shallow DOM, external CSS theming, and reusable Web/VS Code components"
+  default_prompt: "Apply the Maieutics UI architecture rules to this change."

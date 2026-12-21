@@ -747,8 +747,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         }
     }
 
-    /// <summary>Lists the selectable model profiles (read-only) so frontends can offer
-    /// model pickers without scraping command output.</summary>
+    /// <summary>Lists the selectable model profiles (configured profiles plus cached automatic
+    /// discovered models) so frontends can offer complete model pickers without scraping command
+    /// output.</summary>
     /// <exception cref="FrontendFailureException">The model configuration is unavailable.</exception>
     public IReadOnlyList<FrontendModelProfile> ListModelProfiles()
     {
@@ -756,11 +757,68 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             throw new FrontendFailureException(
                 FrontendErrors.CommandError, "Model profiles are not available in this host.");
 
-        return _runtimeConfiguration.GetModelProfileSelection()
-            .Profiles
-            .Select(profile => new FrontendModelProfile(
-                profile.Id, profile.Provider, profile.Model, profile.IsSelected))
-            .ToArray();
+        var selection = _runtimeConfiguration.GetModelProfileSelection();
+        var result = new List<FrontendModelProfile>(selection.Profiles.Count);
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var coveredSourceModels = new HashSet<(string SourceId, string Model)>(SourceModelEqualityComparer.Instance);
+
+        foreach (var profile in selection.Profiles)
+        {
+            seenIds.Add(profile.Id);
+            if (!string.IsNullOrWhiteSpace(profile.SourceId))
+                coveredSourceModels.Add((profile.SourceId, profile.Model));
+            result.Add(new FrontendModelProfile(
+                profile.Id, profile.Provider, profile.Model, profile.IsSelected));
+        }
+
+        foreach (var automatic in _runtimeConfiguration.GetCachedAutomaticModelProfiles())
+        {
+            if (seenIds.Contains(automatic.Id)) continue;
+            if (!automatic.IsSelected &&
+                !string.IsNullOrWhiteSpace(automatic.SourceId) &&
+                coveredSourceModels.Contains((automatic.SourceId, automatic.Model)))
+                continue;
+
+            seenIds.Add(automatic.Id);
+            result.Add(new FrontendModelProfile(
+                automatic.Id, automatic.Provider, automatic.Model, automatic.IsSelected));
+        }
+
+        return result.ToArray();
+    }
+
+    /// <summary>Lists selectable model profiles, optionally warming uncached discovery sources
+    /// with a bounded per-source timeout before building the catalog.</summary>
+    public async Task<IReadOnlyList<FrontendModelProfile>> ListModelProfilesAsync(
+        bool discover,
+        CancellationToken cancellationToken)
+    {
+        if (_runtimeConfiguration is null)
+            throw new FrontendFailureException(
+                FrontendErrors.CommandError, "Model profiles are not available in this host.");
+
+        if (discover && _runtimeConfiguration is MaieuticsRuntimeConfiguration concrete)
+        {
+            await concrete
+                .WarmUncachedModelDiscoveryAsync(TimeSpan.FromSeconds(3), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return ListModelProfiles();
+    }
+
+    private sealed class SourceModelEqualityComparer : IEqualityComparer<(string SourceId, string Model)>
+    {
+        internal static readonly SourceModelEqualityComparer Instance = new();
+
+        public bool Equals((string SourceId, string Model) x, (string SourceId, string Model) y) =>
+            string.Equals(x.SourceId, y.SourceId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(x.Model, y.Model, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string SourceId, string Model) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.SourceId),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Model));
     }
 
     /// <summary>Lists the configured model source identifiers for the discovery/probe triggers.</summary>
@@ -782,6 +840,13 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var groups = await _runtimeConfiguration
             .GetDiscoveredModelsAsync(sourceId, refresh: true, cancellationToken)
             .ConfigureAwait(false);
+        if (groups.Count == 0 && _runtimeConfiguration is MaieuticsRuntimeConfiguration concrete)
+        {
+            await concrete.ReloadNowAsync(cancellationToken).ConfigureAwait(false);
+            groups = await _runtimeConfiguration
+                .GetDiscoveredModelsAsync(sourceId, refresh: true, cancellationToken)
+                .ConfigureAwait(false);
+        }
         return groups.Select(group => new FrontendModelDiscoveryResponse(
                 group.SourceId,
                 group.Provider,

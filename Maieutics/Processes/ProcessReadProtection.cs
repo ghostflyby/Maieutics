@@ -13,7 +13,7 @@ internal static class ProcessReadProtection
         {
             foreach (var relative in new[]
                      {
-                         ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker/config.json",
+                         ".ssh", ".gnupg", ".aws", ".azure", ".codex", ".kube", ".docker/config.json",
                          ".git-credentials", ".netrc", ".npmrc", ".cargo/credentials", ".cargo/credentials.toml",
                          ".pgpass", ".vault-token", "Library/Keychains"
                      })
@@ -23,6 +23,13 @@ internal static class ProcessReadProtection
                 ? configHome : Path.Combine(home, ".config");
             foreach (var relative in new[] { "gcloud", "gh", "git/credentials" })
                 paths.Add(Path.Combine(config, relative));
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+            if (!string.IsNullOrWhiteSpace(runtimeDir) && Path.IsPathFullyQualified(runtimeDir))
+                paths.Add(Path.Combine(runtimeDir, "bus"));
         }
 
         return paths.ToArray();

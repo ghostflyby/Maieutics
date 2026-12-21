@@ -41,6 +41,8 @@ import {
   trustedPermissionUpdate,
 } from "./managementViews.ts";
 import { TerminalViews } from "./terminalView.ts";
+import { showChatGptAuthStatus, signInChatGpt, signOutChatGpt } from "./chatGptAuth.ts";
+import { ProvidersPanel } from "./providersPanel.ts";
 import { manageModelProbes } from "./modelProbes.ts";
 import type { ConversationViewCommand } from "./actorProtocol.ts";
 
@@ -63,6 +65,7 @@ let connectionError: string | undefined;
 let reconnectAttempt: Promise<boolean> | undefined;
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let terminalViews: TerminalViews | undefined;
+let providersPanel: ProvidersPanel | undefined;
 let sessionSynchronizer: SessionSynchronizer | undefined;
 let refreshSessionsView: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
@@ -88,7 +91,10 @@ export function activate(context: vscode.ExtensionContext): void {
     void handleWorkspaceTrustGranted();
   }));
   terminalViews = new TerminalViews(clientOf);
-  context.subscriptions.push(terminalViews);
+  providersPanel = new ProvidersPanel(context.extensionUri, clientOf, () => {
+    treeProvider.refreshFromCache();
+  });
+  context.subscriptions.push(terminalViews, providersPanel);
   conversations = new ConversationPanels(
     context.extensionUri,
     clientOf,
@@ -488,6 +494,18 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("maieutics.manageModelProbes", async () => {
       await manageModelProbes(await clientOf(), quickInputs, output);
+    }),
+    vscode.commands.registerCommand("maieutics.manageProviders", () => {
+      providersPanel?.show("chatgpt");
+    }),
+    vscode.commands.registerCommand("maieutics.signInChatGpt", async () => {
+      await signInChatGpt(await clientOf(), quickInputs, output);
+    }),
+    vscode.commands.registerCommand("maieutics.signOutChatGpt", async () => {
+      await signOutChatGpt(await clientOf(), quickInputs, output);
+    }),
+    vscode.commands.registerCommand("maieutics.chatGptAuthStatus", async () => {
+      await showChatGptAuthStatus(await clientOf(), output);
     }),
     vscode.commands.registerCommand("maieutics.mountProject", async () => {
       const client = await clientOf();

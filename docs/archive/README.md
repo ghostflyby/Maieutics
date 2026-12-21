@@ -19,6 +19,7 @@ Jupyter libraries were extracted to the standalone JupyterSharp repository and a
 - [Actor Runtime & Host Follow-Ups](actor-and-host-follow-ups.md) — reactive Webview live state, scoped Kestrel binary attachment uploads with attempt-level revocation, keyed storage-pool routing with receipts, and plugin discovery and contribution-read contracts
 - [Future JS Actor Boundaries](future-js-actor-boundaries.md) — untrusted-peer `actor-runtime` admission and quota architecture (`peerLimits`, `DEFAULT_PEER_LIMITS`, `PeerGuard`, unified native port and mux channel budgets, bounded frame/buffer decoding) and original reserved-boundary notes
 - [Agent Hooks, User Submission Plane, and Loop Governance](agent-hooks-and-loop-governance.md) — unified content-access permission matrix, `PromptTemplate` & idempotent `UserPromptSubmit`, in-run `TurnStop` verification state machine, expanded `SessionLifecycle` events, pre-spillover `AgentToolPostInvoke` output sanitization, and typed `settingsSchema` / `Maieutics:Plugins:Settings` plumbing
+- [ChatGPT Subscription Provider, Native Secret Storage, and Provider Management](chatgpt-subscription-and-provider-management.md) — zero-config `ChatGpt` subscription provider with dynamic Codex model discovery, platform-native `ISecretStore` (macOS Keychain, Windows DPAPI, Linux Secret Service, and restricted-file fallback) with cross-process ownership and API key storage, `%auth` commands, and shared Web/VS Code provider management with atomic batch profile updates
 
 ## Frontend
 

@@ -24,6 +24,7 @@ const props = defineProps<{
   onRefresh: () => void;
   onOpenTasks: () => void;
   onOpenPlugins: () => void;
+  onOpenProviders: () => void;
   onPin: (id: string) => void;
   onArchive: (id: string) => void;
   onDelete: (id: string) => void;
@@ -185,6 +186,7 @@ const handleSelect = (item: SessionExplorerItem) => {
       <div class="vscode-sidebar-footer-actions">
         <UiButton variant="ghost" icon="checklist" @click="onOpenTasks">Tasks</UiButton>
         <UiButton variant="ghost" icon="plug" @click="onOpenPlugins">Plugins</UiButton>
+        <UiButton variant="ghost" icon="settings" @click="onOpenProviders">API &amp; Models</UiButton>
       </div>
     </template>
   </SessionExplorer>

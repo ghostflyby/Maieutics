@@ -28,12 +28,19 @@ import type {
 
 import type {
   Capabilities,
+  ChatGptAccountsResponse,
+  ChatGptLoginFlowStatus,
+  ChatGptLoginStart,
   CommFrame,
   CommHello,
   CommMessage,
   EndpointProbe,
   EventFrame,
   PluginsResponse,
+  ProviderConfigSnapshot,
+  ProviderProfileBatchRequest,
+  ProviderProfileUpsertRequest,
+  ProviderSourceUpsertRequest,
   QueueState,
   SessionInfo,
   SessionProfile,
@@ -615,8 +622,12 @@ export class FrontendClient {
     throw await this.errorOf(response);
   }
 
-  async profiles(signal?: AbortSignal): Promise<{ id: string; provider: string; model: string }[]> {
-    return await this.get("/v1/model/profiles", signal);
+  async profiles(
+    signal?: AbortSignal,
+    options?: { discover?: boolean },
+  ): Promise<{ id: string; provider: string; model: string; selected?: boolean }[]> {
+    const query = options?.discover ? "?discover=1" : "";
+    return await this.get(`/v1/model/profiles${query}`, signal);
   }
   /** The configured model sources the discovery refresh can target. */
   async modelSources(signal?: AbortSignal): Promise<string[]> {
@@ -648,6 +659,117 @@ export class FrontendClient {
   }
   async clearEndpointProbes(signal?: AbortSignal): Promise<void> {
     return await this.delete("/v1/model/probes", signal);
+  }
+  async chatGptAccounts(signal?: AbortSignal): Promise<ChatGptAccountsResponse> {
+    return await this.get("/v1/auth/chatgpt/accounts", signal);
+  }
+  async startChatGptLogin(
+    request?: { account?: string; mode?: "pkce" | "device" },
+    signal?: AbortSignal,
+  ): Promise<ChatGptLoginStart> {
+    return await this.post("/v1/auth/chatgpt/login", request ?? {}, signal);
+  }
+  async chatGptLoginStatus(flowId: string, signal?: AbortSignal): Promise<ChatGptLoginFlowStatus> {
+    return await this.get(`/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}`, signal);
+  }
+  async submitChatGptCallback(
+    flowId: string,
+    callbackUrl: string,
+    signal?: AbortSignal,
+  ): Promise<ChatGptLoginFlowStatus> {
+    return await this.post(
+      `/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}/callback`,
+      { callbackUrl },
+      signal,
+    );
+  }
+  async cancelChatGptLogin(flowId: string, signal?: AbortSignal): Promise<void> {
+    return await this.delete(`/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}`, signal);
+  }
+  async logoutChatGpt(account = "default", signal?: AbortSignal): Promise<void> {
+    return await this.delete(`/v1/auth/chatgpt/accounts/${encodeURIComponent(account)}`, signal);
+  }
+  async providerConfig(signal?: AbortSignal): Promise<ProviderConfigSnapshot> {
+    return await this.get("/v1/providers/config", signal);
+  }
+  async upsertProviderSource(
+    sourceId: string,
+    request: ProviderSourceUpsertRequest,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const response = await this.fetchJson(
+      "PUT",
+      `/v1/providers/sources/${encodeURIComponent(sourceId)}`,
+      request,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async deleteProviderSource(
+    sourceId: string,
+    deleteProfiles = false,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const path = `/v1/providers/sources/${encodeURIComponent(sourceId)}${
+      deleteProfiles ? "?deleteProfiles=true" : ""
+    }`;
+    const response = await this.fetchJson("DELETE", path, undefined, signal);
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async upsertProviderProfile(
+    profileId: string,
+    request: ProviderProfileUpsertRequest,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const response = await this.fetchJson(
+      "PUT",
+      `/v1/providers/profiles/${encodeURIComponent(profileId)}`,
+      request,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async batchUpdateProviderProfiles(
+    request: ProviderProfileBatchRequest,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const response = await this.fetchJson(
+      "POST",
+      "/v1/providers/profiles/batch",
+      request,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async deleteProviderProfile(
+    profileId: string,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const response = await this.fetchJson(
+      "DELETE",
+      `/v1/providers/profiles/${encodeURIComponent(profileId)}`,
+      undefined,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async setDefaultProviderProfile(
+    profileId: string,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const response = await this.fetchJson(
+      "PUT",
+      "/v1/providers/default-profile",
+      { profileId },
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
   }
 
   async selectProfile(

@@ -19,10 +19,12 @@ using Maieutics.Plugins.Contributions;
 using Maieutics.Prompts;
 using Maieutics.Providers;
 using Maieutics.Providers.Anthropic;
+using Maieutics.Providers.ChatGpt;
 using Maieutics.Providers.Gemini;
 using Maieutics.Providers.OpenAI;
 using Maieutics.Providers.Plugins;
 using Maieutics.Providers.Probing;
+using Maieutics.Secrets;
 using Maieutics.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -185,11 +187,18 @@ public static class MaieuticsHost
         // Transcript persistence is startup only: the stores either exist for the process's
         // lifetime or the process is ephemeral, and a reload cannot add them.
         var applicationPaths = ApplicationPaths.Resolve();
+        var isCustomDataRoot = false;
         if (builder.Configuration["Maieutics:DataRoot"] is { } dataRoot &&
             !string.IsNullOrWhiteSpace(dataRoot))
         {
             applicationPaths = applicationPaths with { DataRoot = Path.GetFullPath(dataRoot, startupCurrentDirectory) };
+            isCustomDataRoot = true;
         }
+        var secretsOptions = new MaieuticsSecretsOptions();
+        builder.Configuration
+            .GetSection($"{MaieuticsOptions.SectionName}:Secrets")
+            .Bind(secretsOptions);
+        secretsOptions.Validate();
         // The workspace root is the fixed home; external projects open as managed links
         // under projects/ inside it (ADR 0027).
         var workspaceHome = WorkspaceHome.Ensure(
@@ -232,12 +241,34 @@ public static class MaieuticsHost
         builder.Services.AddSingleton(static services => new EndpointProbeStore(
             services.GetRequiredService<ApplicationPaths>().EndpointProbesPath,
             services.GetRequiredService<TimeProvider>()));
+        builder.Services.AddSingleton(services => SecretStoreFactory.Create(
+            services.GetRequiredService<ApplicationPaths>(),
+            isCustomDataRoot,
+            secretsOptions,
+            services.GetService<ILoggerFactory>()?.CreateLogger("Maieutics.Secrets")));
+        builder.Services.AddSingleton(static services => new ApiKeySecretStore(
+            services.GetRequiredService<ISecretStore>()));
+        builder.Services.AddSingleton(static services => new ChatGptAccountMetadataStore(
+            services.GetRequiredService<ApplicationPaths>().ChatGptAccountsPath,
+            services.GetService<ILoggerFactory>()?.CreateLogger<ChatGptAccountMetadataStore>()));
+        builder.Services.AddSingleton(static services => new ChatGptAuthService(
+            services.GetRequiredService<ISecretStore>(),
+            services.GetRequiredService<ChatGptAccountMetadataStore>(),
+            services.GetRequiredService<TimeProvider>(),
+            services.GetService<ILoggerFactory>()?.CreateLogger<ChatGptAuthService>()));
         builder.Services.AddSingleton<IConfiguredChatClientFactory, OpenAiChatClientFactory>();
+        builder.Services.AddSingleton<IConfiguredChatClientFactory, ChatGptChatClientFactory>();
         builder.Services.AddSingleton<IConfiguredChatClientFactory, AnthropicChatClientFactory>();
         builder.Services.AddSingleton<IConfiguredChatClientFactory, GeminiChatClientFactory>();
         builder.Services.AddSingleton<IConfiguredChatClientFactory, PluginModelProviderFactory>();
         builder.Services.AddSingleton<PermissionOverrideRegistry>();
         builder.Services.AddSingleton<MaieuticsRuntimeConfiguration>();
+        builder.Services.AddSingleton(static services => new ProviderConfigurationService(
+            services.GetRequiredService<MaieuticsConfigurationFile>(),
+            services.GetRequiredService<IConfiguration>(),
+            services.GetRequiredService<MaieuticsRuntimeConfiguration>(),
+            services.GetRequiredService<ApiKeySecretStore>(),
+            services.GetService<ILoggerFactory>()?.CreateLogger<ProviderConfigurationService>()));
         // The configuration object owns the two configuration-derived layers of the overlay, so
         // it is the layer source the acquirer resolves. Without this registration the acquirer's
         // lazy lookup fails at the first acquisition — every terminal, REPL, and directive-plane
@@ -336,7 +367,8 @@ public static class MaieuticsHost
             // The %permissions family sets and renders the session override layer (ADR 0018
             // Phase 5) — the reachable setter this surface was always meant to be.
             services.GetRequiredService<PermissionOverrideRegistry>(),
-            services.GetRequiredService<PermissionPolicyAcquirer>()));
+            services.GetRequiredService<PermissionPolicyAcquirer>(),
+            services.GetService<ChatGptAuthService>()));
         builder.Services.AddSingleton<ReplControlSessionRegistry>();
         var controlSocketPath = ReplControlHost.CreateSocketPath();
         builder.WebHost.ConfigureKestrel(options =>
@@ -370,6 +402,7 @@ public static class MaieuticsHost
                 protectedPaths: protectedProcessPaths,
                 optionalProtectedPaths: Processes.ProcessReadProtection.CaptureOptional(
                     [applicationPaths.AgentRoot, applicationPaths.PluginDataRoot, applicationPaths.PluginApprovalsPath,
+                        applicationPaths.CredentialsRoot, applicationPaths.SecretsRoot,
                         applicationPaths.OutputRendererStagingRoot, applicationPaths.RuntimeRoot,
                         configurationFile.Required ? null : configurationFile.Path],
                     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),

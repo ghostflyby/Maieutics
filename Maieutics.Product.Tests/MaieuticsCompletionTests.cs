@@ -15,7 +15,7 @@ public sealed class MaieuticsCompletionTests
     public void RootCompletionExpandsAnExactCommandAndHandlesPrefixes()
     {
         var exact = Complete("%maieutics");
-        Assert.Equal(new[] { "%maieutics mcp", "%maieutics model", "%maieutics permissions", "%maieutics plugin", "%maieutics prompts", "%maieutics session", "%maieutics workspace" }, exact.Matches);
+        Assert.Equal(new[] { "%maieutics auth", "%maieutics mcp", "%maieutics model", "%maieutics permissions", "%maieutics plugin", "%maieutics prompts", "%maieutics session", "%maieutics workspace" }, exact.Matches);
         Assert.Equal(0, exact.CursorStart);
         Assert.Equal(10, exact.CursorEnd);
 
@@ -25,7 +25,7 @@ public sealed class MaieuticsCompletionTests
         Assert.Equal(4, prefix.CursorEnd);
 
         var afterRoot = Complete("%maieutics ");
-        Assert.Equal(new[] { "mcp", "model", "permissions", "plugin", "prompts", "session", "workspace" }, afterRoot.Matches);
+        Assert.Equal(new[] { "auth", "mcp", "model", "permissions", "plugin", "prompts", "session", "workspace" }, afterRoot.Matches);
         Assert.Equal(11, afterRoot.CursorStart);
         Assert.Equal(11, afterRoot.CursorEnd);
     }
@@ -243,7 +243,7 @@ public sealed class MaieuticsCompletionTests
     public void SlashDiscoveryCompletesCanonicalCommandsAndReplacesTheSlashToken()
     {
         var all = Complete("/");
-        Assert.Equal(new[] { "%mcp", "%model", "%permissions", "%plugin", "%prompts", "%session", "%status", "%workspace", "/compact" }, all.Matches);
+        Assert.Equal(new[] { "%auth", "%mcp", "%model", "%permissions", "%plugin", "%prompts", "%session", "%status", "%workspace", "/compact" }, all.Matches);
         Assert.Equal(0, all.CursorStart);
         Assert.Equal(1, all.CursorEnd);
 
@@ -275,7 +275,7 @@ public sealed class MaieuticsCompletionTests
     public void RootCompletionListsCanonicalCommandsAndLegacyRoot()
     {
         var all = Complete("%");
-        Assert.Equal(new[] { "%maieutics", "%mcp", "%model", "%permissions", "%plugin", "%prompts", "%session", "%status", "%workspace" }, all.Matches);
+        Assert.Equal(new[] { "%auth", "%maieutics", "%mcp", "%model", "%permissions", "%plugin", "%prompts", "%session", "%status", "%workspace" }, all.Matches);
 
         var sharedPrefix = Complete("%m");
         Assert.Equal(new[] { "%maieutics", "%mcp", "%model" }, sharedPrefix.Matches);

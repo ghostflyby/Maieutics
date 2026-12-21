@@ -1,3 +1,5 @@
+using Maieutics.Secrets;
+
 namespace Maieutics.Providers.Gemini;
 
 /// <summary>The per-profile request settings a Gemini client captures when it is created.
@@ -32,6 +34,9 @@ internal sealed class GeminiSourceOptions
     public string? Provider { get; set; }
 
     public string ApiKey { get; set; } = string.Empty;
+
+    /// <summary>Optional secret name resolved from the platform secret store when <see cref="ApiKey" /> is absent.</summary>
+    public string? ApiKeySecret { get; set; }
 
     public Uri? Endpoint { get; set; }
 
@@ -91,6 +96,9 @@ internal sealed class GeminiSourceOptions
     {
         if (Provider is not null && !string.Equals(Provider, "Google", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The Gemini source Provider must be 'Google'.", nameof(Provider));
+
+        if (ApiKeySecret is not null)
+            SecretKey.ValidateSegment(ApiKeySecret.Trim(), nameof(ApiKeySecret));
 
         ArgumentException.ThrowIfNullOrWhiteSpace(ApiKey);
         if (Endpoint is not null &&

@@ -1,5 +1,7 @@
 import type { ConversationHost, ConversationViewState } from "../maieutics-ui/mod.ts";
 import type {
+  ChatGptAccount,
+  ChatGptLoginStart,
   EndpointProbe,
   EventFrame,
   ModelIdentity,
@@ -192,6 +194,21 @@ export interface AppearanceModel {
   onMotion?(motion: string): void;
   theme: string;
   onTheme(theme: string): void;
+}
+export interface ChatGptAuthModel {
+  disabled?: boolean;
+  busy: boolean;
+  storageBackend?: string;
+  isNativeProtected?: boolean;
+  accounts: readonly ChatGptAccount[];
+  activeFlow?: ChatGptLoginStart;
+  notice?: BrowserMessage;
+  error?: BrowserMessage;
+  onStartLogin(mode: "pkce" | "device", account?: string): void;
+  onCancelLogin(flowId: string): void;
+  onSubmitCallback(flowId: string, callbackUrl: string): void;
+  onLogout(account: string): void;
+  onRefresh(): void;
 }
 export interface SettingsModel {
   interaction: SessionView["interaction"];

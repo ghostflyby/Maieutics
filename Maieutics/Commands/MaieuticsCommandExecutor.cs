@@ -6,6 +6,7 @@ using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Permissions;
 using Maieutics.Plugins;
+using Maieutics.Providers.ChatGpt;
 
 namespace Maieutics.Commands;
 
@@ -25,7 +26,8 @@ internal sealed class MaieuticsCommandExecutor(
     IMaieuticsMcpController? mcpController,
     PluginHostManager? pluginHosts = null,
     PermissionOverrideRegistry? permissionOverrides = null,
-    PermissionPolicyAcquirer? permissionAcquirer = null)
+    PermissionPolicyAcquirer? permissionAcquirer = null,
+    ChatGptAuthService? chatGptAuth = null)
 {
     internal PluginHostManager? Plugins => pluginHosts;
 
@@ -78,6 +80,12 @@ internal sealed class MaieuticsCommandExecutor(
                     : 2;
                 return new MaieuticsCommandAnswer(
                     ExecuteWorkspaceCommand(code, arguments, pathTokenCount), MovedForeground: false);
+            }
+
+            if (string.Equals(arguments[1], MaieuticsCommandLanguage.Auth, StringComparison.OrdinalIgnoreCase))
+            {
+                var markdown = await ExecuteAuthCommandAsync(arguments, cancellationToken).ConfigureAwait(false);
+                return new MaieuticsCommandAnswer(markdown, MovedForeground: false);
             }
 
             if (string.Equals(arguments[1], MaieuticsCommandLanguage.Model, StringComparison.OrdinalIgnoreCase))
@@ -1158,6 +1166,161 @@ internal sealed class MaieuticsCommandExecutor(
                     .Append(" (source ").Append(MarkdownText.CodeSpan(profile.SourceId)).AppendLine(")");
         }
 
+        return output.ToString();
+    }
+
+    private async Task<string> ExecuteAuthCommandAsync(string[] arguments, CancellationToken cancellationToken)
+    {
+        if (chatGptAuth is null)
+            throw new MaieuticsCommandException(
+                MaieuticsCommandException.Unavailable,
+                "Subscription authentication is not available in this host.");
+
+        if (arguments.Length == 2 ||
+            (arguments.Length == 3 &&
+             string.Equals(arguments[2], MaieuticsCommandLanguage.Status, StringComparison.OrdinalIgnoreCase)))
+        {
+            return RenderAuthStatus(chatGptAuth);
+        }
+
+        if (string.Equals(arguments[2], MaieuticsCommandLanguage.Login, StringComparison.OrdinalIgnoreCase))
+        {
+            if (arguments.Length < 4 ||
+                !string.Equals(arguments[3], MaieuticsCommandLanguage.ChatGpt, StringComparison.OrdinalIgnoreCase))
+                throw new MaieuticsCommandException(
+                    MaieuticsCommandException.CommandError,
+                    "Usage: %auth login chatgpt [account] [--device]");
+
+            string? account = null;
+            var deviceMode = false;
+            for (var index = 4; index < arguments.Length; index++)
+            {
+                var token = arguments[index];
+                if (string.Equals(token, MaieuticsCommandLanguage.DeviceFlag, StringComparison.OrdinalIgnoreCase))
+                {
+                    deviceMode = true;
+                }
+                else if (account is null)
+                {
+                    account = token;
+                }
+                else
+                {
+                    throw new MaieuticsCommandException(
+                        MaieuticsCommandException.CommandError,
+                        "Usage: %auth login chatgpt [account] [--device]");
+                }
+            }
+
+            try
+            {
+                var started = await chatGptAuth.StartLoginAsync(
+                        account,
+                        deviceMode ? ChatGptLoginMode.Device : ChatGptLoginMode.Pkce,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                var browserOpened = !deviceMode && BrowserLauncher.TryOpen(started.AuthorizeUrl);
+                return RenderAuthLoginStarted(started, browserOpened);
+            }
+            catch (ChatGptAuthException exception)
+            {
+                var hint = string.Equals(exception.Code, "oauth_callback_port_in_use", StringComparison.Ordinal)
+                    ? "\n\nTip: run `%auth login chatgpt --device` to sign in using a device code."
+                    : string.Empty;
+                throw new MaieuticsCommandException(
+                    MaieuticsCommandException.CommandError,
+                    exception.Message + hint);
+            }
+        }
+
+        if (string.Equals(arguments[2], MaieuticsCommandLanguage.Logout, StringComparison.OrdinalIgnoreCase))
+        {
+            if (arguments.Length is < 4 or > 5 ||
+                !string.Equals(arguments[3], MaieuticsCommandLanguage.ChatGpt, StringComparison.OrdinalIgnoreCase))
+                throw new MaieuticsCommandException(
+                    MaieuticsCommandException.CommandError,
+                    "Usage: %auth logout chatgpt [account]");
+
+            var account = arguments.Length == 5 ? arguments[4] : ChatGptProtocol.DefaultAccount;
+            try
+            {
+                var removed = await chatGptAuth.LogoutAsync(account, cancellationToken).ConfigureAwait(false);
+                return removed
+                    ? $"Signed out ChatGPT subscription account {MarkdownText.CodeSpan(account)}."
+                    : $"ChatGPT subscription account {MarkdownText.CodeSpan(account)} was not signed in.";
+            }
+            catch (ChatGptAuthException exception)
+            {
+                throw new MaieuticsCommandException(MaieuticsCommandException.CommandError, exception.Message);
+            }
+        }
+
+        throw new MaieuticsCommandException(
+            MaieuticsCommandException.CommandError,
+            "Usage: %auth [status | login chatgpt [account] [--device] | logout chatgpt [account]]");
+    }
+
+    private static string RenderAuthStatus(ChatGptAuthService auth)
+    {
+        var output = new StringBuilder();
+        output.AppendLine("### ChatGPT Subscription Authentication");
+        output.AppendLine();
+        output.Append("- Secret storage: ")
+            .Append(MarkdownText.CodeSpan(auth.StorageBackendWireName))
+            .AppendLine(auth.IsNativeProtected ? " (platform-native)" : " (restricted file fallback)");
+
+        var accounts = auth.ListAccounts();
+        if (accounts.Count == 0)
+        {
+            output.AppendLine();
+            output.AppendLine("No ChatGPT subscription accounts are signed in.");
+            output.AppendLine("Run `%auth login chatgpt` (or `%auth login chatgpt --device` in remote environments) to sign in.");
+            return output.ToString();
+        }
+
+        output.AppendLine();
+        output.AppendLine("| Account | Status | Email | Plan | Workspace |");
+        output.AppendLine("| --- | --- | --- | --- | --- |");
+        foreach (var account in accounts)
+        {
+            var state = account.NeedsReauth ? "reauth required" : account.SignedIn ? "signed in" : "signed out";
+            output.Append("| ")
+                .Append(MarkdownText.CodeSpan(account.Account))
+                .Append(" | ").Append(MarkdownText.PlainText(state))
+                .Append(" | ").Append(MarkdownText.PlainText(account.Email ?? "—"))
+                .Append(" | ").Append(MarkdownText.PlainText(account.PlanType ?? "—"))
+                .Append(" | ").Append(MarkdownText.PlainText(account.AccountId ?? "—"))
+                .AppendLine(" |");
+        }
+
+        return output.ToString();
+    }
+
+    private static string RenderAuthLoginStarted(ChatGptLoginStartResult started, bool browserOpened)
+    {
+        var output = new StringBuilder();
+        output.Append("### ChatGPT Sign-in Started (")
+            .Append(MarkdownText.CodeSpan(started.Account))
+            .AppendLine(")");
+        output.AppendLine();
+        if (started.Mode == "device")
+        {
+            output.AppendLine($"1. Open [{started.VerificationUrl}]({started.VerificationUrl})");
+            output.AppendLine($"2. Enter one-time code: **{MarkdownText.CodeSpan(started.UserCode ?? string.Empty)}**");
+            output.AppendLine("3. Complete sign-in in your browser; Maieutics will activate the `chatgpt` model profile automatically.");
+        }
+        else
+        {
+            if (browserOpened)
+                output.AppendLine($"1. Opened your browser for sign-in. If it did not appear, open [ChatGPT Sign-In]({started.AuthorizeUrl}).");
+            else
+                output.AppendLine($"1. Open [ChatGPT Sign-In]({started.AuthorizeUrl}) in your browser.");
+            output.AppendLine("2. Sign in to your ChatGPT account and approve access; the browser will redirect back to Maieutics automatically.");
+            output.AppendLine("3. Once complete, run `%auth status` or `%model list` (models are ready without restarting).");
+        }
+
+        output.AppendLine();
+        output.AppendLine($"Expires at `{started.ExpiresAt:O}`. Flow id: `{started.FlowId}`.");
         return output.ToString();
     }
 

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Providers.OpenAI;
 using Maieutics.Providers.Probing;
+using Maieutics.Secrets;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -12,11 +13,16 @@ internal sealed class GeminiChatClientFactory : IConfiguredChatClientFactory
 {
     private readonly EndpointProbeStore? _probes;
     private readonly ILogger? _logger;
+    private readonly ApiKeySecretStore? _apiKeySecrets;
 
-    public GeminiChatClientFactory(EndpointProbeStore? probes = null, ILoggerFactory? loggerFactory = null)
+    public GeminiChatClientFactory(
+        EndpointProbeStore? probes = null,
+        ILoggerFactory? loggerFactory = null,
+        ApiKeySecretStore? apiKeySecrets = null)
     {
         _probes = probes;
         _logger = loggerFactory?.CreateLogger("Maieutics.Providers.Gemini");
+        _apiKeySecrets = apiKeySecrets;
     }
 
     public string ProviderName => "Google";
@@ -27,6 +33,16 @@ internal sealed class GeminiChatClientFactory : IConfiguredChatClientFactory
         ArgumentNullException.ThrowIfNull(configuration);
         var options = new GeminiSourceOptions();
         configuration.Bind(options, static binder => binder.ErrorOnUnknownConfiguration = true);
+        if (string.IsNullOrWhiteSpace(options.ApiKey) && !string.IsNullOrWhiteSpace(options.ApiKeySecret))
+        {
+            if (_apiKeySecrets is null)
+                throw new InvalidOperationException("API key secret storage is not available in this host.");
+            var secret = _apiKeySecrets.TryGet(options.ApiKeySecret);
+            if (string.IsNullOrWhiteSpace(secret))
+                throw new InvalidOperationException(
+                    $"API key secret '{options.ApiKeySecret}' for source '{sourceId}' was not found in secret storage.");
+            options.ApiKey = secret;
+        }
         options.Validate();
         return new GeminiSource(
             options,

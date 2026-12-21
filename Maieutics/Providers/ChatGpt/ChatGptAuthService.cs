@@ -228,6 +228,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
     private readonly TimeProvider _time;
     private readonly ILogger<ChatGptAuthService>? _logger;
     private readonly Uri _issuer;
+    private readonly Uri _backendEndpoint;
     private readonly string _clientId;
     private readonly int _callbackPort;
     private readonly string _callbackPath;
@@ -250,7 +251,8 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         Uri? issuer = null,
         string? clientId = null,
         int callbackPort = ChatGptProtocol.DefaultCallbackPort,
-        string callbackPath = ChatGptProtocol.DefaultCallbackPath)
+        string callbackPath = ChatGptProtocol.DefaultCallbackPath,
+        Uri? backendEndpoint = null)
     {
         _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
         _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
@@ -260,6 +262,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         _httpClient = oauthHttpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _loopbackFactory = loopbackFactory ?? new HttpChatGptLoopbackListenerFactory();
         _issuer = EnsureTrailingSlash(issuer ?? ChatGptProtocol.DefaultIssuer);
+        _backendEndpoint = EnsureTrailingSlash(backendEndpoint ?? ChatGptProtocol.DefaultEndpoint);
         _clientId = string.IsNullOrWhiteSpace(clientId) ? ChatGptProtocol.DefaultClientId : clientId;
         _callbackPort = callbackPort;
         _callbackPath = callbackPath;
@@ -298,6 +301,40 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
     {
         var normalized = NormalizeAccount(account);
         return _metadata.TryGet(normalized) is { } record ? ToSummary(record) : null;
+    }
+
+    internal IReadOnlyList<ChatGptDiscoveredModel> GetCachedModels(string? account)
+    {
+        var normalized = NormalizeAccount(account);
+        return _metadata.TryGet(normalized)?.Models is { Length: > 0 } models ? models : [];
+    }
+
+    internal ChatGptDiscoveredModel? GetDefaultModel(string? account)
+    {
+        var models = GetCachedModels(account);
+        return models.Count > 0 ? models[0] : null;
+    }
+
+    internal void RecordDiscoveredModels(string? account, IReadOnlyList<ChatGptDiscoveredModel> models)
+    {
+        ArgumentNullException.ThrowIfNull(models);
+        if (models.Count == 0) return;
+
+        var normalized = NormalizeAccount(account);
+        var existing = _metadata.TryGet(normalized);
+        if (existing is null || !existing.SignedIn) return;
+
+        var previousDefault = existing.Models is { Length: > 0 } current ? current[0] : null;
+        var next = models.ToArray();
+        var updated = existing with
+        {
+            Models = next,
+            UpdatedAtUnixSeconds = _time.GetUtcNow().ToUnixTimeSeconds()
+        };
+        _metadata.Upsert(updated);
+
+        if (previousDefault != next[0])
+            NotifyAccountsChanged();
     }
 
     internal async Task<ChatGptLoginStartResult> StartLoginAsync(
@@ -815,8 +852,53 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             gate.Release();
         }
 
+        // Best-effort ordered model catalog fetch immediately after sign-in so zero-config
+        // profiles can pick the server's top model without hardcoding a model list.
+        var discovered = await TryFetchOrderedModelsAsync(
+                tokenResponse.AccessToken,
+                record.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (discovered is { Length: > 0 })
+        {
+            record = record with { Models = discovered };
+            _metadata.Upsert(record);
+        }
+
         NotifyAccountsChanged();
         return ToSummary(record);
+    }
+
+    private async Task<ChatGptDiscoveredModel[]?> TryFetchOrderedModelsAsync(
+        string accessToken,
+        string? accountId,
+        CancellationToken cancellationToken)
+    {
+        using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(10), _time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
+        var uri = new Uri(
+            _backendEndpoint,
+            $"models?client_version={Uri.EscapeDataString(ChatGptProtocol.DefaultClientVersion)}");
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+        if (!string.IsNullOrWhiteSpace(accountId))
+            request.Headers.TryAddWithoutValidation("ChatGPT-Account-ID", accountId);
+        request.Headers.TryAddWithoutValidation("originator", ChatGptProtocol.DefaultOriginator);
+
+        try
+        {
+            using var response = await _httpClient.SendAsync(request, linked.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
+            var body = await response.Content.ReadAsStringAsync(linked.Token).ConfigureAwait(false);
+            var descriptors = ChatGptModelsParser.ParseDescriptors(body);
+            return descriptors.Count > 0 ? ChatGptModelsParser.ToCachedModels(descriptors) : null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException ||
+                                           !cancellationToken.IsCancellationRequested)
+        {
+            _logger?.LogWarning(exception, "Initial ChatGPT model discovery after sign-in did not complete.");
+            return null;
+        }
     }
 
     private async Task<ChatGptResolvedToken> RefreshTokensAsync(
@@ -931,7 +1013,8 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             Email: claims.Email ?? existingMeta?.Email,
             PlanType: claims.PlanType ?? existingMeta?.PlanType,
             ExpiresAtUnixSeconds: expiresAt.ToUnixTimeSeconds(),
-            UpdatedAtUnixSeconds: now.ToUnixTimeSeconds());
+            UpdatedAtUnixSeconds: now.ToUnixTimeSeconds(),
+            Models: existingMeta?.Models);
         _metadata.Upsert(record);
         CommitCache(account, accessToken, record.AccountId, expiresAt);
         return record;

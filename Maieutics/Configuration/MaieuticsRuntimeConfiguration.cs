@@ -1975,7 +1975,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
             : sources.Values.FirstOrDefault(bound =>
                 bound.Source is IChatGptModelSource chatGpt &&
                 signedInAccounts.Contains(chatGpt.Account, StringComparer.OrdinalIgnoreCase));
-        if (primary is null) return;
+        if (primary is null || primary.Source is not IChatGptModelSource primaryChatGpt) return;
+
+        var defaultModel = _chatGptAuth.GetDefaultModel(primaryChatGpt.Account);
+        if (defaultModel is null) return;
 
         var profileId = ChatGptProtocol.DefaultSyntheticProfileId;
         if (profiles.All(profile => !string.Equals(profile.Id, profileId, StringComparison.OrdinalIgnoreCase)))
@@ -1984,7 +1987,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             profiles.Add(new CandidateProfile(
                 profileId,
                 primary.Id,
-                ChatGptProtocol.DefaultModel,
+                defaultModel.Id,
                 primary.Source,
                 settings,
                 new ProfileKey(
@@ -1992,9 +1995,9 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     NormalizeIdentifier(primary.Id),
                     primary.Source.ProviderName,
                     primary.Source.ClientGenerationKey,
-                    ChatGptProtocol.DefaultModel,
+                    defaultModel.Id,
                     settings),
-                ContextWindow: 272_000));
+                ContextWindow: defaultModel.ContextWindow));
             if (allowDefaultProfile && string.IsNullOrWhiteSpace(defaultProfileId))
                 defaultProfileId = profileId;
         }

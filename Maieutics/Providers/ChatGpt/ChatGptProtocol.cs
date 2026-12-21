@@ -14,7 +14,6 @@ internal static class ChatGptProtocol
     internal const string DefaultAccount = "default";
     internal const string DefaultSyntheticSourceId = "chatgpt";
     internal const string DefaultSyntheticProfileId = "chatgpt";
-    internal const string DefaultModel = "gpt-5.3-codex";
     internal const string DefaultClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
     internal const string DefaultOriginator = "maieutics";
     internal const string DefaultClientVersion = "0.1.0";
@@ -26,16 +25,6 @@ internal static class ChatGptProtocol
     internal static readonly Uri DefaultIssuer = new("https://auth.openai.com/");
     internal static readonly Uri DefaultEndpoint = new("https://chatgpt.com/backend-api/codex/");
 
-    internal static readonly IReadOnlyList<ChatGptFallbackModel> FallbackModels =
-    [
-        new("gpt-5.3-codex", 272_000),
-        new("gpt-5.2-codex", 272_000),
-        new("gpt-5.1-codex", 272_000),
-        new("gpt-5.1-codex-mini", 272_000),
-        new("gpt-5.2", 272_000),
-        new("gpt-5.1", 272_000)
-    ];
-
     internal static string SyntheticSourceId(string account)
     {
         return string.Equals(account, DefaultAccount, StringComparison.OrdinalIgnoreCase)
@@ -44,7 +33,106 @@ internal static class ChatGptProtocol
     }
 }
 
-internal sealed record ChatGptFallbackModel(string Id, long ContextWindow);
+/// <summary>One server-ordered model discovered from the ChatGPT subscription backend.</summary>
+internal sealed record ChatGptDiscoveredModel(
+    string Id,
+    long? ContextWindow = null,
+    long? MaxOutputTokens = null,
+    string? Family = null);
+
+/// <summary>Parses and orders model entries returned by <c>/backend-api/codex/models</c>.</summary>
+internal static class ChatGptModelsParser
+{
+    internal static IReadOnlyList<Agent.AgentModelDescriptor> ParseDescriptors(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            JsonElement listElement;
+            if (root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("models", out var modelsProp) &&
+                modelsProp.ValueKind == JsonValueKind.Array)
+            {
+                listElement = modelsProp;
+            }
+            else if (root.ValueKind == JsonValueKind.Object &&
+                     root.TryGetProperty("data", out var dataProp) &&
+                     dataProp.ValueKind == JsonValueKind.Array)
+            {
+                listElement = dataProp;
+            }
+            else
+            {
+                return [];
+            }
+
+            var ordered = new List<(int Priority, int Index, Agent.AgentModelDescriptor Descriptor)>(listElement.GetArrayLength());
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var index = 0;
+            foreach (var item in listElement.EnumerateArray())
+            {
+                var currentIndex = index++;
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                if (item.TryGetProperty("supported_in_api", out var supported) &&
+                    supported.ValueKind == JsonValueKind.False)
+                    continue;
+                if (TryReadString(item, "visibility") is { } visibility &&
+                    (string.Equals(visibility, "hide", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(visibility, "hidden", StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                var id = TryReadString(item, "slug") ?? TryReadString(item, "id");
+                if (string.IsNullOrWhiteSpace(id) || !seen.Add(id)) continue;
+
+                var priority = item.TryGetProperty("priority", out var prioElement) &&
+                               prioElement.ValueKind == JsonValueKind.Number &&
+                               prioElement.TryGetInt32(out var prioValue)
+                    ? prioValue
+                    : int.MaxValue;
+
+                var descriptor = new Agent.AgentModelDescriptor(
+                    id,
+                    ChatGptProtocol.ProviderName,
+                    "ChatGPT Subscription",
+                    createdAt: null,
+                    contextWindow: ModelDiscoveryMetadata.ReadContextWindow(item),
+                    family: TryReadString(item, "family"),
+                    maxOutputTokens: ModelDiscoveryMetadata.ReadMaxOutputTokens(item),
+                    inputModalities: ModelDiscoveryMetadata.ReadModalities(item, input: true),
+                    outputModalities: ModelDiscoveryMetadata.ReadModalities(item, input: false),
+                    generationMethods: ModelDiscoveryMetadata.ReadGenerationMethods(item));
+                ordered.Add((priority, currentIndex, descriptor));
+            }
+
+            ordered.Sort(static (left, right) =>
+            {
+                var byPriority = left.Priority.CompareTo(right.Priority);
+                return byPriority != 0 ? byPriority : left.Index.CompareTo(right.Index);
+            });
+
+            return ordered.Select(static entry => entry.Descriptor).ToArray();
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    internal static ChatGptDiscoveredModel[] ToCachedModels(IReadOnlyList<Agent.AgentModelDescriptor> descriptors) =>
+        descriptors
+            .Select(static model => new ChatGptDiscoveredModel(
+                model.Id,
+                model.ContextWindow,
+                model.MaxOutputTokens,
+                model.Family))
+            .ToArray();
+
+    private static string? TryReadString(JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+}
 
 internal enum ChatGptLoginMode
 {
@@ -69,7 +157,8 @@ internal sealed record ChatGptAccountRecord(
     string? Email,
     string? PlanType,
     long? ExpiresAtUnixSeconds,
-    long UpdatedAtUnixSeconds);
+    long UpdatedAtUnixSeconds,
+    ChatGptDiscoveredModel[]? Models = null);
 
 internal sealed record ChatGptAccountMetadataFile(
     int Version,
@@ -253,6 +342,8 @@ internal sealed record ChatGptJwtClaims(
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     MaxDepth = ReplControlLimits.MaximumJsonDepth)]
 [JsonSerializable(typeof(string))]
+[JsonSerializable(typeof(ChatGptDiscoveredModel))]
+[JsonSerializable(typeof(ChatGptDiscoveredModel[]))]
 [JsonSerializable(typeof(ChatGptTokenSecret))]
 [JsonSerializable(typeof(ChatGptAccountRecord))]
 [JsonSerializable(typeof(ChatGptAccountMetadataFile))]

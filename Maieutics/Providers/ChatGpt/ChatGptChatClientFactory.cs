@@ -223,9 +223,14 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                diagnostic?.Invoke(
-                    $"ChatGPT model discovery failed ({exception.GetType().Name}); using fallback model catalog.");
-                return BuildFallbackCatalog();
+                if (TryBuildCachedCatalog() is { Count: > 0 } cached)
+                {
+                    diagnostic?.Invoke(
+                        $"ChatGPT model discovery failed ({exception.GetType().Name}); returning previously discovered models.");
+                    return cached;
+                }
+
+                throw ProviderErrors.Normalize(exception);
             }
 
             using (response)
@@ -240,17 +245,40 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    diagnostic?.Invoke(
-                        $"ChatGPT model discovery returned HTTP {(int)response.StatusCode}; using fallback model catalog.");
-                    return BuildFallbackCatalog();
+                    if (TryBuildCachedCatalog() is { Count: > 0 } cached)
+                    {
+                        diagnostic?.Invoke(
+                            $"ChatGPT model discovery returned HTTP {(int)response.StatusCode}; returning previously discovered models.");
+                        return cached;
+                    }
+
+                    throw ProviderErrors.FromResponse(
+                        (int)response.StatusCode,
+                        null,
+                        new HttpRequestException(
+                            $"ChatGPT model discovery returned HTTP {(int)response.StatusCode}.",
+                            null,
+                            response.StatusCode));
                 }
 
                 var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                var parsed = TryParseModels(body);
-                if (parsed.Count > 0) return parsed;
+                var parsed = ChatGptModelsParser.ParseDescriptors(body);
+                if (parsed.Count > 0)
+                {
+                    auth.RecordDiscoveredModels(
+                        options.NormalizedAccount,
+                        ChatGptModelsParser.ToCachedModels(parsed));
+                    return parsed;
+                }
 
-                diagnostic?.Invoke("ChatGPT model discovery returned no recognized models; using fallback model catalog.");
-                return BuildFallbackCatalog();
+                if (TryBuildCachedCatalog() is { Count: > 0 } fallbackCached)
+                {
+                    diagnostic?.Invoke(
+                        "ChatGPT model discovery returned no recognized models; returning previously discovered models.");
+                    return fallbackCached;
+                }
+
+                return [];
             }
         }
 
@@ -346,73 +374,21 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             };
         }
 
-        private static IReadOnlyList<AgentModelDescriptor> TryParseModels(string body)
+        private IReadOnlyList<AgentModelDescriptor> TryBuildCachedCatalog()
         {
-            try
-            {
-                using var document = JsonDocument.Parse(body);
-                var root = document.RootElement;
-                JsonElement listElement;
-                if (root.ValueKind == JsonValueKind.Object &&
-                    root.TryGetProperty("models", out var modelsProp) &&
-                    modelsProp.ValueKind == JsonValueKind.Array)
-                {
-                    listElement = modelsProp;
-                }
-                else if (root.ValueKind == JsonValueKind.Object &&
-                         root.TryGetProperty("data", out var dataProp) &&
-                         dataProp.ValueKind == JsonValueKind.Array)
-                {
-                    listElement = dataProp;
-                }
-                else
-                {
-                    return [];
-                }
-
-                var result = new List<AgentModelDescriptor>(listElement.GetArrayLength());
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var item in listElement.EnumerateArray())
-                {
-                    if (item.ValueKind != JsonValueKind.Object) continue;
-                    var id = TryReadString(item, "slug") ?? TryReadString(item, "id");
-                    if (string.IsNullOrWhiteSpace(id) || !seen.Add(id)) continue;
-
-                    result.Add(new AgentModelDescriptor(
-                        id,
-                        ChatGptProtocol.ProviderName,
-                        "ChatGPT Subscription",
-                        createdAt: null,
-                        contextWindow: ModelDiscoveryMetadata.ReadContextWindow(item),
-                        family: TryReadString(item, "family"),
-                        maxOutputTokens: ModelDiscoveryMetadata.ReadMaxOutputTokens(item),
-                        inputModalities: ModelDiscoveryMetadata.ReadModalities(item, input: true),
-                        outputModalities: ModelDiscoveryMetadata.ReadModalities(item, input: false),
-                        generationMethods: ModelDiscoveryMetadata.ReadGenerationMethods(item)));
-                }
-
-                return result;
-            }
-            catch (JsonException)
-            {
-                return [];
-            }
-        }
-
-        private static IReadOnlyList<AgentModelDescriptor> BuildFallbackCatalog() =>
-            ChatGptProtocol.FallbackModels
+            var cached = auth.GetCachedModels(options.NormalizedAccount);
+            if (cached.Count == 0) return [];
+            return cached
                 .Select(static model => new AgentModelDescriptor(
                     model.Id,
                     ChatGptProtocol.ProviderName,
                     "ChatGPT Subscription",
                     createdAt: null,
-                    contextWindow: model.ContextWindow))
+                    contextWindow: model.ContextWindow,
+                    family: model.Family,
+                    maxOutputTokens: model.MaxOutputTokens))
                 .ToArray();
-
-        private static string? TryReadString(JsonElement element, string property) =>
-            element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
-                ? value.GetString()
-                : null;
+        }
 
         private static string? NormalizeReasoningEffort(string? effort)
         {

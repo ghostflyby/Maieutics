@@ -31,9 +31,24 @@ public sealed class ChatGptSubscriptionTests
             var jwt = BuildTestJwt("acct-workspace-42", "user@example.com", "plus", DateTimeOffset.UtcNow.AddHours(1));
             var oauthHandler = new StubHttpMessageHandler((req, _) =>
             {
-                Assert.Equal("/oauth/token", req.RequestUri?.AbsolutePath);
+                if (req.RequestUri?.AbsolutePath == "/oauth/token")
+                {
+                    return Task.FromResult(JsonResponse(
+                        $"{{\"access_token\":\"{jwt}\",\"refresh_token\":\"ref-1\",\"expires_in\":3600}}"));
+                }
+
+                Assert.Equal("/backend-api/codex/models", req.RequestUri?.AbsolutePath);
                 return Task.FromResult(JsonResponse(
-                    $"{{\"access_token\":\"{jwt}\",\"refresh_token\":\"ref-1\",\"expires_in\":3600}}"));
+                    """
+                    {
+                      "models": [
+                        { "slug": "model-hidden", "priority": 0, "visibility": "hide", "context_window": 100000 },
+                        { "slug": "model-second", "priority": 2, "context_window": 128000 },
+                        { "slug": "model-first", "priority": 1, "context_window": 256000 },
+                        { "slug": "model-unsupported", "priority": 0, "supported_in_api": false }
+                      ]
+                    }
+                    """));
             });
 
             await using var auth = new ChatGptAuthService(
@@ -68,6 +83,11 @@ public sealed class ChatGptSubscriptionTests
             Assert.DoesNotContain("ref-1", metadataJson, StringComparison.Ordinal);
             Assert.DoesNotContain(jwt, metadataJson, StringComparison.Ordinal);
             Assert.Contains("user@example.com", metadataJson, StringComparison.Ordinal);
+
+            // Server-ordered models are cached in non-secret metadata without hidden or unsupported items.
+            var cachedModels = auth.GetCachedModels("default");
+            Assert.Equal(["model-first", "model-second"], cachedModels.Select(static m => m.Id).ToArray());
+            Assert.Equal(256_000, cachedModels[0].ContextWindow);
         }
         finally
         {
@@ -237,9 +257,24 @@ public sealed class ChatGptSubscriptionTests
             var metadata = new ChatGptAccountMetadataStore(Path.Combine(tempDir, "chatgpt-accounts.json"));
             var loopback = new FakeLoopbackListenerFactory();
             var jwt = BuildTestJwt("acct-zero", "zero@example.com", "plus", DateTimeOffset.UtcNow.AddHours(1));
-            var oauthHandler = new StubHttpMessageHandler((_, _) =>
-                Task.FromResult(JsonResponse(
-                    $"{{\"access_token\":\"{jwt}\",\"refresh_token\":\"ref-zero\",\"expires_in\":3600}}")));
+            var oauthHandler = new StubHttpMessageHandler((req, _) =>
+            {
+                if (req.RequestUri?.AbsolutePath == "/oauth/token")
+                {
+                    return Task.FromResult(JsonResponse(
+                        $"{{\"access_token\":\"{jwt}\",\"refresh_token\":\"ref-zero\",\"expires_in\":3600}}"));
+                }
+
+                return Task.FromResult(JsonResponse(
+                    """
+                    {
+                      "models": [
+                        { "slug": "dynamic-second", "priority": 20, "context_window": 128000 },
+                        { "slug": "dynamic-primary", "priority": 5, "context_window": 300000 }
+                      ]
+                    }
+                    """));
+            });
 
             await using var auth = new ChatGptAuthService(
                 secrets,
@@ -287,7 +322,8 @@ public sealed class ChatGptSubscriptionTests
             Assert.Contains(catalog.Profiles, profile =>
                 profile.Id == "chatgpt" &&
                 profile.Provider == ChatGptProtocol.ProviderName &&
-                profile.Model == ChatGptProtocol.DefaultModel);
+                profile.Model == "dynamic-primary");
+            Assert.Equal(300_000, runtime.GetContextWindow("chatgpt"));
 
             // Logout removes the synthetic source and profile cleanly.
             var logoutReload = runtime.ObserveProfileChanges();
@@ -315,7 +351,7 @@ public sealed class ChatGptSubscriptionTests
 
             var registry = CapabilityRegistry.Create(new ConfigurationBuilder().Build());
             var source = new ChatGptChatClientFactory(auth).CreateSynthetic("default");
-            var resolution = registry.Resolve(source, ChatGptProtocol.DefaultModel);
+            var resolution = registry.Resolve(source, "dynamic-model");
             Assert.True(resolution.KnownVendor);
             Assert.Equal("chatgpt-subscription", resolution.VendorId);
             Assert.Contains("ApplyPatch", resolution.Effective);
@@ -342,6 +378,73 @@ public sealed class ChatGptSubscriptionTests
             var statusAnswer = await executor.ExecuteAsync("%auth status", null, TestContext.Current.CancellationToken);
             Assert.Contains("in-memory", statusAnswer.Markdown);
             Assert.Contains("No ChatGPT subscription accounts are signed in", statusAnswer.Markdown);
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task DiscoveryUsesLiveOrderAndCachedModelsWithoutHardcodedFallback()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var secrets = new InMemorySecretStore();
+            var metadata = new ChatGptAccountMetadataStore(Path.Combine(tempDir, "chatgpt-accounts.json"));
+            var jwt = BuildTestJwt("acct-dyn", "dyn@example.com", "plus", DateTimeOffset.UtcNow.AddHours(1));
+            await secrets.SetAsync(
+                new SecretKey("chatgpt", "default"),
+                JsonSerializer.SerializeToUtf8Bytes(
+                    new ChatGptTokenSecret(jwt, "ref-1", null, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()),
+                    ChatGptJsonContext.Default.ChatGptTokenSecret),
+                TestContext.Current.CancellationToken);
+            metadata.Upsert(new ChatGptAccountRecord(
+                "default",
+                SignedIn: true,
+                NeedsReauth: false,
+                "acct-dyn",
+                "dyn@example.com",
+                "plus",
+                DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds(),
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+
+            var call = 0;
+            var backendHandler = new StubHttpMessageHandler((_, _) =>
+            {
+                var attempt = Interlocked.Increment(ref call);
+                if (attempt is 1 or 3)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+
+                return Task.FromResult(JsonResponse(
+                    """
+                    {
+                      "models": [
+                        { "slug": "server-beta", "priority": 2, "context_window": 128000 },
+                        { "slug": "server-alpha", "priority": 1, "context_window": 400000 }
+                      ]
+                    }
+                    """));
+            });
+
+            await using var auth = new ChatGptAuthService(secrets, metadata);
+            var source = (IModelDiscoverySource)new ChatGptChatClientFactory(
+                auth,
+                innerHandlerFactory: () => backendHandler).CreateSynthetic("default");
+
+            // No hardcoded fallback when discovery fails before any live catalog was cached.
+            await Assert.ThrowsAsync<AgentProviderException>(async () =>
+                await source.GetAvailableModelsAsync(TestContext.Current.CancellationToken));
+
+            // Live discovery returns server-ordered models and caches them.
+            var live = await source.GetAvailableModelsAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(["server-alpha", "server-beta"], live.Select(static m => m.Id).ToArray());
+            Assert.Equal(400_000, live[0].ContextWindow);
+
+            // Subsequent transient outage returns the previously discovered models in order.
+            var cached = await source.GetAvailableModelsAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(["server-alpha", "server-beta"], cached.Select(static m => m.Id).ToArray());
         }
         finally
         {

@@ -26,7 +26,13 @@ internal static class SecretStoreFactory
 
         if (OperatingSystem.IsMacOS())
         {
-            return new MacOsKeychainSecretStore(scope);
+            if (mode == "native" || !options.AllowFileFallback || MacOsKeychainSecretStore.IsAvailable())
+                return new MacOsKeychainSecretStore(scope);
+
+            logger?.LogWarning(
+                "macOS Keychain is unavailable in this environment; falling back to mode-0600 secret storage under {SecretsRoot}.",
+                paths.SecretsRoot);
+            return new RestrictedFileSecretStore(paths.SecretsRoot);
         }
 
         if (OperatingSystem.IsWindows())

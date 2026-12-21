@@ -89,7 +89,8 @@ public sealed class SecretStoreTests
             else if (OperatingSystem.IsWindows())
                 store = new WindowsDpapiSecretStore(tempRoot, scope);
 
-            if (store is null) return;
+            if (store is null)
+                Assert.Skip("No macOS or Windows native secret store on this platform.");
 
             try
             {
@@ -106,9 +107,9 @@ public sealed class SecretStoreTests
                 Assert.Null(await store.TryGetAsync(key, TestContext.Current.CancellationToken));
             }
             catch (SecretStoreException exception) when (OperatingSystem.IsMacOS() &&
-                                                         exception.Kind == SecretStoreFailureKind.AccessDenied)
+                                                         exception.Kind is SecretStoreFailureKind.AccessDenied or SecretStoreFailureKind.Unavailable)
             {
-                // Headless CI macOS runners may lock the login keychain without interactive unlock.
+                Assert.Skip($"macOS Keychain is unavailable in this test environment: {exception.Message}");
             }
             finally
             {

@@ -63,14 +63,15 @@ public sealed class ChatGptSubscriptionTests
 
             var query = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(started.AuthorizeUrl).Query);
             var state = query["state"];
-            string? statusObservedInCallback = null;
+            var callbackObserved = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var sub = auth.RegisterAccountsChanged(() =>
             {
-                statusObservedInCallback = auth.GetLoginFlowStatus(started.FlowId)?.Status;
+                callbackObserved.TrySetResult(auth.GetLoginFlowStatus(started.FlowId)?.Status);
             });
 
             loopback.Deliver("auth-code-123", state);
             var status = await auth.WaitForLoginFlowAsync(started.FlowId, TestContext.Current.CancellationToken);
+            var statusObservedInCallback = await callbackObserved.Task.WaitAsync(TestContext.Current.CancellationToken);
             Assert.NotNull(status);
             Assert.Equal("completed", status.Status);
             Assert.Equal("completed", statusObservedInCallback);
@@ -575,6 +576,48 @@ public sealed class ChatGptSubscriptionTests
 
             Assert.True(storeA.Remove("personal"));
             Assert.Equal(["work"], storeB.List().Select(static a => a.Account).ToArray());
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task LogoutClearsInMemoryTokenCacheEvenWhenMetadataLockTimesOut()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var secrets = new InMemorySecretStore();
+            var metadataPath = Path.Combine(tempDir, "credentials", "chatgpt-accounts.json");
+            var metadata = new ChatGptAccountMetadataStore(metadataPath, lockAcquireTimeout: TimeSpan.FromMilliseconds(50));
+            var jwt = BuildTestJwt("acct-lock", "lock@example.com", "plus", DateTimeOffset.UtcNow.AddHours(1));
+            await secrets.SetAsync(
+                new SecretKey("chatgpt", "default"),
+                JsonSerializer.SerializeToUtf8Bytes(
+                    new ChatGptTokenSecret(jwt, "ref-lock", null, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()),
+                    ChatGptJsonContext.Default.ChatGptTokenSecret),
+                TestContext.Current.CancellationToken);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            metadata.Upsert(new ChatGptAccountRecord("default", true, false, "acct-lock", "lock@example.com", "plus", now + 3600, now));
+
+            await using var auth = new ChatGptAuthService(secrets, metadata);
+            // Warm the in-memory token cache.
+            var warmed = await auth.AcquireAccessTokenAsync("default", null, TestContext.Current.CancellationToken);
+            Assert.Equal(jwt, warmed.AccessToken);
+
+            // Hold an exclusive lock on the metadata lock file so metadata removal times out.
+            using (new FileStream(metadataPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            {
+                await Assert.ThrowsAsync<IOException>(async () =>
+                    await auth.LogoutAsync("default", TestContext.Current.CancellationToken));
+            }
+
+            // Even though metadata removal failed, the secret and in-memory token cache must be gone.
+            var failure = await Assert.ThrowsAsync<AgentProviderException>(async () =>
+                await auth.AcquireAccessTokenAsync("default", null, TestContext.Current.CancellationToken));
+            Assert.Equal(AgentProviderFailureKind.Authentication, failure.Kind);
         }
         finally
         {

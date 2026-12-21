@@ -492,12 +492,12 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             var deletedSecret = await _secrets
                 .DeleteAsync(new SecretKey(ChatGptProtocol.SecretNamespace, normalizedAccount), cancellationToken)
                 .ConfigureAwait(false);
-            var deletedMeta = _metadata.Remove(normalizedAccount);
             lock (_gate)
             {
                 _tokenCache.Remove(normalizedAccount);
             }
 
+            var deletedMeta = _metadata.Remove(normalizedAccount);
             removed = deletedSecret || deletedMeta;
         }
         finally
@@ -923,13 +923,13 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 return null;
             }
 
-            record = await PersistTokensLockedAsync(account, tokenResponse, previousRefreshToken: null, cancellationToken)
+            record = await PersistTokensLockedAsync(
+                    account,
+                    tokenResponse,
+                    previousRefreshToken: null,
+                    discoveredModels: discovered,
+                    cancellationToken)
                 .ConfigureAwait(false);
-            if (discovered is { Length: > 0 })
-            {
-                record = record with { Models = discovered };
-                _metadata.Upsert(record);
-            }
         }
         finally
         {
@@ -1026,7 +1026,12 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 new InvalidOperationException("ChatGPT token refresh returned no access token."));
         }
 
-        var record = await PersistTokensLockedAsync(account, tokenResponse, existing.RefreshToken, cancellationToken)
+        var record = await PersistTokensLockedAsync(
+                account,
+                tokenResponse,
+                existing.RefreshToken,
+                discoveredModels: null,
+                cancellationToken)
             .ConfigureAwait(false);
         lock (_gate)
         {
@@ -1039,6 +1044,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         string account,
         ChatGptOAuthTokenResponse tokenResponse,
         string? previousRefreshToken,
+        ChatGptDiscoveredModel[]? discoveredModels,
         CancellationToken cancellationToken)
     {
         var now = _time.GetUtcNow();
@@ -1084,7 +1090,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             PlanType: claims.PlanType ?? existingMeta?.PlanType,
             ExpiresAtUnixSeconds: expiresAt.ToUnixTimeSeconds(),
             UpdatedAtUnixSeconds: now.ToUnixTimeSeconds(),
-            Models: existingMeta?.Models);
+            Models: discoveredModels is { Length: > 0 } ? discoveredModels : existingMeta?.Models);
         _metadata.Upsert(record);
         CommitCache(account, accessToken, record.AccountId, expiresAt);
         return record;

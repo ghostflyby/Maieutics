@@ -13,18 +13,23 @@ namespace Maieutics.Providers.ChatGpt;
 internal sealed class ChatGptAccountMetadataStore
 {
     private const int CurrentVersion = 1;
-    private static readonly TimeSpan LockAcquireTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DefaultLockAcquireTimeout = TimeSpan.FromSeconds(5);
 
     private readonly Lock _gate = new();
     private readonly string _path;
     private readonly string _lockPath;
+    private readonly TimeSpan _lockAcquireTimeout;
     private readonly ILogger? _logger;
 
-    internal ChatGptAccountMetadataStore(string path, ILogger? logger = null)
+    internal ChatGptAccountMetadataStore(
+        string path,
+        ILogger? logger = null,
+        TimeSpan? lockAcquireTimeout = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = Path.GetFullPath(path);
         _lockPath = _path + ".lock";
+        _lockAcquireTimeout = lockAcquireTimeout ?? DefaultLockAcquireTimeout;
         _logger = logger;
     }
 
@@ -123,7 +128,7 @@ internal sealed class ChatGptAccountMetadataStore
         if (!string.IsNullOrEmpty(directory))
             RestrictedFileSecretStore.EnsureProtectedDirectory(directory);
 
-        var deadline = DateTime.UtcNow + LockAcquireTimeout;
+        var deadline = DateTime.UtcNow + _lockAcquireTimeout;
         while (true)
         {
             try

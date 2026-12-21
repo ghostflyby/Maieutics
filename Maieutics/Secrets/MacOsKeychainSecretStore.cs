@@ -42,6 +42,40 @@ internal sealed partial class MacOsKeychainSecretStore : ISecretStore
 
     public string BackendWireName => SecretStoreScope.BackendWireName(Backend);
 
+    /// <summary>Performs a non-destructive lookup probe to confirm SecurityServer is reachable
+    /// (for example, not blocked by a headless SSH session or Seatbelt sandbox).</summary>
+    internal static bool IsAvailable()
+    {
+        try
+        {
+            var symbols = Symbols.Value;
+            var serviceRef = CreateCfString("ai.maieutics.availability-probe");
+            var accountRef = CreateCfString("probe");
+            var query = IntPtr.Zero;
+            var result = IntPtr.Zero;
+            try
+            {
+                query = CreateDictionary(
+                    symbols,
+                    [symbols.SecClass, symbols.SecAttrService, symbols.SecAttrAccount, symbols.SecMatchLimit],
+                    [symbols.SecClassGenericPassword, serviceRef, accountRef, symbols.SecMatchLimitOne]);
+                var status = SecItemCopyMatching(query, out result);
+                return status is ErrSecItemNotFound or ErrSecSuccess;
+            }
+            finally
+            {
+                Release(result);
+                Release(query);
+                Release(accountRef);
+                Release(serviceRef);
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     public ValueTask<byte[]?> TryGetAsync(SecretKey key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

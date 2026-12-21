@@ -17,6 +17,7 @@ export interface ConversationAppState {
   status: string;
   notice: string;
   running: boolean;
+  activeRunId?: string;
   sending: boolean;
   admissionUnknown: boolean;
   historyEnabled: boolean;

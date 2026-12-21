@@ -18,7 +18,7 @@ const props = defineProps<{
   state: ConversationAppState;
   labels: ConversationLabels;
   localize: ConversationLocalizer;
-  onCancel: () => void;
+  onCancel: (runId?: string) => void;
   onQueue: () => void;
   onReopenInput: () => void;
   onProfile: () => void;
@@ -182,7 +182,7 @@ onBeforeUnmount(() => {
           icon="stop"
           :hidden="!state.running"
           :disabled="!state.running"
-          @click="onCancel"
+          @click="onCancel(state.activeRunId)"
         >{{ labels.stop }}</UiButton>
       </div>
     </template>
@@ -280,7 +280,7 @@ onBeforeUnmount(() => {
           icon="stop"
           :hidden="!state.running"
           :disabled="!state.running"
-          @click="onCancel"
+          @click="onCancel(state.activeRunId)"
         >{{ labels.stop }}</UiButton>
       </template>
     </ConversationComposer>

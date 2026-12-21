@@ -21,6 +21,7 @@ import {
   type AttachmentChoice,
   type ConversationViewCommand,
   readActorEnvelope,
+  readCancellationRunId,
 } from "./actorProtocol.ts";
 
 import { ConversationInteractions } from "./conversationInteractions.ts";
@@ -658,7 +659,7 @@ export class ConversationPanel {
       page: (offset, limit, signal) => this.run("page", { offset, limit }, signal),
       content: (id, revision, signal) => this.run("content", { id, revision }, signal),
       submit: (input, signal) => this.run("submit", { input }, signal),
-      cancel: (signal) => this.run("cancel", {}, signal),
+      cancel: (runId, signal) => this.run("cancel", runId === undefined ? {} : { runId }, signal),
       copy: (text) => this.run("copy", { text }),
       draft: (update) => this.run("draft", { ...update }),
       context: (signal) => this.run("context", {}, signal),
@@ -699,7 +700,9 @@ export class ConversationPanel {
     signal: AbortSignal,
   ): Promise<unknown> {
     const request = { method, params };
-    const cancellationRunId = request.method === "cancel" ? this.activeRunId : undefined;
+    const cancellationRunId = request.method === "cancel"
+      ? readCancellationRunId(this.activeRunId, params.runId)
+      : undefined;
     if (request.method === "copy") {
       await vscode.env.clipboard.writeText(text(params.text, 8_000_000));
       return null;

@@ -100,7 +100,7 @@ export type SessionSurface = {
     signal?: AbortSignal,
   ): Rpc<ViewContent>;
   submit(input: StructuredInput, signal?: AbortSignal): Rpc<SubmitAnswer | null>;
-  cancel(signal?: AbortSignal): Rpc<void>;
+  cancel(runId?: string, signal?: AbortSignal): Rpc<void>;
   copy(text: string): Rpc<void>;
   draft(update: DraftUpdate): Rpc<void>;
   context(signal?: AbortSignal): Rpc<ContextChoice | undefined>;
@@ -223,4 +223,17 @@ export function readActorEnvelope(value: unknown): ActorEnvelope | undefined {
   if (!Object.hasOwn(value, ACTOR_ENVELOPE)) return undefined;
   if (typeof (value as { generation?: unknown }).generation !== "string") return undefined;
   return value as ActorEnvelope;
+}
+
+/** Resolves the run a cancellation targets, rejecting stale or malformed displayed identities. */
+export function readCancellationRunId(
+  currentRunId: string | undefined,
+  requestedRunId: unknown,
+): string | undefined {
+  if (requestedRunId === undefined) return currentRunId;
+  if (
+    typeof requestedRunId !== "string" || requestedRunId.length === 0 ||
+    requestedRunId.length > 256
+  ) return undefined;
+  return requestedRunId === currentRunId ? requestedRunId : undefined;
 }

@@ -346,6 +346,7 @@ function clear(): void {
 
 async function apply(frame: ViewFrame): Promise<void> {
   if (owner.signal.aborted) return;
+  state.activeRunId = frame.activeRunId;
   state.running = !!frame.activeRunId;
   state.status = localize(
     config.readonly ? messages.snapshot : frame.activeRunId ? messages.running : "",
@@ -587,7 +588,7 @@ const app = createApp({
       state,
       labels,
       localize,
-      onCancel: () => void session.cancel().catch(fail),
+      onCancel: (runId?: string) => void session.cancel(runId).catch(fail),
       onQueue,
       onReopenInput: () => void session.reopenInput().catch(fail),
       onProfile: () => void management.profile().catch(fail),

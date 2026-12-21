@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { FrontendClient } from "./client.ts";
 import type { ConnectionMode, ProjectFolderStatus } from "./connectionDiagnostics.ts";
 import { type ProjectFolder, ProjectMounts } from "./projectMounts.ts";
@@ -22,6 +22,7 @@ import type { Capabilities } from "./protocol.ts";
 
 const LaunchTimeoutMs = 20_000;
 const PollIntervalMs = 50;
+const HealthCheckTimeoutMs = 5_000;
 /** Bounded stderr tail kept for launch-failure diagnostics. */
 const StderrTailBytes = 8 * 1024;
 /** Grace budget for the SIGTERM stop before escalating to SIGKILL. */
@@ -34,11 +35,18 @@ export interface ConnectionOptions {
   signal?: AbortSignal;
 }
 
+export interface ConnectionConfiguration {
+  mode: ConnectionMode;
+  discoveryFile?: string;
+  executablePath?: string;
+}
+
 export interface Connection {
   client: FrontendClient;
   readonly isDisposed: boolean;
   readonly isAlive: boolean;
   readonly mode: ConnectionMode;
+  readonly configuration: ConnectionConfiguration;
   readonly agentHome: string | undefined;
   /** Checks whether this handle still matches the transport it was opened from. */
   verify(signal?: AbortSignal): Promise<boolean>;
@@ -73,7 +81,7 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
     }, options.signal);
     return ownConnection(
       FrontendClient.fromDiscovery(discovery),
-      "launch",
+      { mode: "launch", executablePath: options.executablePath },
       () => disposeOwned(child, discoveryPath),
       (notify) => watchChildExit(child, notify),
     );
@@ -86,9 +94,10 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
 async function attach(discoveryPath: string, signal?: AbortSignal): Promise<Connection> {
   const discovery = await readDiscovery(discoveryPath, signal);
   const identity = discoveryIdentity(discovery);
+  const client = FrontendClient.fromDiscovery(discovery);
   return ownConnection(
-    FrontendClient.fromDiscovery(discovery),
-    "attach",
+    client,
+    { mode: "attach", discoveryFile: resolve(discoveryPath) },
     () => Promise.resolve(),
     undefined,
     async (verifySignal) => {
@@ -99,14 +108,34 @@ async function attach(discoveryPath: string, signal?: AbortSignal): Promise<Conn
         if (verifySignal?.aborted) throw error;
         return false;
       }
-      return sameDiscoveryIdentity(identity, discoveryIdentity(current));
+      if (!sameDiscoveryIdentity(identity, discoveryIdentity(current))) return false;
+      const timeout = AbortSignal.timeout(HealthCheckTimeoutMs);
+      const healthSignal = verifySignal ? AbortSignal.any([verifySignal, timeout]) : timeout;
+      try {
+        await client.capabilities(healthSignal);
+        return true;
+      } catch (error) {
+        if (verifySignal?.aborted) throw error;
+        return false;
+      }
     },
   );
 }
 
+/** Checks whether a connection was opened from the same mode and target configuration. */
+export function sameConnectionConfiguration(
+  left: ConnectionConfiguration,
+  right: ConnectionConfiguration,
+): boolean {
+  if (left.mode !== right.mode) return false;
+  return left.mode === "attach"
+    ? left.discoveryFile === right.discoveryFile
+    : left.executablePath === right.executablePath;
+}
+
 function ownConnection(
   client: FrontendClient,
-  mode: ConnectionMode,
+  configuration: ConnectionConfiguration,
   disposeTransport: () => Promise<void>,
   watchExit?: (notify: (reason: string) => void) => () => void,
   verifyIdentity?: (signal?: AbortSignal) => Promise<boolean>,
@@ -142,7 +171,10 @@ function ownConnection(
   let disposal: Promise<void> | undefined;
   return {
     client,
-    mode,
+    configuration,
+    get mode() {
+      return configuration.mode;
+    },
     get isDisposed() {
       return disposed;
     },

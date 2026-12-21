@@ -46,9 +46,11 @@ states and opens details for the mode, Agent home and each editor folder's regis
 Its Reconnect action retries project registration and restores live subscriptions without
 terminating a healthy kernel, starting a replacement only when no live connection exists. It also
 resyncs sessions after clearing the virtual file system, preserves host-held drafts, and leaves
-explicit termination to Restart Server. In attach mode, Reconnect re-reads the discovery file and
-replaces the client when its endpoint or credentials changed; attached external kernels are never
-terminated.
+explicit termination to Restart Server. In attach mode, Reconnect checks the current mode and
+configuration target, re-reads the discovery file, and verifies the endpoint responds before
+reusing its client; changed or failed targets are replaced without terminating external kernels.
+Ordinary client acquisition does not retry failed project registrations; explicit reconnect,
+workspace changes, and initial connection setup own that retry path.
 **Maieutics: Show Conversation Usage** reports context occupancy and session totals, while the
 indicator beside the model opens the same details in the composer. Saved snapshots provide
 recorded per-turn usage through the command.

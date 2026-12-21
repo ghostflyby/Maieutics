@@ -11,7 +11,7 @@ export class SessionSynchronizer {
   private latest: readonly StoredSession[] | undefined;
   private latestIncludeArchived = false;
   constructor(
-    private readonly clientOf: (syncProjects?: boolean) => Promise<FrontendClient>,
+    private readonly clientOf: () => Promise<FrontendClient>,
     private readonly onStored: (sessions: readonly StoredSession[]) => void,
   ) {}
   cached(includeArchived: boolean): readonly StoredSession[] | undefined {
@@ -26,12 +26,12 @@ export class SessionSynchronizer {
     if (includeArchived && !this.currentIncludeArchived) return undefined;
     return this.current;
   }
-  sync(includeArchived: boolean, syncProjects = true): Promise<readonly StoredSession[]> {
+  sync(includeArchived: boolean): Promise<readonly StoredSession[]> {
     this.owner?.abort();
     const owner = new AbortController();
     this.owner = owner;
     const sequence = ++this.sequence;
-    const current = this.load(owner, sequence, includeArchived, syncProjects);
+    const current = this.load(owner, sequence, includeArchived);
     this.current = current;
     this.currentIncludeArchived = includeArchived;
     this.currentSettled = false;
@@ -45,10 +45,9 @@ export class SessionSynchronizer {
     owner: AbortController,
     sequence: number,
     includeArchived: boolean,
-    syncProjects: boolean,
   ): Promise<readonly StoredSession[]> {
     try {
-      const client = await this.clientOf(syncProjects);
+      const client = await this.clientOf();
       const sessions = await client.listSessions(owner.signal, includeArchived);
       if (sequence !== this.sequence) return await this.current!;
       this.latest = sessions;

@@ -1,7 +1,12 @@
 import * as vscode from "vscode";
 import { QuickInputCoordinator } from "./quickInput.ts";
 import { ConversationPanels } from "./conversationPanels.ts";
-import { connect, type Connection } from "./connection.ts";
+import {
+  connect,
+  type Connection,
+  type ConnectionConfiguration,
+  sameConnectionConfiguration,
+} from "./connection.ts";
 import { initialProjectStatuses, type ProjectFolder } from "./projectMounts.ts";
 import {
   type ConnectionDiagnostics,
@@ -15,6 +20,7 @@ import {
 import { transcriptOutput } from "../maieutics-frontend/transcriptView.ts";
 import { usageDetails, usagePickerItems } from "../maieutics-frontend/usageDetails.ts";
 import { platform } from "node:os";
+import { resolve } from "node:path";
 import { FrontendClient } from "./client.ts";
 import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.ts";
 import { SessionSynchronizer } from "./sessionSync.ts";
@@ -1338,10 +1344,10 @@ function pickDescription(session: SessionLike): string {
 
 /** Refreshes the descriptor cache and re-lists every mounted lens. Content
  * materializes on demand when a file is opened, so this stays one HTTP call. */
-async function syncSessions(syncProjects = true): Promise<void> {
+async function syncSessions(): Promise<void> {
   const synchronizer = sessionSynchronizer;
   if (!synchronizer) throw new Error("Session synchronization is not ready");
-  await synchronizer.sync(treeEnvironment.includeArchived, syncProjects);
+  await synchronizer.sync(treeEnvironment.includeArchived);
   refreshSessionsView?.();
 }
 
@@ -1390,15 +1396,26 @@ async function refreshPendingPluginsBadge(handle: Connection | undefined): Promi
   }
 }
 
-async function clientOf(syncProjects = true): Promise<FrontendClient> {
-  const attached = connection ?? await startConnection();
-  if (syncProjects) await syncEditorProjects(attached);
+async function clientOf(): Promise<FrontendClient> {
+  const attached = connecting !== undefined
+    ? await connecting
+    : connection ?? await startConnection();
   return attached.client;
 }
 
 function configuredConnectionMode(): ConnectionMode {
   const discoveryFile = vscode.workspace.getConfiguration().get<string>(DiscoveryFileSetting);
   return discoveryFile ? "attach" : "launch";
+}
+
+function configuredConnectionConfiguration(): ConnectionConfiguration {
+  const settings = vscode.workspace.getConfiguration();
+  const discoveryFile = settings.get<string>(DiscoveryFileSetting);
+  if (discoveryFile) return { mode: "attach", discoveryFile: resolve(discoveryFile) };
+  return {
+    mode: "launch",
+    executablePath: settings.get<string>(ExecutablePathSetting) ?? "maieutics",
+  };
 }
 
 function editorProjectFolders(): readonly ProjectFolder[] {
@@ -1462,6 +1479,10 @@ function startConnection(): Promise<Connection> {
       throw new Error("The Maieutics kernel exited during startup.");
     }
     setConnectionPhase("connected");
+    await syncEditorProjects(attached);
+    if (connection !== attached || !attached.isAlive) {
+      throw new Error("The connection ended during startup.");
+    }
     return attached;
   }).catch((error) => {
     // Forget the failed attempt so the next command retries instead of
@@ -1542,6 +1563,12 @@ function reconnectConnection(): Promise<boolean> {
     let existing = connection !== undefined && connection.isAlive ? connection : undefined;
     setConnectionPhase("connecting");
     try {
+      if (
+        existing !== undefined &&
+        !sameConnectionConfiguration(existing.configuration, configuredConnectionConfiguration())
+      ) {
+        existing = undefined;
+      }
       if (existing !== undefined && !(await existing.verify())) existing = undefined;
       if (existing !== undefined) {
         await syncEditorProjects(existing);
@@ -1568,7 +1595,7 @@ function reconnectConnection(): Promise<boolean> {
       conversations?.reload();
       setConnectionPhase("connected");
       try {
-        await syncSessions(false);
+        await syncSessions();
       } catch (error) {
         const detail = sanitizeDiagnostic(error instanceof Error ? error.message : String(error));
         output?.appendLine(`Session refresh after reconnect failed: ${detail}`);

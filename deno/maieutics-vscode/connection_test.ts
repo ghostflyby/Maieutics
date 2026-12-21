@@ -7,8 +7,9 @@
  */
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
+import { createServer } from "node:http";
 import { join } from "node:path";
-import { connect } from "./connection.ts";
+import { connect, sameConnectionConfiguration } from "./connection.ts";
 
 /** Writes a self-contained fixture executable (a POSIX shell script). */
 async function makeExecutable(script: string): Promise<string> {
@@ -19,6 +20,43 @@ async function makeExecutable(script: string): Promise<string> {
 }
 
 const fakeDiscovery = '{"version":1,"url":"http://127.0.0.1:9","token":"t","pid":1}';
+
+async function healthyCapabilitiesServer(token: string) {
+  const server = createServer((request, response) => {
+    if (
+      request.url !== "/v1/agent/capabilities" ||
+      request.headers.authorization !== `Bearer ${token}`
+    ) {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end('{"code":"unauthorized"}');
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+      protocolVersion: 1,
+      serverVersion: "test",
+      session: { id: "a".repeat(32), turns: 0, persistenceEnabled: false },
+    }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert(address !== null && typeof address !== "string");
+  let closed = false;
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    async close() {
+      if (closed) return;
+      closed = true;
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+        server.closeAllConnections();
+      });
+    },
+  };
+}
 
 Deno.test("disposing an attached connection cancels and joins its shared IDE owner", async () => {
   const path = await Deno.makeTempFile({ prefix: "maieutics-ide-owner-", suffix: ".json" });
@@ -157,9 +195,16 @@ exit 0`);
   }
 });
 
-Deno.test("an attached connection detects a rewritten discovery identity", async () => {
+Deno.test("an attached connection verifies health and detects rewritten or dead targets", async () => {
   const path = await Deno.makeTempFile({ prefix: "maieutics-attach-", suffix: ".json" });
-  await Deno.writeTextFile(path, fakeDiscovery);
+  const server = await healthyCapabilitiesServer("initial-token");
+  const discovery = JSON.stringify({
+    version: 1,
+    url: server.url,
+    token: "initial-token",
+    pid: 1,
+  });
+  await Deno.writeTextFile(path, discovery);
   try {
     const connection = await connect({ executablePath: "unused", discoveryFile: path });
     try {
@@ -170,12 +215,45 @@ Deno.test("an attached connection detects a rewritten discovery identity", async
         '{"version":1,"url":"http://127.0.0.1:11","token":"replacement","pid":2}',
       );
       assert(!(await connection.verify()));
+      await Deno.writeTextFile(path, discovery);
+      await server.close();
+      assert(!(await connection.verify()));
     } finally {
       await connection.dispose();
     }
   } finally {
+    await server.close();
     await Deno.remove(path);
   }
+});
+
+Deno.test("connection configuration identity compares mode and target", () => {
+  assert(sameConnectionConfiguration(
+    { mode: "attach", discoveryFile: "/config/a.json" },
+    { mode: "attach", discoveryFile: "/config/a.json" },
+  ));
+  assert(
+    !sameConnectionConfiguration(
+      { mode: "attach", discoveryFile: "/config/a.json" },
+      { mode: "attach", discoveryFile: "/config/b.json" },
+    ),
+  );
+  assert(
+    !sameConnectionConfiguration(
+      { mode: "attach", discoveryFile: "/config/a.json" },
+      { mode: "launch", executablePath: "maieutics" },
+    ),
+  );
+  assert(sameConnectionConfiguration(
+    { mode: "launch", executablePath: "maieutics" },
+    { mode: "launch", executablePath: "maieutics" },
+  ));
+  assert(
+    !sameConnectionConfiguration(
+      { mode: "launch", executablePath: "maieutics" },
+      { mode: "launch", executablePath: "/opt/maieutics" },
+    ),
+  );
 });
 
 Deno.test("intentional disposal does not publish an unexpected exit", async () => {

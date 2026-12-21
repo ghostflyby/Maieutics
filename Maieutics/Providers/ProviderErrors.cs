@@ -49,7 +49,7 @@ internal static class ProviderErrors
         var kind = code switch
         {
             "invalid_api_key" or "authentication_error" or "token_expired" or "invalid_token" or
-                "refresh_token_reused" or "not_signed_in" or "token_refresh_failed"
+                "refresh_token_reused" or "not_signed_in" or "token_refresh_failed" or "secret_backend_mismatch"
                 => AgentProviderFailureKind.Authentication,
             "permission_denied" or "permission_error" => AgentProviderFailureKind.PermissionDenied,
             "model_not_found" or "not_found_error" => AgentProviderFailureKind.NotFound,

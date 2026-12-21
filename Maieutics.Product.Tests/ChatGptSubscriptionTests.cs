@@ -112,6 +112,8 @@ public sealed class ChatGptSubscriptionTests
                 new ChatGptTokenSecret(expiredJwt, "ref-old", null, DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds()),
                 ChatGptJsonContext.Default.ChatGptTokenSecret);
             await secrets.SetAsync(new SecretKey("chatgpt", "default"), initialSecret, TestContext.Current.CancellationToken);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            metadata.Upsert(new ChatGptAccountRecord("default", true, false, "acct-1", "a@example.com", "pro", now - 600, now, StorageBackend: secrets.BackendWireName));
 
             var refreshCalls = 0;
             var releaseRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -167,6 +169,8 @@ public sealed class ChatGptSubscriptionTests
                     new ChatGptTokenSecret(firstJwt, "ref-1", null, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()),
                     ChatGptJsonContext.Default.ChatGptTokenSecret),
                 TestContext.Current.CancellationToken);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            metadata.Upsert(new ChatGptAccountRecord("default", true, false, "ws-99", "dev@example.com", "plus", now + 3600, now, StorageBackend: secrets.BackendWireName));
 
             var oauthHandler = new StubHttpMessageHandler((_, _) =>
                 Task.FromResult(JsonResponse(
@@ -411,7 +415,8 @@ public sealed class ChatGptSubscriptionTests
                 "dyn@example.com",
                 "plus",
                 DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds(),
-                DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                StorageBackend: secrets.BackendWireName));
 
             var call = 0;
             var backendHandler = new StubHttpMessageHandler((_, _) =>
@@ -600,7 +605,7 @@ public sealed class ChatGptSubscriptionTests
                     ChatGptJsonContext.Default.ChatGptTokenSecret),
                 TestContext.Current.CancellationToken);
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            metadata.Upsert(new ChatGptAccountRecord("default", true, false, "acct-lock", "lock@example.com", "plus", now + 3600, now));
+            metadata.Upsert(new ChatGptAccountRecord("default", true, false, "acct-lock", "lock@example.com", "plus", now + 3600, now, StorageBackend: secrets.BackendWireName));
 
             await using var auth = new ChatGptAuthService(secrets, metadata);
             // Warm the in-memory token cache.
@@ -656,23 +661,45 @@ public sealed class ChatGptSubscriptionTests
                 Assert.Equal("completed", settled?.Status);
             }
 
-            // Attempt logout from a process running on a different fallback backend ("restricted-file").
+            // Attempt login, read, and logout from a process running on a different fallback backend ("restricted-file").
             await using (var fallbackAuth = new ChatGptAuthService(
                              fallbackSecrets,
-                             new ChatGptAccountMetadataStore(metadataPath)))
+                             new ChatGptAccountMetadataStore(metadataPath),
+                             oauthHttpClient: new HttpClient(oauthHandler),
+                             loopbackFactory: new FakeLoopbackListenerFactory()))
             {
-                var exception = await Assert.ThrowsAsync<ChatGptAuthException>(async () =>
-                    await fallbackAuth.LogoutAsync("default", TestContext.Current.CancellationToken));
-                Assert.Equal("secret_backend_mismatch", exception.Code);
+                var reloginException = await Assert.ThrowsAsync<ChatGptAuthException>(async () =>
+                    await fallbackAuth.StartLoginAsync("default", ChatGptLoginMode.Pkce, TestContext.Current.CancellationToken));
+                Assert.Equal("secret_backend_mismatch", reloginException.Code);
 
-                // Shared metadata must stay intact so the account is not falsely reported signed out.
+                var readException = await Assert.ThrowsAsync<AgentProviderException>(async () =>
+                    await fallbackAuth.AcquireAccessTokenAsync("default", null, TestContext.Current.CancellationToken));
+                Assert.Equal(AgentProviderFailureKind.Authentication, readException.Kind);
+                Assert.Equal("secret_backend_mismatch", readException.ProviderCode);
+
+                var logoutException = await Assert.ThrowsAsync<ChatGptAuthException>(async () =>
+                    await fallbackAuth.LogoutAsync("default", TestContext.Current.CancellationToken));
+                Assert.Equal("secret_backend_mismatch", logoutException.Code);
+
+                // Shared metadata must stay intact and still belong to the original backend.
                 var account = fallbackAuth.GetAccount("default");
                 Assert.NotNull(account);
                 Assert.True(account.SignedIn);
             }
 
-            // Original secret still exists in the primary backend until signed out from that backend.
+            // Original secret still exists in the primary backend until signed out from that backend,
+            // and an orphaned secret without signed-in metadata cannot be recovered.
             Assert.NotNull(await primarySecrets.TryGetAsync(new SecretKey("chatgpt", "default"), TestContext.Current.CancellationToken));
+            File.Delete(metadataPath);
+            await using (var orphanedPrimaryAuth = new ChatGptAuthService(
+                             primarySecrets,
+                             new ChatGptAccountMetadataStore(metadataPath)))
+            {
+                var orphanedRead = await Assert.ThrowsAsync<AgentProviderException>(async () =>
+                    await orphanedPrimaryAuth.AcquireAccessTokenAsync("default", null, TestContext.Current.CancellationToken));
+                Assert.Equal(AgentProviderFailureKind.Authentication, orphanedRead.Kind);
+                Assert.Equal("not_signed_in", orphanedRead.ProviderCode);
+            }
         }
         finally
         {

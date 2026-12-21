@@ -368,7 +368,7 @@ export class BrowserApplication {
       this.changed();
       if (started.mode === "pkce" && started.authorizeUrl) {
         try {
-          window.open(started.authorizeUrl, "_blank", "noopener,noreferrer");
+          globalThis.open(started.authorizeUrl, "_blank", "noopener,noreferrer");
         } catch {
           // Inline browser guidance provides a manual fallback button when popups are blocked.
         }

@@ -345,6 +345,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var normalizedAccount = NormalizeAccount(account);
+        EnsureBackendOwnership(normalizedAccount, "sign in to");
         await CancelActiveFlowsForAccountAsync(normalizedAccount).ConfigureAwait(false);
 
         return mode switch
@@ -489,19 +490,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         try
         {
             IncrementLogoutEpoch(normalizedAccount);
-            var existingMeta = _metadata.TryGet(normalizedAccount);
-            if (existingMeta is { StorageBackend: { Length: > 0 } storedBackend } &&
-                !string.Equals(storedBackend, _secrets.BackendWireName, StringComparison.OrdinalIgnoreCase))
-            {
-                lock (_gate)
-                {
-                    _tokenCache.Remove(normalizedAccount);
-                }
-
-                throw new ChatGptAuthException(
-                    "secret_backend_mismatch",
-                    $"Cannot sign out ChatGPT account '{normalizedAccount}' because its credentials are stored in '{storedBackend}', which is unavailable in this process (active backend: '{_secrets.BackendWireName}').");
-            }
+            EnsureBackendOwnership(normalizedAccount, "sign out");
 
             var deletedSecret = await _secrets
                 .DeleteAsync(new SecretKey(ChatGptProtocol.SecretNamespace, normalizedAccount), cancellationToken)
@@ -533,6 +522,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var normalizedAccount = NormalizeAccount(account);
+        ValidateAccountOwnershipForRead(normalizedAccount);
         var now = _time.GetUtcNow();
 
         lock (_gate)
@@ -549,6 +539,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            ValidateAccountOwnershipForRead(normalizedAccount);
             now = _time.GetUtcNow();
             lock (_gate)
             {
@@ -1061,6 +1052,15 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         ChatGptDiscoveredModel[]? discoveredModels,
         CancellationToken cancellationToken)
     {
+        var existingMeta = _metadata.TryGet(account);
+        if (existingMeta is { StorageBackend: { Length: > 0 } storedBackend } &&
+            !string.Equals(storedBackend, _secrets.BackendWireName, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ChatGptAuthException(
+                "secret_backend_mismatch",
+                $"Cannot update credentials for ChatGPT account '{account}' because its credentials are stored in '{storedBackend}', which is unavailable in this process (active backend: '{_secrets.BackendWireName}'). Sign out from '{storedBackend}' first.");
+        }
+
         var now = _time.GetUtcNow();
         var accessToken = tokenResponse.AccessToken
                           ?? throw new InvalidOperationException("Access token is required.");
@@ -1094,7 +1094,6 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             CryptographicOperations.ZeroMemory(bytes);
         }
 
-        var existingMeta = _metadata.TryGet(account);
         var record = new ChatGptAccountRecord(
             Account: account,
             SignedIn: true,
@@ -1248,6 +1247,58 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             DateTimeOffset.FromUnixTimeSeconds(record.UpdatedAtUnixSeconds),
             _secrets.BackendWireName,
             _secrets.IsNativeProtected);
+
+    private void EnsureBackendOwnership(string account, string action)
+    {
+        var existingMeta = _metadata.TryGet(account);
+        if (existingMeta is { StorageBackend: { Length: > 0 } storedBackend } &&
+            !string.Equals(storedBackend, _secrets.BackendWireName, StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_gate)
+            {
+                _tokenCache.Remove(account);
+            }
+
+            throw new ChatGptAuthException(
+                "secret_backend_mismatch",
+                $"Cannot {action} ChatGPT account '{account}' because its credentials are stored in '{storedBackend}', which is unavailable in this process (active backend: '{_secrets.BackendWireName}'). Sign out from '{storedBackend}' first.");
+        }
+    }
+
+    private void ValidateAccountOwnershipForRead(string account)
+    {
+        var meta = _metadata.TryGet(account);
+        if (meta is null || !meta.SignedIn)
+        {
+            lock (_gate)
+            {
+                _tokenCache.Remove(account);
+            }
+
+            throw new AgentProviderException(
+                AgentProviderFailureKind.Authentication,
+                new InvalidOperationException(
+                    $"ChatGPT account '{account}' is not signed in. Sign in via Settings, VS Code, or '%auth login chatgpt'."),
+                statusCode: 401,
+                providerCode: "not_signed_in");
+        }
+
+        if (meta.StorageBackend is { Length: > 0 } storedBackend &&
+            !string.Equals(storedBackend, _secrets.BackendWireName, StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_gate)
+            {
+                _tokenCache.Remove(account);
+            }
+
+            throw new AgentProviderException(
+                AgentProviderFailureKind.Authentication,
+                new InvalidOperationException(
+                    $"ChatGPT account '{account}' credentials are stored in '{storedBackend}', which is unavailable in this process (active backend: '{_secrets.BackendWireName}')."),
+                statusCode: 401,
+                providerCode: "secret_backend_mismatch");
+        }
+    }
 
     private long GetLogoutEpoch(string account)
     {

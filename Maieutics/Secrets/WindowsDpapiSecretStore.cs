@@ -306,5 +306,5 @@ internal sealed partial class WindowsDpapiSecretStore : ISecretStore
         IntPtr sacl);
 
     [LibraryImport("kernel32.dll")]
-    private static partial IntPtr LocalFree(IntPtr handle);
+    private static partial void LocalFree(IntPtr handle);
 }

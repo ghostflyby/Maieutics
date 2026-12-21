@@ -333,7 +333,7 @@ internal sealed class ChatGptAuthTransportHandler : DelegatingHandler
         bool isResponsesPost,
         CancellationToken cancellationToken)
     {
-        if (!isResponsesPost || _logger is null || (int)response.StatusCode < 400 || response.Content is null)
+        if (!isResponsesPost || _logger is null || (int)response.StatusCode < 400)
             return;
 
         var statusCode = (int)response.StatusCode;
@@ -575,6 +575,6 @@ internal sealed class ChatGptAuthTransportHandler : DelegatingHandler
             return;
         }
 
-        root["include"] = new JsonArray((JsonNode?)JsonValue.Create(encrypted));
+        root["include"] = new JsonArray(JsonValue.Create(encrypted));
     }
 }

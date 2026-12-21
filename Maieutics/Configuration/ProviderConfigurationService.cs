@@ -576,7 +576,7 @@ internal sealed class ProviderConfigurationService : IDisposable
             throw new ArgumentException("Model ID is required.", nameof(request));
         var model = request.Model.Trim();
 
-        if (request.ContextWindow is { } cw and <= 0)
+        if (request.ContextWindow is <= 0)
             throw new ArgumentException("ContextWindow must be a positive integer token count.", nameof(request));
 
         var settings = new ChatClientProfileSettings(
@@ -633,8 +633,8 @@ internal sealed class ProviderConfigurationService : IDisposable
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(batch);
-        var rawUpserts = batch.Upserts ?? [];
-        var rawDeletes = batch.Deletes ?? [];
+        var rawUpserts = batch.Upserts;
+        var rawDeletes = batch.Deletes;
         if (rawUpserts.Count == 0 && rawDeletes.Count == 0)
             return await GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
 
@@ -681,7 +681,7 @@ internal sealed class ProviderConfigurationService : IDisposable
                 throw new ArgumentException($"Model ID is required for profile '{profileId}'.", nameof(batch));
             var model = item.Request.Model.Trim();
 
-            if (item.Request.ContextWindow is { } cw and <= 0)
+            if (item.Request.ContextWindow is <= 0)
                 throw new ArgumentException("ContextWindow must be a positive integer token count.", nameof(batch));
 
             var settings = new ChatClientProfileSettings(
@@ -1392,7 +1392,6 @@ internal sealed class ProviderConfigurationService : IDisposable
         if (sources is { Count: 0 } && sourcesKey is not null)
         {
             maieutics.Remove(sourcesKey);
-            sources = null;
         }
 
         var profilesKey = FindPropertyName(maieutics, "Profiles");

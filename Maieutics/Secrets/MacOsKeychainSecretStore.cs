@@ -23,7 +23,7 @@ internal sealed partial class MacOsKeychainSecretStore : ISecretStore
     private const int ErrSecInteractionNotAllowed = -25308;
     private const int ErrSecUserCanceled = -128;
 
-    private const uint KCFStringEncodingUtf8 = 0x08000100;
+    private const uint KcfStringEncodingUtf8 = 0x08000100;
 
     private static readonly Lazy<KeychainSymbols> Symbols = new(LoadSymbols);
 
@@ -228,7 +228,7 @@ internal sealed partial class MacOsKeychainSecretStore : ISecretStore
         var bytes = Encoding.UTF8.GetBytes(text);
         fixed (byte* ptr = bytes)
         {
-            var handle = CFStringCreateWithBytes(IntPtr.Zero, ptr, bytes.Length, KCFStringEncodingUtf8, isExternalRepresentation: 0);
+            var handle = CFStringCreateWithBytes(IntPtr.Zero, ptr, bytes.Length, KcfStringEncodingUtf8, isExternalRepresentation: 0);
             if (handle == IntPtr.Zero)
                 throw new SecretStoreException(SecretStoreFailureKind.Unavailable, "Failed to allocate CoreFoundation string.");
             return handle;

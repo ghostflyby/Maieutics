@@ -183,9 +183,7 @@ internal sealed record ChatGptAccountSummary(
     string? Email,
     string? PlanType,
     DateTimeOffset? ExpiresAt,
-    DateTimeOffset UpdatedAt,
-    string StorageBackend,
-    bool IsNativeProtected);
+    DateTimeOffset UpdatedAt);
 
 internal sealed record ChatGptResolvedToken(
     string AccessToken,

@@ -21,7 +21,6 @@ internal sealed record ChatGptLoopbackCallbackResult(
     string? Code,
     string? State,
     string? Error,
-    string? ErrorDescription,
     Func<bool, string, Task> RespondAsync);
 
 internal interface IChatGptLoopbackListenerFactory
@@ -104,7 +103,6 @@ internal sealed class HttpChatGptLoopbackListenerFactory : IChatGptLoopbackListe
                     query.GetValueOrDefault("code"),
                     query.GetValueOrDefault("state"),
                     query.GetValueOrDefault("error"),
-                    query.GetValueOrDefault("error_description"),
                     async (ok, message) =>
                     {
                         await WriteHtmlAsync(context.Response, ok ? 200 : 400, message).ConfigureAwait(false);
@@ -759,10 +757,8 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         var payload = JsonSerializer.SerializeToUtf8Bytes(
             new ChatGptDeviceCodeRequest(_clientId),
             ChatGptJsonContext.Default.ChatGptDeviceCodeRequest);
-        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
-        {
-            Content = new ByteArrayContent(payload)
-        };
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+        request.Content = new ByteArrayContent(payload);
         request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
 
         using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
@@ -905,10 +901,8 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 var payload = JsonSerializer.SerializeToUtf8Bytes(
                     new ChatGptDeviceTokenRequest(deviceAuthId, userCode),
                     ChatGptJsonContext.Default.ChatGptDeviceTokenRequest);
-                using var request = new HttpRequestMessage(HttpMethod.Post, pollEndpoint)
-                {
-                    Content = new ByteArrayContent(payload)
-                };
+                using var request = new HttpRequestMessage(HttpMethod.Post, pollEndpoint);
+                request.Content = new ByteArrayContent(payload);
                 request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
                 using var response = await _httpClient.SendAsync(request, timeout.Token).ConfigureAwait(false);
                 if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
@@ -1532,7 +1526,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         }
     }
 
-    private ChatGptAccountSummary ToSummary(ChatGptAccountRecord record) =>
+    private static ChatGptAccountSummary ToSummary(ChatGptAccountRecord record) =>
         new(
             record.Account,
             record.SignedIn,
@@ -1541,9 +1535,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             record.Email,
             record.PlanType,
             record.ExpiresAtUnixSeconds is { } exp ? DateTimeOffset.FromUnixTimeSeconds(exp) : null,
-            DateTimeOffset.FromUnixTimeSeconds(record.UpdatedAtUnixSeconds),
-            _secrets.BackendWireName,
-            _secrets.IsNativeProtected);
+            DateTimeOffset.FromUnixTimeSeconds(record.UpdatedAtUnixSeconds));
 
     private void EnsureBackendOwnership(string account, string action) =>
         EnsureBackendOwnership(account, action, _metadata.TryGet(account));

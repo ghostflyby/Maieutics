@@ -200,10 +200,9 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             CancellationToken cancellationToken = default)
         {
             var handler = CreateTransportHandler();
-            using var client = new HttpClient(handler, disposeHandler: true)
-            {
-                Timeout = TimeSpan.FromSeconds(20)
-            };
+            using var invoker = new HttpMessageInvoker(handler, disposeHandler: true);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(20));
             var uri = new Uri(
                 ProbeEndpointUri,
                 $"models?client_version={Uri.EscapeDataString(ChatGptProtocol.DefaultClientVersion)}");
@@ -213,13 +212,14 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             HttpResponseMessage response;
             try
             {
-                response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                response = await invoker.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
             }
             catch (AgentProviderException)
             {
                 throw;
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException ||
+                                              !cancellationToken.IsCancellationRequested)
             {
                 if (TryBuildCachedCatalog() is { Count: > 0 } cached)
                 {
@@ -379,10 +379,8 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             string body,
             CancellationToken cancellationToken)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, uri)
-            {
-                Content = new StringContent(body, Encoding.UTF8, "application/json")
-            };
+            using var request = new HttpRequestMessage(HttpMethod.Post, uri);
+            request.Content = new StringContent(body, Encoding.UTF8, "application/json");
             using var response = await client
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);

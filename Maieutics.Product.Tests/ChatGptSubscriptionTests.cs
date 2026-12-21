@@ -67,9 +67,10 @@ public sealed class ChatGptSubscriptionTests
             var query = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(started.AuthorizeUrl).Query);
             var state = query["state"];
             var callbackObserved = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var authService = auth;
             using var sub = auth.RegisterAccountsChanged(() =>
             {
-                callbackObserved.TrySetResult(auth.GetLoginFlowStatus(started.FlowId)?.Status);
+                callbackObserved.TrySetResult(authService.GetLoginFlowStatus(started.FlowId)?.Status);
             });
 
             loopback.Deliver("auth-code-123", state);
@@ -118,12 +119,12 @@ public sealed class ChatGptSubscriptionTests
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             metadata.Upsert(new ChatGptAccountRecord("default", true, false, "acct-1", "a@example.com", "pro", now - 600, now, StorageBackend: secrets.BackendWireName));
 
-            var refreshCalls = 0;
+            var refreshCalls = new int[1];
             var releaseRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var refreshEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var oauthHandler = new StubHttpMessageHandler(async (_, ct) =>
             {
-                Interlocked.Increment(ref refreshCalls);
+                Interlocked.Increment(ref refreshCalls[0]);
                 refreshEntered.TrySetResult();
                 await releaseRefresh.Task.WaitAsync(ct);
                 return JsonResponse(
@@ -142,7 +143,7 @@ public sealed class ChatGptSubscriptionTests
             releaseRefresh.SetResult();
 
             var resolved = await Task.WhenAll(tasks);
-            Assert.Equal(1, Volatile.Read(ref refreshCalls));
+            Assert.Equal(1, Volatile.Read(ref refreshCalls[0]));
             Assert.All(resolved, token => Assert.Equal(freshJwt, token.AccessToken));
 
             var persistedBytes = await secrets.TryGetAsync(new SecretKey("chatgpt", "default"), TestContext.Current.CancellationToken);
@@ -1190,7 +1191,7 @@ public sealed class ChatGptSubscriptionTests
             var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
             await runtime.InitializeAsync(pluginHosts, TestContext.Current.CancellationToken);
 
-            var sessionService = app.Services.GetRequiredService<Maieutics.Frontend.FrontendSessionService>();
+            var sessionService = app.Services.GetRequiredService<FrontendSessionService>();
             var listed = sessionService.ListModelProfiles();
 
             // Synthetic default "chatgpt" covers gpt-6.3-astra once, while all other persisted models appear as @chatgpt/<id>.
@@ -1399,8 +1400,8 @@ public sealed class ChatGptSubscriptionTests
             var tools = new AITool[]
             {
                 AIFunctionFactory.Create((string patch) => patch, ApplyPatchFunctions.ToolName, "Apply patch"),
-                AIFunctionFactory.Create((string path, string content) => path, "write_text", "Write text"),
-                AIFunctionFactory.Create((string path, string oldText, string newText) => path, "edit_text", "Edit text")
+                AIFunctionFactory.Create((string path, string content) => path + content, "write_text", "Write text"),
+                AIFunctionFactory.Create((string path, string oldText, string newText) => path + oldText + newText, "edit_text", "Edit text")
             };
             _ = await client.GetResponseAsync(
                 [new ChatMessage(ChatRole.User, "Edit a file")],
@@ -1464,12 +1465,10 @@ public sealed class ChatGptSubscriptionTests
                 ChatGptProtocol.DefaultOriginator,
                 innerHandler: inner,
                 logger: logger);
-            using var client = new HttpClient(handler);
-
-            using var resp = await client.PostAsync(
-                "https://chatgpt.com/backend-api/codex/responses",
-                new StringContent("{\"model\":\"gpt-6.3-astra\"}", Encoding.UTF8, "application/json"),
-                TestContext.Current.CancellationToken);
+            using var invoker = new HttpMessageInvoker(handler, disposeHandler: false);
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://chatgpt.com/backend-api/codex/responses");
+            req.Content = new StringContent("{\"model\":\"gpt-6.3-astra\"}", Encoding.UTF8, "application/json");
+            using var resp = await invoker.SendAsync(req, TestContext.Current.CancellationToken);
             var fullBody = await resp.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 
             // Downstream caller must still receive part1 + part2 intact after LogResponsesErrorAsync hit an IO error mid-read.
@@ -1526,13 +1525,12 @@ public sealed class ChatGptSubscriptionTests
                 ChatGptProtocol.DefaultOriginator,
                 innerHandler: inner,
                 logger: logger);
-            using var client = new HttpClient(handler);
+            using var invoker = new HttpMessageInvoker(handler, disposeHandler: false);
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-            var sendTask = client.PostAsync(
-                "https://chatgpt.com/backend-api/codex/responses",
-                new StringContent("{\"model\":\"gpt-6.3-astra\"}", Encoding.UTF8, "application/json"),
-                cts.Token);
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://chatgpt.com/backend-api/codex/responses");
+            req.Content = new StringContent("{\"model\":\"gpt-6.3-astra\"}", Encoding.UTF8, "application/json");
+            var sendTask = invoker.SendAsync(req, cts.Token);
 
             await readEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
             cts.Cancel();
@@ -1707,31 +1705,28 @@ public sealed class ChatGptSubscriptionTests
                 ChatGptProtocol.DefaultOriginator,
                 innerHandler: inner,
                 logger: logger);
-            using var client = new HttpClient(handler);
+            using var invoker = new HttpMessageInvoker(handler, disposeHandler: false);
 
-            using (var resp1 = await client.PostAsync(
-                       "https://chatgpt.com/backend-api/codex/responses",
-                       new StringContent("{\"model\":\"gpt-6.3-astra\"}", Encoding.UTF8, "application/json"),
-                       TestContext.Current.CancellationToken))
+            using (var req1 = new HttpRequestMessage(HttpMethod.Post, "https://chatgpt.com/backend-api/codex/responses"))
             {
+                req1.Content = new StringContent("{\"model\":\"gpt-6.3-astra\"}", Encoding.UTF8, "application/json");
+                using var resp1 = await invoker.SendAsync(req1, TestContext.Current.CancellationToken);
                 var body1 = await resp1.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
                 Assert.Contains("secret-user-input-42", body1);
             }
 
-            using (var resp2 = await client.PostAsync(
-                       "https://chatgpt.com/backend-api/codex/responses",
-                       new StringContent("{\"model\":\"gpt-6.3-astra\"}", Encoding.UTF8, "application/json"),
-                       TestContext.Current.CancellationToken))
+            using (var req2 = new HttpRequestMessage(HttpMethod.Post, "https://chatgpt.com/backend-api/codex/responses"))
             {
+                req2.Content = new StringContent("{\"model\":\"gpt-6.3-astra\"}", Encoding.UTF8, "application/json");
+                using var resp2 = await invoker.SendAsync(req2, TestContext.Current.CancellationToken);
                 var body2 = await resp2.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
                 Assert.Contains("secret-param-99", body2);
             }
 
-            using (var resp3 = await client.PostAsync(
-                       "https://chatgpt.com/backend-api/codex/responses",
-                       new StringContent("{\"model\":\"gpt-6.3-astra\"}", Encoding.UTF8, "application/json"),
-                       TestContext.Current.CancellationToken))
+            using (var req3 = new HttpRequestMessage(HttpMethod.Post, "https://chatgpt.com/backend-api/codex/responses"))
             {
+                req3.Content = new StringContent("{\"model\":\"gpt-6.3-astra\"}", Encoding.UTF8, "application/json");
+                using var resp3 = await invoker.SendAsync(req3, TestContext.Current.CancellationToken);
                 var body3 = await resp3.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
                 Assert.Equal(oversizedPayload, body3);
             }
@@ -2100,7 +2095,6 @@ public sealed class ChatGptSubscriptionTests
                 code,
                 state,
                 Error: null,
-                ErrorDescription: null,
                 RespondAsync: (_, _) => Task.CompletedTask));
         }
 

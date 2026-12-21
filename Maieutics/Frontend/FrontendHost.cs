@@ -11,6 +11,7 @@ using Maieutics.Execution;
 using Maieutics.Mcp;
 using Maieutics.Persistence;
 using Maieutics.Plugins;
+using Maieutics.Providers.ChatGpt;
 using Maieutics.Skills;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -58,6 +59,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private readonly FrontendManagement? _management;
     private readonly TaskResourceProvider? _taskResources;
     private readonly TerminalRegistry? _terminals;
+    private readonly ChatGptAuthService? _chatGptAuth;
     private readonly ILogger<FrontendHost> _logger;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly byte[] _expectedToken;
@@ -82,7 +84,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         FrontendManagement? management = null,
         TaskResourceProvider? taskResources = null,
         TerminalRegistry? terminals = null,
-        PluginHostManager? pluginHosts = null)
+        PluginHostManager? pluginHosts = null,
+        ChatGptAuthService? chatGptAuth = null)
     {
         _service = service;
         _turnQueue = turnQueue;
@@ -95,6 +98,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         _pluginHosts = pluginHosts;
         _taskResources = taskResources;
         _terminals = terminals;
+        _chatGptAuth = chatGptAuth;
         _elicitationPresenter = elicitationPresenter
                                      ?? new FrontendElicitationPresenter(
                                          NoFramesPublisher.Instance,
@@ -298,6 +302,12 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/model/sources/{sourceId}/probe", HandleProbeEndpoint);
         frontend.MapGet("/v1/model/probes", HandleEndpointProbes);
         frontend.MapDelete("/v1/model/probes", HandleClearEndpointProbes);
+        frontend.MapGet("/v1/auth/chatgpt/accounts", HandleChatGptAccounts);
+        frontend.MapPost("/v1/auth/chatgpt/login", HandleChatGptStartLogin);
+        frontend.MapGet("/v1/auth/chatgpt/login/{flowId}", HandleChatGptLoginStatus);
+        frontend.MapPost("/v1/auth/chatgpt/login/{flowId}/callback", HandleChatGptManualCallback);
+        frontend.MapDelete("/v1/auth/chatgpt/login/{flowId}", HandleChatGptCancelLogin);
+        frontend.MapDelete("/v1/auth/chatgpt/accounts/{account}", HandleChatGptLogout);
         frontend.MapPost("/v1/agent/commands", HandleCommand);
         frontend.MapPost("/v1/agent/complete", HandleComplete);
         frontend.MapGet("/v1/status", HandleStatus);
@@ -957,6 +967,165 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             return Task.FromResult(Results.NoContent());
         });
     }
+
+    private ChatGptAuthService RequireChatGptAuth() =>
+        _chatGptAuth ?? throw new FrontendFailureException(
+            "chatgpt_auth_unavailable",
+            "ChatGPT subscription authentication is not configured in this host.");
+
+    private async Task HandleChatGptAccounts(HttpContext context)
+    {
+        await GuardAsync(context, () =>
+        {
+            var auth = RequireChatGptAuth();
+            var accounts = auth.ListAccounts().Select(ToFrontendAccount).ToArray();
+            return Task.FromResult(Results.Json(
+                new FrontendChatGptAccountsResponse(
+                    auth.StorageBackendWireName,
+                    auth.IsNativeProtected,
+                    accounts),
+                FrontendJsonContext.Default.FrontendChatGptAccountsResponse));
+        });
+    }
+
+    private async Task HandleChatGptStartLogin(HttpContext context)
+    {
+        FrontendChatGptLoginRequest? request = null;
+        if (context.Request.ContentLength is > 0)
+        {
+            request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendChatGptLoginRequest)
+                .ConfigureAwait(false);
+            if (request is null) return;
+        }
+
+        await GuardAsync(context, async () =>
+        {
+            var auth = RequireChatGptAuth();
+            var mode = ParseChatGptLoginMode(request?.Mode);
+            try
+            {
+                var started = await auth.StartLoginAsync(request?.Account, mode, context.RequestAborted)
+                    .ConfigureAwait(false);
+                return Results.Json(
+                    new FrontendChatGptLoginStartResponse(
+                        started.FlowId,
+                        started.Account,
+                        started.Mode,
+                        started.AuthorizeUrl,
+                        started.VerificationUrl,
+                        started.UserCode,
+                        started.ExpiresAt),
+                    FrontendJsonContext.Default.FrontendChatGptLoginStartResponse);
+            }
+            catch (ChatGptAuthException exception)
+            {
+                throw new FrontendFailureException(exception.Code, exception.Message);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+        });
+    }
+
+    private async Task HandleChatGptLoginStatus(HttpContext context, string flowId)
+    {
+        await GuardAsync(context, () =>
+        {
+            var auth = RequireChatGptAuth();
+            var status = auth.GetLoginFlowStatus(flowId)
+                         ?? throw new FrontendFailureException(
+                             FrontendErrors.NotFound,
+                             "No active or recent ChatGPT login flow matches this id.");
+            return Task.FromResult(Results.Json(
+                ToFrontendLoginStatus(status),
+                FrontendJsonContext.Default.FrontendChatGptLoginFlowStatus));
+        });
+    }
+
+    private async Task HandleChatGptManualCallback(HttpContext context, string flowId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendChatGptManualCallbackRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, async () =>
+        {
+            var auth = RequireChatGptAuth();
+            try
+            {
+                var status = await auth.CompleteManualCallbackAsync(flowId, request.CallbackUrl, context.RequestAborted)
+                    .ConfigureAwait(false);
+                return Results.Json(
+                    ToFrontendLoginStatus(status),
+                    FrontendJsonContext.Default.FrontendChatGptLoginFlowStatus);
+            }
+            catch (ChatGptAuthException exception)
+            {
+                throw new FrontendFailureException(exception.Code, exception.Message);
+            }
+        });
+    }
+
+    private async Task HandleChatGptCancelLogin(HttpContext context, string flowId)
+    {
+        await GuardAsync(context, async () =>
+        {
+            var auth = RequireChatGptAuth();
+            if (!await auth.CancelLoginFlowAsync(flowId).ConfigureAwait(false))
+                throw new FrontendFailureException(FrontendErrors.NotFound, "No active ChatGPT login flow matches this id.");
+            return Results.NoContent();
+        });
+    }
+
+    private async Task HandleChatGptLogout(HttpContext context, string account)
+    {
+        await GuardAsync(context, async () =>
+        {
+            var auth = RequireChatGptAuth();
+            try
+            {
+                await auth.LogoutAsync(account, context.RequestAborted).ConfigureAwait(false);
+                return Results.NoContent();
+            }
+            catch (ArgumentException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+        });
+    }
+
+    private static ChatGptLoginMode ParseChatGptLoginMode(string? mode) =>
+        mode?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "pkce" => ChatGptLoginMode.Pkce,
+            "device" => ChatGptLoginMode.Device,
+            _ => throw new FrontendFailureException(
+                FrontendErrors.InvalidRequest,
+                "The ChatGPT login mode must be 'pkce' or 'device'.")
+        };
+
+    private static FrontendChatGptAccount ToFrontendAccount(ChatGptAccountSummary summary) =>
+        new(
+            summary.Account,
+            summary.SignedIn,
+            summary.NeedsReauth,
+            summary.AccountId,
+            summary.Email,
+            summary.PlanType,
+            summary.ExpiresAt,
+            summary.UpdatedAt);
+
+    private static FrontendChatGptLoginFlowStatus ToFrontendLoginStatus(ChatGptLoginFlowStatus status) =>
+        new(
+            status.FlowId,
+            status.Account,
+            status.Mode,
+            status.Status,
+            status.ErrorCode,
+            status.ErrorDetail,
+            status.AccountSummary is { } summary ? ToFrontendAccount(summary) : null,
+            status.ExpiresAt);
 
     private async Task HandleGcSession(HttpContext context, string sessionId)
     {

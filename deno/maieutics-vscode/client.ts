@@ -28,6 +28,9 @@ import type {
 
 import type {
   Capabilities,
+  ChatGptAccountsResponse,
+  ChatGptLoginFlowStatus,
+  ChatGptLoginStart,
   CommFrame,
   CommHello,
   CommMessage,
@@ -648,6 +651,35 @@ export class FrontendClient {
   }
   async clearEndpointProbes(signal?: AbortSignal): Promise<void> {
     return await this.delete("/v1/model/probes", signal);
+  }
+  async chatGptAccounts(signal?: AbortSignal): Promise<ChatGptAccountsResponse> {
+    return await this.get("/v1/auth/chatgpt/accounts", signal);
+  }
+  async startChatGptLogin(
+    request?: { account?: string; mode?: "pkce" | "device" },
+    signal?: AbortSignal,
+  ): Promise<ChatGptLoginStart> {
+    return await this.post("/v1/auth/chatgpt/login", request ?? {}, signal);
+  }
+  async chatGptLoginStatus(flowId: string, signal?: AbortSignal): Promise<ChatGptLoginFlowStatus> {
+    return await this.get(`/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}`, signal);
+  }
+  async submitChatGptCallback(
+    flowId: string,
+    callbackUrl: string,
+    signal?: AbortSignal,
+  ): Promise<ChatGptLoginFlowStatus> {
+    return await this.post(
+      `/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}/callback`,
+      { callbackUrl },
+      signal,
+    );
+  }
+  async cancelChatGptLogin(flowId: string, signal?: AbortSignal): Promise<void> {
+    return await this.delete(`/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}`, signal);
+  }
+  async logoutChatGpt(account = "default", signal?: AbortSignal): Promise<void> {
+    return await this.delete(`/v1/auth/chatgpt/accounts/${encodeURIComponent(account)}`, signal);
   }
 
   async selectProfile(

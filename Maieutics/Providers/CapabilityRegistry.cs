@@ -54,6 +54,11 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
                     "WebSearch", "FileSearch", "CodeInterpreter", "ComputerUse", "ImageGeneration",
                     "ImageInput", "DocumentInput", "ApplyPatch", "Mcp"
                 ]),
+            ["chatgpt.com"] = new(
+                "chatgpt-subscription",
+                [
+                    "WebSearch", "ImageInput", "ApplyPatch"
+                ]),
             ["api.anthropic.com"] = new("anthropic",
                 ["WebSearch", "WebFetch", "CodeInterpreter", "ImageInput", "DocumentInput"]),
             ["generativelanguage.googleapis.com"] = new("google",
@@ -81,6 +86,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["OpenAI"] = "api.openai.com",
+            ["ChatGpt"] = "chatgpt.com",
             ["Anthropic"] = "api.anthropic.com",
             ["Google"] = "generativelanguage.googleapis.com"
         };

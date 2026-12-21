@@ -79,7 +79,7 @@ internal static class FrontendTranscriptMapper
             usage.CachedInputTokens,
             usage.CacheCreationInputTokens,
             usage.ReasoningTokens,
-            usage.IsEmpty ? null : ModelPricing.Estimate(model?.Model, usage),
+            usage.IsEmpty ? null : ModelPricing.Estimate(model?.Model, usage, model?.Provider),
             model is null ? null : ToModel(model));
 
     /// <summary>Projects live provider usage onto the wire shape.</summary>
@@ -101,7 +101,7 @@ internal static class FrontendTranscriptMapper
             usage.CachedInputTokenCount,
             creation,
             usage.ReasoningTokenCount,
-            ModelPricing.Estimate(model?.Model, turnUsage),
+            ModelPricing.Estimate(model?.Model, turnUsage, model?.Provider),
             model is null ? null : ToModel(model));
     }
 
@@ -126,7 +126,7 @@ internal static class FrontendTranscriptMapper
             cached = Sum(cached, usage.CachedInputTokens);
             creation = Sum(creation, usage.CacheCreationInputTokens);
             reasoning = Sum(reasoning, usage.ReasoningTokens);
-            if (ModelPricing.Estimate(model?.Model, usage) is { } estimate) cost = (cost ?? 0) + estimate;
+            if (ModelPricing.Estimate(model?.Model, usage, model?.Provider) is { } estimate) cost = (cost ?? 0) + estimate;
             if (model is not null)
             {
                 var identity = ToModel(model);

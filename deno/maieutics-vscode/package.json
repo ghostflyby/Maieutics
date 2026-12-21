@@ -52,6 +52,9 @@
     "onCommand:maieutics.deleteSession",
     "onCommand:maieutics.refreshModelDiscovery",
     "onCommand:maieutics.manageModelProbes",
+    "onCommand:maieutics.signInChatGpt",
+    "onCommand:maieutics.signOutChatGpt",
+    "onCommand:maieutics.chatGptAuthStatus",
     "onCommand:maieutics.mountProject",
     "onCommand:maieutics.unmountProject",
     "onCommand:maieutics.manageMemory",
@@ -318,6 +321,22 @@
       {
         "command": "maieutics.manageModelProbes",
         "title": "Manage Model Endpoint Probes",
+        "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.signInChatGpt",
+        "title": "Sign in with ChatGPT",
+        "category": "Maieutics",
+        "icon": "$(account)"
+      },
+      {
+        "command": "maieutics.signOutChatGpt",
+        "title": "Sign out of ChatGPT",
+        "category": "Maieutics"
+      },
+      {
+        "command": "maieutics.chatGptAuthStatus",
+        "title": "Show ChatGPT Subscription Status",
         "category": "Maieutics"
       },
       {

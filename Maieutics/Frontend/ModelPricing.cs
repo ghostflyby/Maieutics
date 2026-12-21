@@ -40,9 +40,12 @@ internal static class ModelPricing
         ("deepseek-chat", new Rates(0.27, 0.07, 0.27, 1.10))
     ];
 
-    /// <summary>Estimates the turn cost in United States dollars, or null for an unknown model.</summary>
-    internal static double? Estimate(string? model, AgentTurnUsage usage)
+    /// <summary>Estimates the turn cost in United States dollars, or null for an unknown model
+    /// or a subscription-billed provider.</summary>
+    internal static double? Estimate(string? model, AgentTurnUsage usage, string? provider = null)
     {
+        if (string.Equals(provider, Providers.ChatGpt.ChatGptProtocol.ProviderName, StringComparison.OrdinalIgnoreCase))
+            return null;
         if (string.IsNullOrWhiteSpace(model) || usage.IsEmpty) return null;
         if (RatesFor(model) is not { } rates) return null;
 

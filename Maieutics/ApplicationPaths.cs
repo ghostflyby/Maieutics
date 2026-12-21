@@ -37,6 +37,15 @@ internal sealed record ApplicationPaths(
     /// model, TTL-bound and clearable from the GUI.</summary>
     public string EndpointProbesPath => Path.Combine(DataRoot, "endpoint-probes.json");
 
+    /// <summary>Non-secret account metadata directory (tokens live in <see cref="Secrets.ISecretStore" />).</summary>
+    public string CredentialsRoot => Path.Combine(DataRoot, "credentials");
+
+    /// <summary>Non-secret ChatGPT subscription account metadata.</summary>
+    public string ChatGptAccountsPath => Path.Combine(CredentialsRoot, "chatgpt-accounts.json");
+
+    /// <summary>Protected secret storage directory used by DPAPI blobs and restricted-file fallback.</summary>
+    public string SecretsRoot => Path.Combine(DataRoot, "secrets");
+
     public string AgentRoot => Path.Combine(DataRoot, "agent");
 
     /// <summary>Per-family transcript databases: one <c>history.db</c> per fork family, keyed

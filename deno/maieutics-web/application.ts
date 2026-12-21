@@ -25,6 +25,10 @@ import {
 } from "./localize.ts";
 import type {
   Capabilities,
+  ChatGptAccount,
+  ChatGptAccountsResponse,
+  ChatGptLoginFlowStatus,
+  ChatGptLoginStart,
   EndpointProbe,
   PluginsResponse,
   SessionInfo,
@@ -103,6 +107,14 @@ export class BrowserApplication {
   private modelSources: string[] = [];
   private endpointProbes: EndpointProbe[] = [];
   private discoveryNotice = "";
+  private chatGptAccounts: ChatGptAccount[] = [];
+  private chatGptStorageBackend: string | undefined;
+  private chatGptNativeProtected: boolean | undefined;
+  private chatGptActiveFlow: ChatGptLoginStart | undefined;
+  private chatGptBusy = false;
+  private chatGptNotice: BrowserMessage = "";
+  private chatGptError: BrowserMessage = "";
+  private chatGptPollOwner: AbortController | undefined;
   private viewModel: ShallowRef<BrowserAppModel> | undefined;
   private app: App | undefined;
   private page: "conversation" | "settings" | "snapshot" = "conversation";
@@ -194,6 +206,7 @@ export class BrowserApplication {
     this.connection = connection;
     this.capabilities = capabilities;
     void this.refreshPendingPlugins();
+    void this.refreshChatGptAccounts();
     const [catalog, profiles] = await Promise.all([
       connection.request<SessionInfo[]>("/v1/agent/sessions", this.owner.signal),
       connection.request<{ id: string; provider: string; model: string }[]>(
@@ -288,6 +301,7 @@ export class BrowserApplication {
         this.refreshProfiles(),
         this.refreshSources(),
         this.refreshProbes(),
+        this.refreshChatGptAccounts(),
       ]);
       if (generation !== this.navGeneration) return;
       this.changed();
@@ -309,6 +323,186 @@ export class BrowserApplication {
       this.changed();
     } catch {
       // A badge is advisory: a failed read must never block the conversation.
+    }
+  }
+
+  private async refreshChatGptAccounts(): Promise<void> {
+    if (!this.connection) return;
+    try {
+      const response = await this.connection.request<ChatGptAccountsResponse>(
+        "/v1/auth/chatgpt/accounts",
+        this.owner.signal,
+      );
+      if (response && Array.isArray(response.accounts)) {
+        this.chatGptStorageBackend = response.storageBackend;
+        this.chatGptNativeProtected = response.isNativeProtected;
+        this.chatGptAccounts = [...response.accounts];
+        this.changed();
+      }
+    } catch {
+      // Optional surface on older hosts without ChatGPT auth routes.
+    }
+  }
+
+  private stopChatGptPolling(): void {
+    this.chatGptPollOwner?.abort();
+    this.chatGptPollOwner = undefined;
+  }
+
+  private async startChatGptLogin(mode: "pkce" | "device", account?: string): Promise<void> {
+    if (!this.connection) return;
+    this.stopChatGptPolling();
+    this.chatGptBusy = true;
+    this.chatGptError = "";
+    this.chatGptNotice = "";
+    this.changed();
+    try {
+      const started = await this.connection.request<ChatGptLoginStart>(
+        "/v1/auth/chatgpt/login",
+        this.owner.signal,
+        "POST",
+        { account: account ?? "default", mode },
+      );
+      this.chatGptActiveFlow = started;
+      this.chatGptBusy = false;
+      this.changed();
+      if (started.mode === "pkce" && started.authorizeUrl) {
+        try {
+          window.open(started.authorizeUrl, "_blank", "noopener,noreferrer");
+        } catch {
+          // Inline browser guidance provides a manual fallback button when popups are blocked.
+        }
+      }
+      this.beginChatGptPolling(started.flowId);
+    } catch (error) {
+      this.chatGptBusy = false;
+      this.chatGptError = safeError(error);
+      this.changed();
+    }
+  }
+
+  private beginChatGptPolling(flowId: string): void {
+    this.stopChatGptPolling();
+    const pollOwner = new AbortController();
+    this.chatGptPollOwner = pollOwner;
+    const onOwnerAbort = () => pollOwner.abort();
+    this.owner.signal.addEventListener("abort", onOwnerAbort, { once: true });
+    this.act(async () => {
+      try {
+        while (
+          !pollOwner.signal.aborted && this.connection && this.chatGptActiveFlow?.flowId === flowId
+        ) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 1500);
+            pollOwner.signal.addEventListener("abort", () => {
+              clearTimeout(timer);
+              resolve();
+            }, { once: true });
+          });
+          if (pollOwner.signal.aborted || !this.connection) return;
+          const status = await this.connection.request<ChatGptLoginFlowStatus>(
+            `/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}`,
+            pollOwner.signal,
+          );
+          if (status.status === "pending") continue;
+          await this.handleChatGptLoginSettled(status);
+          return;
+        }
+      } catch (error) {
+        if (!pollOwner.signal.aborted) {
+          this.chatGptError = safeError(error);
+          this.changed();
+        }
+      } finally {
+        this.owner.signal.removeEventListener("abort", onOwnerAbort);
+        if (this.chatGptPollOwner === pollOwner) this.chatGptPollOwner = undefined;
+      }
+    });
+  }
+
+  private async handleChatGptLoginSettled(status: ChatGptLoginFlowStatus): Promise<void> {
+    this.stopChatGptPolling();
+    this.chatGptActiveFlow = undefined;
+    if (status.status === "completed") {
+      const label = status.accountSummary?.email || status.account;
+      this.chatGptError = "";
+      this.chatGptNotice = { key: "chatGptSignInCompleted", args: [label] };
+      await Promise.all([
+        this.refreshChatGptAccounts(),
+        this.refreshProfiles(),
+        this.refreshSources(),
+      ]);
+      if (this.modelSources.includes("chatgpt")) {
+        void this.discoverModels("chatgpt");
+      }
+    } else if (status.status !== "cancelled") {
+      this.chatGptError = status.errorDetail || status.errorCode || "Sign-in did not complete.";
+    }
+    this.changed();
+  }
+
+  private async submitChatGptCallback(flowId: string, callbackUrl: string): Promise<void> {
+    if (!this.connection) return;
+    this.chatGptBusy = true;
+    this.chatGptError = "";
+    this.changed();
+    try {
+      const status = await this.connection.request<ChatGptLoginFlowStatus>(
+        `/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}/callback`,
+        this.owner.signal,
+        "POST",
+        { callbackUrl },
+      );
+      this.chatGptBusy = false;
+      await this.handleChatGptLoginSettled(status);
+    } catch (error) {
+      this.chatGptBusy = false;
+      this.chatGptError = safeError(error);
+      this.changed();
+    }
+  }
+
+  private async cancelChatGptLogin(flowId: string): Promise<void> {
+    this.stopChatGptPolling();
+    this.chatGptActiveFlow = undefined;
+    this.changed();
+    if (!this.connection) return;
+    try {
+      await this.connection.request<void>(
+        `/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}`,
+        this.owner.signal,
+        "DELETE",
+      );
+    } catch {
+      // Best-effort cancellation on the server.
+    }
+  }
+
+  private async logoutChatGpt(account: string): Promise<void> {
+    if (!this.connection) return;
+    this.stopChatGptPolling();
+    this.chatGptBusy = true;
+    this.chatGptError = "";
+    this.chatGptNotice = "";
+    this.changed();
+    try {
+      await this.connection.request<void>(
+        `/v1/auth/chatgpt/accounts/${encodeURIComponent(account)}`,
+        this.owner.signal,
+        "DELETE",
+      );
+      this.chatGptActiveFlow = undefined;
+      this.chatGptNotice = { key: "chatGptSignOutCompleted", args: [account] };
+      await Promise.all([
+        this.refreshChatGptAccounts(),
+        this.refreshProfiles(),
+        this.refreshSources(),
+      ]);
+    } catch (error) {
+      this.chatGptError = safeError(error);
+    } finally {
+      this.chatGptBusy = false;
+      this.changed();
     }
   }
 
@@ -1098,6 +1292,40 @@ export class BrowserApplication {
         motion: this.motion,
         onMotion: this.setMotion,
       },
+      chatGptAuth: this.connection
+        ? {
+          disabled,
+          busy: this.chatGptBusy,
+          storageBackend: this.chatGptStorageBackend,
+          isNativeProtected: this.chatGptNativeProtected,
+          accounts: this.chatGptAccounts,
+          activeFlow: this.chatGptActiveFlow,
+          notice: this.chatGptNotice || undefined,
+          error: this.chatGptError || undefined,
+          onStartLogin: (mode: "pkce" | "device", account?: string) =>
+            this.act(() => this.startChatGptLogin(mode, account)),
+          onCancelLogin: (flowId: string) => this.act(() => this.cancelChatGptLogin(flowId)),
+          onSubmitCallback: (flowId: string, callbackUrl: string) =>
+            this.act(() => this.submitChatGptCallback(flowId, callbackUrl)),
+          onLogout: (account: string) => this.act(() => this.logoutChatGpt(account)),
+          onRefresh: () => this.act(() => this.refreshChatGptAccounts()),
+        }
+        : undefined,
+      chatGptOnboarding: this.connection &&
+          this.page === "conversation" &&
+          this.profiles.length === 0 &&
+          !this.chatGptAccounts.some((account) => account.signedIn && !account.needsReauth)
+        ? {
+          busy: this.chatGptBusy,
+          onSignIn: () => {
+            this.act(async () => {
+              await this.navigate("/ui/settings");
+              await this.startChatGptLogin("pkce");
+            });
+          },
+          onOpenSettings: () => void this.navigate("/ui/settings"),
+        }
+        : undefined,
       sessionSettings: state
         ? {
           interaction: state.interaction,

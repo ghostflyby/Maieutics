@@ -1109,6 +1109,12 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendEndpointProbeRequest))]
 [JsonSerializable(typeof(FrontendEndpointProbe))]
 [JsonSerializable(typeof(FrontendEndpointProbe[]))]
+[JsonSerializable(typeof(FrontendChatGptAccount))]
+[JsonSerializable(typeof(FrontendChatGptAccountsResponse))]
+[JsonSerializable(typeof(FrontendChatGptLoginRequest))]
+[JsonSerializable(typeof(FrontendChatGptLoginStartResponse))]
+[JsonSerializable(typeof(FrontendChatGptLoginFlowStatus))]
+[JsonSerializable(typeof(FrontendChatGptManualCallbackRequest))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(FrontendStatusResponse))]
 [JsonSerializable(typeof(FrontendInputAnswer))]
@@ -1169,3 +1175,43 @@ internal sealed record FrontendPluginFormPublished(
     [property: JsonPropertyName("pluginId")]
     string PluginId,
     [property: JsonPropertyName("commId")] string CommId);
+
+internal sealed record FrontendChatGptAccount(
+    string Account,
+    bool SignedIn,
+    bool NeedsReauth,
+    string? AccountId,
+    string? Email,
+    string? PlanType,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset UpdatedAt);
+
+internal sealed record FrontendChatGptAccountsResponse(
+    string StorageBackend,
+    bool IsNativeProtected,
+    FrontendChatGptAccount[] Accounts);
+
+internal sealed record FrontendChatGptLoginRequest(
+    string? Account = null,
+    string? Mode = null);
+
+internal sealed record FrontendChatGptLoginStartResponse(
+    string FlowId,
+    string Account,
+    string Mode,
+    string? AuthorizeUrl,
+    string? VerificationUrl,
+    string? UserCode,
+    DateTimeOffset ExpiresAt);
+
+internal sealed record FrontendChatGptLoginFlowStatus(
+    string FlowId,
+    string Account,
+    string Mode,
+    string Status,
+    string? ErrorCode,
+    string? ErrorDetail,
+    FrontendChatGptAccount? AccountSummary,
+    DateTimeOffset ExpiresAt);
+
+internal sealed record FrontendChatGptManualCallbackRequest(string CallbackUrl);

@@ -1,0 +1,419 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Maieutics.Agent;
+using Maieutics.Commands;
+using Maieutics.Configuration;
+using Maieutics.Frontend;
+using Maieutics.Plugins;
+using Maieutics.Providers;
+using Maieutics.Providers.ChatGpt;
+using Maieutics.Secrets;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace Maieutics.Product.Tests;
+
+public sealed class ChatGptSubscriptionTests
+{
+    [Fact(Timeout = 15_000)]
+    public async Task PkceLoginPersistsTokensInSecretStoreAndMetadataSeparately()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var secrets = new InMemorySecretStore();
+            var metadataPath = Path.Combine(tempDir, "credentials", "chatgpt-accounts.json");
+            var metadata = new ChatGptAccountMetadataStore(metadataPath);
+            var loopback = new FakeLoopbackListenerFactory();
+            var jwt = BuildTestJwt("acct-workspace-42", "user@example.com", "plus", DateTimeOffset.UtcNow.AddHours(1));
+            var oauthHandler = new StubHttpMessageHandler((req, _) =>
+            {
+                Assert.Equal("/oauth/token", req.RequestUri?.AbsolutePath);
+                return Task.FromResult(JsonResponse(
+                    $"{{\"access_token\":\"{jwt}\",\"refresh_token\":\"ref-1\",\"expires_in\":3600}}"));
+            });
+
+            await using var auth = new ChatGptAuthService(
+                secrets,
+                metadata,
+                oauthHttpClient: new HttpClient(oauthHandler),
+                loopbackFactory: loopback);
+
+            var started = await auth.StartLoginAsync("default", ChatGptLoginMode.Pkce, TestContext.Current.CancellationToken);
+            Assert.Equal("pkce", started.Mode);
+            Assert.NotNull(started.AuthorizeUrl);
+
+            var query = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(started.AuthorizeUrl).Query);
+            var state = query["state"];
+            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var sub = auth.RegisterAccountsChanged(() => completed.TrySetResult());
+
+            loopback.Deliver("auth-code-123", state);
+            await completed.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+            var status = auth.GetLoginFlowStatus(started.FlowId);
+            Assert.NotNull(status);
+            Assert.Equal("completed", status.Status);
+            Assert.Equal("user@example.com", status.AccountSummary?.Email);
+            Assert.Equal("plus", status.AccountSummary?.PlanType);
+            Assert.Equal("acct-workspace-42", status.AccountSummary?.AccountId);
+
+            // Secrets live in ISecretStore and must never appear in the metadata file.
+            var storedSecret = await secrets.TryGetAsync(new SecretKey("chatgpt", "default"), TestContext.Current.CancellationToken);
+            Assert.NotNull(storedSecret);
+            var metadataJson = await File.ReadAllTextAsync(metadataPath, TestContext.Current.CancellationToken);
+            Assert.DoesNotContain("ref-1", metadataJson, StringComparison.Ordinal);
+            Assert.DoesNotContain(jwt, metadataJson, StringComparison.Ordinal);
+            Assert.Contains("user@example.com", metadataJson, StringComparison.Ordinal);
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task ConcurrentTokenRefreshRunsSingleFlightAndPersistsRotatedToken()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var secrets = new InMemorySecretStore();
+            var metadata = new ChatGptAccountMetadataStore(Path.Combine(tempDir, "chatgpt-accounts.json"));
+            var expiredJwt = BuildTestJwt("acct-1", "a@example.com", "pro", DateTimeOffset.UtcNow.AddMinutes(-10));
+            var freshJwt = BuildTestJwt("acct-1", "a@example.com", "pro", DateTimeOffset.UtcNow.AddHours(2));
+            var initialSecret = JsonSerializer.SerializeToUtf8Bytes(
+                new ChatGptTokenSecret(expiredJwt, "ref-old", null, DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds()),
+                ChatGptJsonContext.Default.ChatGptTokenSecret);
+            await secrets.SetAsync(new SecretKey("chatgpt", "default"), initialSecret, TestContext.Current.CancellationToken);
+
+            var refreshCalls = 0;
+            var releaseRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var refreshEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var oauthHandler = new StubHttpMessageHandler(async (_, ct) =>
+            {
+                Interlocked.Increment(ref refreshCalls);
+                refreshEntered.TrySetResult();
+                await releaseRefresh.Task.WaitAsync(ct);
+                return JsonResponse(
+                    $"{{\"access_token\":\"{freshJwt}\",\"refresh_token\":\"ref-rotated\",\"expires_in\":7200}}");
+            });
+
+            await using var auth = new ChatGptAuthService(
+                secrets,
+                metadata,
+                oauthHttpClient: new HttpClient(oauthHandler));
+
+            var tasks = Enumerable.Range(0, 6)
+                .Select(_ => auth.AcquireAccessTokenAsync("default", null, TestContext.Current.CancellationToken))
+                .ToArray();
+            await refreshEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
+            releaseRefresh.SetResult();
+
+            var resolved = await Task.WhenAll(tasks);
+            Assert.Equal(1, Volatile.Read(ref refreshCalls));
+            Assert.All(resolved, token => Assert.Equal(freshJwt, token.AccessToken));
+
+            var persistedBytes = await secrets.TryGetAsync(new SecretKey("chatgpt", "default"), TestContext.Current.CancellationToken);
+            Assert.NotNull(persistedBytes);
+            var persisted = JsonSerializer.Deserialize(persistedBytes, ChatGptJsonContext.Default.ChatGptTokenSecret);
+            Assert.Equal("ref-rotated", persisted?.RefreshToken);
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task ResponsesClientAggregatesNonStreamingCallsNormalizesBodyAndRetriesOn401()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var secrets = new InMemorySecretStore();
+            var metadata = new ChatGptAccountMetadataStore(Path.Combine(tempDir, "chatgpt-accounts.json"));
+            var firstJwt = BuildTestJwt("ws-99", "dev@example.com", "plus", DateTimeOffset.UtcNow.AddHours(1));
+            var secondJwt = BuildTestJwt("ws-99", "dev@example.com", "plus", DateTimeOffset.UtcNow.AddHours(2));
+            await secrets.SetAsync(
+                new SecretKey("chatgpt", "default"),
+                JsonSerializer.SerializeToUtf8Bytes(
+                    new ChatGptTokenSecret(firstJwt, "ref-1", null, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()),
+                    ChatGptJsonContext.Default.ChatGptTokenSecret),
+                TestContext.Current.CancellationToken);
+
+            var oauthHandler = new StubHttpMessageHandler((_, _) =>
+                Task.FromResult(JsonResponse(
+                    $"{{\"access_token\":\"{secondJwt}\",\"refresh_token\":\"ref-2\",\"expires_in\":7200}}")));
+
+            var seenAuthHeaders = new List<string>();
+            string? capturedBody = null;
+            string? capturedAccountHeader = null;
+            string? capturedOriginator = null;
+            var backendCalls = 0;
+
+            var backendHandler = new StubHttpMessageHandler(async (request, ct) =>
+            {
+                var attempt = Interlocked.Increment(ref backendCalls);
+                seenAuthHeaders.Add(request.Headers.Authorization?.ToString() ?? string.Empty);
+                capturedAccountHeader = request.Headers.TryGetValues("ChatGPT-Account-ID", out var acct)
+                    ? acct.FirstOrDefault()
+                    : null;
+                capturedOriginator = request.Headers.TryGetValues("originator", out var orig)
+                    ? orig.FirstOrDefault()
+                    : null;
+                capturedBody = request.Content is null
+                    ? null
+                    : await request.Content.ReadAsStringAsync(ct);
+
+                if (attempt == 1)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                    {
+                        Content = new StringContent("{\"error\":{\"code\":\"token_expired\"}}", Encoding.UTF8, "application/json")
+                    };
+                }
+
+                var sse =
+                    "event: response.created\n" +
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":\"gpt-5.3-codex\",\"output\":[]}}\n\n" +
+                    "event: response.output_text.delta\n" +
+                    "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"Hello from ChatGPT\"}\n\n" +
+                    "event: response.completed\n" +
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-5.3-codex\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello from ChatGPT\",\"annotations\":[]}]}]}}\n\n";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+                };
+            });
+
+            await using var auth = new ChatGptAuthService(
+                secrets,
+                metadata,
+                oauthHttpClient: new HttpClient(oauthHandler));
+
+            var factory = new ChatGptChatClientFactory(auth, innerHandlerFactory: () => backendHandler);
+            var source = factory.CreateSynthetic("default");
+            using var client = source.Create("gpt-5.3-codex", ["ApplyPatch"]);
+
+            // Non-streaming GetResponseAsync (used by compaction) must stream underneath.
+            var response = await client.GetResponseAsync(
+                [new ChatMessage(ChatRole.System, "System rule."), new ChatMessage(ChatRole.User, "Hi")],
+                new ChatOptions { MaxOutputTokens = 200 },
+                TestContext.Current.CancellationToken);
+
+            Assert.Equal("Hello from ChatGPT", response.Text);
+            Assert.Equal(2, backendCalls);
+            Assert.Equal($"Bearer {firstJwt}", seenAuthHeaders[0]);
+            Assert.Equal($"Bearer {secondJwt}", seenAuthHeaders[1]);
+            Assert.Equal("ws-99", capturedAccountHeader);
+            Assert.Equal("maieutics", capturedOriginator);
+
+            Assert.NotNull(capturedBody);
+            using var doc = JsonDocument.Parse(capturedBody);
+            var root = doc.RootElement;
+            Assert.False(root.GetProperty("store").GetBoolean());
+            Assert.True(root.GetProperty("stream").GetBoolean());
+            Assert.Equal("System rule.", root.GetProperty("instructions").GetString());
+            Assert.False(root.TryGetProperty("max_output_tokens", out _));
+            Assert.Contains("reasoning.encrypted_content", root.GetProperty("include").EnumerateArray().Select(static e => e.GetString()));
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task ZeroConfigRuntimeActivatesChatGptSourceAndDefaultProfileOnLogin()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var secrets = new InMemorySecretStore();
+            var metadata = new ChatGptAccountMetadataStore(Path.Combine(tempDir, "chatgpt-accounts.json"));
+            var loopback = new FakeLoopbackListenerFactory();
+            var jwt = BuildTestJwt("acct-zero", "zero@example.com", "plus", DateTimeOffset.UtcNow.AddHours(1));
+            var oauthHandler = new StubHttpMessageHandler((_, _) =>
+                Task.FromResult(JsonResponse(
+                    $"{{\"access_token\":\"{jwt}\",\"refresh_token\":\"ref-zero\",\"expires_in\":3600}}")));
+
+            await using var auth = new ChatGptAuthService(
+                secrets,
+                metadata,
+                oauthHttpClient: new HttpClient(oauthHandler),
+                loopbackFactory: loopback);
+
+            var workspaceDir = Path.Combine(tempDir, "workspace");
+            var configPath = Path.Combine(tempDir, "maieutics.json");
+            Directory.CreateDirectory(workspaceDir);
+            await File.WriteAllTextAsync(
+                configPath,
+                "{\"Maieutics\":{\"Workspace\":{\"Root\":" + JsonSerializer.Serialize(workspaceDir) + "}}}",
+                TestContext.Current.CancellationToken);
+
+            var builder = MaieuticsHost.CreateApplicationBuilder(
+            [
+                "--config", configPath,
+                $"--Maieutics:DataRoot={tempDir}",
+                "--Maieutics:Secrets:Backend=file",
+                "--Maieutics:Agent:Persistence:Enabled=false"
+            ]);
+            builder.Services.Replace(ServiceDescriptor.Singleton<ISecretStore>(secrets));
+            builder.Services.Replace(ServiceDescriptor.Singleton(auth));
+
+            await using var app = builder.Build();
+            var runtime = app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+            var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
+            await runtime.InitializeAsync(pluginHosts, TestContext.Current.CancellationToken);
+
+            // Initially zero-config has no profiles or sources.
+            Assert.Empty(runtime.GetModelSourceIds());
+            Assert.Empty(runtime.GetModelProfileSelection().Profiles);
+
+            var started = await auth.StartLoginAsync("default", ChatGptLoginMode.Pkce, TestContext.Current.CancellationToken);
+            Assert.NotNull(started.AuthorizeUrl);
+            var state = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(started.AuthorizeUrl).Query)["state"];
+            var reloadSignal = runtime.ObserveProfileChanges();
+            loopback.Deliver("code-zero", state);
+            await reloadSignal.WaitAsync(TestContext.Current.CancellationToken);
+
+            Assert.Contains("chatgpt", runtime.GetModelSourceIds());
+            var catalog = runtime.GetModelProfileSelection();
+            Assert.Equal("chatgpt", catalog.DefaultProfileId);
+            Assert.Contains(catalog.Profiles, profile =>
+                profile.Id == "chatgpt" &&
+                profile.Provider == ChatGptProtocol.ProviderName &&
+                profile.Model == ChatGptProtocol.DefaultModel);
+
+            // Logout removes the synthetic source and profile cleanly.
+            var logoutReload = runtime.ObserveProfileChanges();
+            Assert.True(await auth.LogoutAsync("default", TestContext.Current.CancellationToken));
+            await logoutReload.WaitAsync(TestContext.Current.CancellationToken);
+
+            Assert.Empty(runtime.GetModelSourceIds());
+            Assert.Empty(runtime.GetModelProfileSelection().Profiles);
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task CapabilityRegistryPricingAndAuthCommandsWorkEndToEnd()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var secrets = new InMemorySecretStore();
+            var metadata = new ChatGptAccountMetadataStore(Path.Combine(tempDir, "chatgpt-accounts.json"));
+            await using var auth = new ChatGptAuthService(secrets, metadata);
+
+            var registry = CapabilityRegistry.Create(new ConfigurationBuilder().Build());
+            var source = new ChatGptChatClientFactory(auth).CreateSynthetic("default");
+            var resolution = registry.Resolve(source, ChatGptProtocol.DefaultModel);
+            Assert.True(resolution.KnownVendor);
+            Assert.Equal("chatgpt-subscription", resolution.VendorId);
+            Assert.Contains("ApplyPatch", resolution.Effective);
+            Assert.Contains("WebSearch", resolution.Effective);
+            Assert.DoesNotContain("FileSearch", resolution.Effective);
+            Assert.DoesNotContain("CodeInterpreter", resolution.Effective);
+
+            // Subscription provider does not estimate API USD cost.
+            var usage = new AgentTurnUsage(10_000, 2_000, 12_000, 0, 0, 0);
+            Assert.Null(ModelPricing.Estimate("gpt-5", usage, ChatGptProtocol.ProviderName));
+            Assert.NotNull(ModelPricing.Estimate("gpt-5", usage, "OpenAI"));
+
+            // Command language completion and execution.
+            var completion = MaieuticsCommandLanguage.Complete("/au", 3, [], [], []);
+            Assert.Contains("%auth", completion.Matches);
+
+            var executor = new MaieuticsCommandExecutor(
+                sessionManager: null,
+                runtimeConfiguration: null,
+                workspace: null,
+                statusProvider: null,
+                mcpController: null,
+                chatGptAuth: auth);
+            var statusAnswer = await executor.ExecuteAsync("%auth status", null, TestContext.Current.CancellationToken);
+            Assert.Contains("in-memory", statusAnswer.Markdown);
+            Assert.Contains("No ChatGPT subscription accounts are signed in", statusAnswer.Markdown);
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    private static string BuildTestJwt(string accountId, string email, string planType, DateTimeOffset expiresAt)
+    {
+        var header = ChatGptJwtClaims.Base64UrlEncode("{\"alg\":\"none\",\"typ\":\"JWT\"}"u8);
+        var payloadJson =
+            $"{{\"email\":\"{email}\",\"exp\":{expiresAt.ToUnixTimeSeconds()}," +
+            $"\"https://api.openai.com/auth\":{{\"chatgpt_account_id\":\"{accountId}\",\"chatgpt_plan_type\":\"{planType}\"}}}}";
+        var payload = ChatGptJwtClaims.Base64UrlEncode(Encoding.UTF8.GetBytes(payloadJson));
+        return $"{header}.{payload}.sig";
+    }
+
+    private static HttpResponseMessage JsonResponse(string json) =>
+        new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+
+    private static string CreateTempDir()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"maieutics-chatgpt-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void CleanupDir(string path)
+    {
+        if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+    }
+
+    private sealed class StubHttpMessageHandler(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
+    }
+
+    private sealed class FakeLoopbackListenerFactory : IChatGptLoopbackListenerFactory
+    {
+        private readonly TaskCompletionSource<ChatGptLoopbackCallbackResult> _callback =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IChatGptLoopbackListener Start(int port, string path) =>
+            new FakeListener(new Uri($"http://localhost:{port}{path}"), _callback);
+
+        public void Deliver(string code, string state)
+        {
+            _callback.TrySetResult(new ChatGptLoopbackCallbackResult(
+                code,
+                state,
+                Error: null,
+                ErrorDescription: null,
+                RespondAsync: (_, _) => Task.CompletedTask));
+        }
+
+        private sealed class FakeListener(
+            Uri redirectUri,
+            TaskCompletionSource<ChatGptLoopbackCallbackResult> callback) : IChatGptLoopbackListener
+        {
+            public Uri RedirectUri { get; } = redirectUri;
+
+            public Task<ChatGptLoopbackCallbackResult> WaitForCallbackAsync(CancellationToken cancellationToken) =>
+                callback.Task.WaitAsync(cancellationToken);
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+}

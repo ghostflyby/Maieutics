@@ -13,6 +13,7 @@ import AppearanceSettings from "./AppearanceSettings.vue";
 import AuthorizationView from "./AuthorizationView.vue";
 import BranchActionDialog from "./BranchActionDialog.vue";
 import BrowserShell from "./BrowserShell.vue";
+import ChatGptAuthCard from "./ChatGptAuthCard.vue";
 import ComposerActions from "./ComposerActions.vue";
 import ConnectionInfo from "./ConnectionInfo.vue";
 import ConnectionNotice from "./ConnectionNotice.vue";
@@ -164,6 +165,21 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
         <p v-if="model.noticeText" role="status" class="mweb-notice-banner">
           {{ model.noticeText }}
         </p>
+        <p v-if="model.chatGptOnboarding" role="status"
+          class="mweb-plugin-banner mweb-chatgpt-onboarding">
+          <span>{{ t("chatGptOnboardingText") }}</span>
+          <button
+            type="button"
+            class="mweb-primary"
+            :disabled="model.chatGptOnboarding.busy"
+            @click="model.chatGptOnboarding.onSignIn"
+          >
+            {{ t("chatGptSignInBrowser") }}
+          </button>
+          <button type="button" class="mweb-ghost" @click="model.chatGptOnboarding.onOpenSettings">
+            {{ t("openSettings") }}
+          </button>
+        </p>
         <p v-if="model.pluginNotice" role="status" class="mweb-plugin-banner">
           <span>{{ t("pendingPluginApprovals", model.pluginNotice.count) }}</span>
           <button type="button" class="mweb-ghost" @click="model.pluginNotice.onReview">
@@ -189,6 +205,11 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
         :aria-label="t('settingsPage')"
       >
         <AppearanceSettings :localize="model.localize" :model="model.appearance" />
+        <ChatGptAuthCard
+          v-if="model.chatGptAuth"
+          :localize="model.localize"
+          :model="model.chatGptAuth"
+        />
         <SessionSettings
           v-if="model.sessionSettings"
           :localize="model.localize"

@@ -14,6 +14,7 @@ import type {
   AppearanceModel,
   ArtifactListModel,
   ArtifactPreviewModel,
+  ChatGptAuthModel,
   ConnectionModel,
   HeaderModel,
   QueueModel,
@@ -178,6 +179,12 @@ export interface BrowserConnectedShellModel {
   readonly noticeText?: string;
   readonly onAllowUncertainSubmission?: () => void;
   readonly appearance: AppearanceModel;
+  readonly chatGptAuth?: ChatGptAuthModel;
+  readonly chatGptOnboarding?: {
+    readonly busy: boolean;
+    readonly onSignIn: () => void;
+    readonly onOpenSettings: () => void;
+  };
   readonly sessionSettings?: SettingsModel;
   readonly connectionInfo: {
     readonly workspace: string;

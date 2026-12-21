@@ -45,6 +45,9 @@ public sealed class MaieuticsOptions
     /// <summary>Session-title generation configuration.</summary>
     public MaieuticsSessionTitleOptions SessionTitle { get; set; } = new();
 
+    /// <summary>Platform secret storage configuration.</summary>
+    public MaieuticsSecretsOptions Secrets { get; set; } = new();
+
     internal void ValidateCommon()
     {
         Agent.Validate();
@@ -55,6 +58,7 @@ public sealed class MaieuticsOptions
         Plugins.Validate();
         Compaction.Validate();
         SessionTitle.Validate();
+        Secrets.Validate();
     }
 }
 
@@ -68,6 +72,31 @@ public sealed class MaieuticsSessionTitleOptions
     {
         if (Provider is not null && string.IsNullOrWhiteSpace(Provider))
             throw new ArgumentException("SessionTitle.Provider must not be blank when supplied.");
+    }
+}
+
+/// <summary>Platform secret-storage configuration (<c>Maieutics:Secrets</c>).</summary>
+public sealed class MaieuticsSecretsOptions
+{
+    /// <summary>Selects the backend: <c>auto</c> (platform-native with Linux headless fallback),
+    /// <c>native</c> (require OS keychain/DPAPI/Secret Service), or <c>file</c> (mode-0600 file).</summary>
+    public string Backend { get; set; } = "auto";
+
+    /// <summary>Allows falling back to mode-0600 files when no OS secret service is available
+    /// (for example headless Linux containers or SSH sessions without D-Bus).</summary>
+    public bool AllowFileFallback { get; set; } = true;
+
+    internal string NormalizedBackend => string.IsNullOrWhiteSpace(Backend)
+        ? "auto"
+        : Backend.Trim().ToLowerInvariant();
+
+    internal void Validate()
+    {
+        var normalized = NormalizedBackend;
+        if (normalized is not ("auto" or "native" or "file"))
+            throw new ArgumentException(
+                "Secrets.Backend must be 'auto', 'native', or 'file'.",
+                nameof(Backend));
     }
 }
 

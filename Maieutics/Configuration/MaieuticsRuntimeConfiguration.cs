@@ -12,6 +12,7 @@ using Maieutics.Permissions;
 using Maieutics.Plugins;
 using Maieutics.Prompts;
 using Maieutics.Providers;
+using Maieutics.Providers.ChatGpt;
 using Maieutics.Providers.Plugins;
 using Maieutics.Providers.Probing;
 using Maieutics.Web;
@@ -67,6 +68,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
     private RuntimeSnapshot? _current;
     private int _disposed;
     private IDisposable? _fileErrorSubscription;
+    private IDisposable? _chatGptAuthSubscription;
     private Task? _initialization;
     private MaieuticsConfigurationReloadInfo? _lastReload;
     private long _reloadAttempt;
@@ -91,6 +93,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     private readonly PermissionOverrideRegistry? _permissionOverrides;
     private readonly EndpointProbeStore? _endpointProbes;
+    private readonly ChatGptAuthService? _chatGptAuth;
 
     /// <summary>The approval gate and policy every run profile carries, or null when the
     /// composition root supplied none (tests, headless embeddings). Null preserves the
@@ -118,7 +121,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         IAgentToolApprovalGate? toolApprovalGate = null,
         AgentToolApprovalMemory? toolApprovalMemory = null,
         EndpointProbeStore? endpointProbes = null,
-        Frontend.ToolApprovalWaitTimeout? toolApprovalWaitTimeout = null)
+        Frontend.ToolApprovalWaitTimeout? toolApprovalWaitTimeout = null,
+        ChatGptAuthService? chatGptAuth = null)
     {
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         _configurationFile = configurationFile ?? throw new ArgumentNullException(nameof(configurationFile));
@@ -126,6 +130,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _permissionOverrides = permissionOverrides;
         _endpointProbes = endpointProbes;
+        _chatGptAuth = chatGptAuth;
         _factories = CreateFactoryRegistry(factories);
         _builtInTools = builtInTools ?? throw new ArgumentNullException(nameof(builtInTools));
         _terminalFunctions = terminalFunctions ?? throw new ArgumentNullException(nameof(terminalFunctions));
@@ -221,6 +226,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
         _reloadSubscription?.Dispose();
         _fileErrorSubscription?.Dispose();
+        _chatGptAuthSubscription?.Dispose();
         lock (_gate)
         {
             _reloadSignals.Writer.TryComplete();
@@ -1318,6 +1324,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             if (_reloadSubscription is not null) return;
 
             _fileErrorSubscription = _fileErrors.RegisterSignal(SignalReload);
+            _chatGptAuthSubscription = _chatGptAuth?.RegisterAccountsChanged(OnChatGptAuthChanged);
             _reloadSubscription = ChangeToken.OnChange(_configuration.GetReloadToken, SignalReload);
             _reloadLoop = Task.Run(ProcessReloadsAsync);
             SignalReload();
@@ -1687,13 +1694,16 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
         if (!hasNewSchema && !hasLegacySchema)
         {
-            var pluginSources = new Dictionary<string, BoundSource>(StringComparer.OrdinalIgnoreCase);
-            AddPluginModelProviderSources(pluginSources);
+            var syntheticSources = new Dictionary<string, BoundSource>(StringComparer.OrdinalIgnoreCase);
+            var syntheticProfiles = new List<CandidateProfile>();
+            var syntheticDefault = string.Empty;
+            AddPluginModelProviderSources(syntheticSources);
+            AddChatGptSubscriptionSources(syntheticSources, syntheticProfiles, ref syntheticDefault, allowDefaultProfile: true);
             return CreateCandidate(
                 options,
-                string.Empty,
-                [],
-                pluginSources.Values.ToArray(),
+                syntheticDefault,
+                syntheticProfiles,
+                syntheticSources.Values.ToArray(),
                 capabilityRegistry,
                 appPermissionsDefaults,
                 workspacePermissionsProfile);
@@ -1728,6 +1738,9 @@ internal sealed class MaieuticsRuntimeConfiguration :
         }
 
         AddPluginModelProviderSources(sources);
+        var syntheticProfiles = new List<CandidateProfile>();
+        var unusedDefault = string.Empty;
+        AddChatGptSubscriptionSources(sources, syntheticProfiles, ref unusedDefault, allowDefaultProfile: false);
         if (sources.Count == 0) throw new InvalidOperationException("At least one model source must be configured.");
 
         var profiles = new List<CandidateProfile>();
@@ -1783,14 +1796,21 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 throw new InvalidOperationException(
                     $"Default model profile '{options.DefaultProfile}' does not exist.");
 
+            var zeroConfigDefault = syntheticProfiles.Count > 0 ? syntheticProfiles[0].Id : string.Empty;
             return CreateCandidate(
                 options,
-                string.Empty,
-                profiles,
+                zeroConfigDefault,
+                syntheticProfiles,
                 sources.Values.ToArray(),
                 capabilityRegistry,
                 appPermissionsDefaults,
                 workspacePermissionsProfile);
+        }
+
+        foreach (var synthetic in syntheticProfiles)
+        {
+            if (profileIds.Add(synthetic.Id))
+                profiles.Add(synthetic);
         }
 
         var defaultProfileId = ValidateIdentifier(options.DefaultProfile, "profile");
@@ -1843,6 +1863,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             ContextWindow: null);
         var sources = new List<BoundSource> { new(sourceId, source) };
         AddPluginModelProviderSources(sources);
+        AddChatGptSubscriptionSources(sources);
         return CreateCandidate(
             options,
             profileId,
@@ -1900,6 +1921,91 @@ internal sealed class MaieuticsRuntimeConfiguration :
     {
         var map = sources.ToDictionary(static source => source.Id, StringComparer.OrdinalIgnoreCase);
         AddPluginModelProviderSources(map);
+        sources.Clear();
+        sources.AddRange(map.Values);
+    }
+
+    private void OnChatGptAuthChanged()
+    {
+        foreach (var key in _discoveryCache.Keys)
+        {
+            if (_discoveryCache.TryGetValue(key, out var cached) &&
+                string.Equals(cached.Result.Provider, ChatGptProtocol.ProviderName, StringComparison.OrdinalIgnoreCase))
+                _discoveryCache.TryRemove(key, out _);
+        }
+
+        SignalReload();
+    }
+
+    /// <summary>Injects zero-config synthetic sources for signed-in ChatGPT subscription accounts
+    /// not already bound by an explicit configuration source, and synthesizes a ready-to-use
+    /// <c>chatgpt</c> profile so signing in makes models usable immediately without editing
+    /// <c>maieutics.json</c>.</summary>
+    private void AddChatGptSubscriptionSources(
+        Dictionary<string, BoundSource> sources,
+        List<CandidateProfile> profiles,
+        ref string defaultProfileId,
+        bool allowDefaultProfile)
+    {
+        if (_chatGptAuth is null) return;
+        if (!_factories.TryGetValue(ChatGptProtocol.ProviderName, out var registeredFactory) ||
+            registeredFactory is not ChatGptChatClientFactory factory)
+            return;
+
+        var signedInAccounts = _chatGptAuth.ListSignedInAccountNames();
+        if (signedInAccounts.Count == 0) return;
+
+        var configuredAccounts = sources.Values
+            .Select(static bound => bound.Source)
+            .OfType<IChatGptModelSource>()
+            .Select(static source => source.Account)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var account in signedInAccounts)
+        {
+            if (configuredAccounts.Contains(account)) continue;
+            var sourceId = ChatGptProtocol.SyntheticSourceId(account);
+            if (sources.ContainsKey(sourceId)) continue;
+            sources.Add(sourceId, new BoundSource(sourceId, factory.CreateSynthetic(account)));
+        }
+
+        var primary = sources.TryGetValue(ChatGptProtocol.DefaultSyntheticSourceId, out var defaultSource) &&
+                      defaultSource.Source is IChatGptModelSource
+            ? defaultSource
+            : sources.Values.FirstOrDefault(bound =>
+                bound.Source is IChatGptModelSource chatGpt &&
+                signedInAccounts.Contains(chatGpt.Account, StringComparer.OrdinalIgnoreCase));
+        if (primary is null) return;
+
+        var profileId = ChatGptProtocol.DefaultSyntheticProfileId;
+        if (profiles.All(profile => !string.Equals(profile.Id, profileId, StringComparison.OrdinalIgnoreCase)))
+        {
+            var settings = ChatClientProfileSettings.Default;
+            profiles.Add(new CandidateProfile(
+                profileId,
+                primary.Id,
+                ChatGptProtocol.DefaultModel,
+                primary.Source,
+                settings,
+                new ProfileKey(
+                    NormalizeIdentifier(profileId),
+                    NormalizeIdentifier(primary.Id),
+                    primary.Source.ProviderName,
+                    primary.Source.ClientGenerationKey,
+                    ChatGptProtocol.DefaultModel,
+                    settings),
+                ContextWindow: 272_000));
+            if (allowDefaultProfile && string.IsNullOrWhiteSpace(defaultProfileId))
+                defaultProfileId = profileId;
+        }
+    }
+
+    private void AddChatGptSubscriptionSources(List<BoundSource> sources)
+    {
+        var map = sources.ToDictionary(static source => source.Id, StringComparer.OrdinalIgnoreCase);
+        var unusedProfiles = new List<CandidateProfile>();
+        var unusedDefault = string.Empty;
+        AddChatGptSubscriptionSources(map, unusedProfiles, ref unusedDefault, allowDefaultProfile: false);
         sources.Clear();
         sources.AddRange(map.Values);
     }

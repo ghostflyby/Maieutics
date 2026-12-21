@@ -210,6 +210,44 @@ export interface ModelIdentity {
   model: string;
 }
 
+export interface ChatGptAccount {
+  account: string;
+  signedIn: boolean;
+  needsReauth: boolean;
+  accountId?: string | null;
+  email?: string | null;
+  planType?: string | null;
+  expiresAt?: string | null;
+  updatedAt: string;
+}
+
+export interface ChatGptAccountsResponse {
+  storageBackend: string;
+  isNativeProtected: boolean;
+  accounts: readonly ChatGptAccount[];
+}
+
+export interface ChatGptLoginStart {
+  flowId: string;
+  account: string;
+  mode: "pkce" | "device";
+  authorizeUrl?: string | null;
+  verificationUrl?: string | null;
+  userCode?: string | null;
+  expiresAt: string;
+}
+
+export interface ChatGptLoginFlowStatus {
+  flowId: string;
+  account: string;
+  mode: "pkce" | "device";
+  status: "pending" | "completed" | "failed" | "cancelled" | "expired";
+  errorCode?: string | null;
+  errorDetail?: string | null;
+  accountSummary?: ChatGptAccount | null;
+  expiresAt: string;
+}
+
 /** One waiting item of the server-owned session turn queue. `text` and
  * `enqueuedAt` ride only the REST snapshot; `queue.updated` frames carry ids
  * alone. */

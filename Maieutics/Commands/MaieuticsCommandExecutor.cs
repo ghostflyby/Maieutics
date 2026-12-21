@@ -1241,10 +1241,17 @@ internal sealed class MaieuticsCommandExecutor(
                     "Usage: %auth logout chatgpt [account]");
 
             var account = arguments.Length == 5 ? arguments[4] : ChatGptProtocol.DefaultAccount;
-            var removed = await chatGptAuth.LogoutAsync(account, cancellationToken).ConfigureAwait(false);
-            return removed
-                ? $"Signed out ChatGPT subscription account {MarkdownText.CodeSpan(account)}."
-                : $"ChatGPT subscription account {MarkdownText.CodeSpan(account)} was not signed in.";
+            try
+            {
+                var removed = await chatGptAuth.LogoutAsync(account, cancellationToken).ConfigureAwait(false);
+                return removed
+                    ? $"Signed out ChatGPT subscription account {MarkdownText.CodeSpan(account)}."
+                    : $"ChatGPT subscription account {MarkdownText.CodeSpan(account)} was not signed in.";
+            }
+            catch (ChatGptAuthException exception)
+            {
+                throw new MaieuticsCommandException(MaieuticsCommandException.CommandError, exception.Message);
+            }
         }
 
         throw new MaieuticsCommandException(

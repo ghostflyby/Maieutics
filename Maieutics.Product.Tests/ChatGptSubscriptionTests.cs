@@ -625,6 +625,61 @@ public sealed class ChatGptSubscriptionTests
         }
     }
 
+    [Fact(Timeout = 15_000)]
+    public async Task LogoutFailsWithoutDeletingMetadataWhenOriginalSecretBackendDiffers()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var primarySecrets = new InMemorySecretStore();
+            var fallbackSecrets = new RestrictedFileSecretStore(Path.Combine(tempDir, "secrets"));
+            var metadataPath = Path.Combine(tempDir, "credentials", "chatgpt-accounts.json");
+            var loopback = new FakeLoopbackListenerFactory();
+            var jwt = BuildTestJwt("acct-backend", "backend@example.com", "plus", DateTimeOffset.UtcNow.AddHours(1));
+            var oauthHandler = new StubHttpMessageHandler((req, _) =>
+                Task.FromResult(req.RequestUri?.AbsolutePath == "/oauth/token"
+                    ? JsonResponse($"{{\"access_token\":\"{jwt}\",\"refresh_token\":\"ref-backend\",\"expires_in\":3600}}")
+                    : JsonResponse("{\"models\":[]}")));
+
+            // Sign in under primary backend ("in-memory").
+            await using (var primaryAuth = new ChatGptAuthService(
+                             primarySecrets,
+                             new ChatGptAccountMetadataStore(metadataPath),
+                             oauthHttpClient: new HttpClient(oauthHandler),
+                             loopbackFactory: loopback))
+            {
+                var started = await primaryAuth.StartLoginAsync("default", ChatGptLoginMode.Pkce, TestContext.Current.CancellationToken);
+                Assert.NotNull(started.AuthorizeUrl);
+                var state = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(started.AuthorizeUrl).Query)["state"];
+                loopback.Deliver("code-backend", state);
+                var settled = await primaryAuth.WaitForLoginFlowAsync(started.FlowId, TestContext.Current.CancellationToken);
+                Assert.Equal("completed", settled?.Status);
+            }
+
+            // Attempt logout from a process running on a different fallback backend ("restricted-file").
+            await using (var fallbackAuth = new ChatGptAuthService(
+                             fallbackSecrets,
+                             new ChatGptAccountMetadataStore(metadataPath)))
+            {
+                var exception = await Assert.ThrowsAsync<ChatGptAuthException>(async () =>
+                    await fallbackAuth.LogoutAsync("default", TestContext.Current.CancellationToken));
+                Assert.Equal("secret_backend_mismatch", exception.Code);
+
+                // Shared metadata must stay intact so the account is not falsely reported signed out.
+                var account = fallbackAuth.GetAccount("default");
+                Assert.NotNull(account);
+                Assert.True(account.SignedIn);
+            }
+
+            // Original secret still exists in the primary backend until signed out from that backend.
+            Assert.NotNull(await primarySecrets.TryGetAsync(new SecretKey("chatgpt", "default"), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
     private static string BuildTestJwt(string accountId, string email, string planType, DateTimeOffset expiresAt)
     {
         var header = ChatGptJwtClaims.Base64UrlEncode("{\"alg\":\"none\",\"typ\":\"JWT\"}"u8);

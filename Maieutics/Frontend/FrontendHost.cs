@@ -1088,6 +1088,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 await auth.LogoutAsync(account, context.RequestAborted).ConfigureAwait(false);
                 return Results.NoContent();
             }
+            catch (ChatGptAuthException exception)
+            {
+                throw new FrontendFailureException(exception.Code, exception.Message);
+            }
             catch (ArgumentException exception)
             {
                 throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);

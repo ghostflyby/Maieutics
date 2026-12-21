@@ -158,7 +158,8 @@ internal sealed record ChatGptAccountRecord(
     string? PlanType,
     long? ExpiresAtUnixSeconds,
     long UpdatedAtUnixSeconds,
-    ChatGptDiscoveredModel[]? Models = null);
+    ChatGptDiscoveredModel[]? Models = null,
+    string? StorageBackend = null);
 
 internal sealed record ChatGptAccountMetadataFile(
     int Version,

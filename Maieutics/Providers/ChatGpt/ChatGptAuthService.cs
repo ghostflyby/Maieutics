@@ -489,6 +489,20 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         try
         {
             IncrementLogoutEpoch(normalizedAccount);
+            var existingMeta = _metadata.TryGet(normalizedAccount);
+            if (existingMeta is { StorageBackend: { Length: > 0 } storedBackend } &&
+                !string.Equals(storedBackend, _secrets.BackendWireName, StringComparison.OrdinalIgnoreCase))
+            {
+                lock (_gate)
+                {
+                    _tokenCache.Remove(normalizedAccount);
+                }
+
+                throw new ChatGptAuthException(
+                    "secret_backend_mismatch",
+                    $"Cannot sign out ChatGPT account '{normalizedAccount}' because its credentials are stored in '{storedBackend}', which is unavailable in this process (active backend: '{_secrets.BackendWireName}').");
+            }
+
             var deletedSecret = await _secrets
                 .DeleteAsync(new SecretKey(ChatGptProtocol.SecretNamespace, normalizedAccount), cancellationToken)
                 .ConfigureAwait(false);
@@ -1090,7 +1104,8 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             PlanType: claims.PlanType ?? existingMeta?.PlanType,
             ExpiresAtUnixSeconds: expiresAt.ToUnixTimeSeconds(),
             UpdatedAtUnixSeconds: now.ToUnixTimeSeconds(),
-            Models: discoveredModels is { Length: > 0 } ? discoveredModels : existingMeta?.Models);
+            Models: discoveredModels is { Length: > 0 } ? discoveredModels : existingMeta?.Models,
+            StorageBackend: _secrets.BackendWireName);
         _metadata.Upsert(record);
         CommitCache(account, accessToken, record.AccountId, expiresAt);
         return record;

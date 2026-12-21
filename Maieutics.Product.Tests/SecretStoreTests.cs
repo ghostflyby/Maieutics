@@ -85,9 +85,15 @@ public sealed class SecretStoreTests
         {
             ISecretStore? store = null;
             if (OperatingSystem.IsMacOS())
+            {
+                if (!MacOsKeychainSecretStore.IsAvailable())
+                    Assert.Skip("macOS Keychain (SecurityServer) is unavailable in this test environment.");
                 store = new MacOsKeychainSecretStore(scope);
+            }
             else if (OperatingSystem.IsWindows())
+            {
                 store = new WindowsDpapiSecretStore(tempRoot, scope);
+            }
 
             if (store is null)
                 Assert.Skip("No macOS or Windows native secret store on this platform.");
@@ -105,11 +111,6 @@ public sealed class SecretStoreTests
 
                 Assert.True(await store.DeleteAsync(key, TestContext.Current.CancellationToken));
                 Assert.Null(await store.TryGetAsync(key, TestContext.Current.CancellationToken));
-            }
-            catch (SecretStoreException exception) when (OperatingSystem.IsMacOS() &&
-                                                         exception.Kind is SecretStoreFailureKind.AccessDenied or SecretStoreFailureKind.Unavailable)
-            {
-                Assert.Skip($"macOS Keychain is unavailable in this test environment: {exception.Message}");
             }
             finally
             {

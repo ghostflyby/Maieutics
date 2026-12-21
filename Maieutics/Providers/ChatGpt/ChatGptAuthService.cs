@@ -307,7 +307,29 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
     internal IReadOnlyList<ChatGptDiscoveredModel> GetCachedModels(string? account)
     {
         var normalized = NormalizeAccount(account);
-        return _metadata.TryGet(normalized)?.Models is { Length: > 0 } models ? models : [];
+        var record = _metadata.TryGet(normalized);
+        if (record is null || !record.SignedIn) return [];
+        if (record.StorageBackend is { Length: > 0 } storedBackend &&
+            !string.Equals(storedBackend, _secrets.BackendWireName, StringComparison.OrdinalIgnoreCase))
+        {
+            return [];
+        }
+
+        return record.Models is { Length: > 0 } models ? models : [];
+    }
+
+    internal string? GetCredentialRevision(string? account)
+    {
+        var normalized = NormalizeAccount(account);
+        var record = _metadata.TryGet(normalized);
+        if (record is null || !record.SignedIn) return null;
+        if (record.StorageBackend is { Length: > 0 } storedBackend &&
+            !string.Equals(storedBackend, _secrets.BackendWireName, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return string.IsNullOrWhiteSpace(record.CredentialRevision) ? "legacy" : record.CredentialRevision;
     }
 
     internal ChatGptDiscoveredModel? GetDefaultModel(string? account)
@@ -316,26 +338,45 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         return models.Count > 0 ? models[0] : null;
     }
 
-    internal void RecordDiscoveredModels(string? account, IReadOnlyList<ChatGptDiscoveredModel> models)
+    internal async Task<bool> RecordDiscoveredModelsAsync(
+        string? account,
+        IReadOnlyList<ChatGptDiscoveredModel> models,
+        string? expectedCredentialRevision,
+        long? expectedUpdatedAtUnixSeconds,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(models);
-        if (models.Count == 0) return;
+        if (models.Count == 0) return false;
 
         var normalized = NormalizeAccount(account);
-        var existing = _metadata.TryGet(normalized);
-        if (existing is null || !existing.SignedIn) return;
-
-        var previousDefault = existing.Models is { Length: > 0 } current ? current[0] : null;
         var next = models.ToArray();
-        var updated = existing with
+        var (accepted, defaultChanged) = await _metadata.ExecuteWithCrossProcessLockAsync(tx =>
         {
-            Models = next,
-            UpdatedAtUnixSeconds = _time.GetUtcNow().ToUnixTimeSeconds()
-        };
-        _metadata.Upsert(updated);
+            var existing = tx.TryGet(normalized);
+            if (existing is null || !existing.SignedIn)
+                return Task.FromResult((Accepted: false, DefaultChanged: false));
 
-        if (previousDefault != next[0])
+            if (existing.StorageBackend is { Length: > 0 } storedBackend &&
+                !string.Equals(storedBackend, _secrets.BackendWireName, StringComparison.OrdinalIgnoreCase))
+                return Task.FromResult((Accepted: false, DefaultChanged: false));
+
+            if (!MatchesCredentialRevision(existing, expectedCredentialRevision, expectedUpdatedAtUnixSeconds))
+                return Task.FromResult((Accepted: false, DefaultChanged: false));
+
+            var previousDefault = existing.Models is { Length: > 0 } current ? current[0] : null;
+            var updated = existing with
+            {
+                Models = next,
+                UpdatedAtUnixSeconds = _time.GetUtcNow().ToUnixTimeSeconds()
+            };
+            tx.Upsert(updated);
+            return Task.FromResult((Accepted: true, DefaultChanged: previousDefault != next[0]));
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (defaultChanged)
             NotifyAccountsChanged();
+
+        return accepted;
     }
 
     internal async Task<ChatGptLoginStartResult> StartLoginAsync(
@@ -490,18 +531,34 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         try
         {
             IncrementLogoutEpoch(normalizedAccount);
-            EnsureBackendOwnership(normalizedAccount, "sign out");
-
-            var deletedSecret = await _secrets
-                .DeleteAsync(new SecretKey(ChatGptProtocol.SecretNamespace, normalizedAccount), cancellationToken)
-                .ConfigureAwait(false);
-            lock (_gate)
+            try
             {
-                _tokenCache.Remove(normalizedAccount);
-            }
+                removed = await _metadata.ExecuteWithCrossProcessLockAsync(async tx =>
+                {
+                    EnsureBackendOwnership(normalizedAccount, "sign out", tx.TryGet(normalizedAccount));
+                    var deletedSecret = await _secrets
+                        .DeleteAsync(new SecretKey(ChatGptProtocol.SecretNamespace, normalizedAccount), cancellationToken)
+                        .ConfigureAwait(false);
+                    lock (_gate)
+                    {
+                        _tokenCache.Remove(normalizedAccount);
+                    }
 
-            var deletedMeta = _metadata.Remove(normalizedAccount);
-            removed = deletedSecret || deletedMeta;
+                    var deletedMeta = tx.Remove(normalizedAccount);
+                    return deletedSecret || deletedMeta;
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Always evict this process's cached token on logout failure without modifying the
+                // shared secret store outside the cross-process lock.
+                lock (_gate)
+                {
+                    _tokenCache.Remove(normalizedAccount);
+                }
+
+                throw;
+            }
         }
         finally
         {
@@ -522,16 +579,29 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var normalizedAccount = NormalizeAccount(account);
-        ValidateAccountOwnershipForRead(normalizedAccount);
+        var meta = ValidateAccountOwnershipForRead(normalizedAccount);
         var now = _time.GetUtcNow();
+        var staleRevisionDetected = false;
 
         lock (_gate)
         {
-            if (_tokenCache.TryGetValue(normalizedAccount, out var cached) &&
-                cached.Generation != failedGeneration &&
-                cached.ExpiresAt > now.Add(RefreshWindow))
+            if (_tokenCache.TryGetValue(normalizedAccount, out var cached))
             {
-                return new ChatGptResolvedToken(cached.AccessToken, cached.AccountId, cached.Generation);
+                if (!HasMatchingMetadata(cached, meta))
+                {
+                    _tokenCache.Remove(normalizedAccount);
+                    staleRevisionDetected = true;
+                }
+                else if (cached.Generation != failedGeneration &&
+                         cached.ExpiresAt > now.Add(RefreshWindow))
+                {
+                    return new ChatGptResolvedToken(
+                        cached.AccessToken,
+                        cached.AccountId,
+                        cached.Generation,
+                        cached.CredentialRevision,
+                        cached.MetadataUpdatedAtUnixSeconds);
+                }
             }
         }
 
@@ -539,15 +609,27 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ValidateAccountOwnershipForRead(normalizedAccount);
+            meta = ValidateAccountOwnershipForRead(normalizedAccount);
             now = _time.GetUtcNow();
             lock (_gate)
             {
-                if (_tokenCache.TryGetValue(normalizedAccount, out var cached) &&
-                    cached.Generation != failedGeneration &&
-                    cached.ExpiresAt > now.Add(RefreshWindow))
+                if (_tokenCache.TryGetValue(normalizedAccount, out var cached))
                 {
-                    return new ChatGptResolvedToken(cached.AccessToken, cached.AccountId, cached.Generation);
+                    if (!HasMatchingMetadata(cached, meta))
+                    {
+                        _tokenCache.Remove(normalizedAccount);
+                        staleRevisionDetected = true;
+                    }
+                    else if (cached.Generation != failedGeneration &&
+                             cached.ExpiresAt > now.Add(RefreshWindow))
+                    {
+                        return new ChatGptResolvedToken(
+                            cached.AccessToken,
+                            cached.AccountId,
+                            cached.Generation,
+                            cached.CredentialRevision,
+                            cached.MetadataUpdatedAtUnixSeconds);
+                    }
                 }
             }
 
@@ -564,16 +646,28 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
 
             var claims = ChatGptJwtClaims.Parse(stored.AccessToken, stored.IdToken);
             var expiresAt = ResolveExpiry(stored.ExpiresAtUnixSeconds, claims.ExpiresAtUnixSeconds, now);
-            var forceRefresh = failedGeneration is not null;
+            var forceRefresh = failedGeneration is not null && !staleRevisionDetected;
             if (!forceRefresh && expiresAt > now.Add(RefreshWindow))
             {
-                var fresh = CommitCache(normalizedAccount, stored.AccessToken, claims.AccountId, expiresAt);
-                return new ChatGptResolvedToken(fresh.AccessToken, fresh.AccountId, fresh.Generation);
+                var fresh = CommitCache(
+                    normalizedAccount,
+                    stored.AccessToken,
+                    claims.AccountId,
+                    expiresAt,
+                    meta.CredentialRevision,
+                    meta.UpdatedAtUnixSeconds);
+                return new ChatGptResolvedToken(
+                    fresh.AccessToken,
+                    fresh.AccountId,
+                    fresh.Generation,
+                    fresh.CredentialRevision,
+                    fresh.MetadataUpdatedAtUnixSeconds);
             }
 
             if (string.IsNullOrWhiteSpace(stored.RefreshToken))
             {
-                MarkNeedsReauth(normalizedAccount);
+                await MarkNeedsReauthIfRevisionMatchesAsync(normalizedAccount, meta, cancellationToken)
+                    .ConfigureAwait(false);
                 throw new AgentProviderException(
                     AgentProviderFailureKind.Authentication,
                     new InvalidOperationException(
@@ -582,7 +676,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                     providerCode: "token_expired");
             }
 
-            var refreshed = await RefreshTokensAsync(normalizedAccount, stored, cancellationToken)
+            var refreshed = await RefreshTokensAsync(normalizedAccount, stored, meta, cancellationToken)
                 .ConfigureAwait(false);
             return refreshed;
         }
@@ -959,14 +1053,29 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         if (!string.IsNullOrWhiteSpace(accountId))
             request.Headers.TryAddWithoutValidation("ChatGPT-Account-ID", accountId);
         request.Headers.TryAddWithoutValidation("originator", ChatGptProtocol.DefaultOriginator);
+        request.Headers.TryAddWithoutValidation("User-Agent", ChatGptProtocol.BuildUserAgent());
+        request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
 
         try
         {
             using var response = await _httpClient.SendAsync(request, linked.Token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) return null;
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger?.LogWarning(
+                    "Initial ChatGPT model discovery returned HTTP {StatusCode}.",
+                    (int)response.StatusCode);
+                return null;
+            }
+
             var body = await response.Content.ReadAsStringAsync(linked.Token).ConfigureAwait(false);
             var descriptors = ChatGptModelsParser.ParseDescriptors(body);
-            return descriptors.Count > 0 ? ChatGptModelsParser.ToCachedModels(descriptors) : null;
+            if (descriptors.Count == 0)
+            {
+                _logger?.LogWarning("Initial ChatGPT model discovery returned no recognized models.");
+                return null;
+            }
+
+            return ChatGptModelsParser.ToCachedModels(descriptors);
         }
         catch (Exception exception) when (exception is not OperationCanceledException ||
                                            !cancellationToken.IsCancellationRequested)
@@ -979,6 +1088,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
     private async Task<ChatGptResolvedToken> RefreshTokensAsync(
         string account,
         ChatGptTokenSecret existing,
+        ChatGptAccountRecord expectedMetadata,
         CancellationToken cancellationToken)
     {
         var tokenEndpoint = new Uri(_issuer, "oauth/token");
@@ -1004,16 +1114,14 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
 
             if ((int)response.StatusCode is 400 or 401 or 403)
             {
-                MarkNeedsReauth(account);
-                var code = errorBody?.Error is "refresh_token_reused" or "invalid_grant"
-                    ? errorBody.Error
-                    : "token_refresh_failed";
-                throw new AgentProviderException(
-                    AgentProviderFailureKind.Authentication,
-                    new InvalidOperationException(
-                        $"ChatGPT account '{account}' token refresh was rejected; please sign in again."),
-                    statusCode: (int)response.StatusCode,
-                    providerCode: code);
+                var adopted = await HandleRefreshAuthFailureAsync(
+                        account,
+                        expectedMetadata,
+                        (int)response.StatusCode,
+                        errorBody?.Error,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return adopted;
             }
 
             throw new AgentProviderException(
@@ -1031,28 +1139,157 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 new InvalidOperationException("ChatGPT token refresh returned no access token."));
         }
 
-        var record = await PersistTokensLockedAsync(
-                account,
-                tokenResponse,
-                existing.RefreshToken,
-                discoveredModels: null,
-                cancellationToken)
-            .ConfigureAwait(false);
-        lock (_gate)
+        return await _metadata.ExecuteWithCrossProcessLockAsync(async tx =>
         {
-            var cached = _tokenCache[account];
-            return new ChatGptResolvedToken(cached.AccessToken, cached.AccountId ?? record.AccountId, cached.Generation);
-        }
+            var currentMeta = ValidateAccountOwnershipForRead(account, tx.TryGet(account));
+            if (!MatchesCredentialRevision(currentMeta, expectedMetadata))
+            {
+                // Another process refreshed or re-signed-in while our refresh was in flight;
+                // discard our stale refresh result and adopt the newer credentials instead.
+                return await AdoptUpdatedSessionLockedAsync(account, currentMeta, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            var record = await PersistTokensWithHeldLockAsync(
+                    tx,
+                    account,
+                    tokenResponse,
+                    existing.RefreshToken,
+                    discoveredModels: null,
+                    currentMeta,
+                    isRefresh: true,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            lock (_gate)
+            {
+                var cached = _tokenCache[account];
+                return new ChatGptResolvedToken(
+                    cached.AccessToken,
+                    cached.AccountId ?? record.AccountId,
+                    cached.Generation,
+                    cached.CredentialRevision,
+                    cached.MetadataUpdatedAtUnixSeconds);
+            }
+        }, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<ChatGptAccountRecord> PersistTokensLockedAsync(
+    private async Task<ChatGptResolvedToken> HandleRefreshAuthFailureAsync(
+        string account,
+        ChatGptAccountRecord expectedMetadata,
+        int statusCode,
+        string? errorCode,
+        CancellationToken cancellationToken)
+    {
+        return await _metadata.ExecuteWithCrossProcessLockAsync(async tx =>
+        {
+            var currentMeta = ValidateAccountOwnershipForRead(account, tx.TryGet(account));
+            if (!MatchesCredentialRevision(currentMeta, expectedMetadata))
+            {
+                return await AdoptUpdatedSessionLockedAsync(account, currentMeta, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            tx.Upsert(currentMeta with
+            {
+                NeedsReauth = true,
+                UpdatedAtUnixSeconds = _time.GetUtcNow().ToUnixTimeSeconds()
+            });
+            lock (_gate)
+            {
+                _tokenCache.Remove(account);
+            }
+
+            var code = errorCode is "refresh_token_reused" or "invalid_grant"
+                ? errorCode
+                : "token_refresh_failed";
+            throw new AgentProviderException(
+                AgentProviderFailureKind.Authentication,
+                new InvalidOperationException(
+                    $"ChatGPT account '{account}' token refresh was rejected; please sign in again."),
+                statusCode: statusCode,
+                providerCode: code);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ChatGptResolvedToken> AdoptUpdatedSessionLockedAsync(
+        string account,
+        ChatGptAccountRecord currentMeta,
+        CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _tokenCache.Remove(account);
+        }
+
+        var stored = await LoadSecretAsync(account, cancellationToken).ConfigureAwait(false);
+        if (stored is null || string.IsNullOrWhiteSpace(stored.AccessToken))
+        {
+            throw new AgentProviderException(
+                AgentProviderFailureKind.Authentication,
+                new InvalidOperationException(
+                    $"ChatGPT account '{account}' is not signed in. Sign in via Settings, VS Code, or '%auth login chatgpt'."),
+                statusCode: 401,
+                providerCode: "not_signed_in");
+        }
+
+        var now = _time.GetUtcNow();
+        var claims = ChatGptJwtClaims.Parse(stored.AccessToken, stored.IdToken);
+        var expiresAt = ResolveExpiry(stored.ExpiresAtUnixSeconds, claims.ExpiresAtUnixSeconds, now);
+        if (expiresAt <= now.Add(RefreshWindow))
+        {
+            throw new AgentProviderException(
+                AgentProviderFailureKind.Authentication,
+                new InvalidOperationException(
+                    $"ChatGPT account '{account}' credentials changed while refreshing and require a new sign-in."),
+                statusCode: 401,
+                providerCode: "token_expired");
+        }
+
+        var fresh = CommitCache(
+            account,
+            stored.AccessToken,
+            claims.AccountId ?? currentMeta.AccountId,
+            expiresAt,
+            currentMeta.CredentialRevision,
+            currentMeta.UpdatedAtUnixSeconds);
+        return new ChatGptResolvedToken(
+            fresh.AccessToken,
+            fresh.AccountId,
+            fresh.Generation,
+            fresh.CredentialRevision,
+            fresh.MetadataUpdatedAtUnixSeconds);
+    }
+
+    private Task<ChatGptAccountRecord> PersistTokensLockedAsync(
         string account,
         ChatGptOAuthTokenResponse tokenResponse,
         string? previousRefreshToken,
         ChatGptDiscoveredModel[]? discoveredModels,
         CancellationToken cancellationToken)
     {
-        var existingMeta = _metadata.TryGet(account);
+        return _metadata.ExecuteWithCrossProcessLockAsync(
+            tx => PersistTokensWithHeldLockAsync(
+                tx,
+                account,
+                tokenResponse,
+                previousRefreshToken,
+                discoveredModels,
+                tx.TryGet(account),
+                isRefresh: false,
+                cancellationToken),
+            cancellationToken);
+    }
+
+    private async Task<ChatGptAccountRecord> PersistTokensWithHeldLockAsync(
+        ChatGptAccountMetadataStore.LockedTransaction tx,
+        string account,
+        ChatGptOAuthTokenResponse tokenResponse,
+        string? previousRefreshToken,
+        ChatGptDiscoveredModel[]? discoveredModels,
+        ChatGptAccountRecord? existingMeta,
+        bool isRefresh,
+        CancellationToken cancellationToken)
+    {
         if (existingMeta is { StorageBackend: { Length: > 0 } storedBackend } &&
             !string.Equals(storedBackend, _secrets.BackendWireName, StringComparison.OrdinalIgnoreCase))
         {
@@ -1094,20 +1331,57 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             CryptographicOperations.ZeroMemory(bytes);
         }
 
+        var resolvedAccountId = isRefresh
+            ? claims.AccountId ?? existingMeta?.AccountId
+            : claims.AccountId;
+        var resolvedEmail = isRefresh
+            ? claims.Email ?? existingMeta?.Email
+            : claims.Email;
+        var resolvedPlanType = isRefresh
+            ? claims.PlanType ?? existingMeta?.PlanType
+            : claims.PlanType;
+        var canCarryModels = isRefresh ||
+                             IsSameAccountIdentity(existingMeta, resolvedAccountId, resolvedEmail, resolvedPlanType);
+        var resolvedModels = discoveredModels is { Length: > 0 }
+            ? discoveredModels
+            : canCarryModels
+                ? existingMeta?.Models
+                : null;
+
+        var credentialRevision = Guid.NewGuid().ToString("N");
         var record = new ChatGptAccountRecord(
             Account: account,
             SignedIn: true,
             NeedsReauth: false,
-            AccountId: claims.AccountId ?? existingMeta?.AccountId,
-            Email: claims.Email ?? existingMeta?.Email,
-            PlanType: claims.PlanType ?? existingMeta?.PlanType,
+            AccountId: resolvedAccountId,
+            Email: resolvedEmail,
+            PlanType: resolvedPlanType,
             ExpiresAtUnixSeconds: expiresAt.ToUnixTimeSeconds(),
             UpdatedAtUnixSeconds: now.ToUnixTimeSeconds(),
-            Models: discoveredModels is { Length: > 0 } ? discoveredModels : existingMeta?.Models,
-            StorageBackend: _secrets.BackendWireName);
-        _metadata.Upsert(record);
-        CommitCache(account, accessToken, record.AccountId, expiresAt);
+            Models: resolvedModels,
+            StorageBackend: _secrets.BackendWireName,
+            CredentialRevision: credentialRevision);
+        tx.Upsert(record);
+        CommitCache(account, accessToken, record.AccountId, expiresAt, record.CredentialRevision, record.UpdatedAtUnixSeconds);
         return record;
+    }
+
+    private static bool IsSameAccountIdentity(
+        ChatGptAccountRecord? existing,
+        string? newAccountId,
+        string? newEmail,
+        string? newPlanType)
+    {
+        if (existing is null) return false;
+        if (string.IsNullOrWhiteSpace(existing.AccountId) || string.IsNullOrWhiteSpace(newAccountId))
+            return false;
+        if (!string.Equals(existing.AccountId, newAccountId, StringComparison.Ordinal))
+            return false;
+        if (!string.Equals(existing.Email, newEmail, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!string.Equals(existing.PlanType, newPlanType, StringComparison.OrdinalIgnoreCase))
+            return false;
+        return true;
     }
 
     private async Task<ChatGptTokenSecret?> LoadSecretAsync(string account, CancellationToken cancellationToken)
@@ -1131,30 +1405,53 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         }
     }
 
-    private CachedToken CommitCache(string account, string accessToken, string? accountId, DateTimeOffset expiresAt)
+    private CachedToken CommitCache(
+        string account,
+        string accessToken,
+        string? accountId,
+        DateTimeOffset expiresAt,
+        string? credentialRevision,
+        long metadataUpdatedAtUnixSeconds)
     {
         lock (_gate)
         {
             var nextGen = _tokenCache.TryGetValue(account, out var previous) ? previous.Generation + 1 : 1;
-            var entry = new CachedToken(accessToken, accountId, expiresAt, nextGen);
+            var entry = new CachedToken(
+                accessToken,
+                accountId,
+                expiresAt,
+                nextGen,
+                credentialRevision,
+                metadataUpdatedAtUnixSeconds);
             _tokenCache[account] = entry;
             return entry;
         }
     }
 
-    private void MarkNeedsReauth(string account)
+    private async Task MarkNeedsReauthIfRevisionMatchesAsync(
+        string account,
+        ChatGptAccountRecord expectedMetadata,
+        CancellationToken cancellationToken)
     {
-        var existing = _metadata.TryGet(account);
-        if (existing is null) return;
-        _metadata.Upsert(existing with
+        await _metadata.ExecuteWithCrossProcessLockAsync(tx =>
         {
-            NeedsReauth = true,
-            UpdatedAtUnixSeconds = _time.GetUtcNow().ToUnixTimeSeconds()
-        });
-        lock (_gate)
-        {
-            _tokenCache.Remove(account);
-        }
+            var existing = tx.TryGet(account);
+            if (existing is not null && existing.SignedIn && MatchesCredentialRevision(existing, expectedMetadata))
+            {
+                tx.Upsert(existing with
+                {
+                    NeedsReauth = true,
+                    UpdatedAtUnixSeconds = _time.GetUtcNow().ToUnixTimeSeconds()
+                });
+            }
+
+            lock (_gate)
+            {
+                _tokenCache.Remove(account);
+            }
+
+            return Task.FromResult(0);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     private SemaphoreSlim GetRefreshGate(string account)
@@ -1248,9 +1545,11 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             _secrets.BackendWireName,
             _secrets.IsNativeProtected);
 
-    private void EnsureBackendOwnership(string account, string action)
+    private void EnsureBackendOwnership(string account, string action) =>
+        EnsureBackendOwnership(account, action, _metadata.TryGet(account));
+
+    private void EnsureBackendOwnership(string account, string action, ChatGptAccountRecord? existingMeta)
     {
-        var existingMeta = _metadata.TryGet(account);
         if (existingMeta is { StorageBackend: { Length: > 0 } storedBackend } &&
             !string.Equals(storedBackend, _secrets.BackendWireName, StringComparison.OrdinalIgnoreCase))
         {
@@ -1265,9 +1564,11 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         }
     }
 
-    private void ValidateAccountOwnershipForRead(string account)
+    private ChatGptAccountRecord ValidateAccountOwnershipForRead(string account) =>
+        ValidateAccountOwnershipForRead(account, _metadata.TryGet(account));
+
+    private ChatGptAccountRecord ValidateAccountOwnershipForRead(string account, ChatGptAccountRecord? meta)
     {
-        var meta = _metadata.TryGet(account);
         if (meta is null || !meta.SignedIn)
         {
             lock (_gate)
@@ -1298,6 +1599,31 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 statusCode: 401,
                 providerCode: "secret_backend_mismatch");
         }
+
+        return meta;
+    }
+
+    private static bool MatchesCredentialRevision(ChatGptAccountRecord current, ChatGptAccountRecord expected) =>
+        MatchesCredentialRevision(current, expected.CredentialRevision, expected.UpdatedAtUnixSeconds);
+
+    private static bool MatchesCredentialRevision(
+        ChatGptAccountRecord current,
+        string? expectedCredentialRevision,
+        long? expectedUpdatedAtUnixSeconds)
+    {
+        if (current.CredentialRevision is not null || expectedCredentialRevision is not null)
+            return string.Equals(current.CredentialRevision, expectedCredentialRevision, StringComparison.Ordinal);
+
+        return expectedUpdatedAtUnixSeconds is null ||
+               current.UpdatedAtUnixSeconds == expectedUpdatedAtUnixSeconds.Value;
+    }
+
+    private static bool HasMatchingMetadata(CachedToken cached, ChatGptAccountRecord metadata)
+    {
+        if (metadata.CredentialRevision is not null || cached.CredentialRevision is not null)
+            return string.Equals(cached.CredentialRevision, metadata.CredentialRevision, StringComparison.Ordinal);
+
+        return cached.MetadataUpdatedAtUnixSeconds == metadata.UpdatedAtUnixSeconds;
     }
 
     private long GetLogoutEpoch(string account)
@@ -1347,7 +1673,9 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         string AccessToken,
         string? AccountId,
         DateTimeOffset ExpiresAt,
-        long Generation);
+        long Generation,
+        string? CredentialRevision,
+        long MetadataUpdatedAtUnixSeconds);
 
     private sealed class ChangeSubscription(ChatGptAuthService owner, Action callback) : IDisposable
     {

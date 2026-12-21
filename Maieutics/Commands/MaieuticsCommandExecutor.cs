@@ -1219,7 +1219,8 @@ internal sealed class MaieuticsCommandExecutor(
                         deviceMode ? ChatGptLoginMode.Device : ChatGptLoginMode.Pkce,
                         cancellationToken)
                     .ConfigureAwait(false);
-                return RenderAuthLoginStarted(started);
+                var browserOpened = !deviceMode && BrowserLauncher.TryOpen(started.AuthorizeUrl);
+                return RenderAuthLoginStarted(started, browserOpened);
             }
             catch (ChatGptAuthException exception)
             {
@@ -1295,7 +1296,7 @@ internal sealed class MaieuticsCommandExecutor(
         return output.ToString();
     }
 
-    private static string RenderAuthLoginStarted(ChatGptLoginStartResult started)
+    private static string RenderAuthLoginStarted(ChatGptLoginStartResult started, bool browserOpened)
     {
         var output = new StringBuilder();
         output.Append("### ChatGPT Sign-in Started (")
@@ -1304,13 +1305,16 @@ internal sealed class MaieuticsCommandExecutor(
         output.AppendLine();
         if (started.Mode == "device")
         {
-            output.AppendLine($"1. Open {started.VerificationUrl}");
+            output.AppendLine($"1. Open [{started.VerificationUrl}]({started.VerificationUrl})");
             output.AppendLine($"2. Enter one-time code: **{MarkdownText.CodeSpan(started.UserCode ?? string.Empty)}**");
             output.AppendLine("3. Complete sign-in in your browser; Maieutics will activate the `chatgpt` model profile automatically.");
         }
         else
         {
-            output.AppendLine($"1. Open the authorization URL in your browser: {started.AuthorizeUrl}");
+            if (browserOpened)
+                output.AppendLine($"1. Opened your browser for sign-in. If it did not appear, open [ChatGPT Sign-In]({started.AuthorizeUrl}).");
+            else
+                output.AppendLine($"1. Open [ChatGPT Sign-In]({started.AuthorizeUrl}) in your browser.");
             output.AppendLine("2. Sign in to your ChatGPT account and approve access; the browser will redirect back to Maieutics automatically.");
             output.AppendLine("3. Once complete, run `%auth status` or `%model list` (models are ready without restarting).");
         }

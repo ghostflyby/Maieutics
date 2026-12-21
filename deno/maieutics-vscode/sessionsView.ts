@@ -217,6 +217,9 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       case "openPlugins":
         this.runCommand("maieutics.listPlugins");
         break;
+      case "openProviders":
+        this.runCommand("maieutics.manageProviders");
+        break;
       case "mountFolder":
         this.runCommand("maieutics.mountSessionsFolder");
         break;

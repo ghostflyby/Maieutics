@@ -8,6 +8,7 @@ import type {
 } from "../maieutics-frontend/frontendProtocol.ts";
 import { type App, createApp, ref, type ShallowRef, shallowRef } from "vue";
 import {
+  type ApiManagementHost,
   type CommandCompletion,
   type ComposerContextCatalog,
   ConversationRuntime,
@@ -80,6 +81,109 @@ export class BrowserApplication {
   private readonly managementRequest: ManagementRequest = (path, signal, method, body) =>
     this.connection?.request(path, signal, method, body) ??
       Promise.reject(new Error("Disconnected"));
+  private apiManagementTab: "chatgpt" | "providers" | "profiles" = "chatgpt";
+  private readonly apiManagementHost: ApiManagementHost = {
+    loadConfig: (signal) =>
+      this.managementRequest("/v1/providers/config", signal ?? this.owner.signal),
+    loadChatGpt: (signal) =>
+      this.managementRequest("/v1/auth/chatgpt/accounts", signal ?? this.owner.signal),
+    upsertSource: (sourceId, request, signal) =>
+      this.managementRequest(
+        `/v1/providers/sources/${encodeURIComponent(sourceId)}`,
+        signal ?? this.owner.signal,
+        "PUT",
+        request,
+      ),
+    deleteSource: (sourceId, deleteProfiles, signal) =>
+      this.managementRequest(
+        `/v1/providers/sources/${encodeURIComponent(sourceId)}${
+          deleteProfiles ? "?deleteProfiles=true" : ""
+        }`,
+        signal ?? this.owner.signal,
+        "DELETE",
+      ),
+    upsertProfile: (profileId, request, signal) =>
+      this.managementRequest(
+        `/v1/providers/profiles/${encodeURIComponent(profileId)}`,
+        signal ?? this.owner.signal,
+        "PUT",
+        request,
+      ),
+    batchUpdateProfiles: (request, signal) =>
+      this.managementRequest(
+        "/v1/providers/profiles/batch",
+        signal ?? this.owner.signal,
+        "POST",
+        request,
+      ),
+    deleteProfile: (profileId, signal) =>
+      this.managementRequest(
+        `/v1/providers/profiles/${encodeURIComponent(profileId)}`,
+        signal ?? this.owner.signal,
+        "DELETE",
+      ),
+    setDefaultProfile: (profileId, signal) =>
+      this.managementRequest(
+        "/v1/providers/default-profile",
+        signal ?? this.owner.signal,
+        "PUT",
+        { profileId },
+      ),
+    discoverModels: (sourceId, signal) =>
+      this.managementRequest(
+        `/v1/model/sources/${encodeURIComponent(sourceId)}/discover`,
+        signal ?? this.owner.signal,
+        "POST",
+      ),
+    probeEndpoint: (sourceId, model, signal) => {
+      const { path, body } = probeRequest(sourceId, model);
+      return this.managementRequest(
+        path,
+        signal ?? this.owner.signal,
+        "POST",
+        body,
+      );
+    },
+    startChatGptLogin: (mode, account, signal) =>
+      this.managementRequest(
+        "/v1/auth/chatgpt/login",
+        signal ?? this.owner.signal,
+        "POST",
+        account ? { mode, account } : { mode },
+      ),
+    pollChatGptLogin: (flowId, signal) =>
+      this.managementRequest(
+        `/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}`,
+        signal ?? this.owner.signal,
+      ),
+    submitChatGptCallback: (flowId, callbackUrl, signal) =>
+      this.managementRequest(
+        `/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}/callback`,
+        signal ?? this.owner.signal,
+        "POST",
+        { callbackUrl },
+      ),
+    cancelChatGptLogin: (flowId, signal) =>
+      this.managementRequest(
+        `/v1/auth/chatgpt/login/${encodeURIComponent(flowId)}`,
+        signal ?? this.owner.signal,
+        "DELETE",
+      ),
+    logoutChatGpt: (account, signal) =>
+      this.managementRequest(
+        `/v1/auth/chatgpt/accounts/${encodeURIComponent(account)}`,
+        signal ?? this.owner.signal,
+        "DELETE",
+      ),
+    openExternal: (url) => {
+      globalThis.open(url, "_blank", "noopener,noreferrer");
+    },
+    onChanged: () => {
+      this.act(async () => {
+        await Promise.all([this.refreshProfiles(true), this.refreshChatGptAccounts()]);
+      });
+    },
+  };
   private historyPanel?: {
     session: BrowserSession;
     query: string;
@@ -219,6 +323,7 @@ export class BrowserApplication {
     }
     this.catalog = catalog;
     this.profiles = profiles;
+    void this.refreshProfiles(true);
     if (["/", "/ui/", "/ui"].includes(location.pathname)) {
       history.replaceState(null, "", `/ui/sessions/${capabilities.session.id}`);
     }
@@ -603,13 +708,13 @@ export class BrowserApplication {
     }
     this.changed();
   }
-  private async refreshProfiles() {
+  private async refreshProfiles(discover = false) {
     if (!this.connection) return;
     try {
       const profiles = await this.connection.request<
         { id: string; provider: string; model: string }[]
       >(
-        "/v1/model/profiles",
+        discover ? "/v1/model/profiles?discover=1" : "/v1/model/profiles",
         this.owner.signal,
       );
       if (Array.isArray(profiles)) {
@@ -1292,6 +1397,12 @@ export class BrowserApplication {
         motion: this.motion,
         onMotion: this.setMotion,
       },
+      apiManagement: this.connection
+        ? {
+          host: this.apiManagementHost,
+          initialTab: this.apiManagementTab,
+        }
+        : undefined,
       chatGptAuth: this.connection
         ? {
           disabled,
@@ -1318,12 +1429,17 @@ export class BrowserApplication {
         ? {
           busy: this.chatGptBusy,
           onSignIn: () => {
-            this.act(async () => {
-              await this.navigate("/ui/settings");
-              await this.startChatGptLogin("pkce");
-            });
+            this.apiManagementTab = "chatgpt";
+            void this.navigate("/ui/settings");
           },
-          onOpenSettings: () => void this.navigate("/ui/settings"),
+          onConfigureApi: () => {
+            this.apiManagementTab = "providers";
+            void this.navigate("/ui/settings");
+          },
+          onOpenSettings: () => {
+            this.apiManagementTab = "chatgpt";
+            void this.navigate("/ui/settings");
+          },
         }
         : undefined,
       sessionSettings: state

@@ -103,6 +103,7 @@ const app = createApp({
       onRefresh: () => send("refresh"),
       onOpenTasks: () => send("openTasks"),
       onOpenPlugins: () => send("openPlugins"),
+      onOpenProviders: () => send("openProviders"),
       onPin: (id: string) => send("pin", id),
       onArchive: (id: string) => send("archive", id),
       onDelete: (id: string) => send("delete", id),

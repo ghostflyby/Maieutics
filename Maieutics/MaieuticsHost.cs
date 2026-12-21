@@ -246,6 +246,8 @@ public static class MaieuticsHost
             isCustomDataRoot,
             secretsOptions,
             services.GetService<ILoggerFactory>()?.CreateLogger("Maieutics.Secrets")));
+        builder.Services.AddSingleton(static services => new ApiKeySecretStore(
+            services.GetRequiredService<ISecretStore>()));
         builder.Services.AddSingleton(static services => new ChatGptAccountMetadataStore(
             services.GetRequiredService<ApplicationPaths>().ChatGptAccountsPath,
             services.GetService<ILoggerFactory>()?.CreateLogger<ChatGptAccountMetadataStore>()));
@@ -261,6 +263,12 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<IConfiguredChatClientFactory, PluginModelProviderFactory>();
         builder.Services.AddSingleton<PermissionOverrideRegistry>();
         builder.Services.AddSingleton<MaieuticsRuntimeConfiguration>();
+        builder.Services.AddSingleton(static services => new ProviderConfigurationService(
+            services.GetRequiredService<MaieuticsConfigurationFile>(),
+            services.GetRequiredService<IConfiguration>(),
+            services.GetRequiredService<MaieuticsRuntimeConfiguration>(),
+            services.GetRequiredService<ApiKeySecretStore>(),
+            services.GetService<ILoggerFactory>()?.CreateLogger<ProviderConfigurationService>()));
         // The configuration object owns the two configuration-derived layers of the overlay, so
         // it is the layer source the acquirer resolves. Without this registration the acquirer's
         // lazy lookup fails at the first acquisition — every terminal, REPL, and directive-plane

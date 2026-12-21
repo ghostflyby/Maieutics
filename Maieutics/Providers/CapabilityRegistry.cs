@@ -57,7 +57,7 @@ internal sealed class CapabilityRegistry : IEquatable<CapabilityRegistry>
             ["chatgpt.com"] = new(
                 "chatgpt-subscription",
                 [
-                    "WebSearch", "ImageInput", "ApplyPatch"
+                    "WebSearch", "ImageInput"
                 ]),
             ["api.anthropic.com"] = new("anthropic",
                 ["WebSearch", "WebFetch", "CodeInterpreter", "ImageInput", "DocumentInput"]),

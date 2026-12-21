@@ -123,6 +123,21 @@ internal static class ProviderErrors
                     "Invalid JSON payload received. Unknown name \"thinkingConfig\" at 'generation_config': Cannot find field.")
                 return "unsupported_reasoning";
         }
+        if (root.TryGetProperty("detail", out var detailElement) && detailElement.ValueKind == JsonValueKind.String)
+        {
+            var detail = detailElement.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(detail))
+            {
+                if (detail.Contains("reasoning", StringComparison.OrdinalIgnoreCase) &&
+                    (detail.Contains("unsupported", StringComparison.OrdinalIgnoreCase) ||
+                     detail.Contains("not supported", StringComparison.OrdinalIgnoreCase)))
+                    return "unsupported_reasoning";
+                if (detail.Contains("apply_patch", StringComparison.OrdinalIgnoreCase) &&
+                    (detail.Contains("unsupported", StringComparison.OrdinalIgnoreCase) ||
+                     detail.Contains("not supported", StringComparison.OrdinalIgnoreCase)))
+                    return "unsupported_apply_patch";
+            }
+        }
         if (root.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)
         {
             var value = code.GetString();

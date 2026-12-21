@@ -30,7 +30,13 @@ import { createFormSurface } from "./conversationFormsSurface.ts";
 import { WebviewActorServer } from "./webviewActorServer.ts";
 import type { ManagementSurface, SessionResult, SessionSurface } from "./actorProtocol.ts";
 import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
-import type { ContextUsage, UsageSummary } from "../maieutics-frontend/frontendProtocol.ts";
+import {
+  type ContextUsage,
+  formatModelProfileDisplay,
+  formatProfileIdFallback,
+  resolveDefaultModelProfileLabel,
+  type UsageSummary,
+} from "../maieutics-frontend/frontendProtocol.ts";
 import type { ConversationUsageInput } from "../maieutics-frontend/usageDetails.ts";
 import { SessionActivity } from "./runActivity.ts";
 import { SnapshotConversation } from "../maieutics-frontend/snapshotConversation.ts";
@@ -425,6 +431,12 @@ export class ConversationPanel {
   private readonly files = new Map<string, vscode.Uri>();
   private readonly savedDrafts: SavedDraft[] = [];
   private profileRead = 0;
+  private profileCatalog: readonly {
+    id: string;
+    provider: string;
+    model: string;
+    selected?: boolean;
+  }[] = [];
   private typedProfile = false;
   private typedManagement = false;
   private historyEnabled = false;
@@ -760,8 +772,14 @@ export class ConversationPanel {
           vscode.l10n.t(messages.updateExecutable),
         );
       }
-      const session = await client.sessionInfo(this.sessionId, signal);
+      const [session, initialProfiles] = await Promise.all([
+        client.sessionInfo(this.sessionId, signal),
+        this.typedProfile
+          ? client.profiles(signal).catch(() => this.profileCatalog)
+          : Promise.resolve(this.profileCatalog),
+      ]);
       signal.throwIfAborted();
+      this.profileCatalog = initialProfiles;
       this.checkpointFork = capabilities.management?.checkpointFork === true &&
         session.persistenceEnabled && this.openBranch !== undefined;
       this.panel.title = session.title || "Maieutics";
@@ -1329,8 +1347,22 @@ export class ConversationPanel {
     signal: AbortSignal,
   ): Promise<void> {
     const stamp = ++this.profileRead;
-    const session = await client.sessionInfo(this.sessionId, signal);
-    if (stamp === this.profileRead && !signal.aborted) this.postProfile(session);
+    const [session, profiles] = await Promise.all([
+      client.sessionInfo(this.sessionId, signal),
+      client.profiles(signal).catch(() => this.profileCatalog),
+    ]);
+    if (stamp === this.profileRead && !signal.aborted) {
+      this.profileCatalog = profiles;
+      this.postProfile(session);
+    }
+  }
+
+  private resolveProfileLabel(profileId: string | null | undefined): string | null {
+    if (!profileId) return null;
+    const match = this.profileCatalog.find(
+      (item) => item.id.toLowerCase() === profileId.toLowerCase(),
+    );
+    return match ? formatModelProfileDisplay(match).label : formatProfileIdFallback(profileId);
   }
 
   private postProfile(
@@ -1340,9 +1372,12 @@ export class ConversationPanel {
     >,
   ): void {
     if (this.actors) {
+      const effectiveId = profile.effectiveProfileId ?? null;
+      const overrideId = profile.overrideProfileId ?? null;
       this.actors.state.sources.profile.value = {
-        overrideProfileId: profile.overrideProfileId ?? null,
-        effectiveProfileId: profile.effectiveProfileId ?? null,
+        overrideProfileId: overrideId,
+        effectiveProfileId: effectiveId,
+        effectiveLabel: this.resolveProfileLabel(effectiveId),
       };
     }
   }
@@ -1379,20 +1414,25 @@ export class ConversationPanel {
     const selection = this.selectionSignal(signal);
     const available = await this.selection(selection, () =>
       Promise.all([
-        client.profiles(selection),
+        client.profiles(selection, { discover: true }),
         client.sessionInfo(this.sessionId, selection),
       ]));
     if (!available) return;
     const [profiles, current] = available;
+    this.profileCatalog = profiles;
+    const defaultLabel = resolveDefaultModelProfileLabel(profiles, current.effectiveProfileId);
     const selected = await this.selection(selection, () =>
       ui.pick(
         [
-          { label: `Follow default · ${current.effectiveProfileId ?? ""}`, profileId: null },
-          ...profiles.map((profile) => ({
-            label: profile.id,
-            description: `${profile.provider}/${profile.model}`,
-            profileId: profile.id,
-          })),
+          { label: `Follow default · ${defaultLabel}`, profileId: null },
+          ...profiles.map((profile) => {
+            const display = formatModelProfileDisplay(profile);
+            return {
+              label: display.label,
+              description: display.detail,
+              profileId: profile.id,
+            };
+          }),
         ],
         { title: "Model for the next turn" },
         undefined,

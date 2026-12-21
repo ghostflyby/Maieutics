@@ -1,3 +1,5 @@
+using Maieutics.Secrets;
+
 namespace Maieutics.Providers.Anthropic;
 
 /// <summary>The per-profile request settings an Anthropic client captures when it is created.
@@ -27,6 +29,9 @@ internal sealed class AnthropicSourceOptions
     public string? Provider { get; set; }
 
     public string ApiKey { get; set; } = string.Empty;
+
+    /// <summary>Optional secret name resolved from the platform secret store when <see cref="ApiKey" /> is absent.</summary>
+    public string? ApiKeySecret { get; set; }
 
     public Uri? Endpoint { get; set; }
 
@@ -85,6 +90,9 @@ internal sealed class AnthropicSourceOptions
     {
         if (Provider is not null && !string.Equals(Provider, "Anthropic", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The Anthropic source Provider must be 'Anthropic'.", nameof(Provider));
+
+        if (ApiKeySecret is not null)
+            SecretKey.ValidateSegment(ApiKeySecret.Trim(), nameof(ApiKeySecret));
 
         ArgumentException.ThrowIfNullOrWhiteSpace(ApiKey);
         if (Endpoint is not null &&

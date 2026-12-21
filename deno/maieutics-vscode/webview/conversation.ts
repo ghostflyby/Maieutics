@@ -33,11 +33,12 @@ import {
 } from "./actorClients.ts";
 import { DraftSync } from "../draftSync.ts";
 import type { PromptChoice } from "../../maieutics-frontend/frontendInput.ts";
-import type {
-  ContextUsage,
-  PlanState,
-  SessionProfile,
-  UsageSummary,
+import {
+  type ContextUsage,
+  formatProfileIdFallback,
+  type PlanState,
+  type SessionProfile,
+  type UsageSummary,
 } from "../../maieutics-frontend/frontendProtocol.ts";
 import ConversationApp from "./ConversationApp.vue";
 import type { ConversationAppState, ConversationLabels } from "./contracts.ts";
@@ -302,10 +303,12 @@ function handleDimInactive(value: boolean): Promise<void> {
 }
 
 function handleProfile(value: SessionProfile): void {
-  const effective = value.effectiveProfileId ?? "Default";
+  const effectiveId = value.effectiveProfileId ?? "";
+  const effective = value.effectiveLabel ||
+    (effectiveId ? formatProfileIdFallback(effectiveId) : "Default");
   state.profileVisible = true;
-  state.profileText = value.overrideProfileId && value.overrideProfileId !== effective
-    ? `${value.overrideProfileId} → ${effective}`
+  state.profileText = value.overrideProfileId && value.overrideProfileId !== effectiveId
+    ? `${formatProfileIdFallback(value.overrideProfileId)} → ${effective}`
     : effective;
 }
 

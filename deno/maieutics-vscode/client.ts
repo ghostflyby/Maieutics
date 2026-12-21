@@ -37,6 +37,10 @@ import type {
   EndpointProbe,
   EventFrame,
   PluginsResponse,
+  ProviderConfigSnapshot,
+  ProviderProfileBatchRequest,
+  ProviderProfileUpsertRequest,
+  ProviderSourceUpsertRequest,
   QueueState,
   SessionInfo,
   SessionProfile,
@@ -618,8 +622,12 @@ export class FrontendClient {
     throw await this.errorOf(response);
   }
 
-  async profiles(signal?: AbortSignal): Promise<{ id: string; provider: string; model: string }[]> {
-    return await this.get("/v1/model/profiles", signal);
+  async profiles(
+    signal?: AbortSignal,
+    options?: { discover?: boolean },
+  ): Promise<{ id: string; provider: string; model: string; selected?: boolean }[]> {
+    const query = options?.discover ? "?discover=1" : "";
+    return await this.get(`/v1/model/profiles${query}`, signal);
   }
   /** The configured model sources the discovery refresh can target. */
   async modelSources(signal?: AbortSignal): Promise<string[]> {
@@ -680,6 +688,88 @@ export class FrontendClient {
   }
   async logoutChatGpt(account = "default", signal?: AbortSignal): Promise<void> {
     return await this.delete(`/v1/auth/chatgpt/accounts/${encodeURIComponent(account)}`, signal);
+  }
+  async providerConfig(signal?: AbortSignal): Promise<ProviderConfigSnapshot> {
+    return await this.get("/v1/providers/config", signal);
+  }
+  async upsertProviderSource(
+    sourceId: string,
+    request: ProviderSourceUpsertRequest,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const response = await this.fetchJson(
+      "PUT",
+      `/v1/providers/sources/${encodeURIComponent(sourceId)}`,
+      request,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async deleteProviderSource(
+    sourceId: string,
+    deleteProfiles = false,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const path = `/v1/providers/sources/${encodeURIComponent(sourceId)}${
+      deleteProfiles ? "?deleteProfiles=true" : ""
+    }`;
+    const response = await this.fetchJson("DELETE", path, undefined, signal);
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async upsertProviderProfile(
+    profileId: string,
+    request: ProviderProfileUpsertRequest,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const response = await this.fetchJson(
+      "PUT",
+      `/v1/providers/profiles/${encodeURIComponent(profileId)}`,
+      request,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async batchUpdateProviderProfiles(
+    request: ProviderProfileBatchRequest,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const response = await this.fetchJson(
+      "POST",
+      "/v1/providers/profiles/batch",
+      request,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async deleteProviderProfile(
+    profileId: string,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const response = await this.fetchJson(
+      "DELETE",
+      `/v1/providers/profiles/${encodeURIComponent(profileId)}`,
+      undefined,
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
+  }
+  async setDefaultProviderProfile(
+    profileId: string,
+    signal?: AbortSignal,
+  ): Promise<ProviderConfigSnapshot> {
+    const response = await this.fetchJson(
+      "PUT",
+      "/v1/providers/default-profile",
+      { profileId },
+      signal,
+    );
+    if (!response.ok) throw await this.errorOf(response);
+    return await response.json();
   }
 
   async selectProfile(

@@ -11,7 +11,8 @@ body:has(#sessions-app) {
   background: transparent;
 }
 #app,
-#sessions-app {
+#sessions-app,
+#providers-app {
   --mui-font-family: var(--vscode-font-family, system-ui, sans-serif);
   --mui-font-family-mono: var(--vscode-editor-font-family, monospace);
   --mui-font-size: var(--vscode-font-size, 13px);
@@ -35,6 +36,9 @@ body:has(#sessions-app) {
   --mui-code-surface: var(--vscode-textCodeBlock-background, #8881);
   --mui-error: var(--vscode-errorForeground, #c33);
   --mui-error-surface: var(--vscode-inputValidation-errorBackground, color-mix(in srgb, var(--mui-error) 12%, transparent));
+  --mui-warning: var(--vscode-editorWarning-foreground, #b8860b);
+  --mui-warning-surface: var(--vscode-inputValidation-warningBackground, color-mix(in srgb, var(--mui-warning) 12%, transparent));
+  --mui-success: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #2e8b57));
   --mui-editor-surface: var(--vscode-input-background, var(--mui-surface-elevated));
   --mui-editor-border: var(--vscode-input-border, var(--mui-border));
   --mui-shadow: none;
@@ -72,8 +76,16 @@ body:has(#sessions-app) {
 body.vscode-dark #app,
 body.vscode-high-contrast #app,
 body.vscode-dark #sessions-app,
-body.vscode-high-contrast #sessions-app {
+body.vscode-high-contrast #sessions-app,
+body.vscode-dark #providers-app,
+body.vscode-high-contrast #providers-app {
   --mui-color-scheme: dark;
+}
+#providers-app {
+  max-inline-size: 54rem;
+  margin-inline: auto;
+  padding: 16px 20px;
+  box-sizing: border-box;
 }
 .vscode-sessions {
   gap: 0;

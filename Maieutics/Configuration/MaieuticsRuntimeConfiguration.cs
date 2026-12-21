@@ -712,6 +712,23 @@ internal sealed class MaieuticsRuntimeConfiguration :
         }
     }
 
+    internal IReadOnlyList<RuntimeSourceSummary> GetRuntimeSourceSummaries()
+    {
+        lock (_gate)
+        {
+            return GetCurrent().Sources
+                .OrderBy(static pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(static pair => new RuntimeSourceSummary(
+                    pair.Key,
+                    pair.Value.ProviderName,
+                    pair.Value.EndpointUri,
+                    pair.Value.Vendor,
+                    pair.Value is IModelDiscoverySource,
+                    pair.Value is IEndpointProbeSource))
+                .ToArray();
+        }
+    }
+
     public async ValueTask SelectModelProfileAsync(
         string profileId,
         CancellationToken cancellationToken = default)
@@ -993,10 +1010,12 @@ internal sealed class MaieuticsRuntimeConfiguration :
         {
             if (source is not IModelDiscoverySource discovery) continue;
 
+            var startRevision = GetSourceCredentialRevision(source);
             if (!refresh && _discoveryCache.TryGetValue(sid, out var cached) &&
                 now - cached.CachedAt < DiscoveryCacheTtl &&
                 cached.ConfigurationVersion == version &&
-                Equals(cached.ClientGenerationKey, source.ClientGenerationKey))
+                Equals(cached.ClientGenerationKey, source.ClientGenerationKey) &&
+                string.Equals(cached.CredentialRevision, startRevision, StringComparison.Ordinal))
             {
                 results.Add(cached.Result);
                 continue;
@@ -1006,17 +1025,23 @@ internal sealed class MaieuticsRuntimeConfiguration :
             {
                 var models = await discovery.GetAvailableModelsAsync(cancellationToken).ConfigureAwait(false);
                 var group = new DiscoveredModelGroup(sid, provider, null, models);
+                var endRevision = GetSourceCredentialRevision(source);
                 lock (_gate)
                 {
                     if (_current is { } snapshot &&
                         snapshot.Version == version &&
                         snapshot.Sources.TryGetValue(sid, out var currentSource) &&
-                        Equals(currentSource.ClientGenerationKey, source.ClientGenerationKey))
+                        Equals(currentSource.ClientGenerationKey, source.ClientGenerationKey) &&
+                        string.Equals(startRevision, endRevision, StringComparison.Ordinal) &&
+                        string.Equals(endRevision, GetSourceCredentialRevision(currentSource), StringComparison.Ordinal))
+                    {
                         _discoveryCache[sid] = new CachedDiscovery(
                             group,
                             now,
                             version,
-                            source.ClientGenerationKey);
+                            source.ClientGenerationKey,
+                            endRevision);
+                    }
                 }
 
                 results.Add(group);
@@ -1210,6 +1235,60 @@ internal sealed class MaieuticsRuntimeConfiguration :
         }
     }
 
+    internal async Task WarmUncachedModelDiscoveryAsync(
+        TimeSpan perSourceTimeout,
+        CancellationToken cancellationToken)
+    {
+        List<string> uncachedSourceIds;
+        var now = DateTime.UtcNow;
+        lock (_gate)
+        {
+            var snapshot = GetCurrent();
+            uncachedSourceIds = [];
+            foreach (var (sourceId, source) in snapshot.Sources)
+            {
+                if (source is not IModelDiscoverySource) continue;
+                if (_discoveryCache.TryGetValue(sourceId, out var cached) &&
+                    now - cached.CachedAt < DiscoveryCacheTtl &&
+                    cached.Result.Failure is null &&
+                    Equals(cached.ClientGenerationKey, source.ClientGenerationKey) &&
+                    string.Equals(cached.CredentialRevision, GetSourceCredentialRevision(source), StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (source is IChatGptModelSource chatGpt &&
+                    _chatGptAuth?.GetCachedModels(chatGpt.Account).Count > 0)
+                {
+                    continue;
+                }
+
+                uncachedSourceIds.Add(sourceId);
+            }
+        }
+
+        if (uncachedSourceIds.Count == 0) return;
+
+        var tasks = uncachedSourceIds.Select(async sourceId =>
+        {
+            using var timeout = new CancellationTokenSource(perSourceTimeout);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+            try
+            {
+                await GetDiscoveredModelsAsync(sourceId, refresh: false, linked.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                _logger.LogDebug("Model discovery warm-up timed out for source '{SourceId}'.", sourceId);
+            }
+        });
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
     private IReadOnlyList<AutomaticProfileCandidate> GetAutomaticProfileCandidates(
         RuntimeSnapshot snapshot,
         DateTime now)
@@ -1218,10 +1297,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
         foreach (var cached in _discoveryCache.Values)
         {
             if (now - cached.CachedAt >= DiscoveryCacheTtl ||
-                cached.ConfigurationVersion != snapshot.Version ||
                 cached.Result.Failure is not null ||
                 !snapshot.Sources.TryGetValue(cached.Result.SourceId, out var source) ||
-                !Equals(cached.ClientGenerationKey, source.ClientGenerationKey))
+                !Equals(cached.ClientGenerationKey, source.ClientGenerationKey) ||
+                !string.Equals(cached.CredentialRevision, GetSourceCredentialRevision(source), StringComparison.Ordinal))
                 continue;
 
             foreach (var model in cached.Result.Models)
@@ -1244,6 +1323,45 @@ internal sealed class MaieuticsRuntimeConfiguration :
                     resolution.Effective,
                     source,
                     model));
+            }
+        }
+
+        if (_chatGptAuth is not null)
+        {
+            foreach (var (sourceId, source) in snapshot.Sources)
+            {
+                if (source is not IChatGptModelSource chatGpt) continue;
+                foreach (var persisted in _chatGptAuth.GetCachedModels(chatGpt.Account))
+                {
+                    if (string.IsNullOrWhiteSpace(persisted.Id)) continue;
+                    var selector = MaieuticsAutomaticProfileSelector.Format(sourceId, persisted.Id);
+                    if (candidates.ContainsKey(selector)) continue;
+
+                    var descriptor = new AgentModelDescriptor(
+                        persisted.Id,
+                        ChatGptProtocol.ProviderName,
+                        "ChatGPT Subscription",
+                        createdAt: null,
+                        contextWindow: persisted.ContextWindow,
+                        family: persisted.Family,
+                        maxOutputTokens: persisted.MaxOutputTokens);
+                    var resolution = snapshot.CapabilityRegistry.Resolve(
+                        source, persisted.Id, descriptor, ReadProbe(source, persisted.Id));
+                    var (capabilities, hostedCapabilities, maxBuiltinToolCalls) =
+                        ResolveSourceCapabilities(source, resolution);
+                    candidates.TryAdd(selector, new AutomaticProfileCandidate(
+                        selector,
+                        sourceId,
+                        source.ProviderName,
+                        persisted.Id,
+                        source.ClientGenerationKey,
+                        capabilities,
+                        hostedCapabilities,
+                        maxBuiltinToolCalls,
+                        resolution.Effective,
+                        source,
+                        descriptor));
+                }
             }
         }
 
@@ -1399,6 +1517,37 @@ internal sealed class MaieuticsRuntimeConfiguration :
     internal Task WaitForReloadCompletionAsync(long afterRequest, CancellationToken cancellationToken)
     {
         return WaitForReloadCompletionCoreAsync(afterRequest, cancellationToken);
+    }
+
+    /// <summary>Triggers an immediate reload of the underlying configuration providers and waits
+    /// until the reload loop finishes evaluating the resulting request.</summary>
+    internal async Task<MaieuticsConfigurationReloadInfo> ReloadNowAsync(CancellationToken cancellationToken)
+    {
+        if (_configuration is IConfigurationRoot root) root.Reload();
+
+        long targetRequest;
+        lock (_gate)
+        {
+            if (_disposed != 0)
+            {
+                return _lastReload ?? new MaieuticsConfigurationReloadInfo(
+                    0,
+                    MaieuticsConfigurationReloadOutcome.NotAttempted,
+                    _current?.Version ?? 0);
+            }
+
+            targetRequest = Interlocked.Increment(ref _reloadRequest);
+            _reloadSignals.Writer.TryWrite(0);
+        }
+
+        await WaitForReloadCompletionCoreAsync(targetRequest - 1, cancellationToken).ConfigureAwait(false);
+        lock (_gate)
+        {
+            return _lastReload ?? new MaieuticsConfigurationReloadInfo(
+                0,
+                MaieuticsConfigurationReloadOutcome.NotAttempted,
+                _current?.Version ?? 0);
+        }
     }
 
     private async Task WaitForReloadCompletionCoreAsync(long afterRequest, CancellationToken cancellationToken)
@@ -3571,9 +3720,13 @@ internal sealed class MaieuticsRuntimeConfiguration :
         }
     }
 
+    private string? GetSourceCredentialRevision(IConfiguredChatClientSource source) =>
+        source is IChatGptModelSource chatGpt ? _chatGptAuth?.GetCredentialRevision(chatGpt.Account) : null;
+
     private sealed record CachedDiscovery(
         DiscoveredModelGroup Result,
         DateTime CachedAt,
         long ConfigurationVersion,
-        object ClientGenerationKey);
+        object ClientGenerationKey,
+        string? CredentialRevision);
 }

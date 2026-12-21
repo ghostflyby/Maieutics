@@ -15,8 +15,11 @@ internal static class ChatGptProtocol
     internal const string DefaultSyntheticSourceId = "chatgpt";
     internal const string DefaultSyntheticProfileId = "chatgpt";
     internal const string DefaultClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
-    internal const string DefaultOriginator = "maieutics";
-    internal const string DefaultClientVersion = "0.1.0";
+    internal const string DefaultOriginator = "codex_cli_rs";
+    internal const string DefaultClientVersion = "0.999.0";
+
+    internal static string BuildUserAgent(string? originator = null) =>
+        $"{(string.IsNullOrWhiteSpace(originator) ? DefaultOriginator : originator.Trim())}/{DefaultClientVersion}";
     internal const string DefaultScope = "openid profile email offline_access";
     internal const int DefaultCallbackPort = 1455;
     internal const string DefaultCallbackPath = "/auth/callback";
@@ -67,7 +70,8 @@ internal static class ChatGptModelsParser
                 return [];
             }
 
-            var ordered = new List<(int Priority, int Index, Agent.AgentModelDescriptor Descriptor)>(listElement.GetArrayLength());
+            var visible = new List<(int Priority, int Index, Agent.AgentModelDescriptor Descriptor)>(listElement.GetArrayLength());
+            var hiddenFallback = new List<(int Priority, int Index, Agent.AgentModelDescriptor Descriptor)>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var index = 0;
             foreach (var item in listElement.EnumerateArray())
@@ -77,10 +81,10 @@ internal static class ChatGptModelsParser
                 if (item.TryGetProperty("supported_in_api", out var supported) &&
                     supported.ValueKind == JsonValueKind.False)
                     continue;
-                if (TryReadString(item, "visibility") is { } visibility &&
-                    (string.Equals(visibility, "hide", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(visibility, "hidden", StringComparison.OrdinalIgnoreCase)))
-                    continue;
+
+                var isHidden = TryReadString(item, "visibility") is { } visibility &&
+                               (string.Equals(visibility, "hide", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(visibility, "hidden", StringComparison.OrdinalIgnoreCase));
 
                 var id = TryReadString(item, "slug") ?? TryReadString(item, "id");
                 if (string.IsNullOrWhiteSpace(id) || !seen.Add(id)) continue;
@@ -102,16 +106,20 @@ internal static class ChatGptModelsParser
                     inputModalities: ModelDiscoveryMetadata.ReadModalities(item, input: true),
                     outputModalities: ModelDiscoveryMetadata.ReadModalities(item, input: false),
                     generationMethods: ModelDiscoveryMetadata.ReadGenerationMethods(item));
-                ordered.Add((priority, currentIndex, descriptor));
+                if (isHidden)
+                    hiddenFallback.Add((priority, currentIndex, descriptor));
+                else
+                    visible.Add((priority, currentIndex, descriptor));
             }
 
-            ordered.Sort(static (left, right) =>
+            var selected = visible.Count > 0 ? visible : hiddenFallback;
+            selected.Sort(static (left, right) =>
             {
                 var byPriority = left.Priority.CompareTo(right.Priority);
                 return byPriority != 0 ? byPriority : left.Index.CompareTo(right.Index);
             });
 
-            return ordered.Select(static entry => entry.Descriptor).ToArray();
+            return selected.Select(static entry => entry.Descriptor).ToArray();
         }
         catch (JsonException)
         {
@@ -159,7 +167,8 @@ internal sealed record ChatGptAccountRecord(
     long? ExpiresAtUnixSeconds,
     long UpdatedAtUnixSeconds,
     ChatGptDiscoveredModel[]? Models = null,
-    string? StorageBackend = null);
+    string? StorageBackend = null,
+    string? CredentialRevision = null);
 
 internal sealed record ChatGptAccountMetadataFile(
     int Version,
@@ -181,7 +190,9 @@ internal sealed record ChatGptAccountSummary(
 internal sealed record ChatGptResolvedToken(
     string AccessToken,
     string? AccountId,
-    long Generation);
+    long Generation,
+    string? CredentialRevision = null,
+    long? MetadataUpdatedAtUnixSeconds = null);
 
 internal sealed record ChatGptLoginStartResult(
     string FlowId,

@@ -20,17 +20,20 @@ internal sealed class ChatGptAccountMetadataStore
     private readonly string _lockPath;
     private readonly TimeSpan _lockAcquireTimeout;
     private readonly ILogger? _logger;
+    private readonly Action? _onCrossProcessLockContended;
 
     internal ChatGptAccountMetadataStore(
         string path,
         ILogger? logger = null,
-        TimeSpan? lockAcquireTimeout = null)
+        TimeSpan? lockAcquireTimeout = null,
+        Action? onCrossProcessLockContended = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = Path.GetFullPath(path);
         _lockPath = _path + ".lock";
         _lockAcquireTimeout = lockAcquireTimeout ?? DefaultLockAcquireTimeout;
         _logger = logger;
+        _onCrossProcessLockContended = onCrossProcessLockContended;
     }
 
     internal IReadOnlyList<ChatGptAccountRecord> List()
@@ -56,23 +59,43 @@ internal sealed class ChatGptAccountMetadataStore
     internal void Upsert(ChatGptAccountRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
+        using var fileLock = AcquireCrossProcessLock();
+        UpsertWithHeldLock(record);
+    }
+
+    internal bool Remove(string account)
+    {
+        using var fileLock = AcquireCrossProcessLock();
+        return RemoveWithHeldLock(account);
+    }
+
+    internal async Task<T> ExecuteWithCrossProcessLockAsync<T>(
+        Func<LockedTransaction, Task<T>> action,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        await using var fileLock = await AcquireCrossProcessLockAsync(cancellationToken).ConfigureAwait(false);
+        return await action(new LockedTransaction(this)).ConfigureAwait(false);
+    }
+
+    private void UpsertWithHeldLock(ChatGptAccountRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
         var normalized = ChatGptAuthService.NormalizeAccount(record.Account);
         var normalizedRecord = record with { Account = normalized };
         lock (_gate)
         {
-            using var fileLock = AcquireCrossProcessLock();
             var map = ReadFromDisk();
             map[normalized] = normalizedRecord;
             SaveLocked(map);
         }
     }
 
-    internal bool Remove(string account)
+    private bool RemoveWithHeldLock(string account)
     {
         var normalized = ChatGptAuthService.NormalizeAccount(account);
         lock (_gate)
         {
-            using var fileLock = AcquireCrossProcessLock();
             var map = ReadFromDisk();
             if (!map.Remove(normalized)) return false;
 
@@ -133,20 +156,57 @@ internal sealed class ChatGptAccountMetadataStore
         {
             try
             {
-                var stream = new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                if (!OperatingSystem.IsWindows())
-                {
-                    File.SetUnixFileMode(
-                        stream.SafeFileHandle,
-                        UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                }
-
-                return stream;
+                return OpenExclusiveLockStream();
             }
             catch (IOException) when (DateTime.UtcNow < deadline)
             {
+                _onCrossProcessLockContended?.Invoke();
                 Thread.Sleep(10);
             }
         }
+    }
+
+    private async Task<FileStream> AcquireCrossProcessLockAsync(CancellationToken cancellationToken)
+    {
+        var directory = Path.GetDirectoryName(_lockPath);
+        if (!string.IsNullOrEmpty(directory))
+            RestrictedFileSecretStore.EnsureProtectedDirectory(directory);
+
+        var deadline = DateTime.UtcNow + _lockAcquireTimeout;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return OpenExclusiveLockStream();
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                _onCrossProcessLockContended?.Invoke();
+                await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private FileStream OpenExclusiveLockStream()
+    {
+        var stream = new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                stream.SafeFileHandle,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        return stream;
+    }
+
+    internal sealed class LockedTransaction(ChatGptAccountMetadataStore owner)
+    {
+        internal ChatGptAccountRecord? TryGet(string account) => owner.TryGet(account);
+
+        internal void Upsert(ChatGptAccountRecord record) => owner.UpsertWithHeldLock(record);
+
+        internal bool Remove(string account) => owner.RemoveWithHeldLock(account);
     }
 }

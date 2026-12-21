@@ -394,6 +394,7 @@
   "copiedDeviceCode": "Device code copied to clipboard.",
   "chatGptSignInCompleted": "Signed in to ChatGPT ({0}). Models are ready to use.",
   "chatGptSignOutCompleted": "Signed out of ChatGPT ({0}).",
-  "chatGptOnboardingText": "No model profile is configured yet. Sign in with your ChatGPT subscription to start right away.",
+  "chatGptOnboardingText": "No model profile is configured yet. Sign in with your ChatGPT subscription or add an API provider to start right away.",
+  "configureApiProvider": "Configure API Provider",
   "openSettings": "Open settings"
 }

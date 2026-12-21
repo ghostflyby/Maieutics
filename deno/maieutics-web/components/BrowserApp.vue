@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import {
+  ApiManagementView,
   ConversationComposer,
   ConversationContextPicker,
   ConversationDock,
@@ -176,6 +177,13 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
           >
             {{ t("chatGptSignInBrowser") }}
           </button>
+          <button
+            type="button"
+            class="mweb-ghost"
+            @click="model.chatGptOnboarding.onConfigureApi"
+          >
+            {{ t("configureApiProvider") }}
+          </button>
           <button type="button" class="mweb-ghost" @click="model.chatGptOnboarding.onOpenSettings">
             {{ t("openSettings") }}
           </button>
@@ -204,12 +212,18 @@ const t: Localizer = (key, ...args) => model.value.localize(key, ...args);
         :inert="model.inert"
         :aria-label="t('settingsPage')"
       >
-        <AppearanceSettings :localize="model.localize" :model="model.appearance" />
+        <ApiManagementView
+          v-if="model.apiManagement"
+          :host="model.apiManagement.host"
+          :initial-tab="model.apiManagement.initialTab"
+          :localize="model.localizeShared"
+        />
         <ChatGptAuthCard
-          v-if="model.chatGptAuth"
+          v-else-if="model.chatGptAuth"
           :localize="model.localize"
           :model="model.chatGptAuth"
         />
+        <AppearanceSettings :localize="model.localize" :model="model.appearance" />
         <SessionSettings
           v-if="model.sessionSettings"
           :localize="model.localize"

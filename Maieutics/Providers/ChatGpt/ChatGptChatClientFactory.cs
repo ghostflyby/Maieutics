@@ -53,6 +53,7 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             options,
             _auth,
             _probes,
+            _logger,
             _logger is null ? null : message => _logger.LogWarning("{ProviderDiagnostic}", message),
             _innerHandlerFactory);
     }
@@ -71,6 +72,7 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             options,
             _auth,
             _probes,
+            _logger,
             _logger is null ? null : message => _logger.LogWarning("{ProviderDiagnostic}", message),
             _innerHandlerFactory);
     }
@@ -79,6 +81,7 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
         ChatGptSourceOptions options,
         ChatGptAuthService auth,
         EndpointProbeStore? probes,
+        ILogger? logger,
         Action<string>? diagnostic,
         Func<HttpMessageHandler>? innerHandlerFactory)
         : IConfiguredChatClientSource, IModelDiscoverySource, IEndpointProbeSource, IChatGptModelSource
@@ -104,7 +107,7 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
         public string? Vendor => options.Vendor;
 
         public IReadOnlyList<string> FormatCapabilities =>
-            ["WebSearch", "ImageInput", "Shell", "ApplyPatch"];
+            ["WebSearch", "ImageInput", "Shell"];
 
         public Uri ProbeEndpointUri => EnsureTrailingSlash(options.Endpoint ?? ChatGptProtocol.DefaultEndpoint);
 
@@ -128,9 +131,6 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             if (reasoningRejected) reasoningEffort = null;
             var requestSummary = options.RequestReasoningSummary && !reasoningRejected;
 
-            var applyPatch = resolvedCapabilities.Contains("ApplyPatch", StringComparer.Ordinal) &&
-                             probes?.IsNegative(endpointKey, model, "ApplyPatch") != true;
-
             var httpClient = CreateTransportHttpClient(Timeout.InfiniteTimeSpan);
             var clientOptions = new OpenAIClientOptions
             {
@@ -142,8 +142,6 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
 #pragma warning disable OPENAI001
             IChatClient core = sdk.GetResponsesClient().AsIChatClient(model);
             core = new ResponsesReasoningSummaryChatClient(core);
-            if (applyPatch)
-                core = new ResponsesApplyPatchChatClient(core, ApplyPatchFunctions.ToolName);
 
             core = new ConfigureOptionsChatClient(core, chatOptions =>
             {
@@ -167,7 +165,7 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
                                 new ResponseReasoningEffortLevel(effectiveReasoning);
                         if (requestSummary)
                             reasoningOptions.ReasoningSummaryVerbosity =
-                                ResponseReasoningSummaryVerbosity.Concise;
+                                ResponseReasoningSummaryVerbosity.Auto;
                         responses.ReasoningOptions = reasoningOptions;
                     }
 
@@ -177,23 +175,18 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
 #pragma warning restore OPENAI001
 
             core = new ChatGptResponsesAdapterChatClient(core);
-            var hidden = applyPatch
-                ? ApplyPatchFunctions.ResponsesHiddenToolNames
-                : ApplyPatchFunctions.NonResponsesHiddenToolNames;
-            var fallbackHidden = applyPatch
-                ? ApplyPatchFunctions.NonResponsesHiddenToolNames
-                : hidden;
-
+            // The Codex subscription backend does not accept the OpenAI platform apply_patch
+            // hosted tool type, so always keep standard file-editing function tools visible.
             var client = new CapabilityDegradationChatClient(
                 new ToolVisibilityChatClient(
                     new ProviderErrorChatClient(core),
-                    hidden,
-                    fallbackHidden),
+                    ApplyPatchFunctions.NonResponsesHiddenToolNames,
+                    ApplyPatchFunctions.NonResponsesHiddenToolNames),
                 probes,
                 endpointKey,
                 model,
                 wireFlavor: "Responses",
-                applyPatchEnabled: applyPatch,
+                applyPatchEnabled: false,
                 reasoningEnabled: reasoningEffort is not null || requestSummary,
                 promptCachingEnabled: false,
                 fallbackOptions: null,
@@ -206,12 +199,17 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
         public async ValueTask<IReadOnlyList<AgentModelDescriptor>> GetAvailableModelsAsync(
             CancellationToken cancellationToken = default)
         {
-            using var client = CreateTransportHttpClient(TimeSpan.FromSeconds(20));
+            var handler = CreateTransportHandler();
+            using var client = new HttpClient(handler, disposeHandler: true)
+            {
+                Timeout = TimeSpan.FromSeconds(20)
+            };
             var uri = new Uri(
                 ProbeEndpointUri,
                 $"models?client_version={Uri.EscapeDataString(ChatGptProtocol.DefaultClientVersion)}");
 
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
             HttpResponseMessage response;
             try
             {
@@ -265,10 +263,34 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
                 var parsed = ChatGptModelsParser.ParseDescriptors(body);
                 if (parsed.Count > 0)
                 {
-                    auth.RecordDiscoveredModels(
-                        options.NormalizedAccount,
-                        ChatGptModelsParser.ToCachedModels(parsed));
-                    return parsed;
+                    var resolvedToken = handler.LastResolvedToken;
+                    var recorded = await auth.RecordDiscoveredModelsAsync(
+                            options.NormalizedAccount,
+                            ChatGptModelsParser.ToCachedModels(parsed),
+                            resolvedToken?.CredentialRevision,
+                            resolvedToken?.MetadataUpdatedAtUnixSeconds,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    if (recorded)
+                        return parsed;
+
+                    if (auth.GetCredentialRevision(options.NormalizedAccount) is null)
+                    {
+                        throw new AgentProviderException(
+                            AgentProviderFailureKind.Authentication,
+                            new InvalidOperationException("ChatGPT account signed out during model discovery."),
+                            statusCode: (int)HttpStatusCode.Unauthorized,
+                            providerCode: "not_signed_in");
+                    }
+
+                    if (TryBuildCachedCatalog() is { Count: > 0 } currentCached)
+                        return currentCached;
+
+                    throw new AgentProviderException(
+                        AgentProviderFailureKind.Authentication,
+                        new InvalidOperationException("ChatGPT credentials changed during model discovery."),
+                        statusCode: (int)HttpStatusCode.Conflict,
+                        providerCode: "credential_revision_changed");
                 }
 
                 if (TryBuildCachedCatalog() is { Count: > 0 } fallbackCached)
@@ -278,6 +300,7 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
                     return fallbackCached;
                 }
 
+                diagnostic?.Invoke("ChatGPT model discovery returned no recognized models.");
                 return [];
             }
         }
@@ -306,8 +329,6 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
                                    await PostProbeAsync(
                                            client, uri, ResponsesFunctionBody(model, strict: true), cancellationToken)
                                        .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
-                var applyPatch = await PostProbeAsync(client, uri, ResponsesApplyPatchBody(model), cancellationToken)
-                    .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
                 var image = await PostProbeAsync(client, uri, ResponsesImageBody(model), cancellationToken)
                     .ConfigureAwait(false) == EndpointProbeOutcome.Accepted;
                 var reasoning = await PostProbeAsync(client, uri, ResponsesReasoningBody(model), cancellationToken)
@@ -319,7 +340,7 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
                         ChatCompletions: false,
                         FunctionCalling: functionCalling,
                         StrictSchema: strictSchema,
-                        ApplyPatch: applyPatch,
+                        ApplyPatch: false,
                         ImageInput: image,
                         Reasoning: reasoning,
                         PromptCaching: false));
@@ -337,19 +358,20 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
             static EndpointProbeReport Failed(string detail) => new(EndpointProbeCapabilities.None, detail);
         }
 
-        private HttpClient CreateTransportHttpClient(TimeSpan timeout)
-        {
-            var handler = new ChatGptAuthTransportHandler(
+        private ChatGptAuthTransportHandler CreateTransportHandler() =>
+            new(
                 auth,
                 options.NormalizedAccount,
                 options.WorkspaceId,
                 options.NormalizedOriginator,
-                innerHandlerFactory?.Invoke());
-            return new HttpClient(handler, disposeHandler: true)
+                innerHandlerFactory?.Invoke(),
+                logger);
+
+        private HttpClient CreateTransportHttpClient(TimeSpan timeout) =>
+            new(CreateTransportHandler(), disposeHandler: true)
             {
                 Timeout = timeout
             };
-        }
 
         private static async Task<EndpointProbeOutcome> PostProbeAsync(
             HttpClient client,
@@ -423,12 +445,6 @@ internal sealed class ChatGptChatClientFactory : IConfiguredChatClientFactory
                    ",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"ping\"}]}]" +
                    ",\"store\":false,\"stream\":true,\"tools\":[" + tool + "],\"tool_choice\":\"auto\"}";
         }
-
-        private static string ResponsesApplyPatchBody(string model) =>
-            "{\"model\":" + JsonSerializer.Serialize(model, ChatGptJsonContext.Default.String) +
-            ",\"instructions\":\"You are a helpful assistant.\"" +
-            ",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"ping\"}]}]" +
-            ",\"store\":false,\"stream\":true,\"tools\":[{\"type\":\"apply_patch\"}]}";
 
         private const string OnePixelPng =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";

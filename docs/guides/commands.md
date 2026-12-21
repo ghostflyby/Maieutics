@@ -19,6 +19,7 @@ user decisions.
 | Inspect prompt contributors and the latest composition | `%prompts` |
 | Inspect models | `%model current`, `%model list`, `%model available` |
 | Select a session model or return to the default | `%model use`, `%model reset` |
+| Manage ChatGPT subscription sign-in | `%auth status`, `%auth login chatgpt`, `%auth logout chatgpt` |
 | Review declarations and change plugin approval | `%plugin list`, `%plugin approve`, `%plugin revoke` |
 | Examine or change permission rules | `%permissions current`, `%permissions allow`, `%permissions deny`, `%permissions clear` |
 | Inspect or change the workspace | `%workspace current`, `%workspace open`, `%workspace close` |

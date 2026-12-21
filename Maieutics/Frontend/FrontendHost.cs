@@ -6,6 +6,7 @@ using System.Text.Json.Serialization.Metadata;
 using System.Threading.Channels;
 using Maieutics.Agent;
 using Maieutics.Commands;
+using Maieutics.Configuration;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
 using Maieutics.Mcp;
@@ -60,6 +61,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private readonly TaskResourceProvider? _taskResources;
     private readonly TerminalRegistry? _terminals;
     private readonly ChatGptAuthService? _chatGptAuth;
+    private readonly ProviderConfigurationService? _providerConfig;
     private readonly ILogger<FrontendHost> _logger;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly byte[] _expectedToken;
@@ -85,7 +87,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         TaskResourceProvider? taskResources = null,
         TerminalRegistry? terminals = null,
         PluginHostManager? pluginHosts = null,
-        ChatGptAuthService? chatGptAuth = null)
+        ChatGptAuthService? chatGptAuth = null,
+        ProviderConfigurationService? providerConfig = null)
     {
         _service = service;
         _turnQueue = turnQueue;
@@ -99,6 +102,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         _taskResources = taskResources;
         _terminals = terminals;
         _chatGptAuth = chatGptAuth;
+        _providerConfig = providerConfig;
         _elicitationPresenter = elicitationPresenter
                                      ?? new FrontendElicitationPresenter(
                                          NoFramesPublisher.Instance,
@@ -308,6 +312,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapPost("/v1/auth/chatgpt/login/{flowId}/callback", HandleChatGptManualCallback);
         frontend.MapDelete("/v1/auth/chatgpt/login/{flowId}", HandleChatGptCancelLogin);
         frontend.MapDelete("/v1/auth/chatgpt/accounts/{account}", HandleChatGptLogout);
+        frontend.MapGet("/v1/providers/config", HandleGetProviderConfig);
+        frontend.MapPut("/v1/providers/sources/{sourceId}", HandleUpsertProviderSource);
+        frontend.MapDelete("/v1/providers/sources/{sourceId}", HandleDeleteProviderSource);
+        frontend.MapPost("/v1/providers/profiles/batch", HandleBatchUpdateProviderProfiles);
+        frontend.MapPut("/v1/providers/profiles/{profileId}", HandleUpsertProviderProfile);
+        frontend.MapDelete("/v1/providers/profiles/{profileId}", HandleDeleteProviderProfile);
+        frontend.MapPut("/v1/providers/default-profile", HandleSetDefaultProfile);
         frontend.MapPost("/v1/agent/commands", HandleCommand);
         frontend.MapPost("/v1/agent/complete", HandleComplete);
         frontend.MapGet("/v1/status", HandleStatus);
@@ -797,7 +808,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             Management: _management is null ? null : new FrontendManagementCapability(1),
             Context: new FrontendContextCapability(1),
             Memory: _service.HasMemory ? new FrontendMemoryCapability(1) : null,
-            Terminal: _terminals is null ? null : new FrontendTerminalCapability(1)),
+            Terminal: _terminals is null ? null : new FrontendTerminalCapability(1),
+            Providers: _providerConfig is null ? null : new FrontendProvidersCapability(1)),
             FrontendJsonContext.Default.FrontendCapabilities);
     }
 
@@ -913,8 +925,16 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandleModelProfiles(HttpContext context)
     {
-        await GuardAsync(context, () => Task.FromResult(
-            Results.Json(_service.ListModelProfiles(), FrontendJsonContext.Default.FrontendModelProfileArray)));
+        var discoverParam = context.Request.Query["discover"].ToString();
+        var discover = string.Equals(discoverParam, "1", StringComparison.Ordinal) ||
+                       string.Equals(discoverParam, "true", StringComparison.OrdinalIgnoreCase);
+        await GuardAsync(context, async () =>
+        {
+            var profiles = discover
+                ? await _service.ListModelProfilesAsync(discover: true, context.RequestAborted).ConfigureAwait(false)
+                : _service.ListModelProfiles();
+            return Results.Json(profiles, FrontendJsonContext.Default.FrontendModelProfileArray);
+        });
     }
 
     private async Task HandleModelSources(HttpContext context)
@@ -1098,6 +1118,309 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             }
         });
     }
+
+    private ProviderConfigurationService RequireProviderConfig() =>
+        _providerConfig ?? throw new FrontendFailureException(
+            "providers_unavailable",
+            "Provider configuration management is not configured in this host.");
+
+    private Task HandleGetProviderConfig(HttpContext context) =>
+        GuardAsync(context, async () =>
+        {
+            var snapshot = await RequireProviderConfig().GetSnapshotAsync(context.RequestAborted).ConfigureAwait(false);
+            return Results.Json(ToFrontendProviderConfig(snapshot), FrontendJsonContext.Default.FrontendProviderConfigResponse);
+        });
+
+    private async Task HandleUpsertProviderSource(HttpContext context, string sourceId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendProviderSourceUpsertRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, async () =>
+        {
+            try
+            {
+                var snapshot = await RequireProviderConfig().UpsertSourceAsync(
+                        sourceId,
+                        new ProviderSourceUpsertRequest(
+                            request.Provider,
+                            request.ApiKey,
+                            request.ClearApiKey,
+                            request.Endpoint,
+                            request.Vendor,
+                            request.ApiFlavor,
+                            request.Authentication,
+                            request.Deployment,
+                            request.ApiVersion,
+                            request.RequestReasoningSummary,
+                            request.MaxOutputTokens,
+                            request.ReasoningEffort,
+                            request.ThinkingBudgetTokens,
+                            request.ThinkingEffort,
+                            request.ThinkingLevel,
+                            request.PromptCaching,
+                            request.IncludeThoughts,
+                            request.GoogleSearch,
+                            request.CachedContent),
+                        context.RequestAborted)
+                    .ConfigureAwait(false);
+                return Results.Json(
+                    ToFrontendProviderConfig(snapshot),
+                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+        }).ConfigureAwait(false);
+    }
+
+    private Task HandleDeleteProviderSource(HttpContext context, string sourceId, bool? deleteProfiles) =>
+        GuardAsync(context, async () =>
+        {
+            try
+            {
+                var snapshot = await RequireProviderConfig().DeleteSourceAsync(
+                        sourceId,
+                        deleteProfiles ?? false,
+                        context.RequestAborted)
+                    .ConfigureAwait(false);
+                return Results.Json(
+                    ToFrontendProviderConfig(snapshot),
+                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+            }
+            catch (KeyNotFoundException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.NotFound, exception.Message);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+        });
+
+    private async Task HandleBatchUpdateProviderProfiles(HttpContext context)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendProviderProfileBatchRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, async () =>
+        {
+            try
+            {
+                var upserts = (request.Upserts ?? [])
+                    .Select(static item =>
+                    {
+                        if (item is null || item.Request is null)
+                            throw new ArgumentException("Each batch upsert entry must include a request body.");
+                        return new ProviderProfileBatchUpsert(
+                            item.ProfileId,
+                            new ProviderProfileUpsertRequest(
+                                item.Request.SourceId,
+                                item.Request.Model,
+                                item.Request.MaxOutputTokens,
+                                item.Request.ReasoningEffort,
+                                item.Request.ContextWindow,
+                                item.Request.EnableWebFetch,
+                                item.Request.EnableCodeInterpreter,
+                                item.Request.FileSearchVectorStoreId,
+                                item.Request.SetAsDefault),
+                            item.CreateOnly);
+                    })
+                    .ToArray();
+                var deletes = request.Deletes ?? [];
+                var snapshot = await RequireProviderConfig().BatchUpdateProfilesAsync(
+                        new ProviderProfileBatchRequest(
+                            upserts,
+                            deletes,
+                            request.ExpectedSourceId,
+                            request.ExpectedConfigFingerprint),
+                        context.RequestAborted)
+                    .ConfigureAwait(false);
+                return Results.Json(
+                    ToFrontendProviderConfig(snapshot),
+                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+            }
+            catch (ProviderConfigurationConflictException exception)
+            {
+                throw new FrontendFailureException("configuration_conflict", exception.Message);
+            }
+            catch (KeyNotFoundException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.NotFound, exception.Message);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+        }).ConfigureAwait(false);
+    }
+
+    private async Task HandleUpsertProviderProfile(HttpContext context, string profileId)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendProviderProfileUpsertRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, async () =>
+        {
+            try
+            {
+                var snapshot = await RequireProviderConfig().UpsertProfileAsync(
+                        profileId,
+                        new ProviderProfileUpsertRequest(
+                            request.SourceId,
+                            request.Model,
+                            request.MaxOutputTokens,
+                            request.ReasoningEffort,
+                            request.ContextWindow,
+                            request.EnableWebFetch,
+                            request.EnableCodeInterpreter,
+                            request.FileSearchVectorStoreId,
+                            request.SetAsDefault),
+                        context.RequestAborted)
+                    .ConfigureAwait(false);
+                return Results.Json(
+                    ToFrontendProviderConfig(snapshot),
+                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+        }).ConfigureAwait(false);
+    }
+
+    private Task HandleDeleteProviderProfile(HttpContext context, string profileId) =>
+        GuardAsync(context, async () =>
+        {
+            try
+            {
+                var snapshot = await RequireProviderConfig().DeleteProfileAsync(
+                        profileId,
+                        context.RequestAborted)
+                    .ConfigureAwait(false);
+                return Results.Json(
+                    ToFrontendProviderConfig(snapshot),
+                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+            }
+            catch (KeyNotFoundException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.NotFound, exception.Message);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+        });
+
+    private async Task HandleSetDefaultProfile(HttpContext context)
+    {
+        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendDefaultProfileRequest)
+            .ConfigureAwait(false);
+        if (request is null) return;
+
+        await GuardAsync(context, async () =>
+        {
+            try
+            {
+                var snapshot = await RequireProviderConfig().SetDefaultProfileAsync(
+                        request.ProfileId,
+                        context.RequestAborted)
+                    .ConfigureAwait(false);
+                return Results.Json(
+                    ToFrontendProviderConfig(snapshot),
+                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+            }
+            catch (KeyNotFoundException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.NotFound, exception.Message);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new FrontendFailureException(FrontendErrors.InvalidRequest, exception.Message);
+            }
+        }).ConfigureAwait(false);
+    }
+
+    private static FrontendProviderConfigResponse ToFrontendProviderConfig(ProviderConfigSnapshot snapshot) =>
+        new(
+            snapshot.ConfigPath,
+            snapshot.Writable,
+            snapshot.UsesLegacySchema,
+            snapshot.StorageBackend,
+            snapshot.IsNativeProtected,
+            snapshot.DefaultProfile,
+            snapshot.SelectedProfile,
+            snapshot.ConfigurationVersion,
+            snapshot.ConfigFingerprint,
+            snapshot.ReloadOutcome,
+            snapshot.Sources.Select(static s => new FrontendProviderSource(
+                s.Id,
+                s.Provider,
+                s.Origin,
+                s.Editable,
+                s.CredentialSource,
+                s.HasApiKey,
+                s.SupportsDiscovery,
+                s.SupportsProbe,
+                s.Endpoint,
+                s.Vendor,
+                s.ApiFlavor,
+                s.Authentication,
+                s.Deployment,
+                s.ApiVersion,
+                s.RequestReasoningSummary,
+                s.MaxOutputTokens,
+                s.ReasoningEffort,
+                s.ThinkingBudgetTokens,
+                s.ThinkingEffort,
+                s.ThinkingLevel,
+                s.PromptCaching,
+                s.IncludeThoughts,
+                s.GoogleSearch,
+                s.CachedContent,
+                s.CachedModels.ToArray())).ToArray(),
+            snapshot.Profiles.Select(static p => new FrontendProviderProfile(
+                p.Id,
+                p.SourceId,
+                p.Model,
+                p.Provider,
+                p.IsDefault,
+                p.Editable,
+                p.Synthetic,
+                p.MaxOutputTokens,
+                p.ReasoningEffort,
+                p.ContextWindow,
+                p.EnableWebFetch,
+                p.EnableCodeInterpreter,
+                p.FileSearchVectorStoreId)).ToArray());
 
     private static ChatGptLoginMode ParseChatGptLoginMode(string? mode) =>
         mode?.Trim().ToLowerInvariant() switch
@@ -3103,6 +3426,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             "view_capacity" => StatusCodes.Status429TooManyRequests,
             "epoch_changed" or "content_revision_gap" or "history_snapshot_expired" or
                 "plugin_declaration_changed" or "plugin_approval_unavailable" or
+                "configuration_conflict" or
                 "workspace_write_conflict" or "workspace_review_unavailable" or
                 "workspace_checkpoint_conflict" or "workspace_checkpoint_incomplete" => StatusCodes.Status409Conflict,
             "workspace_checkpoint_restore_failed" => StatusCodes.Status500InternalServerError,

@@ -394,6 +394,7 @@
   "copiedDeviceCode": "已复制设备码。",
   "chatGptSignInCompleted": "已登录 ChatGPT（{0}），模型已就绪。",
   "chatGptSignOutCompleted": "已退出 ChatGPT（{0}）。",
-  "chatGptOnboardingText": "尚未配置模型。登录你的 ChatGPT 订阅账号即可开箱使用。",
+  "chatGptOnboardingText": "尚未配置模型。可登录 ChatGPT 订阅账号或添加 API 提供商立即开始使用。",
+  "configureApiProvider": "配置 API 提供商",
   "openSettings": "打开设置"
 }

@@ -52,12 +52,13 @@ export function sanitizeDiagnostic(value: string): string {
     .replace(fieldPattern, "$1[redacted]");
 }
 
-/** Formats a workspace URI without embedded credentials or sensitive query values. */
+/** Formats a workspace URI without credentials, sensitive query values, or fragments. */
 export function displayWorkspaceUri(value: string): string {
   try {
     const parsed = new URL(value);
     parsed.username = "";
     parsed.password = "";
+    parsed.hash = "";
     const names = [...new Set(parsed.searchParams.keys())];
     for (const name of names) {
       if (new RegExp(`^(?:${sensitiveKey})$`, "i").test(name)) {
@@ -66,7 +67,7 @@ export function displayWorkspaceUri(value: string): string {
     }
     return parsed.toString();
   } catch {
-    return sanitizeDiagnostic(value);
+    return sanitizeDiagnostic(value.replace(/#.*$/, ""));
   }
 }
 

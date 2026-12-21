@@ -1,3 +1,4 @@
+/// <reference lib="deno.ns" />
 import { assert, assertEquals } from "@std/assert";
 import {
   type ConnectionDiagnostics,
@@ -41,6 +42,10 @@ Deno.test("connection diagnostics sanitize credentials, discovery secrets, and b
   assertEquals(
     displayWorkspaceUri("vscode-remote://user:pass@host/work?token=secret"),
     "vscode-remote://host/work?token=%5Bredacted%5D",
+  );
+  assertEquals(
+    displayWorkspaceUri("custom://host/project#access_token=secret"),
+    "custom://host/project",
   );
 });
 

@@ -50,7 +50,9 @@ explicit termination to Restart Server. In attach mode, Reconnect checks the cur
 configuration target, re-reads the discovery file, and verifies the endpoint responds before
 reusing its client; changed or failed targets are replaced without terminating external kernels.
 Ordinary client acquisition does not retry failed project registrations; explicit reconnect,
-workspace changes, and initial connection setup own that retry path.
+workspace changes, and initial connection setup own that retry path. Ordinary requests still wait
+for project registrations already in flight. Changing the configuration of a healthy launched
+kernel requires an explicit Restart Server so Reconnect never terminates a working Agent.
 **Maieutics: Show Conversation Usage** reports context occupancy and session totals, while the
 indicator beside the model opens the same details in the composer. Saved snapshots provide
 recorded per-turn usage through the command.

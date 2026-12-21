@@ -297,3 +297,52 @@ Deno.test("registration timeouts mark every hanging project failed", async () =>
     await mounts.dispose();
   }
 });
+
+Deno.test("waitForPending waits for in-flight registration without starting retries", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const commands: string[] = [];
+  const mounts = new ProjectMounts(client(async (text) => {
+    commands.push(text);
+    entered.resolve();
+    await release.promise;
+    return "";
+  }));
+  try {
+    const syncing = mounts.sync([first]);
+    await entered.promise;
+    let waited = false;
+    const waiting = mounts.waitForPending().then(() => waited = true);
+    await Promise.resolve();
+    assertEquals(waited, false);
+    release.resolve();
+    await Promise.all([syncing, waiting]);
+    assertEquals(waited, true);
+    await mounts.waitForPending();
+    assertEquals(commands, [`%workspace open ${first}`]);
+  } finally {
+    release.resolve();
+    await mounts.dispose();
+  }
+});
+
+Deno.test("waitForPending does not retry a settled project failure", async () => {
+  const commands: string[] = [];
+  const mounts = new ProjectMounts(client((text) => {
+    commands.push(text);
+    return Promise.reject(new Error("persistent registration failure"));
+  }));
+  try {
+    await assertRejects(
+      () => mounts.sync([first]),
+      AggregateError,
+      "persistent registration failure",
+    );
+    assertEquals(commands, [`%workspace open ${first}`]);
+    await mounts.waitForPending();
+    assertEquals(commands, [`%workspace open ${first}`]);
+    assertEquals(mounts.statuses().map(({ state }) => state), ["failed"]);
+  } finally {
+    await mounts.dispose();
+  }
+});

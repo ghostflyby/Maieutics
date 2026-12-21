@@ -1400,6 +1400,7 @@ async function clientOf(): Promise<FrontendClient> {
   const attached = connecting !== undefined
     ? await connecting
     : connection ?? await startConnection();
+  await attached.waitForPendingProjects();
   return attached.client;
 }
 
@@ -1561,14 +1562,28 @@ function reconnectConnection(): Promise<boolean> {
   if (reconnectAttempt !== undefined) return reconnectAttempt;
   const attempt = (async () => {
     let existing = connection !== undefined && connection.isAlive ? connection : undefined;
+    if (
+      existing !== undefined &&
+      !sameConnectionConfiguration(existing.configuration, configuredConnectionConfiguration())
+    ) {
+      if (existing.mode === "launch") {
+        output?.appendLine(
+          "Reconnect requires an explicit server restart to apply a changed launch configuration.",
+        );
+        void Promise.resolve(
+          vscode.window.showWarningMessage(
+            "Maieutics: the launch configuration changed while the kernel is running. Use Restart Server to replace it.",
+          ),
+        ).catch((notificationError) => {
+          output?.appendLine(`Restart notice failed: ${String(notificationError)}`);
+        });
+        refreshConnectionStatusBar();
+        return false;
+      }
+      existing = undefined;
+    }
     setConnectionPhase("connecting");
     try {
-      if (
-        existing !== undefined &&
-        !sameConnectionConfiguration(existing.configuration, configuredConnectionConfiguration())
-      ) {
-        existing = undefined;
-      }
       if (existing !== undefined && !(await existing.verify())) existing = undefined;
       if (existing !== undefined) {
         await syncEditorProjects(existing);

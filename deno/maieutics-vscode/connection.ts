@@ -53,6 +53,7 @@ export interface Connection {
   onDidExit(listener: (reason: string) => void): { dispose(): void };
   capabilities(signal?: AbortSignal): Promise<Capabilities>;
   syncProjects(folders: readonly ProjectFolder[]): Promise<void>;
+  waitForPendingProjects(): Promise<void>;
   projectStatuses(): readonly ProjectFolderStatus[];
   dispose(): Promise<void>;
 }
@@ -203,6 +204,7 @@ function ownConnection(
     },
     capabilities: getCapabilities,
     syncProjects: (folders) => projects.syncFolders(folders),
+    waitForPendingProjects: () => projects.waitForPending(),
     projectStatuses: () => projects.statuses(),
     dispose: () => {
       if (disposal) return disposal;

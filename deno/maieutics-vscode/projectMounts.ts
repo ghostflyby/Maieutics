@@ -146,6 +146,13 @@ export class ProjectMounts {
     return [...this.statusesByKey.values()].map((status) => ({ ...status }));
   }
 
+  /** Waits for registration work already in flight without starting new retries. */
+  async waitForPending(): Promise<void> {
+    while (this.inflight.size > 0) {
+      await Promise.allSettled([...this.inflight.values()]);
+    }
+  }
+
   private enqueue(target: FolderTarget, deadline: AbortSignal): Promise<void> {
     const task = this.queue.then(() => this.register(target, deadline));
     this.queue = task.catch(() => {});

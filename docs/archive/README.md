@@ -23,6 +23,7 @@ Jupyter libraries were extracted to the standalone JupyterSharp repository and a
 ## Frontend
 
 - [Conversation commands, shortcuts and editor focus](vscode-conversation-commands.md) — VS Code command routing, keybindings and inactive editor styling
+- [Connection status and conversation usage](vscode-status-and-usage.md) — window connection diagnostics, owned reconnect and retry, and per-conversation usage details
 - [Equal-height session filters](vscode-filter-row.md) — VS Code sidebar filter wrapping, shared row height and keyboard focus
 - [Agent interaction design](frontend-agent-interaction-design.md) — user workflows, native VS Code surfaces, shared Web components, and proposed contracts
 - [Standalone browser application shell](browser-ui-shell-design.md) — implemented passive browser host, component boundaries, interaction states and [design-only page preview](mockups/browser-ui-shell.html)

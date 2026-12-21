@@ -191,11 +191,90 @@ body.vscode-high-contrast #sessions-app {
   border-block-end: 0;
   background: transparent;
 }
-.conversation-context {
-  font-size: 11.5px;
-  color: var(--mui-muted);
-  font-variant-numeric: tabular-nums;
+.conversation-usage-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+#usage-indicator {
+  min-inline-size: 0;
+  max-inline-size: min(18rem, 48vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--mui-muted);
+}
+#usage-indicator[aria-expanded="true"] {
+  color: var(--mui-text);
+  background: var(--mui-hover);
+}
+.conversation-usage-popover {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  inline-size: min(21rem, calc(100vw - 16px));
+  max-block-size: min(24rem, 55vh);
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--mui-border);
+  border-radius: var(--mui-control-radius);
+  background: var(--mui-surface-elevated);
+  color: var(--mui-text);
+  box-shadow: var(--mui-shadow-lg);
+  font-size: 12px;
+}
+.conversation-usage-popover:focus-visible {
+  outline: 1px solid var(--mui-focus);
+  outline-offset: -1px;
+}
+.conversation-usage-session {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 8px;
+  color: var(--mui-muted);
+}
+.conversation-usage-session code {
+  font-family: var(--mui-font-family-mono);
+  font-size: 11px;
+  color: var(--mui-text);
+  overflow-wrap: anywhere;
+}
+.conversation-usage-section + .conversation-usage-section {
+  margin-block-start: 10px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--mui-border-subtle);
+}
+.conversation-usage-section h3 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mui-muted);
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.conversation-usage-section dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  margin: 0;
+}
+.conversation-usage-section dt {
+  color: var(--mui-muted);
+}
+.conversation-usage-section dd {
+  margin: 0;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.conversation-usage-section dd[data-available="false"] {
+  color: var(--mui-muted);
+  font-style: italic;
 }
 .conversation-actions {
   display: flex;

@@ -41,11 +41,26 @@ stream keeps tracking an active run through input and approval dialogs, even aft
 closes. Background terminal results appear in a VS Code notification and the Maieutics output
 channel. A detached session observer releases its stream after the run and its input work settle.
 
-Restored tabs and mounted session editors show a Reconnect button even if the executable is
-unavailable. Reconnecting obtains a fresh snapshot and document generation. Drafts survive hiding
-and reconnecting in host memory. Reloading the extension clears drafts. Restored tabs reopen at the
-newest history page. A confirmed submission clears the revision that was sent. An uncertain
-submission requires checking history before sending again.
+The Maieutics Connection status bar item reports disconnected, connecting, connected and failed
+states and opens details for the mode, Agent home and each editor folder's registration outcome. Its
+Reconnect action retries project registration and restores live subscriptions without terminating a
+healthy kernel, starting a replacement only when no live connection exists. It also resyncs sessions
+after clearing the virtual file system, preserves host-held drafts, and leaves explicit termination
+to Restart Server. In attach mode, Reconnect checks the current mode and configuration target,
+re-reads the discovery file, and verifies the endpoint responds before reusing its client; changed
+or failed targets are replaced without terminating external kernels. Ordinary client acquisition
+does not retry failed project registrations; explicit reconnect, workspace changes, and initial
+connection setup own that retry path. Ordinary requests still wait for project registrations already
+in flight. Changing the configuration of a healthy launched kernel requires an explicit Restart
+Server so Reconnect never terminates a working Agent. **Maieutics: Show Conversation Usage** reports
+context occupancy and session totals, while the indicator beside the model opens the same details in
+the composer. Saved snapshots provide recorded per-turn usage through the command.
+
+Restoring an unavailable tab shows its interruption notice until the connection is retried. A reload
+obtains a fresh snapshot and document generation. Drafts survive hiding, view reload and connection
+retry in host memory. Reloading the extension clears drafts. Restored tabs reopen at the newest
+history page. A confirmed submission clears the revision that was sent. An uncertain submission
+requires checking history before sending again.
 
 Accepted IDE actions belong to the shared connection. Releasing the session stream detaches its wait
 while the accepted action continues under its 30-second budget. Connection shutdown cancels and

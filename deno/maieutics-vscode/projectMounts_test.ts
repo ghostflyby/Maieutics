@@ -3,7 +3,12 @@ import { assertEquals, assertRejects } from "@std/assert";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { FrontendClient } from "./client.ts";
-import { localProjectPaths, ProjectMounts } from "./projectMounts.ts";
+import {
+  initialProjectStatuses,
+  localProjectPaths,
+  type ProjectFolder,
+  ProjectMounts,
+} from "./projectMounts.ts";
 
 const home = join(tmpdir(), "agent-home");
 const first = join(tmpdir(), "ide-project");
@@ -153,6 +158,190 @@ Deno.test("project paths containing command syntax are unambiguous and multiline
       "cannot be represented",
     );
     assertEquals(commands.length, 1);
+  } finally {
+    await mounts.dispose();
+  }
+});
+
+Deno.test("folder registration distinguishes pending, registered, failed, and unsupported outcomes", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const commands: string[] = [];
+  const mounts = new ProjectMounts(client(async (text) => {
+    commands.push(text);
+    if (text.endsWith(first)) {
+      entered.resolve();
+      await release.promise;
+      throw new Error("Bearer folder-secret failed at https://user:pass@example.test/x?token=abc");
+    }
+    return "";
+  }));
+  const folders: ProjectFolder[] = [
+    {
+      name: "first",
+      uri: { scheme: "file", fsPath: first, toString: () => `file://${first}` },
+    },
+    {
+      name: "remote",
+      uri: {
+        scheme: "vscode-remote",
+        fsPath: "/work",
+        toString: () => "vscode-remote://user:pass@host/work?token=secret",
+      },
+    },
+    {
+      name: "second",
+      uri: { scheme: "file", fsPath: second, toString: () => `file://${second}` },
+    },
+  ];
+  try {
+    const pending = mounts.syncFolders(folders);
+    await entered.promise;
+    assertEquals(mounts.statuses().map(({ name, state }) => [name, state]), [
+      ["first", "pending"],
+      ["remote", "unsupported"],
+      ["second", "pending"],
+    ]);
+    release.resolve();
+    await assertRejects(() => pending, AggregateError, "folder-secret");
+    const statuses = mounts.statuses();
+    assertEquals(statuses.map(({ name, state }) => [name, state]), [
+      ["first", "failed"],
+      ["remote", "unsupported"],
+      ["second", "registered"],
+    ]);
+    assertEquals(statuses[1].uri, "vscode-remote://host/work?token=%5Bredacted%5D");
+    const error = statuses[0].error ?? "";
+    assertEquals(error.includes("folder-secret"), false);
+    assertEquals(error.includes("user:pass"), false);
+    assertEquals(error.includes("token=abc"), false);
+    assertEquals(commands, [
+      `%workspace open ${first}`,
+      `%workspace open ${second}`,
+    ]);
+  } finally {
+    release.resolve();
+    await mounts.dispose();
+  }
+});
+
+Deno.test("initial folder status never marks a non-file URI registered", () => {
+  const statuses = initialProjectStatuses([{
+    name: "remote",
+    uri: { scheme: "vscode-remote", fsPath: "/work", toString: () => "vscode-remote://host/work" },
+  }, {
+    name: "local",
+    uri: { scheme: "file", fsPath: first, toString: () => `file://${first}` },
+  }]);
+  assertEquals(statuses.map(({ name, state }) => [name, state]), [
+    ["remote", "unsupported"],
+    ["local", "pending"],
+  ]);
+});
+
+Deno.test("concurrent syncs started before registration begins share one project task", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const commands: string[] = [];
+  const mounts = new ProjectMounts(client(async (text) => {
+    commands.push(text);
+    entered.resolve();
+    await release.promise;
+    return "";
+  }));
+  try {
+    const a = mounts.sync([first]);
+    const b = mounts.sync([first]);
+    let firstSettled = false;
+    let secondSettled = false;
+    void a.then(() => firstSettled = true, () => firstSettled = true);
+    void b.then(() => secondSettled = true, () => secondSettled = true);
+    await entered.promise;
+    await Promise.resolve();
+    assertEquals([firstSettled, secondSettled], [false, false]);
+    release.resolve();
+    await Promise.all([a, b]);
+    assertEquals(commands, [`%workspace open ${first}`]);
+    assertEquals(mounts.statuses().map(({ state }) => state), ["registered"]);
+  } finally {
+    release.resolve();
+    await mounts.dispose();
+  }
+});
+
+Deno.test("registration timeouts mark every hanging project failed", async () => {
+  const commands: string[] = [];
+  const mounts = new ProjectMounts(
+    client((_text, signal) => {
+      commands.push(_text);
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }),
+    20,
+  );
+  try {
+    await assertRejects(
+      () => mounts.sync([first, second]),
+      AggregateError,
+      "timed out",
+    );
+    assertEquals(commands, [`%workspace open ${first}`]);
+    const statuses = mounts.statuses();
+    assertEquals(statuses.map(({ name, state }) => [name, state]), [
+      [first.split("/").pop(), "failed"],
+      [second.split("/").pop(), "failed"],
+    ]);
+    assertEquals(statuses.every(({ error }) => error?.includes("timed out")), true);
+  } finally {
+    await mounts.dispose();
+  }
+});
+
+Deno.test("waitForPending waits for in-flight registration without starting retries", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const commands: string[] = [];
+  const mounts = new ProjectMounts(client(async (text) => {
+    commands.push(text);
+    entered.resolve();
+    await release.promise;
+    return "";
+  }));
+  try {
+    const syncing = mounts.sync([first]);
+    await entered.promise;
+    let waited = false;
+    const waiting = mounts.waitForPending().then(() => waited = true);
+    await Promise.resolve();
+    assertEquals(waited, false);
+    release.resolve();
+    await Promise.all([syncing, waiting]);
+    assertEquals(waited, true);
+    await mounts.waitForPending();
+    assertEquals(commands, [`%workspace open ${first}`]);
+  } finally {
+    release.resolve();
+    await mounts.dispose();
+  }
+});
+
+Deno.test("waitForPending does not retry a settled project failure", async () => {
+  const commands: string[] = [];
+  const mounts = new ProjectMounts(client((text) => {
+    commands.push(text);
+    return Promise.reject(new Error("persistent registration failure"));
+  }));
+  try {
+    await assertRejects(
+      () => mounts.sync([first]),
+      AggregateError,
+      "persistent registration failure",
+    );
+    assertEquals(commands, [`%workspace open ${first}`]);
+    await mounts.waitForPending();
+    assertEquals(commands, [`%workspace open ${first}`]);
+    assertEquals(mounts.statuses().map(({ state }) => state), ["failed"]);
   } finally {
     await mounts.dispose();
   }

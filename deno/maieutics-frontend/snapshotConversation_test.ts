@@ -125,3 +125,58 @@ Deno.test("SnapshotConversation enforces entry capacity during construction and 
   assertEquals(parsed.session, undefined);
   assertThrows(() => new SnapshotConversation("overflow", parsed), SnapshotEntryCapacityError);
 });
+
+Deno.test("SnapshotConversation sums recorded per-turn usage without inventing optional counters", () => {
+  const view = snapshot([
+    {
+      kind: "agent",
+      text: "First",
+      output: {
+        usage: {
+          inputTokens: 100,
+          outputTokens: 20,
+          cachedInputTokens: 40,
+          estimatedCostUsd: 0.001,
+        },
+      },
+    },
+    {
+      kind: "agent",
+      text: "Second",
+      output: {
+        usage: {
+          inputTokens: 50,
+          outputTokens: 10,
+          cacheCreationInputTokens: 0,
+          reasoningTokens: 5,
+          estimatedCostUsd: 0.002,
+        },
+      },
+    },
+    { kind: "agent", text: "No usage" },
+  ]);
+  assertEquals(view.usage, {
+    inputTokens: 150,
+    outputTokens: 30,
+    totalTokens: undefined,
+    cachedInputTokens: 40,
+    cacheCreationInputTokens: 0,
+    reasoningTokens: 5,
+    estimatedCostUsd: 0.003,
+  });
+  assertEquals(snapshot([]).usage, undefined);
+});
+
+Deno.test("SnapshotConversation keeps the recorded session identity separate from the editor", () => {
+  const parsed = parseNotebook(
+    new TextEncoder().encode(JSON.stringify({
+      maieutics: "maieutics-notebook",
+      version: 1,
+      session: { serverSessionId: "recorded-session" },
+      cells: [],
+    })),
+  );
+  const view = new SnapshotConversation("editor-session", parsed);
+  assertEquals(view.recordedSessionId, "recorded-session");
+  assertEquals(view.page(undefined, 1).sessionId, "editor-session");
+});

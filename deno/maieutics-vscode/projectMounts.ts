@@ -1,5 +1,25 @@
 import { basename, resolve } from "node:path";
 import type { FrontendClient } from "./client.ts";
+import {
+  displayWorkspaceUri,
+  type ProjectFolderStatus,
+  type ProjectRegistrationState,
+  sanitizeDiagnostic,
+} from "./connectionDiagnostics.ts";
+
+/** Minimal workspace-folder shape accepted by project registration. */
+export interface ProjectFolder {
+  name: string;
+  uri: { scheme: string; fsPath: string; toString(): string };
+}
+
+interface FolderTarget {
+  key: string;
+  name: string;
+  scheme: string;
+  uri: string;
+  path?: string;
+}
 
 /** Enumerate all disk projects in a VS Code multi-root workspace, preserving folder order. */
 export function localProjectPaths(
@@ -10,63 +30,228 @@ export function localProjectPaths(
   );
 }
 
+function folderTarget(folder: ProjectFolder): FolderTarget {
+  const rawUri = folder.uri.toString();
+  if (folder.uri.scheme === "file") {
+    const path = resolve(folder.uri.fsPath);
+    return {
+      key: `file:${path}`,
+      name: folder.name || basename(path),
+      scheme: "file",
+      uri: path,
+      path,
+    };
+  }
+  return {
+    key: `${folder.uri.scheme}:${rawUri}`,
+    name: folder.name || folder.uri.scheme,
+    scheme: folder.uri.scheme,
+    uri: displayWorkspaceUri(rawUri),
+  };
+}
+
+/** Describes folders before any connection has attempted registration. */
+export function initialProjectStatuses(
+  folders: readonly ProjectFolder[],
+): readonly ProjectFolderStatus[] {
+  return folders.map((folder) => {
+    const target = folderTarget(folder);
+    return {
+      name: target.name,
+      uri: target.uri,
+      scheme: target.scheme,
+      state: target.scheme === "file" ? "pending" : "unsupported",
+    };
+  });
+}
+
 /** Connection-owned, serialized registration of editor projects in the kernel's fixed home. */
 export class ProjectMounts {
   private readonly lifetime = new AbortController();
   private readonly opened = new Set<string>();
-  private pending: Promise<void> = Promise.resolve();
+  private readonly statusesByKey = new Map<string, ProjectFolderStatus>();
+  private readonly inflight = new Map<string, Promise<void>>();
+  private targets = new Map<string, FolderTarget>();
+  private queue: Promise<void> = Promise.resolve();
   private disposed = false;
   private home: string | undefined;
 
-  constructor(private readonly client: Pick<FrontendClient, "capabilities" | "executeCommand">) {}
+  constructor(
+    private readonly client: Pick<FrontendClient, "capabilities" | "executeCommand">,
+    private readonly registrationTimeoutMs = 20_000,
+  ) {}
 
   sync(paths: readonly string[]): Promise<void> {
+    return this.syncFolders(paths.map((path) => ({
+      name: basename(path),
+      uri: { scheme: "file", fsPath: path, toString: () => `file://${path}` },
+    })));
+  }
+
+  syncFolders(folders: readonly ProjectFolder[]): Promise<void> {
     if (this.disposed) return Promise.reject(new Error("Project registration is disposed."));
-    const targets = [...new Set(paths.map((path) => resolve(path)))];
-    const task = this.pending.then(async () => {
-      const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(20_000)]);
-      signal.throwIfAborted();
-      if (!targets.length) return;
-      this.home ??= (await this.client.capabilities(signal)).workspaceRoot;
-      const failures: unknown[] = [];
-      for (const path of targets) {
-        signal.throwIfAborted();
-        if (path === this.home || this.opened.has(path)) continue;
-        try {
-          if (/[\r\n]/.test(path) || path.trimEnd() !== path) {
-            throw new Error("The IDE project path cannot be represented by the workspace command.");
-          }
-          // An explicit single-token alias disambiguates paths ending in ' as <word>'.
-          // Ordinary names and collisions remain the kernel registry's responsibility.
-          const ambiguous = /\s+as\s+\S+$/i.test(path);
-          const alias = basename(path).replace(/[\s<>:"/\\|?*]+/g, "_");
-          await this.client.executeCommand(
-            `%workspace open ${path}${ambiguous ? ` as ${alias}` : ""}`,
-            signal,
-          );
-          this.opened.add(path);
-        } catch (error) {
-          signal.throwIfAborted();
-          failures.push(error);
-        }
-      }
-      if (failures.length) {
-        throw new AggregateError(
-          failures,
-          `${failures.length} IDE project registration(s) failed: ${
-            failures.map(String).join("; ")
-          }`,
+    const seen = new Set<string>();
+    const targets = folders.map(folderTarget).filter((target) => {
+      if (seen.has(target.key)) return false;
+      seen.add(target.key);
+      return true;
+    });
+    this.targets = new Map(targets.map((target) => [target.key, target]));
+    this.statusesByKey.clear();
+    for (const target of targets) {
+      this.statusesByKey.set(target.key, {
+        name: target.name,
+        uri: target.uri,
+        scheme: target.scheme,
+        state: target.scheme !== "file" ? "unsupported" : target.path !== undefined &&
+            (this.opened.has(target.path) || target.path === this.home)
+          ? "registered"
+          : "pending",
+      });
+    }
+    const requests: Promise<void>[] = [];
+    let deadline: AbortSignal | undefined;
+    for (const target of targets) {
+      const path = target.path;
+      if (target.scheme !== "file" || path === undefined) continue;
+      if (path === this.home || this.opened.has(path)) continue;
+      let task = this.inflight.get(target.key);
+      if (task === undefined) {
+        deadline ??= AbortSignal.timeout(this.registrationTimeoutMs);
+        const created = this.enqueue(target, deadline);
+        task = created;
+        this.inflight.set(target.key, created);
+        void created.then(
+          () => this.clearInflight(target.key, created),
+          () => this.clearInflight(target.key, created),
         );
       }
+      requests.push(task);
+    }
+    if (requests.length === 0) return Promise.resolve();
+    return Promise.allSettled(requests).then((results) => {
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : []
+      );
+      if (failures.length === 0) return;
+      throw new AggregateError(
+        failures,
+        `${failures.length} IDE project registration(s) failed: ${failures.map(String).join("; ")}`,
+      );
     });
-    // Observe failures while allowing later syncs to retry failed registrations.
-    this.pending = task.catch(() => {});
+  }
+
+  /** Current folder outcomes in the order last supplied by the editor. */
+  statuses(): readonly ProjectFolderStatus[] {
+    return [...this.statusesByKey.values()].map((status) => ({ ...status }));
+  }
+
+  /** Waits for registration work already in flight without starting new retries. */
+  async waitForPending(): Promise<void> {
+    while (this.inflight.size > 0) {
+      await Promise.allSettled([...this.inflight.values()]);
+    }
+  }
+
+  private enqueue(target: FolderTarget, deadline: AbortSignal): Promise<void> {
+    const task = this.queue.then(() => this.register(target, deadline));
+    this.queue = task.catch(() => {});
     return task;
+  }
+
+  private clearInflight(key: string, task: Promise<void>): void {
+    if (this.inflight.get(key) === task) this.inflight.delete(key);
+  }
+
+  private async register(target: FolderTarget, deadline: AbortSignal): Promise<void> {
+    if (this.disposed) throw new Error("Project registration is disposed.");
+    const path = target.path;
+    if (target.scheme !== "file" || path === undefined) return;
+    if (!this.targets.has(target.key)) return;
+    if (path === this.home || this.opened.has(path)) {
+      this.setStatus(target, "registered");
+      return;
+    }
+    const signal = AbortSignal.any([this.lifetime.signal, deadline]);
+    try {
+      signal.throwIfAborted();
+      if (this.home === undefined) {
+        this.home = (await waitForAbort(this.client.capabilities(signal), signal)).workspaceRoot;
+      }
+      signal.throwIfAborted();
+      if (!this.targets.has(target.key)) return;
+      if (path === this.home || this.opened.has(path)) {
+        this.setStatus(target, "registered");
+        return;
+      }
+      if (/[\r\n]/.test(path) || path.trimEnd() !== path) {
+        throw new Error("The IDE project path cannot be represented by the workspace command.");
+      }
+      // An explicit single-token alias disambiguates paths ending in ' as <word>'.
+      // Ordinary names and collisions remain the kernel registry's responsibility.
+      const ambiguous = /\s+as\s+\S+$/i.test(path);
+      const alias = basename(path).replace(/[\s<>:"/\\|?*]+/g, "_");
+      await waitForAbort(
+        this.client.executeCommand(
+          `%workspace open ${path}${ambiguous ? ` as ${alias}` : ""}`,
+          signal,
+        ),
+        signal,
+      );
+      signal.throwIfAborted();
+      this.opened.add(path);
+      this.setStatus(target, "registered");
+    } catch (error) {
+      if (this.lifetime.signal.aborted) throw error;
+      const failure = deadline.aborted
+        ? new Error(`Project registration timed out: ${target.name}`)
+        : error;
+      this.setStatus(
+        target,
+        "failed",
+        sanitizeDiagnostic(failure instanceof Error ? failure.message : String(failure)),
+      );
+      throw failure instanceof Error ? failure : new Error(String(failure));
+    }
+  }
+
+  private setStatus(
+    target: FolderTarget,
+    state: ProjectRegistrationState,
+    error?: string,
+  ): void {
+    const current = this.targets.get(target.key);
+    if (current === undefined) return;
+    this.statusesByKey.set(target.key, {
+      name: current.name,
+      uri: current.uri,
+      scheme: current.scheme,
+      state,
+      ...(error !== undefined ? { error } : {}),
+    });
   }
 
   async dispose(): Promise<void> {
     this.disposed = true;
     this.lifetime.abort();
-    await this.pending;
+    await this.queue;
   }
+}
+
+function waitForAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }

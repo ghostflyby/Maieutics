@@ -1,10 +1,26 @@
 import * as vscode from "vscode";
 import { QuickInputCoordinator } from "./quickInput.ts";
 import { ConversationPanels } from "./conversationPanels.ts";
-import { connect, type Connection } from "./connection.ts";
-import { localProjectPaths } from "./projectMounts.ts";
+import {
+  connect,
+  type Connection,
+  type ConnectionConfiguration,
+  sameConnectionConfiguration,
+} from "./connection.ts";
+import { initialProjectStatuses, type ProjectFolder } from "./projectMounts.ts";
+import {
+  type ConnectionDiagnostics,
+  type ConnectionMode,
+  type ConnectionPhase,
+  connectionPickerItems,
+  connectionStatusBar,
+  type ProjectFolderStatus,
+  sanitizeDiagnostic,
+} from "./connectionDiagnostics.ts";
 import { transcriptOutput } from "../maieutics-frontend/transcriptView.ts";
+import { usageDetails, usagePickerItems } from "../maieutics-frontend/usageDetails.ts";
 import { platform } from "node:os";
+import { resolve } from "node:path";
 import { FrontendClient } from "./client.ts";
 import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.ts";
 import { SessionSynchronizer } from "./sessionSync.ts";
@@ -41,6 +57,10 @@ let connecting: Promise<Connection> | undefined;
 let connectionStartup: AbortController | undefined;
 let conversations: ConversationPanels | undefined;
 let pendingPluginsBadge: vscode.StatusBarItem | undefined;
+let connectionBadge: vscode.StatusBarItem | undefined;
+let connectionPhase: ConnectionPhase = "disconnected";
+let connectionError: string | undefined;
+let reconnectAttempt: Promise<boolean> | undefined;
 let fsProvider: MaieuticsFileSystemProvider | undefined;
 let terminalViews: TerminalViews | undefined;
 let sessionSynchronizer: SessionSynchronizer | undefined;
@@ -56,8 +76,14 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(quickInputs);
   output = vscode.window.createOutputChannel("Maieutics");
   pendingPluginsBadge = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  pendingPluginsBadge.name = "Maieutics Plugin Approvals";
   pendingPluginsBadge.command = "maieutics.listPlugins";
   context.subscriptions.push(output, pendingPluginsBadge);
+  connectionBadge = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 94);
+  connectionBadge.name = "Maieutics Connection";
+  connectionBadge.command = "maieutics.showConnectionDetails";
+  context.subscriptions.push(connectionBadge);
+  refreshConnectionStatusBar();
   context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => {
     void handleWorkspaceTrustGranted();
   }));
@@ -94,6 +120,20 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.commands.registerCommand(name, () => conversations?.command(command)),
     );
   }
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      "maieutics.showConnectionDetails",
+      () => showConnectionDetails(quickInputs),
+    ),
+    vscode.commands.registerCommand(
+      "maieutics.showConversationUsage",
+      () => showConversationUsage(quickInputs),
+    ),
+    vscode.commands.registerCommand(
+      "maieutics.reconnectConnection",
+      () => reconnectConnection(),
+    ),
+  );
 
   const fs = new MaieuticsFileSystemProvider({
     listSessions: () => clientOf().then((client) => client.listSessions()),
@@ -179,12 +219,17 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
+    refreshConnectionStatusBar();
     // Registration work is serialized and owned by the connection; folder changes
     // do not start an otherwise-unused kernel or close persisted project links.
     if (connection !== undefined) {
       const handle = connection;
       void syncEditorProjects(handle).catch((error) => {
-        if (!handle.isDisposed) output?.appendLine(`IDE project registration warning: ${error}`);
+        if (!handle.isDisposed) {
+          output?.appendLine(
+            `IDE project registration warning: ${sanitizeDiagnostic(String(error))}`,
+          );
+        }
       });
     }
   }));
@@ -1351,10 +1396,67 @@ async function refreshPendingPluginsBadge(handle: Connection | undefined): Promi
   }
 }
 
-async function clientOf(): Promise<FrontendClient> {
-  const attached = connection ?? await startConnection();
-  await syncEditorProjects(attached);
+async function clientOf(waitForProjects = true): Promise<FrontendClient> {
+  const attached = connecting !== undefined
+    ? await connecting
+    : connection ?? await startConnection();
+  if (waitForProjects) await attached.waitForPendingProjects();
+  if (connection !== attached || !attached.isAlive) {
+    throw new Error("The connection changed during project registration.");
+  }
   return attached.client;
+}
+
+function configuredConnectionMode(): ConnectionMode {
+  const discoveryFile = vscode.workspace.getConfiguration().get<string>(DiscoveryFileSetting);
+  return discoveryFile ? "attach" : "launch";
+}
+
+function configuredConnectionConfiguration(): ConnectionConfiguration {
+  const settings = vscode.workspace.getConfiguration();
+  const discoveryFile = settings.get<string>(DiscoveryFileSetting);
+  if (discoveryFile) return { mode: "attach", discoveryFile: resolve(discoveryFile) };
+  return {
+    mode: "launch",
+    executablePath: settings.get<string>(ExecutablePathSetting) ?? "maieutics",
+  };
+}
+
+function editorProjectFolders(): readonly ProjectFolder[] {
+  return (vscode.workspace.workspaceFolders ?? []).map((folder) => ({
+    name: folder.name,
+    uri: folder.uri,
+  }));
+}
+
+function connectionDiagnosticsSnapshot(): ConnectionDiagnostics {
+  const live = connection !== undefined && !connection.isDisposed ? connection : undefined;
+  const statuses = live?.projectStatuses() ?? [];
+  const folders: readonly ProjectFolderStatus[] = live &&
+      (statuses.length > 0 || editorProjectFolders().length === 0)
+    ? statuses
+    : initialProjectStatuses(editorProjectFolders());
+  return {
+    phase: connectionPhase,
+    mode: live?.mode ?? configuredConnectionMode(),
+    ...(live?.agentHome ? { agentHome: live.agentHome } : {}),
+    ...(connectionError ? { error: connectionError } : {}),
+    folders,
+  };
+}
+
+function refreshConnectionStatusBar(): void {
+  if (!connectionBadge) return;
+  const presentation = connectionStatusBar(connectionDiagnosticsSnapshot());
+  connectionBadge.text = presentation.text;
+  connectionBadge.tooltip = presentation.tooltip;
+  connectionBadge.show();
+}
+
+function setConnectionPhase(phase: ConnectionPhase, error?: string): void {
+  connectionPhase = phase;
+  connectionError = error === undefined ? undefined : sanitizeDiagnostic(error);
+  refreshConnectionStatusBar();
 }
 
 /** The extension owns startup even when a conversation cancels its own wait. */
@@ -1362,6 +1464,7 @@ function startConnection(): Promise<Connection> {
   if (connecting !== undefined) return connecting;
   const startup = new AbortController();
   connectionStartup = startup;
+  setConnectionPhase("connecting");
   return connecting = openConnection(startup.signal).then(async (attached) => {
     await attachTrustedConnection(
       attached,
@@ -1369,14 +1472,50 @@ function startConnection(): Promise<Connection> {
       (handle) => void refreshPendingPluginsBadge(handle),
     );
     connection = attached;
+    attached.onDidExit((reason) => handleConnectionExit(attached, reason));
+    if (!attached.isAlive) {
+      connection = undefined;
+      void attached.dispose().catch((error) =>
+        output?.appendLine(
+          `Kernel cleanup failed: ${sanitizeDiagnostic(String(error))}`,
+        )
+      );
+      throw new Error("The Maieutics kernel exited during startup.");
+    }
+    setConnectionPhase("connected");
+    await syncEditorProjects(attached);
+    if (connection !== attached || !attached.isAlive) {
+      throw new Error("The connection ended during startup.");
+    }
     return attached;
   }).catch((error) => {
     // Forget the failed attempt so the next command retries instead of
     // replaying a stale rejection until an explicit restart.
     connecting = undefined;
+    if (startup.signal.aborted) {
+      setConnectionPhase("disconnected");
+    } else {
+      setConnectionPhase(
+        "failed",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
     throw error;
   }).finally(() => {
     if (connectionStartup === startup) connectionStartup = undefined;
+    refreshConnectionStatusBar();
+  });
+}
+
+function handleConnectionExit(handle: Connection, reason: string): void {
+  if (connection !== handle) return;
+  connection = undefined;
+  connecting = undefined;
+  const detail = `The Maieutics kernel exited (${reason}).`;
+  setConnectionPhase("failed", detail);
+  output?.appendLine(detail);
+  void handle.dispose().catch((error) => {
+    output?.appendLine(`Kernel cleanup failed: ${sanitizeDiagnostic(String(error))}`);
   });
 }
 
@@ -1395,28 +1534,154 @@ async function stopConnection(): Promise<void> {
   } finally {
     connection = undefined;
     connecting = undefined;
+    setConnectionPhase("disconnected");
   }
 }
 
 const projectWarnings = new WeakMap<Connection, string>();
 
 /** Project availability is advisory; a broken editor root must not disable the kernel. */
-async function syncEditorProjects(handle: Connection): Promise<void> {
+async function syncEditorProjects(handle: Connection): Promise<boolean> {
+  const task = handle.syncProjects(editorProjectFolders());
+  if (connection === handle) refreshConnectionStatusBar();
   try {
-    await handle.syncProjects(editorProjectPaths());
+    await task;
     projectWarnings.delete(handle);
+    return true;
   } catch (error) {
     if (handle.isDisposed) throw error;
-    const warning = String(error);
+    const warning = sanitizeDiagnostic(String(error));
     if (projectWarnings.get(handle) !== warning) {
       projectWarnings.set(handle, warning);
       output?.appendLine(`IDE project registration warning (kernel remains available): ${warning}`);
     }
+    return false;
+  } finally {
+    if (connection === handle) refreshConnectionStatusBar();
   }
 }
 
-function editorProjectPaths(): string[] {
-  return localProjectPaths(vscode.workspace.workspaceFolders ?? []);
+function reconnectConnection(): Promise<boolean> {
+  if (reconnectAttempt !== undefined) return reconnectAttempt;
+  const attempt = (async () => {
+    let existing = connection !== undefined && connection.isAlive ? connection : undefined;
+    if (
+      existing !== undefined &&
+      !sameConnectionConfiguration(existing.configuration, configuredConnectionConfiguration())
+    ) {
+      if (existing.mode === "launch") {
+        output?.appendLine(
+          "Reconnect requires an explicit server restart to apply a changed launch configuration.",
+        );
+        void Promise.resolve(
+          vscode.window.showWarningMessage(
+            "Maieutics: the launch configuration changed while the kernel is running. Use Restart Server to replace it.",
+          ),
+        ).catch((notificationError) => {
+          output?.appendLine(`Restart notice failed: ${String(notificationError)}`);
+        });
+        refreshConnectionStatusBar();
+        return false;
+      }
+      existing = undefined;
+    }
+    setConnectionPhase("connecting");
+    try {
+      if (existing !== undefined && !(await existing.verify())) existing = undefined;
+      if (existing !== undefined) {
+        await syncEditorProjects(existing);
+        if (connection !== existing || !existing.isAlive) {
+          throw new Error("The connection changed during reconnect.");
+        }
+      } else {
+        if (connection !== undefined || connecting !== undefined) {
+          await stopConnection();
+        }
+        setConnectionPhase("connecting");
+        fsProvider?.reset();
+        await clientOf();
+        const attached = connection;
+        if (!attached || !attached.isAlive) {
+          throw new Error("The replacement connection is not available.");
+        }
+        await conversations?.resetInteractions();
+      }
+      const active = connection;
+      if (!active || !active.isAlive) {
+        throw new Error("The connection ended during reconnect.");
+      }
+      conversations?.reload();
+      setConnectionPhase("connected");
+      try {
+        await syncSessions();
+      } catch (error) {
+        const detail = sanitizeDiagnostic(error instanceof Error ? error.message : String(error));
+        output?.appendLine(`Session refresh after reconnect failed: ${detail}`);
+        void Promise.resolve(
+          vscode.window.showWarningMessage(
+            `Maieutics: connected, but session refresh failed — ${detail}`,
+          ),
+        ).catch((notificationError) => {
+          output?.appendLine(`Session warning failed: ${String(notificationError)}`);
+        });
+      }
+      return true;
+    } catch (error) {
+      const detail = sanitizeDiagnostic(error instanceof Error ? error.message : String(error));
+      setConnectionPhase("failed", detail);
+      output?.appendLine(`Connection retry failed: ${detail}`);
+      void Promise.resolve(
+        vscode.window.showErrorMessage(`Maieutics: reconnecting failed — ${detail}`),
+      ).catch((notificationError) => {
+        output?.appendLine(`Reconnect notification failed: ${String(notificationError)}`);
+      });
+      return false;
+    }
+  })();
+  reconnectAttempt = attempt;
+  void attempt.finally(() => {
+    if (reconnectAttempt === attempt) reconnectAttempt = undefined;
+  });
+  return attempt;
+}
+
+async function showConnectionDetails(quickInputs: QuickInputCoordinator): Promise<void> {
+  const choice = await quickInputs.pick(
+    connectionPickerItems(connectionDiagnosticsSnapshot()),
+    {
+      title: "Maieutics Connection",
+      placeHolder: "Connection details and actions",
+    },
+  );
+  switch (choice?.action) {
+    case "reconnect":
+      await reconnectConnection();
+      break;
+    case "showOutput":
+      output?.show();
+      break;
+    case "openSettings":
+      await vscode.commands.executeCommand(
+        "workbench.action.openSettings",
+        "@ext:ghostflyby.maieutics",
+      );
+      break;
+  }
+}
+
+async function showConversationUsage(quickInputs: QuickInputCoordinator): Promise<void> {
+  const panel = conversations?.activePanel;
+  if (!panel) {
+    await vscode.window.showInformationMessage(
+      "Maieutics: open a conversation to inspect its usage.",
+    );
+    return;
+  }
+  const details = usageDetails(panel.usageInput());
+  await quickInputs.pick(usagePickerItems(details), {
+    title: "Conversation Usage",
+    placeHolder: "Press Escape to close",
+  });
 }
 
 async function openConnection(cancellation: AbortSignal): Promise<Connection> {
@@ -1435,7 +1700,7 @@ async function openConnection(cancellation: AbortSignal): Promise<Connection> {
   try {
     const capabilities = await handle.capabilities(signal);
     treeEnvironment.workspaceRoot = capabilities.workspaceRoot;
-    output?.appendLine(`Connected to ${handle.client.baseUrl}.`);
+    output?.appendLine(`Connected to ${sanitizeDiagnostic(handle.client.baseUrl)}.`);
     return handle;
   } catch (error) {
     await handle.dispose();

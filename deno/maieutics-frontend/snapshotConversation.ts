@@ -1,6 +1,8 @@
 import type { ViewContent, ViewEntry, ViewPage } from "./frontendConversation.ts";
+import type { UsageSummary } from "./frontendProtocol.ts";
 import { type MaieuticsNotebook, type OutputSnapshot } from "./notebookFormat.ts";
 import { timelineOutputSnapshots } from "./timelineOutputs.ts";
+import { addUsage } from "./usage.ts";
 
 export const MaximumSnapshotEntries = 100_000;
 
@@ -16,8 +18,12 @@ export class SnapshotEntryCapacityError extends Error {
 export class SnapshotConversation {
   private readonly entries: ViewEntry[] = [];
   private readonly contents = new Map<string, ViewContent>();
+  readonly usage: UsageSummary | undefined;
+  readonly recordedSessionId: string | undefined;
 
   constructor(private readonly sessionId: string, notebook: MaieuticsNotebook) {
+    let usage: UsageSummary | undefined;
+    this.recordedSessionId = notebook.session?.serverSessionId;
     for (const [index, cell] of notebook.cells.entries()) {
       const interactionId = String(index);
       const input = cell.text;
@@ -56,6 +62,7 @@ export class SnapshotConversation {
       }
       const output = cell.output;
       if (output === undefined) continue;
+      usage = addUsage(usage, output.usage);
       for (const part of timelineOutputSnapshots(output)) {
         if (
           part.nodeId === "header" && !part.model && !part.usage && !part.error &&
@@ -86,6 +93,7 @@ export class SnapshotConversation {
         });
       }
     }
+    this.usage = usage;
   }
 
   page(offset: number | undefined, limit: number): ViewPage {

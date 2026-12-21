@@ -22,12 +22,12 @@ async function expectedLocale(extension: vscode.Extension<unknown>) {
     )) as Record<string, string>;
   const [host, ui] = await Promise.all([catalog("locales"), catalog("../maieutics-ui/locales")]);
   if (
-    !host.reload || host.reload === hostEnglish.reload ||
+    !host.stop || host.stop === hostEnglish.stop ||
     !ui.placeholder || ui.placeholder === uiEnglish.placeholder
   ) {
     throw new Error(`Locale ${locale} must supply distinct host and composer translations`);
   }
-  return { locale, reload: host.reload, placeholder: ui.placeholder };
+  return { locale, stop: host.stop, placeholder: ui.placeholder };
 }
 
 /** Uses the shipped browser bundle and real editor bridge; the source controls every interleaving. */
@@ -239,7 +239,7 @@ export async function testConversationPanelAsync(): Promise<void> {
           const locale = ${localeJson};
           if (locale) {
             assert(document.documentElement.lang.toLowerCase() === locale.locale, 'The selected locale did not reach the document');
-            assert(document.getElementById('reload').textContent === locale.reload, 'VS Code did not translate the host toolbar label');
+            assert(document.getElementById('cancel').textContent === locale.stop, 'VS Code did not translate the host toolbar label');
             assert(document.querySelector('textarea').placeholder === locale.placeholder, 'The injected catalog did not translate the shared composer');
           }
           assert(Object.keys(JSON.parse(document.getElementById('configuration').textContent)).sort().join(',') === 'active,dimInactive,generation,sessionId,version,viewId', 'configuration exposed unexpected fields');

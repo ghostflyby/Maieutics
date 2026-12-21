@@ -21,6 +21,7 @@ import {
   type AttachmentChoice,
   type ConversationViewCommand,
   readActorEnvelope,
+  readCancellationRunId,
 } from "./actorProtocol.ts";
 
 import { ConversationInteractions } from "./conversationInteractions.ts";
@@ -29,6 +30,8 @@ import { createFormSurface } from "./conversationFormsSurface.ts";
 import { WebviewActorServer } from "./webviewActorServer.ts";
 import type { ManagementSurface, SessionResult, SessionSurface } from "./actorProtocol.ts";
 import { parseNotebook } from "../maieutics-frontend/notebookFormat.ts";
+import type { ContextUsage, UsageSummary } from "../maieutics-frontend/frontendProtocol.ts";
+import type { ConversationUsageInput } from "../maieutics-frontend/usageDetails.ts";
 import { SessionActivity } from "./runActivity.ts";
 import { SnapshotConversation } from "../maieutics-frontend/snapshotConversation.ts";
 import { VfsScheme } from "./vfs.ts";
@@ -124,7 +127,7 @@ export class ConversationPanels implements vscode.Disposable {
   private readonly contextValues = new Map<string, boolean>();
   constructor(
     private readonly root: vscode.Uri,
-    private readonly clientOf: () => Promise<FrontendClient>,
+    private readonly clientOf: (waitForProjects?: boolean) => Promise<FrontendClient>,
     private readonly log: (message: string) => void,
     readonly quickInputs = new QuickInputCoordinator(),
     private readonly sessionsChanged: () => void = () => {},
@@ -426,6 +429,8 @@ export class ConversationPanel {
   private typedManagement = false;
   private historyEnabled = false;
   private managementEnabled = false;
+  private contextUsage: ContextUsage | undefined;
+  private sessionUsage: UsageSummary | undefined;
   private composerUi: ComposerState = EmptyComposerState;
   private checkpointFork = false;
   private branchUnknown = false;
@@ -442,7 +447,7 @@ export class ConversationPanel {
     readonly panel: vscode.WebviewPanel,
     private readonly root: vscode.Uri,
     readonly sessionId: string,
-    private readonly clientOf: () => Promise<FrontendClient>,
+    private readonly clientOf: (waitForProjects?: boolean) => Promise<FrontendClient>,
     private readonly log: (message: string) => void,
     private readonly closing: (task: Promise<void>) => void,
     private readonly decorateHtml: (html: string) => string = (html) => html,
@@ -470,9 +475,11 @@ export class ConversationPanel {
         visible: () => panel.visible,
         title: (value) => panel.title = value,
         contextChanged: (usage) => {
+          this.contextUsage = usage;
           if (this.actors) this.actors.state.sources.context.value = usage;
         },
         usageChanged: (usage) => {
+          this.sessionUsage = usage;
           if (this.actors) this.actors.state.sources.usage.value = usage ?? null;
         },
         planChanged: (plan) => {
@@ -652,7 +659,7 @@ export class ConversationPanel {
       page: (offset, limit, signal) => this.run("page", { offset, limit }, signal),
       content: (id, revision, signal) => this.run("content", { id, revision }, signal),
       submit: (input, signal) => this.run("submit", { input }, signal),
-      cancel: (signal) => this.run("cancel", {}, signal),
+      cancel: (runId, signal) => this.run("cancel", runId === undefined ? {} : { runId }, signal),
       copy: (text) => this.run("copy", { text }),
       draft: (update) => this.run("draft", { ...update }),
       context: (signal) => this.run("context", {}, signal),
@@ -693,6 +700,9 @@ export class ConversationPanel {
     signal: AbortSignal,
   ): Promise<unknown> {
     const request = { method, params };
+    const cancellationRunId = request.method === "cancel"
+      ? readCancellationRunId(this.activeRunId, params.runId)
+      : undefined;
     if (request.method === "copy") {
       await vscode.env.clipboard.writeText(text(params.text, 8_000_000));
       return null;
@@ -756,6 +766,8 @@ export class ConversationPanel {
         session.persistenceEnabled && this.openBranch !== undefined;
       this.panel.title = session.title || "Maieutics";
       if (this.typedProfile) this.postProfile(session);
+      this.contextUsage = session.context;
+      this.sessionUsage = session.usage;
       if (this.actors) {
         const { context, usage, plan } = this.actors.state.sources;
         context.value = session.context ?? null;
@@ -776,7 +788,11 @@ export class ConversationPanel {
     if (!this.epoch) {
       throw new FrontendError("view_not_ready", 0, vscode.l10n.t(messages.interrupted));
     }
-    const client = await waitForStartup(this.clientOf(), signal);
+    if (request.method === "cancel" && cancellationRunId === undefined) return null;
+    const client = await waitForStartup(
+      this.clientOf(request.method !== "cancel"),
+      signal,
+    );
     signal.throwIfAborted();
     if (
       (request.method === "pluginViews" || request.method === "pluginView" ||
@@ -834,7 +850,9 @@ export class ConversationPanel {
       );
     }
     if (request.method === "cancel") {
-      if (this.activeRunId) await client.cancelRun(this.activeRunId, signal);
+      if (cancellationRunId !== undefined) {
+        await client.cancelRun(cancellationRunId, signal);
+      }
       return null;
     }
     if (request.method === "submit") {
@@ -1334,6 +1352,21 @@ export class ConversationPanel {
     await this.pickProfile(await waitForStartup(this.clientOf(), signal), signal);
   }
 
+  /** Usage projection for the active conversation, including recorded snapshot totals. */
+  usageInput(): ConversationUsageInput {
+    if (this.snapshot) {
+      return {
+        sessionId: this.snapshot.recordedSessionId ?? this.sessionId,
+        usage: this.snapshot.usage,
+      };
+    }
+    return {
+      sessionId: this.sessionId,
+      context: this.contextUsage,
+      usage: this.sessionUsage,
+    };
+  }
+
   private async pickProfile(client: FrontendClient, signal: AbortSignal): Promise<void> {
     if (!this.native || !this.typedProfile) {
       throw new FrontendError(
@@ -1820,9 +1853,9 @@ export class ConversationPanel {
 <body>${
         conversationChrome({
           conversation: vscode.l10n.t(messages.conversation),
-          connecting: vscode.l10n.t(this.isLive ? messages.connecting : messages.snapshot),
           actions: vscode.l10n.t(messages.actions),
-          reload: this.isLive ? vscode.l10n.t(messages.reload) : undefined,
+          status: this.isLive ? "" : vscode.l10n.t(messages.snapshot),
+          live: this.isLive,
           stop: this.isLive ? vscode.l10n.t(messages.stop) : undefined,
           queue: vscode.l10n.t("Queue"),
           pendingInput: vscode.l10n.t("Pending input"),

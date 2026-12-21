@@ -14,13 +14,15 @@ import { randomUUID } from "node:crypto";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { FrontendClient } from "./client.ts";
-import { ProjectMounts } from "./projectMounts.ts";
+import type { ConnectionMode, ProjectFolderStatus } from "./connectionDiagnostics.ts";
+import { type ProjectFolder, ProjectMounts } from "./projectMounts.ts";
 import type { Capabilities } from "./protocol.ts";
 
 const LaunchTimeoutMs = 20_000;
 const PollIntervalMs = 50;
+const HealthCheckTimeoutMs = 5_000;
 /** Bounded stderr tail kept for launch-failure diagnostics. */
 const StderrTailBytes = 8 * 1024;
 /** Grace budget for the SIGTERM stop before escalating to SIGKILL. */
@@ -33,11 +35,26 @@ export interface ConnectionOptions {
   signal?: AbortSignal;
 }
 
+export interface ConnectionConfiguration {
+  mode: ConnectionMode;
+  discoveryFile?: string;
+  executablePath?: string;
+}
+
 export interface Connection {
   client: FrontendClient;
   readonly isDisposed: boolean;
+  readonly isAlive: boolean;
+  readonly mode: ConnectionMode;
+  readonly configuration: ConnectionConfiguration;
+  readonly agentHome: string | undefined;
+  /** Checks whether this handle still matches the transport it was opened from. */
+  verify(signal?: AbortSignal): Promise<boolean>;
+  onDidExit(listener: (reason: string) => void): { dispose(): void };
   capabilities(signal?: AbortSignal): Promise<Capabilities>;
-  syncProjects(paths: readonly string[]): Promise<void>;
+  syncProjects(folders: readonly ProjectFolder[]): Promise<void>;
+  waitForPendingProjects(): Promise<void>;
+  projectStatuses(): readonly ProjectFolderStatus[];
   dispose(): Promise<void>;
 }
 
@@ -65,7 +82,9 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
     }, options.signal);
     return ownConnection(
       FrontendClient.fromDiscovery(discovery),
+      { mode: "launch", executablePath: options.executablePath },
       () => disposeOwned(child, discoveryPath),
+      (notify) => watchChildExit(child, notify),
     );
   } catch (error) {
     await stopChild(child);
@@ -75,13 +94,74 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
 
 async function attach(discoveryPath: string, signal?: AbortSignal): Promise<Connection> {
   const discovery = await readDiscovery(discoveryPath, signal);
-  return ownConnection(FrontendClient.fromDiscovery(discovery), () => Promise.resolve());
+  const identity = discoveryIdentity(discovery);
+  const client = FrontendClient.fromDiscovery(discovery);
+  return ownConnection(
+    client,
+    { mode: "attach", discoveryFile: resolve(discoveryPath) },
+    () => Promise.resolve(),
+    undefined,
+    async (verifySignal) => {
+      let current: unknown;
+      try {
+        current = await readDiscovery(discoveryPath, verifySignal);
+      } catch (error) {
+        if (verifySignal?.aborted) throw error;
+        return false;
+      }
+      if (!sameDiscoveryIdentity(identity, discoveryIdentity(current))) return false;
+      const timeout = AbortSignal.timeout(HealthCheckTimeoutMs);
+      const healthSignal = verifySignal ? AbortSignal.any([verifySignal, timeout]) : timeout;
+      try {
+        await client.capabilities(healthSignal);
+        return true;
+      } catch (error) {
+        if (verifySignal?.aborted) throw error;
+        return false;
+      }
+    },
+  );
 }
 
-function ownConnection(client: FrontendClient, disposeTransport: () => Promise<void>): Connection {
+/** Checks whether a connection was opened from the same mode and target configuration. */
+export function sameConnectionConfiguration(
+  left: ConnectionConfiguration,
+  right: ConnectionConfiguration,
+): boolean {
+  if (left.mode !== right.mode) return false;
+  return left.mode === "attach"
+    ? left.discoveryFile === right.discoveryFile
+    : left.executablePath === right.executablePath;
+}
+
+function ownConnection(
+  client: FrontendClient,
+  configuration: ConnectionConfiguration,
+  disposeTransport: () => Promise<void>,
+  watchExit?: (notify: (reason: string) => void) => () => void,
+  verifyIdentity?: (signal?: AbortSignal) => Promise<boolean>,
+): Connection {
   let capabilities: Promise<Capabilities> | undefined;
+  let agentHome: string | undefined;
+  let disposed = false;
+  let exitReason: string | undefined;
+  const exitListeners = new Set<(reason: string) => void>();
+  let detachExit: (() => void) | undefined;
+  const notifyExit = (reason: string) => {
+    if (disposed || exitReason !== undefined) return;
+    exitReason = reason;
+    detachExit?.();
+    detachExit = undefined;
+    const listeners = [...exitListeners];
+    exitListeners.clear();
+    for (const listener of listeners) listener(reason);
+  };
+  if (watchExit !== undefined) detachExit = watchExit(notifyExit);
   const getCapabilities = (signal?: AbortSignal): Promise<Capabilities> =>
-    capabilities ??= client.capabilities(signal).catch((error) => {
+    capabilities ??= client.capabilities(signal).then((value) => {
+      agentHome = value.workspaceRoot ?? agentHome;
+      return value;
+    }).catch((error) => {
       capabilities = undefined;
       throw error;
     });
@@ -92,13 +172,46 @@ function ownConnection(client: FrontendClient, disposeTransport: () => Promise<v
   let disposal: Promise<void> | undefined;
   return {
     client,
+    configuration,
+    get mode() {
+      return configuration.mode;
+    },
     get isDisposed() {
-      return disposal !== undefined;
+      return disposed;
+    },
+    get isAlive() {
+      return !disposed && exitReason === undefined;
+    },
+    get agentHome() {
+      return agentHome;
+    },
+    verify: async (signal) => {
+      if (disposed || exitReason !== undefined) return false;
+      return verifyIdentity ? await verifyIdentity(signal) : true;
+    },
+    onDidExit: (listener) => {
+      if (exitReason !== undefined) {
+        queueMicrotask(() => listener(exitReason ?? "process exited"));
+        return { dispose: () => {} };
+      }
+      if (disposed) return { dispose: () => {} };
+      exitListeners.add(listener);
+      return {
+        dispose: () => {
+          exitListeners.delete(listener);
+        },
+      };
     },
     capabilities: getCapabilities,
-    syncProjects: (paths) => projects.sync(paths),
+    syncProjects: (folders) => projects.syncFolders(folders),
+    waitForPendingProjects: () => projects.waitForPending(),
+    projectStatuses: () => projects.statuses(),
     dispose: () => {
       if (disposal) return disposal;
+      disposed = true;
+      detachExit?.();
+      detachExit = undefined;
+      exitListeners.clear();
       const completion = Promise.withResolvers<void>();
       disposal = completion.promise;
       const finish = async () => {
@@ -119,6 +232,58 @@ function ownConnection(client: FrontendClient, disposeTransport: () => Promise<v
       finish().then(completion.resolve, completion.reject);
       return disposal;
     },
+  };
+}
+
+interface DiscoveryIdentity {
+  version: unknown;
+  url: unknown;
+  token: unknown;
+  pid: unknown;
+}
+
+function discoveryIdentity(value: unknown): DiscoveryIdentity {
+  const record = typeof value === "object" && value !== null
+    ? value as Record<string, unknown>
+    : {};
+  return {
+    version: record.version,
+    url: record.url,
+    token: record.token,
+    pid: record.pid,
+  };
+}
+
+function sameDiscoveryIdentity(left: DiscoveryIdentity, right: DiscoveryIdentity): boolean {
+  return left.version === right.version && left.url === right.url &&
+    left.token === right.token && left.pid === right.pid;
+}
+
+function watchChildExit(
+  child: ChildProcess,
+  notify: (reason: string) => void,
+): () => void {
+  let active = true;
+  const listener = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (!active) return;
+    active = false;
+    notify(describeExit({ code, signal }));
+  };
+  const exited = exitNow(child);
+  if (exited !== undefined) {
+    queueMicrotask(() => {
+      if (!active) return;
+      active = false;
+      notify(describeExit(exited));
+    });
+    return () => {
+      active = false;
+    };
+  }
+  child.once("exit", listener);
+  return () => {
+    active = false;
+    child.off("exit", listener);
   };
 }
 

@@ -7,7 +7,9 @@
  */
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
-import { connect } from "./connection.ts";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { connect, sameConnectionConfiguration } from "./connection.ts";
 
 /** Writes a self-contained fixture executable (a POSIX shell script). */
 async function makeExecutable(script: string): Promise<string> {
@@ -18,6 +20,43 @@ async function makeExecutable(script: string): Promise<string> {
 }
 
 const fakeDiscovery = '{"version":1,"url":"http://127.0.0.1:9","token":"t","pid":1}';
+
+async function healthyCapabilitiesServer(token: string) {
+  const server = createServer((request, response) => {
+    if (
+      request.url !== "/v1/agent/capabilities" ||
+      request.headers.authorization !== `Bearer ${token}`
+    ) {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end('{"code":"unauthorized"}');
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+      protocolVersion: 1,
+      serverVersion: "test",
+      session: { id: "a".repeat(32), turns: 0, persistenceEnabled: false },
+    }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert(address !== null && typeof address !== "string");
+  let closed = false;
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    async close() {
+      if (closed) return;
+      closed = true;
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+        server.closeAllConnections();
+      });
+    },
+  };
+}
 
 Deno.test("disposing an attached connection cancels and joins its shared IDE owner", async () => {
   const path = await Deno.makeTempFile({ prefix: "maieutics-ide-owner-", suffix: ".json" });
@@ -124,6 +163,109 @@ Deno.test("connect reports a signal kill before discovery", async () => {
       "signal SIGKILL",
     );
     assert(error.message.includes("before publishing discovery"));
+  } finally {
+    await Deno.remove(exe).catch(() => {});
+  }
+});
+
+Deno.test("a launched connection publishes unexpected child exit and becomes unavailable", async () => {
+  const directory = await Deno.makeTempDir({ prefix: "maieutics-exit-" });
+  const control = join(directory, "release.fifo");
+  const fifo = await new Deno.Command("mkfifo", { args: [control] }).output();
+  assert(fifo.success, "The exit fixture requires mkfifo");
+  const exe = await makeExecutable(`
+printf '${fakeDiscovery}' > "$2"
+IFS= read -r _ < '${control}'
+exit 0`);
+  let connection: Awaited<ReturnType<typeof connect>> | undefined;
+  try {
+    connection = await connect({ executablePath: exe });
+    assert(connection.isAlive);
+    assert(await connection.verify());
+    const exited = Promise.withResolvers<string>();
+    connection.onDidExit((reason) => exited.resolve(reason));
+    await Deno.writeTextFile(control, "exit\n");
+    assertEquals(await exited.promise, "code 0");
+    assert(!connection.isAlive);
+    assert(!(await connection.verify()));
+  } finally {
+    await connection?.dispose();
+    await Deno.remove(exe).catch(() => {});
+    await Deno.remove(directory, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("an attached connection verifies health and detects rewritten or dead targets", async () => {
+  const path = await Deno.makeTempFile({ prefix: "maieutics-attach-", suffix: ".json" });
+  const server = await healthyCapabilitiesServer("initial-token");
+  const discovery = JSON.stringify({
+    version: 1,
+    url: server.url,
+    token: "initial-token",
+    pid: 1,
+  });
+  await Deno.writeTextFile(path, discovery);
+  try {
+    const connection = await connect({ executablePath: "unused", discoveryFile: path });
+    try {
+      assert(connection.isAlive);
+      assert(await connection.verify());
+      await Deno.writeTextFile(
+        path,
+        '{"version":1,"url":"http://127.0.0.1:11","token":"replacement","pid":2}',
+      );
+      assert(!(await connection.verify()));
+      await Deno.writeTextFile(path, discovery);
+      await server.close();
+      assert(!(await connection.verify()));
+    } finally {
+      await connection.dispose();
+    }
+  } finally {
+    await server.close();
+    await Deno.remove(path);
+  }
+});
+
+Deno.test("connection configuration identity compares mode and target", () => {
+  assert(sameConnectionConfiguration(
+    { mode: "attach", discoveryFile: "/config/a.json" },
+    { mode: "attach", discoveryFile: "/config/a.json" },
+  ));
+  assert(
+    !sameConnectionConfiguration(
+      { mode: "attach", discoveryFile: "/config/a.json" },
+      { mode: "attach", discoveryFile: "/config/b.json" },
+    ),
+  );
+  assert(
+    !sameConnectionConfiguration(
+      { mode: "attach", discoveryFile: "/config/a.json" },
+      { mode: "launch", executablePath: "maieutics" },
+    ),
+  );
+  assert(sameConnectionConfiguration(
+    { mode: "launch", executablePath: "maieutics" },
+    { mode: "launch", executablePath: "maieutics" },
+  ));
+  assert(
+    !sameConnectionConfiguration(
+      { mode: "launch", executablePath: "maieutics" },
+      { mode: "launch", executablePath: "/opt/maieutics" },
+    ),
+  );
+});
+
+Deno.test("intentional disposal does not publish an unexpected exit", async () => {
+  const exe = await makeExecutable(`printf '${fakeDiscovery}' > "$2"; exec sleep 5`);
+  try {
+    const connection = await connect({ executablePath: exe });
+    let exits = 0;
+    connection.onDidExit(() => exits++);
+    await connection.dispose();
+    await Promise.resolve();
+    assertEquals(exits, 0);
+    assert(!connection.isAlive);
   } finally {
     await Deno.remove(exe).catch(() => {});
   }

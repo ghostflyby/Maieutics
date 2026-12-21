@@ -55,8 +55,7 @@ export async function signInChatGpt(
     if (started.mode === "device") {
       const code = started.userCode ?? "";
       const url = started.verificationUrl ?? "https://auth.openai.com/codex/device";
-      output?.appendLine(`ChatGPT device sign-in code: ${code}`);
-      output?.appendLine(`Verification URL: ${url}`);
+      output?.appendLine("Started ChatGPT device-code sign-in.");
       void vscode.env.clipboard.writeText(code);
       const openAction = await vscode.window.showInformationMessage(
         `ChatGPT device code ${code} copied to clipboard. Open ${url} to authorize.`,
@@ -69,7 +68,7 @@ export async function signInChatGpt(
         await vscode.env.clipboard.writeText(code);
       }
     } else if (started.authorizeUrl) {
-      output?.appendLine(`Opening ChatGPT sign-in URL: ${started.authorizeUrl}`);
+      output?.appendLine("Opened ChatGPT sign-in page in browser.");
       await vscode.env.openExternal(vscode.Uri.parse(started.authorizeUrl));
     }
 

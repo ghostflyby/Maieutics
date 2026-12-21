@@ -6,9 +6,9 @@ using System.Text;
 namespace Maieutics.Secrets;
 
 /// <summary>
-///     macOS Keychain-backed secret store using Security.framework generic-password items with
-///     device-local accessibility (<c>kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly</c>).
-///     Uses NativeAOT-compatible <see cref="LibraryImportAttribute" /> bindings only.
+///     macOS Keychain-backed secret store using Security.framework generic-password items in the
+///     user's local login keychain. Uses NativeAOT-compatible <see cref="LibraryImportAttribute" />
+///     bindings without Data Protection Keychain attributes that require a signed app bundle.
 /// </summary>
 [SupportedOSPlatform("macos")]
 internal sealed partial class MacOsKeychainSecretStore : ISecretStore
@@ -105,14 +105,12 @@ internal sealed partial class MacOsKeychainSecretStore : ISecretStore
                         symbols.SecClass,
                         symbols.SecAttrService,
                         symbols.SecAttrAccount,
-                        symbols.SecAttrAccessible,
                         symbols.SecValueData
                     ],
                     [
                         symbols.SecClassGenericPassword,
                         serviceRef,
                         accountRef,
-                        symbols.SecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                         dataRef
                     ]);
 
@@ -125,8 +123,8 @@ internal sealed partial class MacOsKeychainSecretStore : ISecretStore
                         [symbols.SecClassGenericPassword, serviceRef, accountRef]);
                     updateAttrs = CreateDictionary(
                         symbols,
-                        [symbols.SecAttrAccessible, symbols.SecValueData],
-                        [symbols.SecAttrAccessibleAfterFirstUnlockThisDeviceOnly, dataRef]);
+                        [symbols.SecValueData],
+                        [dataRef]);
                     status = SecItemUpdate(updateQuery, updateAttrs);
                 }
 
@@ -254,9 +252,6 @@ internal sealed partial class MacOsKeychainSecretStore : ISecretStore
             SecClassGenericPassword: ReadPointerConstant(security, "kSecClassGenericPassword"),
             SecAttrService: ReadPointerConstant(security, "kSecAttrService"),
             SecAttrAccount: ReadPointerConstant(security, "kSecAttrAccount"),
-            SecAttrAccessible: ReadPointerConstant(security, "kSecAttrAccessible"),
-            SecAttrAccessibleAfterFirstUnlockThisDeviceOnly: ReadPointerConstant(
-                security, "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly"),
             SecValueData: ReadPointerConstant(security, "kSecValueData"),
             SecReturnData: ReadPointerConstant(security, "kSecReturnData"),
             SecMatchLimit: ReadPointerConstant(security, "kSecMatchLimit"),
@@ -274,8 +269,6 @@ internal sealed partial class MacOsKeychainSecretStore : ISecretStore
         IntPtr SecClassGenericPassword,
         IntPtr SecAttrService,
         IntPtr SecAttrAccount,
-        IntPtr SecAttrAccessible,
-        IntPtr SecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         IntPtr SecValueData,
         IntPtr SecReturnData,
         IntPtr SecMatchLimit,

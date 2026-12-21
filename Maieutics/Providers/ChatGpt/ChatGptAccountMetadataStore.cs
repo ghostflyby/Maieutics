@@ -6,21 +6,25 @@ namespace Maieutics.Providers.ChatGpt;
 
 /// <summary>
 ///     Persists non-secret ChatGPT account metadata under <c>DataRoot/credentials</c>. Reading
-///     status and listing accounts never accesses the OS keychain.
+///     status and listing accounts never accesses the OS keychain. Writes serialize across
+///     processes with a sibling lock file and re-read before mutating so concurrent Maieutics
+///     instances never overwrite each other's account entries.
 /// </summary>
 internal sealed class ChatGptAccountMetadataStore
 {
     private const int CurrentVersion = 1;
+    private static readonly TimeSpan LockAcquireTimeout = TimeSpan.FromSeconds(5);
 
     private readonly Lock _gate = new();
     private readonly string _path;
+    private readonly string _lockPath;
     private readonly ILogger? _logger;
-    private Dictionary<string, ChatGptAccountRecord>? _cache;
 
     internal ChatGptAccountMetadataStore(string path, ILogger? logger = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = Path.GetFullPath(path);
+        _lockPath = _path + ".lock";
         _logger = logger;
     }
 
@@ -28,7 +32,7 @@ internal sealed class ChatGptAccountMetadataStore
     {
         lock (_gate)
         {
-            return EnsureLoaded()
+            return ReadFromDisk()
                 .Values
                 .OrderBy(static item => item.Account, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -37,37 +41,43 @@ internal sealed class ChatGptAccountMetadataStore
 
     internal ChatGptAccountRecord? TryGet(string account)
     {
+        var normalized = ChatGptAuthService.NormalizeAccount(account);
         lock (_gate)
         {
-            return EnsureLoaded().GetValueOrDefault(account);
+            return ReadFromDisk().GetValueOrDefault(normalized);
         }
     }
 
     internal void Upsert(ChatGptAccountRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
+        var normalized = ChatGptAuthService.NormalizeAccount(record.Account);
+        var normalizedRecord = record with { Account = normalized };
         lock (_gate)
         {
-            var map = EnsureLoaded();
-            map[record.Account] = record;
+            using var fileLock = AcquireCrossProcessLock();
+            var map = ReadFromDisk();
+            map[normalized] = normalizedRecord;
             SaveLocked(map);
         }
     }
 
     internal bool Remove(string account)
     {
+        var normalized = ChatGptAuthService.NormalizeAccount(account);
         lock (_gate)
         {
-            var map = EnsureLoaded();
-            if (!map.Remove(account)) return false;
+            using var fileLock = AcquireCrossProcessLock();
+            var map = ReadFromDisk();
+            if (!map.Remove(normalized)) return false;
+
             SaveLocked(map);
             return true;
         }
     }
 
-    private Dictionary<string, ChatGptAccountRecord> EnsureLoaded()
+    private Dictionary<string, ChatGptAccountRecord> ReadFromDisk()
     {
-        if (_cache is not null) return _cache;
         var loaded = new Dictionary<string, ChatGptAccountRecord>(StringComparer.OrdinalIgnoreCase);
         if (File.Exists(_path))
         {
@@ -79,8 +89,9 @@ internal sealed class ChatGptAccountMetadataStore
                 {
                     foreach (var (key, value) in accounts)
                     {
-                        if (!string.IsNullOrWhiteSpace(key) && value is not null)
-                            loaded[key] = value with { Account = key };
+                        if (string.IsNullOrWhiteSpace(key) || value is null) continue;
+                        var normalized = key.Trim().ToLowerInvariant();
+                        loaded[normalized] = value with { Account = normalized };
                     }
                 }
             }
@@ -90,7 +101,6 @@ internal sealed class ChatGptAccountMetadataStore
             }
         }
 
-        _cache = loaded;
         return loaded;
     }
 
@@ -100,8 +110,38 @@ internal sealed class ChatGptAccountMetadataStore
         if (!string.IsNullOrEmpty(directory))
             RestrictedFileSecretStore.EnsureProtectedDirectory(directory);
 
-        var file = new ChatGptAccountMetadataFile(CurrentVersion, new Dictionary<string, ChatGptAccountRecord>(map, StringComparer.OrdinalIgnoreCase));
+        var file = new ChatGptAccountMetadataFile(
+            CurrentVersion,
+            new Dictionary<string, ChatGptAccountRecord>(map, StringComparer.OrdinalIgnoreCase));
         var payload = JsonSerializer.SerializeToUtf8Bytes(file, ChatGptJsonContext.Default.ChatGptAccountMetadataFile);
         RestrictedFileSecretStore.AtomicWriteProtectedFile(_path, payload);
+    }
+
+    private FileStream AcquireCrossProcessLock()
+    {
+        var directory = Path.GetDirectoryName(_lockPath);
+        if (!string.IsNullOrEmpty(directory))
+            RestrictedFileSecretStore.EnsureProtectedDirectory(directory);
+
+        var deadline = DateTime.UtcNow + LockAcquireTimeout;
+        while (true)
+        {
+            try
+            {
+                var stream = new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                if (!OperatingSystem.IsWindows())
+                {
+                    File.SetUnixFileMode(
+                        stream.SafeFileHandle,
+                        UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+
+                return stream;
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(10);
+            }
+        }
     }
 }

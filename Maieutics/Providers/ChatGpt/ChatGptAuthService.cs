@@ -237,6 +237,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<string, SemaphoreSlim> _refreshLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CachedToken> _tokenCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _logoutEpochs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LoginFlowState> _flows = new(StringComparer.Ordinal);
     private readonly List<Action> _changeListeners = [];
     private int _disposed;
@@ -364,6 +365,23 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         }
     }
 
+    /// <summary>Awaits completion of the login flow identified by <paramref name="flowId" />
+    /// and returns its settled status, or null when no flow matches.</summary>
+    internal async Task<ChatGptLoginFlowStatus?> WaitForLoginFlowAsync(
+        string flowId,
+        CancellationToken cancellationToken = default)
+    {
+        LoginFlowState? flow;
+        lock (_gate)
+        {
+            _flows.TryGetValue(flowId, out flow);
+        }
+
+        if (flow is null) return null;
+        await flow.WaitForSettledAsync(cancellationToken).ConfigureAwait(false);
+        return flow.ToStatus(this);
+    }
+
     internal async Task<ChatGptLoginFlowStatus> CompleteManualCallbackAsync(
         string flowId,
         string callbackUrl,
@@ -398,24 +416,48 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         if (!flow.TryConsumeState(state))
             throw new ChatGptAuthException("invalid_state", "The callback state did not match or the login flow already completed.");
 
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(flow.Token, cancellationToken);
+        var exchangeTask = CompleteManualExchangeAsync(flow, code, flow.CodeVerifier, flow.RedirectUri, linked.Token);
+        flow.TrackManualCompletion(exchangeTask);
+        return await exchangeTask.ConfigureAwait(false);
+    }
+
+    private async Task<ChatGptLoginFlowStatus> CompleteManualExchangeAsync(
+        LoginFlowState flow,
+        string code,
+        string codeVerifier,
+        Uri redirectUri,
+        CancellationToken cancellationToken)
+    {
         try
         {
             var summary = await ExchangeAuthorizationCodeAsync(
-                    flow.Account,
+                    flow,
                     code,
-                    flow.CodeVerifier,
-                    flow.RedirectUri,
+                    codeVerifier,
+                    redirectUri,
                     cancellationToken)
                 .ConfigureAwait(false);
-            flow.Complete(summary);
-            await flow.StopBackgroundAsync().ConfigureAwait(false);
+            if (summary is not null)
+            {
+                flow.Complete(summary);
+                NotifyAccountsChanged();
+            }
+
+            await flow.StopLoopbackOnlyAsync().ConfigureAwait(false);
             return flow.ToStatus(this);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            if (flow.IsPending) flow.Cancel();
+            await flow.StopLoopbackOnlyAsync().ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception exception)
         {
             var errorCode = exception is ChatGptAuthException authEx ? authEx.Code : "token_exchange_failed";
             flow.Fail(errorCode, exception.Message);
-            await flow.StopBackgroundAsync().ConfigureAwait(false);
+            await flow.StopLoopbackOnlyAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -438,6 +480,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var normalizedAccount = NormalizeAccount(account);
+        IncrementLogoutEpoch(normalizedAccount);
         await CancelActiveFlowsForAccountAsync(normalizedAccount).ConfigureAwait(false);
 
         var gate = GetRefreshGate(normalizedAccount);
@@ -445,6 +488,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         bool removed;
         try
         {
+            IncrementLogoutEpoch(normalizedAccount);
             var deletedSecret = await _secrets
                 .DeleteAsync(new SecretKey(ChatGptProtocol.SecretNamespace, normalizedAccount), cancellationToken)
                 .ConfigureAwait(false);
@@ -586,6 +630,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             account,
             ChatGptLoginMode.Pkce,
             expiresAt,
+            GetLogoutEpoch(account),
             _lifetime.Token,
             expectedState: state,
             codeVerifier: verifier,
@@ -650,6 +695,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             account,
             ChatGptLoginMode.Device,
             expiresAt,
+            GetLogoutEpoch(account),
             _lifetime.Token);
 
         lock (_gate)
@@ -698,13 +744,22 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             }
 
             var summary = await ExchangeAuthorizationCodeAsync(
-                    flow.Account,
+                    flow,
                     callback.Code,
                     flow.CodeVerifier ?? throw new InvalidOperationException("Missing PKCE verifier."),
                     flow.RedirectUri ?? listener.RedirectUri,
                     timeout.Token)
                 .ConfigureAwait(false);
+            if (summary is null)
+            {
+                flow.Cancel();
+                await callback.RespondAsync(false, "Sign-in was cancelled. You may close this tab and return to Maieutics.")
+                    .ConfigureAwait(false);
+                return;
+            }
+
             flow.Complete(summary);
+            NotifyAccountsChanged();
             await callback.RespondAsync(true, "ChatGPT sign-in succeeded. You may close this tab and return to Maieutics.")
                 .ConfigureAwait(false);
         }
@@ -776,13 +831,20 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 }
 
                 var summary = await ExchangeAuthorizationCodeAsync(
-                        flow.Account,
+                        flow,
                         parsed.AuthorizationCode,
                         parsed.CodeVerifier,
                         redirectUri,
                         timeout.Token)
                     .ConfigureAwait(false);
+                if (summary is null)
+                {
+                    flow.Cancel();
+                    return;
+                }
+
                 flow.Complete(summary);
+                NotifyAccountsChanged();
                 return;
             }
 
@@ -806,13 +868,14 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         }
     }
 
-    private async Task<ChatGptAccountSummary> ExchangeAuthorizationCodeAsync(
-        string account,
+    private async Task<ChatGptAccountSummary?> ExchangeAuthorizationCodeAsync(
+        LoginFlowState flow,
         string code,
         string codeVerifier,
         Uri redirectUri,
         CancellationToken cancellationToken)
     {
+        var account = flow.Account;
         var tokenEndpoint = new Uri(_issuer, "oauth/token");
         using var form = new FormUrlEncodedContent(
         [
@@ -839,33 +902,40 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 "OpenAI returned no access token for the sign-in flow.");
         }
 
+        // Best-effort ordered model catalog fetch before persisting so zero-config profiles
+        // can pick the server's top model without hardcoding a model list.
+        var claims = ChatGptJwtClaims.Parse(tokenResponse.AccessToken, tokenResponse.IdToken);
+        var discovered = await TryFetchOrderedModelsAsync(
+                tokenResponse.AccessToken,
+                claims.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+
         var gate = GetRefreshGate(account);
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         ChatGptAccountRecord record;
         try
         {
+            if (cancellationToken.IsCancellationRequested ||
+                !flow.IsPending ||
+                GetLogoutEpoch(account) != flow.LogoutEpoch)
+            {
+                return null;
+            }
+
             record = await PersistTokensLockedAsync(account, tokenResponse, previousRefreshToken: null, cancellationToken)
                 .ConfigureAwait(false);
+            if (discovered is { Length: > 0 })
+            {
+                record = record with { Models = discovered };
+                _metadata.Upsert(record);
+            }
         }
         finally
         {
             gate.Release();
         }
 
-        // Best-effort ordered model catalog fetch immediately after sign-in so zero-config
-        // profiles can pick the server's top model without hardcoding a model list.
-        var discovered = await TryFetchOrderedModelsAsync(
-                tokenResponse.AccessToken,
-                record.AccountId,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (discovered is { Length: > 0 })
-        {
-            record = record with { Models = discovered };
-            _metadata.Upsert(record);
-        }
-
-        NotifyAccountsChanged();
         return ToSummary(record);
     }
 
@@ -1087,7 +1157,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         lock (_gate)
         {
             matching = _flows.Values
-                .Where(flow => string.Equals(flow.Account, account, StringComparison.OrdinalIgnoreCase) && flow.IsPending)
+                .Where(flow => string.Equals(flow.Account, account, StringComparison.OrdinalIgnoreCase) && flow.IsActive)
                 .ToArray();
         }
 
@@ -1158,12 +1228,28 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             _secrets.BackendWireName,
             _secrets.IsNativeProtected);
 
+    private long GetLogoutEpoch(string account)
+    {
+        lock (_gate)
+        {
+            return _logoutEpochs.GetValueOrDefault(account);
+        }
+    }
+
+    private void IncrementLogoutEpoch(string account)
+    {
+        lock (_gate)
+        {
+            _logoutEpochs[account] = _logoutEpochs.GetValueOrDefault(account) + 1;
+        }
+    }
+
     internal static string NormalizeAccount(string? account)
     {
         if (string.IsNullOrWhiteSpace(account)) return ChatGptProtocol.DefaultAccount;
         var trimmed = account.Trim();
         SecretKey.ValidateSegment(trimmed, nameof(account));
-        return trimmed;
+        return trimmed.ToLowerInvariant();
     }
 
     private static DateTimeOffset ResolveExpiry(long? storedUnix, long? claimUnix, DateTimeOffset now)
@@ -1211,18 +1297,22 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         private readonly CancellationTokenSource _cts;
         private readonly IChatGptLoopbackListener? _listener;
         private readonly byte[]? _expectedStateBytes;
+        private readonly TaskCompletionSource _settled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool _stateConsumed;
         private string _status = "pending";
         private string? _errorCode;
         private string? _errorDetail;
         private ChatGptAccountSummary? _summary;
         private Task _background = Task.CompletedTask;
+        private Task _manualCompletion = Task.CompletedTask;
+        private int _ctsDisposed;
 
         internal LoginFlowState(
             string flowId,
             string account,
             ChatGptLoginMode mode,
             DateTimeOffset expiresAt,
+            long logoutEpoch,
             CancellationToken ownerToken,
             string? expectedState = null,
             string? codeVerifier = null,
@@ -1233,6 +1323,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             Account = account;
             Mode = mode;
             ExpiresAt = expiresAt;
+            LogoutEpoch = logoutEpoch;
             ExpectedState = expectedState;
             _expectedStateBytes = expectedState is null ? null : Encoding.UTF8.GetBytes(expectedState);
             CodeVerifier = codeVerifier;
@@ -1245,9 +1336,11 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
         internal string Account { get; }
         internal ChatGptLoginMode Mode { get; }
         internal DateTimeOffset ExpiresAt { get; }
+        internal long LogoutEpoch { get; }
         internal string? ExpectedState { get; }
         internal string? CodeVerifier { get; }
         internal Uri? RedirectUri { get; }
+        internal CancellationToken Token => _cts.Token;
 
         internal bool IsPending
         {
@@ -1257,10 +1350,30 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             }
         }
 
+        internal bool IsActive
+        {
+            get
+            {
+                lock (_lock)
+                    return _status == "pending" || !_background.IsCompleted || !_manualCompletion.IsCompleted;
+            }
+        }
+
         internal void StartBackground(Func<CancellationToken, Task> work)
         {
             _background = Task.Run(() => work(_cts.Token));
         }
+
+        internal void TrackManualCompletion(Task task)
+        {
+            lock (_lock)
+            {
+                _manualCompletion = task;
+            }
+        }
+
+        internal Task WaitForSettledAsync(CancellationToken cancellationToken) =>
+            _settled.Task.WaitAsync(cancellationToken);
 
         internal bool TryConsumeState(string candidate)
         {
@@ -1284,6 +1397,8 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 _status = "completed";
                 _summary = summary;
             }
+
+            _settled.TrySetResult();
         }
 
         internal void Fail(string code, string detail)
@@ -1295,6 +1410,8 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 _errorCode = code;
                 _errorDetail = detail;
             }
+
+            _settled.TrySetResult();
         }
 
         internal void Expire()
@@ -1306,6 +1423,8 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 _errorCode = "oauth_expired";
                 _errorDetail = "The sign-in flow expired before completing.";
             }
+
+            _settled.TrySetResult();
         }
 
         internal void Cancel()
@@ -1320,6 +1439,7 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 }
             }
 
+            _settled.TrySetResult();
             try
             {
                 _cts.Cancel();
@@ -1330,8 +1450,10 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             }
         }
 
-        internal async Task StopBackgroundAsync()
+        internal async Task StopLoopbackOnlyAsync()
         {
+            if (_listener is not null)
+                await _listener.DisposeAsync().ConfigureAwait(false);
             try
             {
                 await _cts.CancelAsync().ConfigureAwait(false);
@@ -1341,9 +1463,6 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
                 // Already disposed.
             }
 
-            if (_listener is not null)
-                await _listener.DisposeAsync().ConfigureAwait(false);
-
             try
             {
                 await _background.ConfigureAwait(false);
@@ -1352,8 +1471,28 @@ internal sealed class ChatGptAuthService : IAsyncDisposable
             {
                 // Expected cancellation.
             }
+        }
 
-            _cts.Dispose();
+        internal async Task StopBackgroundAsync()
+        {
+            await StopLoopbackOnlyAsync().ConfigureAwait(false);
+            Task manual;
+            lock (_lock)
+            {
+                manual = _manualCompletion;
+            }
+
+            try
+            {
+                await manual.ConfigureAwait(false);
+            }
+            catch
+            {
+                // Observed by caller of CompleteManualCallbackAsync.
+            }
+
+            if (Interlocked.Exchange(ref _ctsDisposed, 1) == 0)
+                _cts.Dispose();
         }
 
         internal ChatGptLoginFlowStatus ToStatus(ChatGptAuthService owner)

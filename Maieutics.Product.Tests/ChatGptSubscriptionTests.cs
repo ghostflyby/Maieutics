@@ -63,15 +63,17 @@ public sealed class ChatGptSubscriptionTests
 
             var query = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(started.AuthorizeUrl).Query);
             var state = query["state"];
-            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var sub = auth.RegisterAccountsChanged(() => completed.TrySetResult());
+            string? statusObservedInCallback = null;
+            using var sub = auth.RegisterAccountsChanged(() =>
+            {
+                statusObservedInCallback = auth.GetLoginFlowStatus(started.FlowId)?.Status;
+            });
 
             loopback.Deliver("auth-code-123", state);
-            await completed.Task.WaitAsync(TestContext.Current.CancellationToken);
-
-            var status = auth.GetLoginFlowStatus(started.FlowId);
+            var status = await auth.WaitForLoginFlowAsync(started.FlowId, TestContext.Current.CancellationToken);
             Assert.NotNull(status);
             Assert.Equal("completed", status.Status);
+            Assert.Equal("completed", statusObservedInCallback);
             Assert.Equal("user@example.com", status.AccountSummary?.Email);
             Assert.Equal("plus", status.AccountSummary?.PlanType);
             Assert.Equal("acct-workspace-42", status.AccountSummary?.AccountId);
@@ -445,6 +447,134 @@ public sealed class ChatGptSubscriptionTests
             // Subsequent transient outage returns the previously discovered models in order.
             var cached = await source.GetAvailableModelsAsync(TestContext.Current.CancellationToken);
             Assert.Equal(["server-alpha", "server-beta"], cached.Select(static m => m.Id).ToArray());
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task LogoutDuringManualCallbackExchangePreventsCredentialResurrection()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var secrets = new InMemorySecretStore();
+            var metadata = new ChatGptAccountMetadataStore(Path.Combine(tempDir, "chatgpt-accounts.json"));
+            var loopback = new FakeLoopbackListenerFactory();
+            var jwt = BuildTestJwt("acct-race", "race@example.com", "plus", DateTimeOffset.UtcNow.AddHours(1));
+            var exchangeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseExchange = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var oauthHandler = new StubHttpMessageHandler(async (req, ct) =>
+            {
+                if (req.RequestUri?.AbsolutePath == "/oauth/token")
+                {
+                    exchangeEntered.TrySetResult();
+                    await releaseExchange.Task.WaitAsync(ct);
+                    return JsonResponse(
+                        $"{{\"access_token\":\"{jwt}\",\"refresh_token\":\"ref-race\",\"expires_in\":3600}}");
+                }
+
+                return JsonResponse("{\"models\":[]}");
+            });
+
+            await using var auth = new ChatGptAuthService(
+                secrets,
+                metadata,
+                oauthHttpClient: new HttpClient(oauthHandler),
+                loopbackFactory: loopback);
+
+            var started = await auth.StartLoginAsync("default", ChatGptLoginMode.Pkce, TestContext.Current.CancellationToken);
+            Assert.NotNull(started.AuthorizeUrl);
+            var state = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(started.AuthorizeUrl).Query)["state"];
+            var callbackUrl = $"http://localhost:1455/auth/callback?code=manual-code&state={Uri.EscapeDataString(state)}";
+
+            var manualTask = auth.CompleteManualCallbackAsync(started.FlowId, callbackUrl, TestContext.Current.CancellationToken);
+            await exchangeEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+            // Logout while the manual callback token exchange is still in flight.
+            var logoutTask = auth.LogoutAsync("default", TestContext.Current.CancellationToken);
+            releaseExchange.TrySetResult();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await manualTask);
+            await logoutTask;
+
+            Assert.Empty(auth.ListAccounts());
+            Assert.Null(await secrets.TryGetAsync(new SecretKey("chatgpt", "default"), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task MixedCaseAccountLoginAndLowercaseLogoutDeletesStoredSecret()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var secretsDir = Path.Combine(tempDir, "secrets");
+            var secrets = new RestrictedFileSecretStore(secretsDir);
+            var metadata = new ChatGptAccountMetadataStore(Path.Combine(tempDir, "chatgpt-accounts.json"));
+            var loopback = new FakeLoopbackListenerFactory();
+            var jwt = BuildTestJwt("acct-work", "work@example.com", "team", DateTimeOffset.UtcNow.AddHours(1));
+            var oauthHandler = new StubHttpMessageHandler((req, _) =>
+                Task.FromResult(req.RequestUri?.AbsolutePath == "/oauth/token"
+                    ? JsonResponse($"{{\"access_token\":\"{jwt}\",\"refresh_token\":\"ref-work\",\"expires_in\":3600}}")
+                    : JsonResponse("{\"models\":[]}")));
+
+            await using var auth = new ChatGptAuthService(
+                secrets,
+                metadata,
+                oauthHttpClient: new HttpClient(oauthHandler),
+                loopbackFactory: loopback);
+
+            var started = await auth.StartLoginAsync("Work", ChatGptLoginMode.Pkce, TestContext.Current.CancellationToken);
+            Assert.Equal("work", started.Account);
+            Assert.NotNull(started.AuthorizeUrl);
+            var state = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(started.AuthorizeUrl).Query)["state"];
+            loopback.Deliver("code-work", state);
+            var settled = await auth.WaitForLoginFlowAsync(started.FlowId, TestContext.Current.CancellationToken);
+            Assert.Equal("completed", settled?.Status);
+            Assert.Single(Directory.GetFiles(secretsDir, "*.secret"));
+
+            Assert.True(await auth.LogoutAsync("work", TestContext.Current.CancellationToken));
+            Assert.Empty(auth.ListAccounts());
+            Assert.Null(await secrets.TryGetAsync(new SecretKey("chatgpt", "work"), TestContext.Current.CancellationToken));
+            Assert.Empty(Directory.GetFiles(secretsDir, "*.secret"));
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact]
+    public void SeparateMetadataStoreInstancesPreserveEachOthersAccounts()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var path = Path.Combine(tempDir, "credentials", "chatgpt-accounts.json");
+            var storeA = new ChatGptAccountMetadataStore(path);
+            var storeB = new ChatGptAccountMetadataStore(path);
+
+            // Both instances read initial empty state before either writes.
+            Assert.Empty(storeA.List());
+            Assert.Empty(storeB.List());
+
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            storeA.Upsert(new ChatGptAccountRecord("personal", true, false, "acct-p", "p@example.com", "plus", now + 3600, now));
+            storeB.Upsert(new ChatGptAccountRecord("work", true, false, "acct-w", "w@example.com", "team", now + 3600, now));
+
+            Assert.Equal(["personal", "work"], storeA.List().Select(static a => a.Account).ToArray());
+            Assert.Equal(["personal", "work"], storeB.List().Select(static a => a.Account).ToArray());
+
+            Assert.True(storeA.Remove("personal"));
+            Assert.Equal(["work"], storeB.List().Select(static a => a.Account).ToArray());
         }
         finally
         {

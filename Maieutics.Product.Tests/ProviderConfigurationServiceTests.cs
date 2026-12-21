@@ -462,7 +462,7 @@ public sealed class ProviderConfigurationServiceTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task ApiKeySecretStoreReflectsExternalSecretChangesImmediately()
     {
         var backing = new InMemorySecretStore();

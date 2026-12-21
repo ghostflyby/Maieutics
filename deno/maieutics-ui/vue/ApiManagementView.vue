@@ -160,9 +160,9 @@ const loadAll = async () => {
     if (owner.signal.aborted) return;
     if (cfgResult.status === "fulfilled") {
       config.value = cfgResult.value;
-      for (const source of cfgResult.value.sources) {
+      for (const source of cfgResult.value?.sources ?? []) {
         const key = source.id.toLowerCase();
-        if (source.cachedModels.length > 0 && !discoveredModelsBySource[key]?.length) {
+        if (source.cachedModels?.length && !discoveredModelsBySource[key]?.length) {
           discoveredModelsBySource[key] = source.cachedModels.map((id) => ({ id }));
         }
       }

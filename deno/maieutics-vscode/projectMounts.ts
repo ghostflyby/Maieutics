@@ -110,13 +110,15 @@ export class ProjectMounts {
       });
     }
     const requests: Promise<void>[] = [];
+    let deadline: AbortSignal | undefined;
     for (const target of targets) {
       const path = target.path;
       if (target.scheme !== "file" || path === undefined) continue;
       if (path === this.home || this.opened.has(path)) continue;
       let task = this.inflight.get(target.key);
       if (task === undefined) {
-        const created = this.enqueue(target);
+        deadline ??= AbortSignal.timeout(this.registrationTimeoutMs);
+        const created = this.enqueue(target, deadline);
         task = created;
         this.inflight.set(target.key, created);
         void created.then(
@@ -144,8 +146,8 @@ export class ProjectMounts {
     return [...this.statusesByKey.values()].map((status) => ({ ...status }));
   }
 
-  private enqueue(target: FolderTarget): Promise<void> {
-    const task = this.queue.then(() => this.register(target));
+  private enqueue(target: FolderTarget, deadline: AbortSignal): Promise<void> {
+    const task = this.queue.then(() => this.register(target, deadline));
     this.queue = task.catch(() => {});
     return task;
   }
@@ -154,7 +156,7 @@ export class ProjectMounts {
     if (this.inflight.get(key) === task) this.inflight.delete(key);
   }
 
-  private async register(target: FolderTarget): Promise<void> {
+  private async register(target: FolderTarget, deadline: AbortSignal): Promise<void> {
     if (this.disposed) throw new Error("Project registration is disposed.");
     const path = target.path;
     if (target.scheme !== "file" || path === undefined) return;
@@ -163,8 +165,7 @@ export class ProjectMounts {
       this.setStatus(target, "registered");
       return;
     }
-    const timeout = AbortSignal.timeout(this.registrationTimeoutMs);
-    const signal = AbortSignal.any([this.lifetime.signal, timeout]);
+    const signal = AbortSignal.any([this.lifetime.signal, deadline]);
     try {
       signal.throwIfAborted();
       if (this.home === undefined) {
@@ -195,7 +196,7 @@ export class ProjectMounts {
       this.setStatus(target, "registered");
     } catch (error) {
       if (this.lifetime.signal.aborted) throw error;
-      const failure = timeout.aborted
+      const failure = deadline.aborted
         ? new Error(`Project registration timed out: ${target.name}`)
         : error;
       this.setStatus(

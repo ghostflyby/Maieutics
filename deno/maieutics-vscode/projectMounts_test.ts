@@ -286,10 +286,7 @@ Deno.test("registration timeouts mark every hanging project failed", async () =>
       AggregateError,
       "timed out",
     );
-    assertEquals(commands, [
-      `%workspace open ${first}`,
-      `%workspace open ${second}`,
-    ]);
+    assertEquals(commands, [`%workspace open ${first}`]);
     const statuses = mounts.statuses();
     assertEquals(statuses.map(({ name, state }) => [name, state]), [
       [first.split("/").pop(), "failed"],

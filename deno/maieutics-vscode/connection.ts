@@ -40,6 +40,8 @@ export interface Connection {
   readonly isAlive: boolean;
   readonly mode: ConnectionMode;
   readonly agentHome: string | undefined;
+  /** Checks whether this handle still matches the transport it was opened from. */
+  verify(signal?: AbortSignal): Promise<boolean>;
   onDidExit(listener: (reason: string) => void): { dispose(): void };
   capabilities(signal?: AbortSignal): Promise<Capabilities>;
   syncProjects(folders: readonly ProjectFolder[]): Promise<void>;
@@ -83,10 +85,22 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
 
 async function attach(discoveryPath: string, signal?: AbortSignal): Promise<Connection> {
   const discovery = await readDiscovery(discoveryPath, signal);
+  const identity = discoveryIdentity(discovery);
   return ownConnection(
     FrontendClient.fromDiscovery(discovery),
     "attach",
     () => Promise.resolve(),
+    undefined,
+    async (verifySignal) => {
+      let current: unknown;
+      try {
+        current = await readDiscovery(discoveryPath, verifySignal);
+      } catch (error) {
+        if (verifySignal?.aborted) throw error;
+        return false;
+      }
+      return sameDiscoveryIdentity(identity, discoveryIdentity(current));
+    },
   );
 }
 
@@ -95,6 +109,7 @@ function ownConnection(
   mode: ConnectionMode,
   disposeTransport: () => Promise<void>,
   watchExit?: (notify: (reason: string) => void) => () => void,
+  verifyIdentity?: (signal?: AbortSignal) => Promise<boolean>,
 ): Connection {
   let capabilities: Promise<Capabilities> | undefined;
   let agentHome: string | undefined;
@@ -136,6 +151,10 @@ function ownConnection(
     },
     get agentHome() {
       return agentHome;
+    },
+    verify: async (signal) => {
+      if (disposed || exitReason !== undefined) return false;
+      return verifyIdentity ? await verifyIdentity(signal) : true;
     },
     onDidExit: (listener) => {
       if (exitReason !== undefined) {
@@ -180,6 +199,30 @@ function ownConnection(
       return disposal;
     },
   };
+}
+
+interface DiscoveryIdentity {
+  version: unknown;
+  url: unknown;
+  token: unknown;
+  pid: unknown;
+}
+
+function discoveryIdentity(value: unknown): DiscoveryIdentity {
+  const record = typeof value === "object" && value !== null
+    ? value as Record<string, unknown>
+    : {};
+  return {
+    version: record.version,
+    url: record.url,
+    token: record.token,
+    pid: record.pid,
+  };
+}
+
+function sameDiscoveryIdentity(left: DiscoveryIdentity, right: DiscoveryIdentity): boolean {
+  return left.version === right.version && left.url === right.url &&
+    left.token === right.token && left.pid === right.pid;
 }
 
 function watchChildExit(

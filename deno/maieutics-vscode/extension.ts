@@ -1338,10 +1338,10 @@ function pickDescription(session: SessionLike): string {
 
 /** Refreshes the descriptor cache and re-lists every mounted lens. Content
  * materializes on demand when a file is opened, so this stays one HTTP call. */
-async function syncSessions(): Promise<void> {
+async function syncSessions(syncProjects = true): Promise<void> {
   const synchronizer = sessionSynchronizer;
   if (!synchronizer) throw new Error("Session synchronization is not ready");
-  await synchronizer.sync(treeEnvironment.includeArchived);
+  await synchronizer.sync(treeEnvironment.includeArchived, syncProjects);
   refreshSessionsView?.();
 }
 
@@ -1390,9 +1390,9 @@ async function refreshPendingPluginsBadge(handle: Connection | undefined): Promi
   }
 }
 
-async function clientOf(): Promise<FrontendClient> {
+async function clientOf(syncProjects = true): Promise<FrontendClient> {
   const attached = connection ?? await startConnection();
-  await syncEditorProjects(attached);
+  if (syncProjects) await syncEditorProjects(attached);
   return attached.client;
 }
 
@@ -1539,9 +1539,10 @@ async function syncEditorProjects(handle: Connection): Promise<boolean> {
 function reconnectConnection(): Promise<boolean> {
   if (reconnectAttempt !== undefined) return reconnectAttempt;
   const attempt = (async () => {
-    const existing = connection !== undefined && connection.isAlive ? connection : undefined;
+    let existing = connection !== undefined && connection.isAlive ? connection : undefined;
     setConnectionPhase("connecting");
     try {
+      if (existing !== undefined && !(await existing.verify())) existing = undefined;
       if (existing !== undefined) {
         await syncEditorProjects(existing);
         if (connection !== existing || !existing.isAlive) {
@@ -1560,13 +1561,25 @@ function reconnectConnection(): Promise<boolean> {
         }
         await conversations?.resetInteractions();
       }
-      await syncSessions();
-      conversations?.reload();
       const active = connection;
       if (!active || !active.isAlive) {
         throw new Error("The connection ended during reconnect.");
       }
+      conversations?.reload();
       setConnectionPhase("connected");
+      try {
+        await syncSessions(false);
+      } catch (error) {
+        const detail = sanitizeDiagnostic(error instanceof Error ? error.message : String(error));
+        output?.appendLine(`Session refresh after reconnect failed: ${detail}`);
+        void Promise.resolve(
+          vscode.window.showWarningMessage(
+            `Maieutics: connected, but session refresh failed — ${detail}`,
+          ),
+        ).catch((notificationError) => {
+          output?.appendLine(`Session warning failed: ${String(notificationError)}`);
+        });
+      }
       return true;
     } catch (error) {
       const detail = sanitizeDiagnostic(error instanceof Error ? error.message : String(error));

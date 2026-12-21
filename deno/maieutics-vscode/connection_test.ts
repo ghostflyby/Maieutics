@@ -7,6 +7,7 @@
  */
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
+import { join } from "node:path";
 import { connect } from "./connection.ts";
 
 /** Writes a self-contained fixture executable (a POSIX shell script). */
@@ -130,24 +131,50 @@ Deno.test("connect reports a signal kill before discovery", async () => {
 });
 
 Deno.test("a launched connection publishes unexpected child exit and becomes unavailable", async () => {
-  const control = await Deno.makeTempFile({ prefix: "maieutics-exit-control-" });
-  await Deno.remove(control);
+  const directory = await Deno.makeTempDir({ prefix: "maieutics-exit-" });
+  const control = join(directory, "release.fifo");
+  const fifo = await new Deno.Command("mkfifo", { args: [control] }).output();
+  assert(fifo.success, "The exit fixture requires mkfifo");
   const exe = await makeExecutable(`
 printf '${fakeDiscovery}' > "$2"
-while [ ! -f '${control}' ]; do sleep 0.01; done
+IFS= read -r _ < '${control}'
 exit 0`);
+  let connection: Awaited<ReturnType<typeof connect>> | undefined;
   try {
-    const connection = await connect({ executablePath: exe });
+    connection = await connect({ executablePath: exe });
     assert(connection.isAlive);
+    assert(await connection.verify());
     const exited = Promise.withResolvers<string>();
     connection.onDidExit((reason) => exited.resolve(reason));
-    await Deno.writeTextFile(control, "exit");
+    await Deno.writeTextFile(control, "exit\n");
     assertEquals(await exited.promise, "code 0");
     assert(!connection.isAlive);
-    await connection.dispose();
+    assert(!(await connection.verify()));
   } finally {
-    await Deno.remove(control).catch(() => {});
+    await connection?.dispose();
     await Deno.remove(exe).catch(() => {});
+    await Deno.remove(directory, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("an attached connection detects a rewritten discovery identity", async () => {
+  const path = await Deno.makeTempFile({ prefix: "maieutics-attach-", suffix: ".json" });
+  await Deno.writeTextFile(path, fakeDiscovery);
+  try {
+    const connection = await connect({ executablePath: "unused", discoveryFile: path });
+    try {
+      assert(connection.isAlive);
+      assert(await connection.verify());
+      await Deno.writeTextFile(
+        path,
+        '{"version":1,"url":"http://127.0.0.1:11","token":"replacement","pid":2}',
+      );
+      assert(!(await connection.verify()));
+    } finally {
+      await connection.dispose();
+    }
+  } finally {
+    await Deno.remove(path);
   }
 });
 

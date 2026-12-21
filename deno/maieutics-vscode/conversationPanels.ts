@@ -126,7 +126,7 @@ export class ConversationPanels implements vscode.Disposable {
   private readonly contextValues = new Map<string, boolean>();
   constructor(
     private readonly root: vscode.Uri,
-    private readonly clientOf: () => Promise<FrontendClient>,
+    private readonly clientOf: (waitForProjects?: boolean) => Promise<FrontendClient>,
     private readonly log: (message: string) => void,
     readonly quickInputs = new QuickInputCoordinator(),
     private readonly sessionsChanged: () => void = () => {},
@@ -446,7 +446,7 @@ export class ConversationPanel {
     readonly panel: vscode.WebviewPanel,
     private readonly root: vscode.Uri,
     readonly sessionId: string,
-    private readonly clientOf: () => Promise<FrontendClient>,
+    private readonly clientOf: (waitForProjects?: boolean) => Promise<FrontendClient>,
     private readonly log: (message: string) => void,
     private readonly closing: (task: Promise<void>) => void,
     private readonly decorateHtml: (html: string) => string = (html) => html,
@@ -699,6 +699,7 @@ export class ConversationPanel {
     signal: AbortSignal,
   ): Promise<unknown> {
     const request = { method, params };
+    const cancellationRunId = request.method === "cancel" ? this.activeRunId : undefined;
     if (request.method === "copy") {
       await vscode.env.clipboard.writeText(text(params.text, 8_000_000));
       return null;
@@ -784,7 +785,11 @@ export class ConversationPanel {
     if (!this.epoch) {
       throw new FrontendError("view_not_ready", 0, vscode.l10n.t(messages.interrupted));
     }
-    const client = await waitForStartup(this.clientOf(), signal);
+    if (request.method === "cancel" && cancellationRunId === undefined) return null;
+    const client = await waitForStartup(
+      this.clientOf(request.method !== "cancel"),
+      signal,
+    );
     signal.throwIfAborted();
     if (
       (request.method === "pluginViews" || request.method === "pluginView" ||
@@ -842,7 +847,9 @@ export class ConversationPanel {
       );
     }
     if (request.method === "cancel") {
-      if (this.activeRunId) await client.cancelRun(this.activeRunId, signal);
+      if (cancellationRunId !== undefined) {
+        await client.cancelRun(cancellationRunId, signal);
+      }
       return null;
     }
     if (request.method === "submit") {

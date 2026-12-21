@@ -1396,11 +1396,14 @@ async function refreshPendingPluginsBadge(handle: Connection | undefined): Promi
   }
 }
 
-async function clientOf(): Promise<FrontendClient> {
+async function clientOf(waitForProjects = true): Promise<FrontendClient> {
   const attached = connecting !== undefined
     ? await connecting
     : connection ?? await startConnection();
-  await attached.waitForPendingProjects();
+  if (waitForProjects) await attached.waitForPendingProjects();
+  if (connection !== attached || !attached.isAlive) {
+    throw new Error("The connection changed during project registration.");
+  }
   return attached.client;
 }
 

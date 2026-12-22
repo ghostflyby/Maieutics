@@ -46,22 +46,15 @@ const positionMenu = () => {
   if (viewportHeight > 0) {
     const availableBelow = Math.max(0, viewportHeight - margin - (rect.bottom + gap));
     const availableAbove = Math.max(0, rect.top - gap - margin);
-    const preferredHeight = Math.min(
-      menuRect.height,
-      260,
-      Math.max(0, viewportHeight - margin * 2),
-    );
-    if (preferredHeight <= availableBelow) {
-      maxHeight = Math.min(260, availableBelow);
+    if (menuRect.height <= availableBelow) {
       top = rect.bottom + gap;
-    } else if (preferredHeight <= availableAbove) {
-      maxHeight = Math.min(260, availableAbove);
-      top = rect.top - gap - preferredHeight;
+    } else if (menuRect.height <= availableAbove) {
+      top = rect.top - gap - menuRect.height;
     } else if (availableAbove > availableBelow) {
-      maxHeight = Math.min(260, availableAbove);
+      maxHeight = availableAbove;
       top = rect.top - gap - Math.min(menuRect.height, maxHeight);
     } else {
-      maxHeight = Math.min(260, availableBelow);
+      maxHeight = availableBelow;
       top = rect.bottom + gap;
     }
   }

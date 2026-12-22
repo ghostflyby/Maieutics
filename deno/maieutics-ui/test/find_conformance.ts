@@ -594,15 +594,15 @@ async function checkAsyncRenderCommit(
       },
     },
   );
-  const hits: HistoryHit[] = [{
+  const hits: HistoryHit[] = [0, 1].map((occurrence) => ({
     runId: "turn-1",
     messageIndex: 0,
     role: "assistant",
     excerpt: text,
     query: "needle",
-    occurrence: 0,
+    occurrence,
     occurrenceCount: 3,
-  }];
+  }));
   const worldHit: HistoryHit = {
     runId: "turn-1",
     messageIndex: 0,
@@ -676,7 +676,7 @@ async function checkAsyncRenderCommit(
     input.value = "needle";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await waitFor(
-      () => root.querySelector(".mui-find-count")?.textContent === "1 of 1",
+      () => root.querySelector(".mui-find-count")?.textContent === "1 of 2",
       "find did not locate the Markdown fallback occurrence",
     );
     await nextTick();
@@ -692,12 +692,26 @@ async function checkAsyncRenderCommit(
     await surfaces.receive({
       ...request,
       type: "rendered",
-      html: "<p>Alpha <em>wo</em>rld needle needle 你好 needle</p>",
+      html:
+        '<div style="height: 1200px">spacer</div><p>Alpha <em>wo</em>rld needle needle 你好 needle</p>',
       css: "",
     });
-    await nextTick();
+    await waitFor(
+      () =>
+        (root.querySelector<HTMLElement>(".mui-slot")?.getBoundingClientRect().height ?? 0) > 1000,
+      "async render commit did not remeasure the taller virtual slot",
+    );
     await nextTick();
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await nextTick();
+    const viewport = root.querySelector<HTMLElement>(".mui-viewport");
+    assert(viewport, "find fixture lost its viewport");
+    const isVisible = (range: Range): boolean => {
+      const rect = range.getBoundingClientRect();
+      if (!rect.width && !rect.height) return false;
+      const bounds = viewport.getBoundingClientRect();
+      return rect.bottom > bounds.top && rect.top < bounds.bottom;
+    };
     const after = registry.get("maieutics-find-active");
     assert(after && after.size === 1, "async render commit lost the active highlight");
     const afterRange = [...after][0];
@@ -716,7 +730,45 @@ async function checkAsyncRenderCommit(
       commitSequence >= 2,
       "async render commit did not notify the host after replacing visible output",
     );
+    assert(
+      isVisible(afterRange),
+      "async render commit left the active match outside the viewport",
+    );
     passed.push("async enhanced rendering rebuilds find ranges after committing its DOM");
+    viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -100 }));
+    viewport.scrollTop = 0;
+    viewport.dispatchEvent(new Event("scroll"));
+    await nextTick();
+    commitSequence++;
+    handle.update({ view, host, blockCommitSequence: commitSequence });
+    await nextTick();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const afterUserScroll = registry.get("maieutics-find-active");
+    assert(afterUserScroll && afterUserScroll.size === 1, "user scroll lost the active highlight");
+    assert(
+      !isVisible([...afterUserScroll][0]),
+      "async render commit stole the user's scroll position",
+    );
+    handle.update({
+      view,
+      host,
+      blockCommitSequence: commitSequence,
+      findRequest: { sequence: 2, kind: "next" },
+    });
+    await waitFor(
+      () => root.querySelector(".mui-find-count")?.textContent === "2 of 2",
+      "find did not advance after the user scrolled",
+    );
+    await nextTick();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await nextTick();
+    const nextHighlight = registry.get("maieutics-find-active");
+    assert(nextHighlight && nextHighlight.size === 1, "next match was not highlighted");
+    assert(
+      isVisible([...nextHighlight][0]),
+      "find did not scroll the next match into view after user navigation",
+    );
+    passed.push("find keeps the target visible after layout changes without stealing user scroll");
     input.value = "world";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await waitFor(

@@ -125,6 +125,9 @@ let findReturnFocus: HTMLElement | undefined;
 let findTarget: HistoryLocation | undefined;
 let findPendingReveal: HistoryLocation | undefined;
 let findScrollPending = false;
+let findUserScrolled = false;
+let findActiveRange: Range | undefined;
+let findVisibilityGeneration = 0;
 let findHighlightRequest = 0;
 let findHighlightGeneration = 0;
 let findDisposed = false;
@@ -204,6 +207,8 @@ const reportFindState = () => {
 const clearFindHighlights = () => {
   findHighlightGeneration++;
   findHighlightRequest++;
+  findVisibilityGeneration++;
+  findActiveRange = undefined;
   findHighlights.clear();
 };
 
@@ -242,6 +247,19 @@ const scrollFindRange = (range: Range): void => {
   element.scrollTop = clamped;
 };
 
+const rangeInViewport = (range: Range): boolean => {
+  const element = viewport.value;
+  if (!element) return false;
+  const rect = range.getBoundingClientRect();
+  if (!rect.width && !rect.height) return false;
+  const bounds = element.getBoundingClientRect();
+  return rect.bottom > bounds.top && rect.top < bounds.bottom;
+};
+
+const markFindUserScrolled = (): void => {
+  if (findOpen.value && findTarget) findUserScrolled = true;
+};
+
 const rebuildFindHighlights = (): void => {
   const target = findTarget;
   const query = findQuery.value;
@@ -252,6 +270,7 @@ const rebuildFindHighlights = (): void => {
     clearFindHighlights();
     return;
   }
+  findActiveRange = undefined;
   const secondary: Range[] = [];
   let active: Range | undefined;
   let targetFound = false;
@@ -315,15 +334,12 @@ const rebuildFindHighlights = (): void => {
     findHighlights.apply(undefined, secondary);
     return;
   }
-  if (!findHighlights.apply(active, secondary)) {
-    findNotice.value = messages.findHighlightUnavailable;
-    if (findScrollPending) {
-      findScrollPending = false;
-      scrollFindRange(active);
-    }
-    return;
-  }
-  if (findScrollPending) {
+  const applied = findHighlights.apply(active, secondary);
+  findActiveRange = active;
+  if (!applied) findNotice.value = messages.findHighlightUnavailable;
+  if (findUserScrolled) {
+    findScrollPending = false;
+  } else if (findScrollPending || !rangeInViewport(active)) {
     findScrollPending = false;
     scrollFindRange(active);
   }
@@ -340,6 +356,23 @@ const scheduleFindHighlight = (): void => {
     ) return;
     rebuildFindHighlights();
   });
+};
+
+const ensureFindVisible = (): void => {
+  const generation = ++findVisibilityGeneration;
+  let frames = 0;
+  const check = () => {
+    if (
+      signal.aborted || generation !== findVisibilityGeneration || !findOpen.value ||
+      !findTarget || findUserScrolled
+    ) return;
+    if (findActiveRange && rangeInViewport(findActiveRange)) return;
+    rebuildFindHighlights();
+    if (++frames < 5 && generation === findVisibilityGeneration && !findUserScrolled) {
+      requestAnimationFrame(check);
+    }
+  };
+  requestAnimationFrame(check);
 };
 
 const selectFindIndex = (index: number): void => {
@@ -398,6 +431,7 @@ const selectFindIndex = (index: number): void => {
       findTarget = target;
       findPendingReveal = target;
       findScrollPending = true;
+      findUserScrolled = false;
       revealFocus.value = undefined;
       view.reveal(target, "find");
     } catch (error) {
@@ -435,6 +469,7 @@ const searchFind = async (): Promise<void> => {
   findIncomplete.value = false;
   findNotice.value = "";
   findScrollPending = false;
+  findUserScrolled = false;
   clearFindHighlights();
   if (!findOpen.value || !find || !query.trim()) {
     findStatus.value = "idle";
@@ -538,6 +573,7 @@ const closeFind = (restoreFocus = false): void => {
   findTarget = undefined;
   findPendingReveal = undefined;
   findScrollPending = false;
+  findUserScrolled = false;
   clearFindHighlights();
   reportFindState();
   if (restoreFocus) {
@@ -591,6 +627,8 @@ const disposeFind = (): void => {
   findIndex.value = -1;
   findTarget = undefined;
   findPendingReveal = undefined;
+  findScrollPending = false;
+  findUserScrolled = false;
   clearFindHighlights();
   findHighlights.dispose();
   props.host.find?.state?.({ open: false, blocked: props.findBlocked });
@@ -612,7 +650,10 @@ watch(
 );
 watch(() => props.findBlocked, reportFindState);
 watch(() => props.blockCommitSequence, () => {
-  if (findOpen.value && findTarget) scheduleFindHighlight();
+  if (findOpen.value && findTarget) {
+    scheduleFindHighlight();
+    ensureFindVisible();
+  }
 });
 
 const pinIndexes = computed(() =>
@@ -975,12 +1016,16 @@ watch(items, (currentItems) => {
       return row?.type === "entry" ? [row.ordinal] : [];
     }));
     if (viewportReady) requestRangeScan();
-    if (findOpen.value && findTarget) scheduleFindHighlight();
+    if (findOpen.value && findTarget) {
+      scheduleFindHighlight();
+      ensureFindVisible();
+    }
   }
 }, { immediate: true });
 
 const latest = async () => {
   try {
+    markFindUserScrolled();
     revealFocus.value = undefined;
     await runtime.loadPage(undefined, signal);
     await nextTick();
@@ -1122,6 +1167,7 @@ const onFocusout = (event: FocusEvent) => {
 
 const onViewportPointerdown = (event: PointerEvent) => {
   if (onScrollbar(event)) {
+    markFindUserScrolled();
     heldPointer = event.pointerId;
     beginScrollGesture();
   }
@@ -1129,6 +1175,7 @@ const onViewportPointerdown = (event: PointerEvent) => {
 
 const onViewportMousedown = (event: MouseEvent) => {
   if (onScrollbar(event)) {
+    markFindUserScrolled();
     heldMouse = true;
     beginScrollGesture();
   }
@@ -1137,7 +1184,18 @@ const onViewportMousedown = (event: MouseEvent) => {
 const onViewportKeydown = (event: KeyboardEvent) => {
   if (["ArrowUp", "PageUp", "Home", "ArrowDown", "PageDown", "End"].includes(event.key)) {
     navigation++;
+    markFindUserScrolled();
   }
+};
+
+const onViewportWheel = (): void => {
+  navigation++;
+  markFindUserScrolled();
+};
+
+const onViewportTouch = (): void => {
+  navigation++;
+  markFindUserScrolled();
 };
 
 const onViewportScroll = () => {
@@ -1242,8 +1300,8 @@ const measureRow = (element: HTMLElement) => virtual.value.measureElement(elemen
       @pointerdown="onViewportPointerdown"
       @mousedown="onViewportMousedown"
       @scrollend="scrollEnded"
-      @wheel="navigation++"
-      @touchstart="navigation++"
+      @wheel="onViewportWheel"
+      @touchstart="onViewportTouch"
       @keydown="onViewportKeydown"
       @scroll="onViewportScroll"
     >

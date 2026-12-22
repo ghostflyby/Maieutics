@@ -3436,14 +3436,12 @@ public sealed class FrontendApiIntegrationTests
 
         using var deleteRequest = new HttpRequestMessage(
             HttpMethod.Delete,
-            $"/v1/agent/sessions/{windowAId}")
+            $"/v1/agent/sessions/{windowAId}");
+        deleteRequest.Content = JsonContent.Create(new
         {
-            Content = JsonContent.Create(new
-            {
-                workspaceId = "file:///team-a/app",
-                workspaceLabel = "app"
-            })
-        };
+            workspaceId = "file:///team-a/app",
+            workspaceLabel = "app"
+        });
         using var deleteResponse = await harness.Client.SendAsync(deleteRequest, token);
         deleteResponse.EnsureSuccessStatusCode();
         var deleted = await deleteResponse.Content.ReadFromJsonAsync<JsonElement>(token);

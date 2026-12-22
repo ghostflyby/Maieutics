@@ -1163,22 +1163,19 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                     """;
             }
 
-            if (current < 14)
+            var sessionColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var columns = _connection.CreateCommand())
             {
-                var sessionColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                using (var columns = _connection.CreateCommand())
-                {
-                    columns.Transaction = transaction;
-                    columns.CommandText = "PRAGMA table_info(sessions);";
-                    using var reader = columns.ExecuteReader();
-                    while (reader.Read()) sessionColumns.Add(reader.GetString(1));
-                }
-                if (!sessionColumns.Contains("workspace_id"))
-                    script += "ALTER TABLE sessions ADD COLUMN workspace_id TEXT;\n";
-                if (!sessionColumns.Contains("workspace_label"))
-                    script += "ALTER TABLE sessions ADD COLUMN workspace_label TEXT;\n";
-                script += "CREATE INDEX IF NOT EXISTS sessions_by_workspace ON sessions(workspace_id);\n";
+                columns.Transaction = transaction;
+                columns.CommandText = "PRAGMA table_info(sessions);";
+                using var reader = columns.ExecuteReader();
+                while (reader.Read()) sessionColumns.Add(reader.GetString(1));
             }
+            if (!sessionColumns.Contains("workspace_id"))
+                script += "ALTER TABLE sessions ADD COLUMN workspace_id TEXT;\n";
+            if (!sessionColumns.Contains("workspace_label"))
+                script += "ALTER TABLE sessions ADD COLUMN workspace_label TEXT;\n";
+            script += "CREATE INDEX IF NOT EXISTS sessions_by_workspace ON sessions(workspace_id);\n";
 
             script += ChildReportSchema;
             script += $"PRAGMA user_version={CurrentSchemaVersion};";

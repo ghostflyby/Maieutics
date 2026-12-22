@@ -388,6 +388,26 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task HistorySearchMarksProjectionFallbackIncomplete()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = budget.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+            answer: "---\nfoo: [\n---\n\nbody needle");
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var runId = await harness.SubmitTurnAsync(sessionId, "question", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        var search = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/search?q=needle", token);
+        Assert.True(search.GetProperty("incomplete").GetBoolean());
+        var hit = Assert.Single(search.GetProperty("hits").EnumerateArray());
+        Assert.Equal("needle", hit.GetProperty("query").GetString());
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task RetainedHistoryRejectsTamperedAndSupersededCursors()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

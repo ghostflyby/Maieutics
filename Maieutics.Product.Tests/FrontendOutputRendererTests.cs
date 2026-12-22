@@ -656,7 +656,7 @@ public sealed class FrontendOutputRendererTests
                 const count = ref(0);
                 {{hooks}}
                 </script>
-                <template><p>{{ count }}</p></template>
+                <template><p>{{count}}</p></template>
                 """;
         }
         const string replyId = "capacity-reply";
@@ -731,6 +731,32 @@ public sealed class FrontendOutputRendererTests
             "_requests", BindingFlags.Instance | BindingFlags.NonPublic);
         var requests = Assert.IsType<SemaphoreSlim>(requestsField?.GetValue(harness.OutputRenderer));
         Assert.Equal(4, requests.CurrentCount);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task SearchTextProjectionBatchesBySerializedBytesAndIsolatesFallback()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var harness = await FrontendHarness.StartAsync(budget.Token,
+            new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted, answer: "unused"), false);
+        var source = new string('中', 50_000) + " needle";
+        var sources = Enumerable.Repeat(source, 8).ToArray();
+        var projected = await harness.OutputRenderer.ProjectSearchTextAsync(sources, budget.Token);
+        Assert.Equal(sources.Length, projected.Length);
+        Assert.All(projected, item =>
+        {
+            Assert.Equal(SearchTextProjectionQuality.Exact, item.Quality);
+            Assert.Equal(source, item.Text);
+        });
+        const string invalid = "---\nfoo: [\n---\nbody";
+        var oversized = new string('x', 200_001);
+        var mixed = await harness.OutputRenderer.ProjectSearchTextAsync(
+            ["Hello **world**", invalid, oversized], budget.Token);
+        Assert.Equal(new SearchTextProjection("Hello world", SearchTextProjectionQuality.Exact), mixed[0]);
+        Assert.Equal(new SearchTextProjection(invalid, SearchTextProjectionQuality.SourceFallback), mixed[1]);
+        Assert.Equal(new SearchTextProjection(oversized, SearchTextProjectionQuality.SourceFallback),
+            mixed[2]);
     }
 
     private sealed class RendererLogger : ILogger<FrontendOutputRenderer>

@@ -241,6 +241,9 @@ async function checkFindSurface(
             cursor: cursor ?? "more",
           };
         }
+        if (query === "projection-incomplete") {
+          return { coverage: "durable", hits: [hits[0]], incomplete: true };
+        }
         return {
           coverage: "durable",
           hits: query === "needle" ? hits : [],
@@ -506,6 +509,14 @@ async function checkFindSurface(
           "1 of 500+ (more matches exist)",
       "find presented a capped page as a complete count",
     );
+    reopened.value = "projection-incomplete";
+    reopened.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () =>
+        root.querySelector(".mui-find-count")?.textContent ===
+          "1 of 1 (some messages were searched as source text only)",
+      "find did not mark a projection fallback as incomplete",
+    );
     handle.update({ view, host, findRequest: { sequence: 7, kind: "close" } });
     await waitFor(() => !root.querySelector(".mui-find"), "find did not close after error states");
     passed.push("find distinguishes no matches, failed requests and incomplete results");
@@ -693,7 +704,7 @@ async function checkAsyncRenderCommit(
       ...request,
       type: "rendered",
       html:
-        '<div style="height: 1200px">spacer</div><p>Alpha <em>wo</em>rld needle needle 你好 needle</p>',
+        '<div style="height: 1200px">spacer</div><div data-find-wide style="width: 240px; overflow-x: auto"><div style="width: 1200px; padding-left: 800px"><p>Alpha <em>wo</em>rld needle needle 你好 needle</p></div></div>',
       css: "",
     });
     await waitFor(
@@ -704,6 +715,12 @@ async function checkAsyncRenderCommit(
     await nextTick();
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     await nextTick();
+    const historyRoot = root.querySelector<HTMLElement>(".mui-history");
+    assert(historyRoot, "find fixture lost its history surface");
+    await waitFor(
+      () => historyRoot.dataset.findVisible === "true",
+      "find did not make the async target visible inside nested clipping containers",
+    );
     const viewport = root.querySelector<HTMLElement>(".mui-viewport");
     assert(viewport, "find fixture lost its viewport");
     const isVisible = (range: Range): boolean => {
@@ -715,6 +732,11 @@ async function checkAsyncRenderCommit(
     const after = registry.get("maieutics-find-active");
     assert(after && after.size === 1, "async render commit lost the active highlight");
     const afterRange = [...after][0];
+    const afterRoot = afterRange.startContainer.getRootNode();
+    assert(afterRoot instanceof ShadowRoot, "async render left its shadow root");
+    const wide = afterRoot.querySelector<HTMLElement>("[data-find-wide]");
+    assert(wide, "find fixture lost its nested horizontal scroll container");
+    assert(wide.scrollLeft > 0, "find did not scroll the nested horizontal container");
     equal(afterRange.toString(), "needle", "async render commit changed the matched text");
     assert(
       afterRange.startContainer.isConnected,
@@ -759,8 +781,10 @@ async function checkAsyncRenderCommit(
       () => root.querySelector(".mui-find-count")?.textContent === "2 of 2",
       "find did not advance after the user scrolled",
     );
-    await nextTick();
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await waitFor(
+      () => historyRoot.dataset.findVisible === "true",
+      "find did not scroll the next match into view after user navigation",
+    );
     await nextTick();
     const nextHighlight = registry.get("maieutics-find-active");
     assert(nextHighlight && nextHighlight.size === 1, "next match was not highlighted");

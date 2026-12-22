@@ -112,6 +112,8 @@ const findQuery = ref("");
 const findHits = shallowRef<readonly HistoryHit[]>([]);
 const findIndex = ref(-1);
 const findIncomplete = ref(false);
+const findProjectionIncomplete = ref(false);
+const findActiveVisible = ref(false);
 const findStatus = ref<"idle" | "searching" | "ready" | "empty" | "error">("idle");
 const findNotice = ref("");
 const findHighlights = new ConversationFindHighlights(
@@ -128,6 +130,8 @@ let findScrollPending = false;
 let findUserScrolled = false;
 let findActiveRange: Range | undefined;
 let findVisibilityGeneration = 0;
+let findResizeTarget: Element | undefined;
+let findResizeObserver: ResizeObserver | undefined;
 let findHighlightRequest = 0;
 let findHighlightGeneration = 0;
 let findDisposed = false;
@@ -209,6 +213,9 @@ const clearFindHighlights = () => {
   findHighlightRequest++;
   findVisibilityGeneration++;
   findActiveRange = undefined;
+  findActiveVisible.value = false;
+  findResizeObserver?.disconnect();
+  findResizeTarget = undefined;
   findHighlights.clear();
 };
 
@@ -217,12 +224,20 @@ const findStatusText = computed(() => {
   if (findStatus.value === "error") return localize(messages.findFailed);
   if (findStatus.value === "empty") {
     return localize(
-      findIncomplete.value ? messages.findIncompleteNoMatches : messages.findNoMatches,
+      findProjectionIncomplete.value
+        ? messages.findProjectionIncompleteNoMatches
+        : findIncomplete.value
+        ? messages.findIncompleteNoMatches
+        : messages.findNoMatches,
     );
   }
   if (findHits.value.length && findIndex.value >= 0) {
     return localize(
-      findIncomplete.value ? messages.findIncompleteCount : messages.findCount,
+      findProjectionIncomplete.value
+        ? messages.findProjectionIncompleteCount
+        : findIncomplete.value
+        ? messages.findIncompleteCount
+        : messages.findCount,
       findIndex.value + 1,
       findHits.value.length,
     );
@@ -230,16 +245,132 @@ const findStatusText = computed(() => {
   return "";
 });
 
-const scrollFindRange = (range: Range): void => {
+interface ClipRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+const clipRect = (element: HTMLElement): ClipRect => {
+  const rect = element.getBoundingClientRect();
+  const left = rect.left + element.clientLeft;
+  const top = rect.top + element.clientTop;
+  return { left, top, right: left + element.clientWidth, bottom: top + element.clientHeight };
+};
+
+const isScrollableOverflow = (value: string): boolean =>
+  value === "auto" || value === "scroll" || value === "overlay";
+
+const pointerInScrollableDescendant = (event: MouseEvent): boolean => {
   const element = viewport.value;
-  if (!element) return;
+  for (const node of event.composedPath()) {
+    if (node === element) break;
+    if (node instanceof HTMLElement) {
+      const style = getComputedStyle(node);
+      if (isScrollableOverflow(style.overflowX) || isScrollableOverflow(style.overflowY)) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const clippingAncestors = (range: Range, stop: HTMLElement): HTMLElement[] => {
+  const ancestors: HTMLElement[] = [];
+  let current: Node | null = range.commonAncestorContainer;
+  while (current && current !== stop) {
+    if (current instanceof HTMLElement) {
+      const style = getComputedStyle(current);
+      if (style.overflowX !== "visible" || style.overflowY !== "visible") ancestors.push(current);
+    }
+    if (current.parentNode) current = current.parentNode;
+    else if (current instanceof ShadowRoot) current = current.host;
+    else break;
+  }
+  return ancestors;
+};
+
+const visibleRangeRect = (range: Range, stop: HTMLElement): DOMRect | undefined => {
+  const rects = Array.from(range.getClientRects()).filter((rect) =>
+    rect.width > 0 || rect.height > 0
+  );
+  if (!rects.length) {
+    const rect = range.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) rects.push(rect);
+  }
+  if (!rects.length) return undefined;
+  const clips = [...clippingAncestors(range, stop).map(clipRect), clipRect(stop)];
+  for (const rect of rects) {
+    if (
+      clips.every((clip) =>
+        rect.right > clip.left && rect.left < clip.right &&
+        rect.bottom > clip.top && rect.top < clip.bottom
+      )
+    ) return rect;
+  }
+  return undefined;
+};
+
+const scrollRangeIntoAncestors = (range: Range, stop: HTMLElement): void => {
+  const margin = 12;
+  for (const ancestor of clippingAncestors(range, stop)) {
+    const style = getComputedStyle(ancestor);
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return;
+    const clip = clipRect(ancestor);
+    if (isScrollableOverflow(style.overflowX)) {
+      const marginX = Math.min(margin, Math.max(0, (clip.right - clip.left - rect.width) / 2));
+      if (rect.left < clip.left + marginX || rect.right > clip.right - marginX) {
+        const delta = rect.left - clip.left -
+          Math.max(0, (clip.right - clip.left - rect.width) / 2);
+        const next = Math.max(
+          0,
+          Math.min(
+            ancestor.scrollLeft + delta,
+            Math.max(0, ancestor.scrollWidth - ancestor.clientWidth),
+          ),
+        );
+        if (Math.abs(next - ancestor.scrollLeft) >= 1) ancestor.scrollLeft = next;
+      }
+    }
+    if (isScrollableOverflow(style.overflowY)) {
+      const marginY = Math.min(margin, Math.max(0, (clip.bottom - clip.top - rect.height) / 2));
+      if (rect.top < clip.top + marginY || rect.bottom > clip.bottom - marginY) {
+        const delta = rect.top - clip.top -
+          Math.max(0, (clip.bottom - clip.top - rect.height) / 2);
+        const next = Math.max(
+          0,
+          Math.min(
+            ancestor.scrollTop + delta,
+            Math.max(0, ancestor.scrollHeight - ancestor.clientHeight),
+          ),
+        );
+        if (Math.abs(next - ancestor.scrollTop) >= 1) ancestor.scrollTop = next;
+      }
+    }
+  }
+};
+
+const scrollViewportToRange = (range: Range, element: HTMLElement): void => {
   const rect = range.getBoundingClientRect();
   if (!rect.width && !rect.height) return;
-  const bounds = element.getBoundingClientRect();
+  const clip = clipRect(element);
   const margin = 24;
-  if (rect.top >= bounds.top + margin && rect.bottom <= bounds.bottom - margin) return;
-  const target = element.scrollTop + rect.top - bounds.top -
-    Math.max(0, (bounds.height - rect.height) / 2);
+  const marginX = Math.min(margin, Math.max(0, (clip.right - clip.left - rect.width) / 2));
+  if (rect.left < clip.left + marginX || rect.right > clip.right - marginX) {
+    const delta = rect.left - clip.left -
+      Math.max(0, (clip.right - clip.left - rect.width) / 2);
+    const next = Math.max(
+      0,
+      Math.min(element.scrollLeft + delta, Math.max(0, element.scrollWidth - element.clientWidth)),
+    );
+    if (Math.abs(next - element.scrollLeft) >= 1) element.scrollLeft = next;
+  }
+  const marginY = Math.min(margin, Math.max(0, (clip.bottom - clip.top - rect.height) / 2));
+  if (rect.top >= clip.top + marginY && rect.bottom <= clip.bottom - marginY) return;
+  const target = element.scrollTop + rect.top - clip.top -
+    Math.max(0, (clip.bottom - clip.top - rect.height) / 2);
   const clamped = Math.max(0, Math.min(target, element.scrollHeight - element.clientHeight));
   if (Math.abs(clamped - element.scrollTop) < 1) return;
   navigation++;
@@ -247,13 +378,17 @@ const scrollFindRange = (range: Range): void => {
   element.scrollTop = clamped;
 };
 
+const scrollFindRange = (range: Range): void => {
+  const element = viewport.value;
+  if (!element) return;
+  if (!range.getClientRects().length && !range.getBoundingClientRect().width) return;
+  scrollRangeIntoAncestors(range, element);
+  scrollViewportToRange(range, element);
+};
+
 const rangeInViewport = (range: Range): boolean => {
   const element = viewport.value;
-  if (!element) return false;
-  const rect = range.getBoundingClientRect();
-  if (!rect.width && !rect.height) return false;
-  const bounds = element.getBoundingClientRect();
-  return rect.bottom > bounds.top && rect.top < bounds.bottom;
+  return element ? visibleRangeRect(range, element) !== undefined : false;
 };
 
 const markFindUserScrolled = (): void => {
@@ -271,6 +406,7 @@ const rebuildFindHighlights = (): void => {
     return;
   }
   findActiveRange = undefined;
+  findActiveVisible.value = false;
   const secondary: Range[] = [];
   let active: Range | undefined;
   let targetFound = false;
@@ -336,6 +472,14 @@ const rebuildFindHighlights = (): void => {
   }
   const applied = findHighlights.apply(active, secondary);
   findActiveRange = active;
+  const targetElement = root.value?.querySelector<HTMLElement>(
+    `[data-entry-id="${CSS.escape(target.entryId)}"]`,
+  );
+  if (targetElement && findResizeObserver && targetElement !== findResizeTarget) {
+    findResizeObserver.disconnect();
+    findResizeObserver.observe(targetElement);
+    findResizeTarget = targetElement;
+  }
   if (!applied) findNotice.value = messages.findHighlightUnavailable;
   if (findUserScrolled) {
     findScrollPending = false;
@@ -343,6 +487,7 @@ const rebuildFindHighlights = (): void => {
     findScrollPending = false;
     scrollFindRange(active);
   }
+  findActiveVisible.value = findActiveRange ? rangeInViewport(findActiveRange) : false;
 };
 
 const scheduleFindHighlight = (): void => {
@@ -374,6 +519,12 @@ const ensureFindVisible = (): void => {
   };
   requestAnimationFrame(check);
 };
+
+if (typeof ResizeObserver !== "undefined") {
+  findResizeObserver = new ResizeObserver(() => {
+    if (findOpen.value && findTarget && !findUserScrolled) ensureFindVisible();
+  });
+}
 
 const selectFindIndex = (index: number): void => {
   const find = props.host.find;
@@ -467,6 +618,7 @@ const searchFind = async (): Promise<void> => {
   findHits.value = [];
   findIndex.value = -1;
   findIncomplete.value = false;
+  findProjectionIncomplete.value = false;
   findNotice.value = "";
   findScrollPending = false;
   findUserScrolled = false;
@@ -484,6 +636,7 @@ const searchFind = async (): Promise<void> => {
     let cursor: string | undefined;
     let pages = 0;
     let incomplete = false;
+    let projectionIncomplete = false;
     do {
       const page = await find.search(query, cursor, caller);
       caller.throwIfAborted();
@@ -491,6 +644,7 @@ const searchFind = async (): Promise<void> => {
         generation !== findSearchGeneration || findQuery.value !== query || !findOpen.value
       ) return;
       hits.push(...page.hits);
+      projectionIncomplete ||= page.incomplete === true;
       cursor = page.cursor;
       pages++;
       if (hits.length > maximumFindHits) {
@@ -512,6 +666,7 @@ const searchFind = async (): Promise<void> => {
     ) return;
     findHits.value = hits;
     findIncomplete.value = incomplete;
+    findProjectionIncomplete.value = projectionIncomplete;
     findStatus.value = hits.length ? "ready" : "empty";
     if (!hits.length) {
       findIndex.value = -1;
@@ -527,6 +682,7 @@ const searchFind = async (): Promise<void> => {
     findHits.value = [];
     findIndex.value = -1;
     findIncomplete.value = false;
+    findProjectionIncomplete.value = false;
     findStatus.value = "error";
     clearFindHighlights();
   }
@@ -568,6 +724,7 @@ const closeFind = (restoreFocus = false): void => {
   findHits.value = [];
   findIndex.value = -1;
   findIncomplete.value = false;
+  findProjectionIncomplete.value = false;
   findStatus.value = "idle";
   findNotice.value = "";
   findTarget = undefined;
@@ -651,6 +808,7 @@ watch(
 watch(() => props.findBlocked, reportFindState);
 watch(() => props.blockCommitSequence, () => {
   if (findOpen.value && findTarget) {
+    findActiveVisible.value = false;
     scheduleFindHighlight();
     ensureFindVisible();
   }
@@ -1166,16 +1324,18 @@ const onFocusout = (event: FocusEvent) => {
 };
 
 const onViewportPointerdown = (event: PointerEvent) => {
-  if (onScrollbar(event)) {
-    markFindUserScrolled();
+  const scrollbar = onScrollbar(event);
+  if (scrollbar || pointerInScrollableDescendant(event)) markFindUserScrolled();
+  if (scrollbar) {
     heldPointer = event.pointerId;
     beginScrollGesture();
   }
 };
 
 const onViewportMousedown = (event: MouseEvent) => {
-  if (onScrollbar(event)) {
-    markFindUserScrolled();
+  const scrollbar = onScrollbar(event);
+  if (scrollbar || pointerInScrollableDescendant(event)) markFindUserScrolled();
+  if (scrollbar) {
     heldMouse = true;
     beginScrollGesture();
   }
@@ -1239,6 +1399,7 @@ const measureRow = (element: HTMLElement) => virtual.value.measureElement(elemen
     :aria-label="title || localize(messages.history)"
     :data-history-view-id="view.id"
     :data-find-open="findOpen ? 'true' : 'false'"
+    :data-find-visible="findActiveVisible ? 'true' : 'false'"
     @copy="copy"
     @focusin="onFocusin"
     @focusout="onFocusout"

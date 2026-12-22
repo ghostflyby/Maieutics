@@ -352,7 +352,8 @@ internal sealed record FrontendCommittedInput(FrontendBranchTarget Target, Front
 internal sealed record FrontendHistoryPage(string Coverage, long Total, long Offset, FrontendTranscriptTurn[] Turns, string? Cursor);
 internal sealed record FrontendHistoryHit(string RunId, int MessageIndex, string Role, string Excerpt,
     string Query, int Occurrence, int OccurrenceCount);
-internal sealed record FrontendHistorySearchPage(string Coverage, FrontendHistoryHit[] Hits, string? Cursor);
+internal sealed record FrontendHistorySearchPage(string Coverage, FrontendHistoryHit[] Hits, string? Cursor,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Incomplete = false);
 internal sealed record FrontendHistoryCursor(string SessionId, string? Query, int Limit, long Offset, int MessageIndex,
     long Total, long Version, bool Durable, long Expires, int Occurrence = 0);
 internal sealed record FrontendHistoryLocation(bool Available, string? Epoch = null, string? EntryId = null,
@@ -411,8 +412,11 @@ internal sealed record FrontendRenderMarkdown(int Version, string? DocumentId, s
 /// <summary>Batched Markdown-to-visible-text projection for committed history search.</summary>
 internal sealed record FrontendMarkdownProjectionRequest(int Version, string[] Sources);
 
-/// <summary>Visible-text projections in the same order as the requested Markdown sources.</summary>
-internal sealed record FrontendMarkdownProjectionResponse(int Version, string[]? Texts);
+/// <summary>Per-source visible-text projections in request order.</summary>
+internal sealed record FrontendMarkdownProjectionResponse(int Version, FrontendMarkdownProjectionResult[]? Results);
+
+/// <summary>One exact projection or a source-text fallback that makes the search page incomplete.</summary>
+internal sealed record FrontendMarkdownProjectionResult(string Kind, string? Text, string? Reason = null);
 
 /// <summary>Explicit selection of a live Vue-in-Markdown or SFC component runtime.</summary>
 internal sealed record FrontendVueRequest(int Version, string? Format);
@@ -1046,6 +1050,7 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendRenderMarkdown))]
 [JsonSerializable(typeof(FrontendMarkdownProjectionRequest))]
 [JsonSerializable(typeof(FrontendMarkdownProjectionResponse))]
+[JsonSerializable(typeof(FrontendMarkdownProjectionResult))]
 [JsonSerializable(typeof(FrontendViewTool))]
 [JsonSerializable(typeof(FrontendRenderedMarkdown))]
 [JsonSerializable(typeof(FrontendRenderStyles))]

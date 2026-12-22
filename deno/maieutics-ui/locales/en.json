@@ -67,6 +67,8 @@
   "findCount": "{0} of {1}",
   "findIncompleteCount": "{0} of {1}+ (more matches exist)",
   "findIncompleteNoMatches": "No matches in the searched history; more history exists.",
+  "findProjectionIncompleteCount": "{0} of {1} (some messages were searched as source text only)",
+  "findProjectionIncompleteNoMatches": "No matches; some messages were searched as source text only.",
   "findNoMatches": "No matches",
   "findFailed": "Search failed. Try again.",
   "findSearching": "Searching…",

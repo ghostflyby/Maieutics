@@ -69,14 +69,3 @@ export function projectSearchTextInline(
 ): string {
   return collectSearchText(md, md.parseInline(source, env), env);
 }
-
-/** Removes a sealed frontmatter block before tokenization, matching the renderer's source selection. */
-export function stripSealedFrontmatter(source: string): string {
-  const opening = /^(?:\uFEFF)?---(?:[ \t]*([A-Za-z][\w-]*))?[ \t]*(?:\r?\n|$)/.exec(source);
-  if (!opening) return source;
-  if (opening[1] && !["yaml", "yml", "json"].includes(opening[1])) return source;
-  const rest = source.slice(opening[0].length);
-  const closing = /^(?:---|\.\.\.)[ \t]*\r?$/m.exec(rest);
-  if (!closing) return source;
-  return rest.slice(closing.index + closing[0].length).replace(/^\r?\n/, "");
-}

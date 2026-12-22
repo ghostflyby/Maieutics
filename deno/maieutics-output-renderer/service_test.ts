@@ -100,13 +100,31 @@ Deno.test("internal search text endpoint projects a validated Markdown batch", a
   assertEquals(response.status, 200);
   assertEquals(await response.json(), {
     version: 1,
-    texts: ["Hello world", "**code**", "matrix[row][column]"],
+    results: [
+      { kind: "projected", text: "Hello world" },
+      { kind: "projected", text: "**code**" },
+      { kind: "projected", text: "matrix[row][column]" },
+    ],
   });
   assertEquals((await handle(request({ version: 2, sources: ["x"] }))).status, 400);
-  assertEquals(
-    (await handle(request({ version: 1, sources: ["x".repeat(200_001)] }))).status,
-    400,
-  );
+  const oversized = await handle(request({ version: 1, sources: ["x".repeat(200_001)] }));
+  assertEquals(oversized.status, 200);
+  assertEquals(await oversized.json(), {
+    version: 1,
+    results: [{ kind: "fallback", text: "x".repeat(200_001), reason: "source_too_large" }],
+  });
+  const mixed = await handle(request({
+    version: 1,
+    sources: ["Hello **world**", "---\nfoo: [\n---\nbody"],
+  }));
+  assertEquals(mixed.status, 200);
+  const mixedBody = await mixed.json();
+  assertEquals(mixedBody.results[0], { kind: "projected", text: "Hello world" });
+  assertEquals(mixedBody.results[1], {
+    kind: "fallback",
+    text: "---\nfoo: [\n---\nbody",
+    reason: "invalid_frontmatter",
+  });
   assertEquals(
     (await handle(request({ version: 1, sources: Array(65).fill("x") }))).status,
     400,

@@ -67,6 +67,8 @@
   "findCount": "第 {0} 个，共 {1} 个",
   "findIncompleteCount": "第 {0} 个，共 {1}+ 个（还有更多匹配项）",
   "findIncompleteNoMatches": "已搜索的历史中没有匹配项，但仍有更多历史未搜索。",
+  "findProjectionIncompleteCount": "第 {0} 个，共 {1} 个（部分消息仅按源码文本搜索）",
+  "findProjectionIncompleteNoMatches": "已搜索的历史中没有匹配项，但部分消息仅按源码文本搜索。",
   "findNoMatches": "没有匹配项",
   "findFailed": "搜索失败，请重试。",
   "findSearching": "正在搜索…",

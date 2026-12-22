@@ -1043,6 +1043,7 @@ Deno.test("search text projects rendered Markdown tokens without reparsing marku
     ["&amp; \\*", "& *"],
     ["![alt](https://example.com/image.png)", ""],
     ["---\ntitle: test\n---\nbody", "body"],
+    ["---\ntitle: Quarterly Report\n---\n\n# {{ $frontmatter.title }}", "Quarterly Report"],
     ["---\nfoo: bar\nhello", "foo: bar\nhello"],
   ];
   for (const [source, expected] of cases) {

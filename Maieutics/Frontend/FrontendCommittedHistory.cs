@@ -10,21 +10,13 @@ namespace Maieutics.Frontend;
 /// cursors are valid only for the captured version of the live transcript.</summary>
 internal sealed class FrontendCommittedHistory(
     MaieuticsAgentSessionManager sessions,
-    FrontendOutputRenderer? outputRenderer = null)
+    ISearchTextProjector? projector = null)
 {
     private const int SearchScanTurns = 16;
     private const int PageByteBudget = 6 * 1024 * 1024;
     private const int CursorLifetimeSeconds = 600;
-    private const int ProjectionCacheCharacters = 1_000_000;
-    private const int ProjectionBatchCount = 64;
-    private const int ProjectionBatchCharacters = 500_000;
-    private const int ProjectionSourceCharacters = 200_000;
     private readonly byte[] _cursorKey = RandomNumberGenerator.GetBytes(32);
-    private readonly FrontendOutputRenderer? _outputRenderer = outputRenderer;
-    private readonly Lock _projectionLock = new();
-    private readonly Dictionary<string, string> _projectionCache = new(StringComparer.Ordinal);
-    private readonly Queue<string> _projectionCacheOrder = new();
-    private int _projectionCacheCharacters;
+    private readonly ISearchTextProjector _projector = projector ?? new SearchTextProjector();
 
     internal ReadOnlyMemory<byte> Read(string sessionId, string? cursor, int limit, long start)
     {
@@ -91,22 +83,36 @@ internal sealed class FrontendCommittedHistory(
             for (var messageIndex = startMessage; messageIndex < mapped.Messages.Count; messageIndex++)
             {
                 var message = mapped.Messages[messageIndex];
+                var input = messageIndex == 0 ? mapped.AuthoredInput : null;
                 contexts.Add(new SearchContext(
                     mapped.RunId,
                     position.Offset + turnIndex,
                     messageIndex,
                     mapped.Messages.Count,
                     message,
-                    messageIndex == 0 ? mapped.AuthoredInput : null,
+                    input,
                     turnIndex == 0 && messageIndex == position.MessageIndex
                         ? position.Occurrence
                         : 0));
-                if (message.Role == "user") continue;
-                foreach (var part in message.Parts)
-                    if (part.Text is { } text) markdownTexts.Add(text);
+                if (message.Role == "user" || input is not null) continue;
+                var messageText = FrontendConversationView.MessageText(message);
+                if (messageText.Length > 0) markdownTexts.Add(messageText);
             }
         }
-        var projections = await ProjectMarkdownAsync(markdownTexts, cancellationToken).ConfigureAwait(false);
+        var projected = await _projector.ProjectAsync(markdownTexts, cancellationToken).ConfigureAwait(false);
+        var projections = new Dictionary<string, SearchTextProjection>(StringComparer.Ordinal);
+        for (var index = 0; index < markdownTexts.Count; index++)
+            projections.TryAdd(markdownTexts[index], projected[index]);
+        var incomplete = false;
+        foreach (var context in contexts)
+        {
+            if (context.Message.Role == "user" || context.Input is not null) continue;
+            var messageText = FrontendConversationView.MessageText(context.Message);
+            if (messageText.Length > 0 &&
+                projections.TryGetValue(messageText, out var projection) &&
+                projection.Quality != SearchTextProjectionQuality.Exact)
+                incomplete = true;
+        }
         var hits = new List<FrontendHistoryHit>();
         foreach (var context in contexts)
         {
@@ -139,7 +145,7 @@ internal sealed class FrontendCommittedHistory(
                                 MessageIndex = context.MessageIndex + 1,
                                 Occurrence = 0
                             };
-                    return SearchPage(position, hits, next);
+                    return SearchPage(position, hits, next, incomplete);
                 }
             }
         }
@@ -149,7 +155,7 @@ internal sealed class FrontendCommittedHistory(
                 Offset = position.Offset + turnList.Count,
                 MessageIndex = 0,
                 Occurrence = 0
-            });
+            }, incomplete);
     }
 
     private sealed record SearchContext(
@@ -162,98 +168,12 @@ internal sealed class FrontendCommittedHistory(
         int OccurrenceFloor);
 
     private FrontendHistorySearchPage SearchPage(FrontendHistoryCursor position, List<FrontendHistoryHit> hits,
-        FrontendHistoryCursor next) => new(position.Durable ? "durable" : "retained", hits.ToArray(),
-            next.Offset < position.Total ? Encode(next) : null);
-
-    private async Task<IReadOnlyDictionary<string, string>> ProjectMarkdownAsync(
-        IReadOnlyCollection<string> texts, CancellationToken cancellationToken)
-    {
-        var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        var missing = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        lock (_projectionLock)
-        {
-            foreach (var text in texts)
-            {
-                if (!seen.Add(text)) continue;
-                if (_projectionCache.TryGetValue(text, out var cached)) result[text] = cached;
-                else missing.Add(text);
-            }
-        }
-        if (missing.Count == 0) return result;
-        if (_outputRenderer is null)
-        {
-            foreach (var text in missing)
-            {
-                result[text] = text;
-                CacheProjection(text, text);
-            }
-            return result;
-        }
-        var batch = new List<string>();
-        var characters = 0;
-        foreach (var text in missing)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (text.Length > ProjectionSourceCharacters)
-            {
-                result[text] = text;
-                CacheProjection(text, text);
-                continue;
-            }
-            if (batch.Count > 0 && (batch.Count == ProjectionBatchCount ||
-                characters + text.Length > ProjectionBatchCharacters))
-            {
-                await ProjectMarkdownBatchAsync(batch, result, cancellationToken).ConfigureAwait(false);
-                batch.Clear();
-                characters = 0;
-            }
-            batch.Add(text);
-            characters += text.Length;
-        }
-        if (batch.Count > 0)
-            await ProjectMarkdownBatchAsync(batch, result, cancellationToken).ConfigureAwait(false);
-        return result;
-    }
-
-    private async Task ProjectMarkdownBatchAsync(List<string> batch,
-        Dictionary<string, string> result, CancellationToken cancellationToken)
-    {
-        var renderer = _outputRenderer ?? throw new FrontendFailureException(
-            "render_unavailable", "The output renderer is unavailable.");
-        var projected = await renderer.ProjectSearchTextAsync(batch, cancellationToken).ConfigureAwait(false);
-        if (projected.Length != batch.Count)
-            throw new FrontendFailureException("render_unavailable",
-                "The output renderer returned an incomplete Markdown projection.");
-        for (var index = 0; index < batch.Count; index++)
-        {
-            result[batch[index]] = projected[index];
-            CacheProjection(batch[index], projected[index]);
-        }
-    }
-
-    private void CacheProjection(string text, string projection)
-    {
-        var size = text.Length + projection.Length;
-        if (size > ProjectionCacheCharacters) return;
-        lock (_projectionLock)
-        {
-            if (_projectionCache.ContainsKey(text)) return;
-            while (_projectionCacheCharacters + size > ProjectionCacheCharacters &&
-                _projectionCacheOrder.TryDequeue(out var oldest))
-            {
-                if (_projectionCache.Remove(oldest, out var oldProjection))
-                    _projectionCacheCharacters -= oldest.Length + oldProjection.Length;
-            }
-            _projectionCache[text] = projection;
-            _projectionCacheOrder.Enqueue(text);
-            _projectionCacheCharacters += size;
-        }
-    }
+        FrontendHistoryCursor next, bool incomplete) => new(position.Durable ? "durable" : "retained",
+            hits.ToArray(), next.Offset < position.Total ? Encode(next) : null, incomplete);
 
     private (int Count, (int Occurrence, string Excerpt)[] Selected) FindOccurrences(
         FrontendMessage message, FrontendStructuredInput? input, string query, int occurrenceFloor,
-        int limit, IReadOnlyDictionary<string, string> projections)
+        int limit, IReadOnlyDictionary<string, SearchTextProjection> projections)
     {
         var selected = new List<(int Occurrence, string Excerpt)>();
         var count = 0;
@@ -263,12 +183,17 @@ internal sealed class FrontendCommittedHistory(
             return (count, selected.ToArray());
         }
         var markdown = message.Role != "user";
+        var messageText = FrontendConversationView.MessageText(message);
+        if (messageText.Length > 0)
+        {
+            AddMatches(markdown
+                ? (projections.TryGetValue(messageText, out var projection)
+                    ? projection.Text
+                    : messageText)
+                : messageText);
+        }
         foreach (var part in message.Parts)
         {
-            if (part.Text is { } text)
-                AddMatches(markdown
-                    ? (projections.TryGetValue(text, out var projected) ? projected : text)
-                    : text);
             if (part.Name is { } name) AddMatches(name);
             if (part.Value is { } value) AddMatches(value.GetRawText());
         }

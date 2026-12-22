@@ -112,6 +112,7 @@ export interface HistorySearchPage {
   coverage: "durable" | "retained";
   hits: HistoryHit[];
   cursor?: string;
+  incomplete?: boolean;
 }
 export interface HistoryPage {
   coverage: "durable" | "retained";

@@ -80,19 +80,36 @@ export function createRenderHandler(
         const sources = body.sources;
         if (
           body.version !== 1 || !Array.isArray(sources) || sources.length > 64 ||
-          sources.some((source) =>
-            typeof source !== "string" || source.length > MaximumSourceCharacters
-          ) ||
+          sources.some((source) => typeof source !== "string") ||
           sources.reduce<number>(
               (total, source) => total + (typeof source === "string" ? source.length : 0),
               0,
             ) > 500_000
         ) return Response.json({ code: "invalid_request" }, { status: 400 });
-        const texts: string[] = [];
-        for (const source of sources) {
-          texts.push(await renderer.projectSearchText(source as string, request.signal));
+        type ProjectionResult =
+          | { kind: "projected"; text: string }
+          | { kind: "fallback"; text: string; reason: string };
+        const results: ProjectionResult[] = [];
+        for (const source of sources as string[]) {
+          if (source.length > MaximumSourceCharacters) {
+            results.push({ kind: "fallback", text: source, reason: "source_too_large" });
+            continue;
+          }
+          try {
+            results.push({
+              kind: "projected",
+              text: await renderer.projectSearchText(source, request.signal),
+            });
+          } catch (error) {
+            request.signal.throwIfAborted();
+            results.push({
+              kind: "fallback",
+              text: source,
+              reason: projectionFallbackReason(error),
+            });
+          }
         }
-        return Response.json({ version: 1, texts });
+        return Response.json({ version: 1, results });
       }
       if (
         body.version !== 1 || typeof body.documentId !== "string" || typeof body.source !== "string"
@@ -227,6 +244,12 @@ export function createRenderHandler(
       return Response.json({ code: "render_failed" }, { status: 503 });
     }
   };
+}
+
+function projectionFallbackReason(error: unknown): string {
+  if (error instanceof OutputRenderingError) return error.code;
+  if (error instanceof TemplateInputError) return "invalid_template";
+  return "projection_failed";
 }
 
 function createActorAccess(

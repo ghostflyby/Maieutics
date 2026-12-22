@@ -2,7 +2,7 @@
 import MarkdownIt from "markdown-it";
 import type { HighlighterCore } from "shiki/core";
 import yaml from "js-yaml";
-import { frontmatterPlugin } from "@mdit-vue/plugin-frontmatter";
+import grayMatter from "gray-matter";
 import { componentPlugin } from "@mdit-vue/plugin-component";
 import { sfcPlugin } from "@mdit-vue/plugin-sfc";
 import {
@@ -18,7 +18,7 @@ import { installCodeGroups } from "./codeGroups.ts";
 import { installContentPlugins } from "./contentPlugins.ts";
 import { installInterpolation, type TemplateEnvironment } from "./interpolation.ts";
 import { captureTemplate, type TemplateContext, type TemplateResult } from "./template.ts";
-import { projectSearchText, stripSealedFrontmatter } from "./searchText.ts";
+import { projectSearchText } from "./searchText.ts";
 
 /** A complete derived presentation, independent of the frontend transport. */
 export interface RenderedOutput {
@@ -112,59 +112,65 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
   }
   let disposed = false;
   try {
+    // Reuse upstream framing with a non-executable, JSON-shaped YAML schema.
+    const parseMetadata = (source: string, json = false): Record<string, unknown> => {
+      if (source.length > 16_000) throw new OutputRenderingError("invalid_frontmatter");
+      try {
+        const value =
+          (json ? JSON.parse(source) : yaml.safeLoad(source, { schema: yaml.JSON_SCHEMA })) ?? {};
+        if (typeof value !== "object" || value === null || Array.isArray(value)) {
+          throw new Error();
+        }
+        return captureTemplate({
+          version: 1,
+          bindings: [{ name: "$frontmatter", state: "ready", value }],
+        }).bindings[0].value as Record<string, unknown>;
+      } catch {
+        throw new OutputRenderingError("invalid_frontmatter");
+      }
+    };
+    const rejectMetadata = () => {
+      throw new OutputRenderingError("invalid_frontmatter");
+    };
+    const grayMatterOptions = {
+      engines: {
+        yaml: (source: string) => parseMetadata(source),
+        yml: (source: string) => parseMetadata(source),
+        json: (source: string) => parseMetadata(source, true),
+        js: rejectMetadata,
+        javascript: rejectMetadata,
+        coffee: rejectMetadata,
+        coffeescript: rejectMetadata,
+      },
+    };
+    const prepareMarkdown = (source: string, env: Record<string, unknown>): string => {
+      env.originalSource = source;
+      const opening = /^(?:\uFEFF)?---(?:[ \t]*([A-Za-z][\w-]*))?[ \t]*(?:\r?\n|$)/.exec(source);
+      if (!opening) return source;
+      if (opening[1] && !["yaml", "yml", "json"].includes(opening[1])) {
+        throw new OutputRenderingError("invalid_frontmatter");
+      }
+      if (!/^(?:---|\.\.\.)[ \t]*\r?$/m.test(source.slice(opening[0].length))) {
+        env.unsealedFrontmatter = true;
+        return source;
+      }
+      const { data, content, excerpt } = grayMatter(source, grayMatterOptions);
+      env.content = content;
+      const existing = typeof env.frontmatter === "object" && env.frontmatter !== null
+        ? env.frontmatter as Record<string, unknown>
+        : {};
+      env.frontmatter = { ...existing, ...data };
+      env.excerpt = excerpt;
+      return content;
+    };
     const markdown = (html: boolean) => {
       const md = new MarkdownIt({
         html,
         linkify: true,
       });
-      // Reuse upstream framing with a non-executable, JSON-shaped YAML schema.
-      const parseMetadata = (source: string, json = false) => {
-        if (source.length > 16_000) throw new OutputRenderingError("invalid_frontmatter");
-        try {
-          const value =
-            (json ? JSON.parse(source) : yaml.safeLoad(source, { schema: yaml.JSON_SCHEMA })) ?? {};
-          if (typeof value !== "object" || value === null || Array.isArray(value)) {
-            throw new Error();
-          }
-          return captureTemplate({
-            version: 1,
-            bindings: [{ name: "$frontmatter", state: "ready", value }],
-          }).bindings[0].value;
-        } catch {
-          throw new OutputRenderingError("invalid_frontmatter");
-        }
-      };
-      const rejectMetadata = () => {
-        throw new OutputRenderingError("invalid_frontmatter");
-      };
-      const withoutMetadata = md.render.bind(md);
-      md.use(frontmatterPlugin, {
-        renderExcerpt: false,
-        grayMatterOptions: {
-          engines: {
-            yaml: (source: string) => parseMetadata(source),
-            yml: (source: string) => parseMetadata(source),
-            json: (source: string) => parseMetadata(source, true),
-            js: rejectMetadata,
-            javascript: rejectMetadata,
-            coffee: rejectMetadata,
-            coffeescript: rejectMetadata,
-          },
-        },
-      });
-      const withMetadata = md.render.bind(md);
+      const render = md.render.bind(md);
       md.render = (source, env = {}) => {
-        env.originalSource = source;
-        const opening = /^(?:\uFEFF)?---(?:[ \t]*([A-Za-z][\w-]*))?[ \t]*(?:\r?\n|$)/.exec(source);
-        if (!opening) return withoutMetadata(source, env);
-        if (opening[1] && !["yaml", "yml", "json"].includes(opening[1])) {
-          throw new OutputRenderingError("invalid_frontmatter");
-        }
-        if (!/^(?:---|\.\.\.)[ \t]*\r?$/m.test(source.slice(opening[0].length))) {
-          env.unsealedFrontmatter = true;
-          return withoutMetadata(source, env);
-        }
-        return withMetadata(source, env);
+        return render(prepareMarkdown(source, env), env);
       };
       installCodeFences(md, forFence);
       installCodeGroups(md);
@@ -386,11 +392,8 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
         if (source.length > MaximumSourceCharacters) {
           throw new OutputRenderingError("source_too_large");
         }
-        const content = stripSealedFrontmatter(source);
-        return projectSearchText(md, content, {
-          documentId: "search-text",
-          originalSource: content,
-        });
+        const env: Record<string, unknown> = { documentId: "search-text" };
+        return projectSearchText(md, prepareMarkdown(source, env), env);
       },
       async renderTemplate(documentId, source, context, signal) {
         return await render(documentId, source, signal, {

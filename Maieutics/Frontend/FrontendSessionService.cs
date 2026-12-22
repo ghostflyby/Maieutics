@@ -162,7 +162,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         Execution.AgentPlanStore? plans = null,
         FrontendOutputRenderer? outputRenderer = null)
     {
-        History = new FrontendCommittedHistory(sessionManager, outputRenderer);
+        History = new FrontendCommittedHistory(sessionManager, new SearchTextProjector(outputRenderer));
         _sessionManager = sessionManager;
         _commandExecutor = commandExecutor;
         _presentationRouter = presentationRouter;

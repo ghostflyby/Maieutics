@@ -10,13 +10,13 @@ namespace Maieutics.Frontend;
 /// cursors are valid only for the captured version of the live transcript.</summary>
 internal sealed class FrontendCommittedHistory(
     MaieuticsAgentSessionManager sessions,
-    ISearchTextProjector? projector = null)
+    ISearchTextProjector projector)
 {
     private const int SearchScanTurns = 16;
     private const int PageByteBudget = 6 * 1024 * 1024;
     private const int CursorLifetimeSeconds = 600;
     private readonly byte[] _cursorKey = RandomNumberGenerator.GetBytes(32);
-    private readonly ISearchTextProjector _projector = projector ?? new SearchTextProjector();
+    private readonly ISearchTextProjector _projector = projector;
 
     internal ReadOnlyMemory<byte> Read(string sessionId, string? cursor, int limit, long start)
     {
@@ -113,7 +113,6 @@ internal sealed class FrontendCommittedHistory(
             }
         }
         var projected = await _projector.ProjectAsync(markdownTexts, cancellationToken).ConfigureAwait(false);
-        var incomplete = false;
         for (var index = 0; index < contexts.Count; index++)
         {
             var context = contexts[index];
@@ -135,14 +134,15 @@ internal sealed class FrontendCommittedHistory(
                 }
             }
             contexts[index] = context with { Mode = mode };
-            if (context.Input is null && context.Message.Role != "user" &&
-                context.MessageText.Length > 0 && mode == SearchMatchMode.Source)
-                incomplete = true;
         }
+        var incomplete = false;
         var hits = new List<FrontendHistoryHit>();
         foreach (var context in contexts)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (context.Input is null && context.Message.Role != "user" &&
+                context.MessageText.Length > 0 && context.Mode == SearchMatchMode.Source)
+                incomplete = true;
             var matches = FindOccurrences(context.Message, context.Input, query,
                 context.OccurrenceFloor, limit - hits.Count, context.MessageText,
                 context.ProjectionIndex >= 0 ? projected[context.ProjectionIndex] : null,

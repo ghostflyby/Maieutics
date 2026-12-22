@@ -125,7 +125,7 @@ public sealed class FrontendTerminalFrameTests
             manager,
             new MaieuticsCommandExecutor(manager, null, null, null, null),
             new FrontendDenoReplPresentationRouter(),
-            NullLogger<FrontendSessionService>.Instance);
+            NullLogger<FrontendSessionService>.Instance, new SearchTextProjector());
         return new Harness(manager, service);
     }
 

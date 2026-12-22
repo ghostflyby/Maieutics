@@ -152,6 +152,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         MaieuticsCommandExecutor commandExecutor,
         FrontendDenoReplPresentationRouter presentationRouter,
         ILogger<FrontendSessionService> logger,
+        ISearchTextProjector searchTextProjector,
         IMaieuticsRuntimeConfiguration? runtimeConfiguration = null,
         MaieuticsStatusProvider? statusProvider = null,
         Func<string?>? workspaceRootAccessor = null,
@@ -159,12 +160,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         SkillCatalog? skillCatalog = null,
         Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null,
         MemoryStore? memory = null,
-        Execution.AgentPlanStore? plans = null,
-        FrontendOutputRenderer? outputRenderer = null,
-        ISearchTextProjector? searchTextProjector = null)
+        Execution.AgentPlanStore? plans = null)
     {
-        History = new FrontendCommittedHistory(sessionManager,
-            searchTextProjector ?? new SearchTextProjector(outputRenderer));
+        History = new FrontendCommittedHistory(sessionManager, searchTextProjector);
         _sessionManager = sessionManager;
         _commandExecutor = commandExecutor;
         _presentationRouter = presentationRouter;

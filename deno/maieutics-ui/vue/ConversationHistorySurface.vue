@@ -466,13 +466,20 @@ const selectFindIndex = (index: number): void => {
 const stepFind = (direction: 1 | -1): void => {
   if (!findOpen.value) return;
   if (!findHits.value.length) {
-    if (findStatus.value === "idle" && findQuery.value.trim()) void searchFind();
+    if (
+      (findStatus.value === "idle" || findStatus.value === "error") &&
+      findQuery.value.trim()
+    ) void searchFind();
     return;
   }
   selectFindIndex((findIndex.value < 0 ? 0 : findIndex.value) + direction);
 };
 
-const searchFind = async (): Promise<void> => {
+const isHistorySnapshotExpired = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && "code" in error &&
+  error.code === "history_snapshot_expired";
+
+const searchFind = async (retryExpired = true): Promise<void> => {
   const find = props.host.find;
   const query = findQuery.value;
   findSearch?.abort();
@@ -547,6 +554,10 @@ const searchFind = async (): Promise<void> => {
       caller.aborted || generation !== findSearchGeneration ||
       findQuery.value !== query || !findOpen.value
     ) return;
+    if (retryExpired && isHistorySnapshotExpired(error)) {
+      void searchFind(false);
+      return;
+    }
     findHits.value = [];
     findIndex.value = -1;
     findIncomplete.value = false;

@@ -91,7 +91,8 @@ public sealed class PluginProviderTests
             new FixedProfileProvider(new AgentRunProfile(new StubChatClient(), new AgentSessionOptions())),
             familiesRoot: null, storeFactory: null, NullLogger<MaieuticsAgentSessionManager>.Instance);
         var service = new FrontendSessionService(sessions, new MaieuticsCommandExecutor(sessions, null, null, null, null, manager),
-            new FrontendDenoReplPresentationRouter(), NullLogger<FrontendSessionService>.Instance);
+            new FrontendDenoReplPresentationRouter(), NullLogger<FrontendSessionService>.Instance,
+            new SearchTextProjector());
         var session = sessions.Id;
         var sid = session.Value.ToString("N");
         Assert.Equal("review", Assert.Single(manager.Providers("Command")).Name);

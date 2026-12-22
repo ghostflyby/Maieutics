@@ -186,6 +186,7 @@ public sealed class SubagentFrontendFramesTests
             new MaieuticsCommandExecutor(manager, null, null, null, null),
             new FrontendDenoReplPresentationRouter(),
             NullLogger<FrontendSessionService>.Instance,
+            new SearchTextProjector(),
             subagentEvents: buffer);
         var sessionA = manager.Id;
         var sessionB = manager.StartNew();
@@ -335,6 +336,7 @@ public sealed class SubagentFrontendFramesTests
             new MaieuticsCommandExecutor(manager, null, null, null, null),
             new FrontendDenoReplPresentationRouter(),
             NullLogger<FrontendSessionService>.Instance,
+            new SearchTextProjector(),
             subagentEvents: buffer);
 
         // The display tap can carry a mapping whose owning session has since been evicted or
@@ -492,6 +494,7 @@ public sealed class SubagentFrontendFramesTests
             new MaieuticsCommandExecutor(manager, null, null, null, null),
             new FrontendDenoReplPresentationRouter(),
             NullLogger<FrontendSessionService>.Instance,
+            new SearchTextProjector(),
             subagentEvents: buffer);
         return new NestedHarness(manager, service, buffer, client);
     }
@@ -608,6 +611,7 @@ public sealed class SubagentFrontendFramesTests
             new MaieuticsCommandExecutor(manager, null, null, null, null),
             new FrontendDenoReplPresentationRouter(),
             NullLogger<FrontendSessionService>.Instance,
+            new SearchTextProjector(),
             subagentEvents: buffer);
         return new Harness(manager, service, buffer, handleSource, parentReady);
     }

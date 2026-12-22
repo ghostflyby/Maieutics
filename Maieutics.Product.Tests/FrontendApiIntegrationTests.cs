@@ -425,6 +425,32 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task HistorySearchIncompleteCoversOnlyVisitedMessages()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = budget.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+            answer: "---\nfoo: [\n---\n\nbody needle");
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var runId = await harness.SubmitTurnAsync(sessionId,
+            string.Join(" ", Enumerable.Repeat("needle", 20)), token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        var first = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/search?q=needle", token);
+        Assert.False(first.TryGetProperty("incomplete", out var firstIncomplete) &&
+            firstIncomplete.GetBoolean());
+        Assert.Equal(16, first.GetProperty("hits").GetArrayLength());
+        var cursor = Assert.IsType<string>(first.GetProperty("cursor").GetString());
+        var second = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&cursor={Uri.EscapeDataString(cursor)}", token);
+        Assert.True(second.GetProperty("incomplete").GetBoolean());
+        Assert.Equal(5, second.GetProperty("hits").GetArrayLength());
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task HistorySearchPinsMatchModeAcrossSameMessagePages()
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

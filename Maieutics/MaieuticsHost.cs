@@ -519,6 +519,7 @@ public static class MaieuticsHost
             services.GetRequiredService<FrontendPluginSurfaceAdapter>());
         builder.Services.AddSingleton<FrontendHost>();
         builder.Services.AddSingleton<FrontendOutputRenderer>();
+        builder.Services.AddSingleton<ISearchTextProjector, SearchTextProjector>();
         builder.Services.AddHostedService<FrontendHostedService>();
         if (OperatingSystem.IsWindows())
             builder.Services.AddSingleton<IWindowsPipeBootstrap>(static services =>
@@ -918,6 +919,7 @@ public static class MaieuticsHost
             services.GetRequiredService<MaieuticsCommandExecutor>(),
             services.GetRequiredService<FrontendDenoReplPresentationRouter>(),
             services.GetRequiredService<ILogger<FrontendSessionService>>(),
+            services.GetRequiredService<ISearchTextProjector>(),
             runtimeConfiguration,
             services.GetRequiredService<MaieuticsStatusProvider>(),
             workspace is null ? null : () => workspace.RootPath,
@@ -925,9 +927,7 @@ public static class MaieuticsHost
             services.GetService<Skills.SkillCatalog>(),
             () => services.GetService<IMcpPromptServerSource>()?.GetPromptServers() ?? [],
             services.GetService<MemoryStore>(),
-            services.GetService<AgentPlanStore>(),
-            services.GetService<FrontendOutputRenderer>(),
-            services.GetService<ISearchTextProjector>());
+            services.GetService<AgentPlanStore>());
     }
 
     private static MaieuticsAgentSessionManager CreateAgentSessionManager(IServiceProvider services)

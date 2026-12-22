@@ -212,6 +212,8 @@ async function checkFindSurface(
     },
   ];
   const lateSearch = Promise.withResolvers<HistorySearchPage>();
+  let errorCalls = 0;
+  let expiredCalls = 0;
   const host: ConversationHost = {
     writeText: () => Promise.resolve(),
     mountBlock(element) {
@@ -232,7 +234,22 @@ async function checkFindSurface(
       hostShortcuts: true,
       async search(query, cursor, signal): Promise<HistorySearchPage> {
         signal.throwIfAborted();
-        if (query === "error") throw new Error("fixture_search_failed");
+        if (query === "error") {
+          errorCalls++;
+          throw new Error("fixture_search_failed");
+        }
+        if (query === "expired") {
+          expiredCalls++;
+          if (expiredCalls === 2) {
+            throw Object.assign(new Error("fixture_history_snapshot_expired"), {
+              code: "history_snapshot_expired",
+            });
+          }
+          if (cursor === undefined) {
+            return { coverage: "durable", hits: [hits[0]], cursor: "next" };
+          }
+          return { coverage: "durable", hits: [hits[1]] };
+        }
         if (query === "late") return await lateSearch.promise;
         if (query === "incomplete") {
           return {
@@ -505,6 +522,23 @@ async function checkFindSurface(
       () => root.querySelector(".mui-find-count")?.textContent === "Search failed. Try again.",
       "find did not distinguish a failed request",
     );
+    const errorAttempts = errorCalls;
+    reopened.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitFor(
+      () => errorCalls > errorAttempts,
+      "find did not retry a query from the error state",
+    );
+    await waitFor(
+      () => root.querySelector(".mui-find-count")?.textContent === "Search failed. Try again.",
+      "find did not return to the failed state after retrying",
+    );
+    reopened.value = "expired";
+    reopened.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelector(".mui-find-count")?.textContent === "1 of 2",
+      "find did not recover from an expired search cursor",
+    );
+    equal(expiredCalls, 4, "find did not retry an expired search once from the first page");
     reopened.value = "incomplete";
     reopened.dispatchEvent(new Event("input", { bubbles: true }));
     await waitFor(

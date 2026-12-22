@@ -345,7 +345,7 @@ internal sealed class FrontendOutputRenderer(
     {
         if (sources.Count is 0) return [];
         if (sources.Count > MaximumProjectionSources ||
-            sources.Any(source => source is null || source.Length > MaximumProjectionSourceCharacters) ||
+            sources.Any(source => source.Length > MaximumProjectionSourceCharacters) ||
             sources.Sum(source => source.Length) > MaximumProjectionBatchCharacters)
             throw new FrontendFailureException("invalid_request", "Invalid Markdown projection request.");
         var lifetime = Admit();

@@ -744,11 +744,11 @@ public sealed class FrontendOutputRendererTests
         var sources = Enumerable.Repeat(source, 8).ToArray();
         var projected = await harness.OutputRenderer.ProjectSearchTextAsync(sources, budget.Token);
         Assert.Equal(sources.Length, projected.Length);
-        Assert.All(projected, item =>
+        foreach (var item in projected)
         {
             Assert.Equal(SearchTextProjectionQuality.Exact, item.Quality);
             Assert.Equal(source, item.Text);
-        });
+        }
         var pid = harness.OutputRenderer.ProcessId;
         Assert.NotNull(pid);
         var nearLimit = "---\nvalue: " + new string('中', 2000) + "\n---\n\n" +
@@ -756,11 +756,11 @@ public sealed class FrontendOutputRendererTests
         var split = await harness.OutputRenderer.ProjectSearchTextAsync(
             Enumerable.Repeat(nearLimit, 6).ToArray(), budget.Token);
         Assert.Equal(6, split.Length);
-        Assert.All(split, item =>
+        foreach (var item in split)
         {
             Assert.Equal(SearchTextProjectionQuality.Exact, item.Quality);
             Assert.Equal(512_000, item.Text.Length);
-        });
+        }
         Assert.Equal(pid, harness.OutputRenderer.ProcessId);
         const string invalid = "---\nfoo: [\n---\nbody";
         var oversized = new string('x', 200_001);

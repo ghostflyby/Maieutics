@@ -1151,7 +1151,7 @@ internal sealed class ProviderConfigurationService : IDisposable
         {
             if (!OperatingSystem.IsWindows())
                 originalUnixMode = File.GetUnixFileMode(path);
-            originalBytes = File.ReadAllBytes(path);
+            originalBytes = ReadAllBytesShared(path);
             var text = Encoding.UTF8.GetString(originalBytes);
             var parsed = string.IsNullOrWhiteSpace(text)
                 ? new JsonObject()
@@ -1318,7 +1318,7 @@ internal sealed class ProviderConfigurationService : IDisposable
                 File.WriteAllBytes(tempPath, payload);
             }
 
-            File.Move(tempPath, path, overwrite: true);
+            MoveWithWindowsRetry(tempPath, path);
         }
         catch
         {
@@ -1331,6 +1331,68 @@ internal sealed class ProviderConfigurationService : IDisposable
             }
 
             throw;
+        }
+    }
+
+    private static byte[] ReadAllBytesShared(string path)
+    {
+        const int maxAttempts = 10;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var stream = MaieuticsRuntimeConfiguration.OpenConfigurationRead(path);
+                using var buffer = new MemoryStream();
+                stream.CopyTo(buffer);
+                return buffer.ToArray();
+            }
+            catch (Exception exception) when (
+                OperatingSystem.IsWindows() &&
+                attempt + 1 < maxAttempts &&
+                exception is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(10 * (attempt + 1));
+            }
+        }
+    }
+
+    private static void MoveWithWindowsRetry(string sourcePath, string destinationPath)
+    {
+        const int maxAttempts = 10;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(sourcePath, destinationPath, overwrite: true);
+                return;
+            }
+            catch (Exception exception) when (
+                OperatingSystem.IsWindows() &&
+                attempt + 1 < maxAttempts &&
+                exception is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(10 * (attempt + 1));
+            }
+        }
+    }
+
+    private static void DeleteWithWindowsRetry(string path)
+    {
+        const int maxAttempts = 10;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (File.Exists(path)) File.Delete(path);
+                return;
+            }
+            catch (Exception exception) when (
+                OperatingSystem.IsWindows() &&
+                attempt + 1 < maxAttempts &&
+                exception is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(10 * (attempt + 1));
+            }
         }
     }
 
@@ -1349,7 +1411,8 @@ internal sealed class ProviderConfigurationService : IDisposable
             }
             else if (!fileExisted && File.Exists(path))
             {
-                File.Delete(path);
+                await Task.Run(() => DeleteWithWindowsRetry(path), CancellationToken.None)
+                    .ConfigureAwait(false);
             }
         }
         catch (Exception exception)
@@ -1471,7 +1534,7 @@ internal sealed class ProviderConfigurationService : IDisposable
         exists = true;
         try
         {
-            var rawBytes = File.ReadAllBytes(path);
+            var rawBytes = ReadAllBytesShared(path);
             fingerprint = ComputeConfigFingerprint(rawBytes, exists: true);
             if (rawBytes.Length == 0) return new JsonObject();
             var text = Encoding.UTF8.GetString(rawBytes);

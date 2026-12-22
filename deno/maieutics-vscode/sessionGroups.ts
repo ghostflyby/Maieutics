@@ -295,15 +295,13 @@ export function workspaceScopeDescription(workspaceId: string): string {
   if (!match) return workspaceId;
   const scheme = match[1].toLowerCase();
   const authority = match[2];
-  const rawPath = match[3] ?? "";
-  let path = rawPath;
-  try {
-    path = decodeURIComponent(rawPath);
-  } catch {
-    path = rawPath;
+  const path = match[3] ?? "";
+  if (scheme === "file") {
+    if (authority.length > 0) return `//${authority}${path}`;
+    return path || workspaceId;
   }
-  if (scheme === "file") return path || workspaceId;
-  return `${authority}${path}` || workspaceId;
+  const readable = `${scheme}://${authority}${path}`;
+  return readable || workspaceId;
 }
 
 /** Fallback label when a selected workspace no longer has a loaded session. */

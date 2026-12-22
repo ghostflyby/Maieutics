@@ -42,17 +42,38 @@ const positionMenu = () => {
   if (left < margin) left = margin;
 
   let top = rect.bottom + gap;
-  if (
-    viewportHeight > 0 && top + menuRect.height > viewportHeight - margin &&
-    rect.top - gap - menuRect.height >= margin
-  ) {
-    top = rect.top - gap - menuRect.height;
+  let maxHeight: number | undefined;
+  if (viewportHeight > 0) {
+    const availableBelow = Math.max(0, viewportHeight - margin - (rect.bottom + gap));
+    const availableAbove = Math.max(0, rect.top - gap - margin);
+    const preferredHeight = Math.min(
+      menuRect.height,
+      260,
+      Math.max(0, viewportHeight - margin * 2),
+    );
+    if (preferredHeight <= availableBelow) {
+      maxHeight = Math.min(260, availableBelow);
+      top = rect.bottom + gap;
+    } else if (preferredHeight <= availableAbove) {
+      maxHeight = Math.min(260, availableAbove);
+      top = rect.top - gap - preferredHeight;
+    } else if (availableAbove > availableBelow) {
+      maxHeight = Math.min(260, availableAbove);
+      top = rect.top - gap - Math.min(menuRect.height, maxHeight);
+    } else {
+      maxHeight = Math.min(260, availableBelow);
+      top = rect.bottom + gap;
+    }
   }
-  menuStyle.value = {
+  const style: Record<string, string> = {
     left: `${Math.round(left)}px`,
     top: `${Math.round(top)}px`,
     visibility: "visible",
   };
+  if (maxHeight !== undefined) {
+    style.maxHeight = `${Math.max(0, Math.floor(maxHeight))}px`;
+  }
+  menuStyle.value = style;
 };
 
 const options = (): HTMLButtonElement[] => [

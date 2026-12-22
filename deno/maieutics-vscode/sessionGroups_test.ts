@@ -131,7 +131,10 @@ Deno.test("scope choices list current, all, named workspaces, then unassigned", 
   ]);
   assertEquals(options[0].description, "/current");
   assertEquals(options[2].description, "/alpha");
-  assertEquals(workspaceScopeDescription("vscode-remote://host/repo"), "host/repo");
+  assertEquals(
+    workspaceScopeDescription("vscode-remote://host/repo"),
+    "vscode-remote://host/repo",
+  );
   assertEquals(workspaceScopeLabel("file:///team/shared/repo"), "repo");
 });
 
@@ -157,6 +160,56 @@ Deno.test("same-named workspaces keep distinguishing descriptions", () => {
   ]);
   assertEquals(options[1].description, "/team-one/app");
   assertEquals(options[2].description, "/team-two/app");
+});
+
+Deno.test("workspace descriptions keep file-server authority and literal percent names", () => {
+  const rows = [
+    session({
+      id: "server-a",
+      workspaceId: "file://server-a/share/project",
+      workspaceLabel: "project",
+    }),
+    session({
+      id: "server-b",
+      workspaceId: "file://server-b/share/project",
+      workspaceLabel: "project",
+    }),
+    session({
+      id: "local",
+      workspaceId: "file:///share/project",
+      workspaceLabel: "project",
+    }),
+    session({
+      id: "percent",
+      workspaceId: "file:///repos/test%20project",
+      workspaceLabel: "test%20project",
+    }),
+    session({
+      id: "space",
+      workspaceId: "file:///repos/test project",
+      workspaceLabel: "test project",
+    }),
+  ];
+  const options = buildScopeOptions(rows, undefined);
+  const descriptions = new Map(options.map((option) => [option.id, option.description]));
+  assertEquals(
+    descriptions.get("workspace:file://server-a/share/project"),
+    "//server-a/share/project",
+  );
+  assertEquals(
+    descriptions.get("workspace:file://server-b/share/project"),
+    "//server-b/share/project",
+  );
+  assertEquals(descriptions.get("workspace:file:///share/project"), "/share/project");
+  assertEquals(
+    workspaceScopeDescription("file:///repos/test%20project"),
+    "/repos/test%20project",
+  );
+  assertEquals(workspaceScopeDescription("file:///repos/test project"), "/repos/test project");
+  assertEquals(
+    workspaceScopeDescription("vscode-remote://ssh-remote+host/repo"),
+    "vscode-remote://ssh-remote+host/repo",
+  );
 });
 
 Deno.test("workspace choices include workspaces that only hold archived sessions", () => {

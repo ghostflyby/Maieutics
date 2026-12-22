@@ -322,9 +322,9 @@ interface SidebarFrame {
   close(): void;
 }
 
-async function openSidebar(query: string, width: number): Promise<SidebarFrame> {
+async function openSidebar(query: string, width: number, height = 600): Promise<SidebarFrame> {
   const iframe = document.createElement("iframe");
-  iframe.style.cssText = `width:${width}px;height:600px;border:0;display:block`;
+  iframe.style.cssText = `width:${width}px;height:${height}px;border:0;display:block`;
   const owner = new AbortController();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -958,6 +958,104 @@ export async function runSidebarManyScopesConformance(): Promise<string[]> {
       "scrolling a long workspace menu keeps it open for pointer and keyboard selection",
       "workspace option descriptions distinguish equal labels",
       "external viewport scrolling still dismisses the menu",
+    ];
+  } finally {
+    sidebar.close();
+  }
+}
+
+export async function runSidebarShortViewportConformance(): Promise<string[]> {
+  const height = 300;
+  const sidebar = await openSidebar("?many-scopes=1", 360, height);
+  try {
+    const doc = sidebar.document;
+    const viewport = sidebar.viewport;
+    await nextFrame(viewport);
+    const scope = requireFilter(doc, "Current workspace");
+    scope.button.click();
+    await nextFrame(viewport);
+    let menu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(menu, "Scope menu did not open in a short viewport");
+    let menuBox = box(menu);
+    assert(
+      menu.scrollHeight > menu.clientHeight,
+      "Short viewport menu does not scroll its options",
+    );
+    assert(menuBox.top >= 7, "Short viewport menu extends above the viewport");
+    assert(
+      menuBox.bottom <= viewport.innerHeight - 7 + 1,
+      `Short viewport menu bottom escapes the viewport: ${menuBox.bottom}`,
+    );
+    let items = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")];
+    const firstOption = items[0];
+    const lastOption = items.at(-1);
+    assert(firstOption && lastOption, "Short viewport menu is missing options");
+    firstOption.focus();
+    menu.scrollTop = 0;
+    firstOption.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
+    );
+    await nextFrame(viewport);
+    await nextFrame(viewport);
+    assert(
+      doc.querySelector(".vscode-selector-menu") === menu,
+      "Keyboard scrolling closed the short viewport menu",
+    );
+    const lastBox = box(lastOption);
+    assert(
+      lastBox.top >= menuBox.top - 1 && lastBox.bottom <= menuBox.bottom + 1,
+      "Last option remains outside the short viewport menu",
+    );
+    const workspace24 = items.find((item) => item.textContent?.includes("Workspace 24"));
+    assert(workspace24, "Short viewport menu is missing Workspace 24");
+    workspace24.click();
+    await nextFrame(viewport);
+    assert(
+      scope.label.textContent?.trim() === "Workspace 24",
+      "Selecting an option in the short viewport failed",
+    );
+
+    const filters = doc.querySelector<HTMLElement>(".vscode-sidebar-filters");
+    assert(filters, "Missing sidebar filter row");
+    filters.style.marginTop = "180px";
+    await nextFrame(viewport);
+    scope.button.click();
+    await nextFrame(viewport);
+    menu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(menu, "Scope menu did not open above a low trigger");
+    menuBox = box(menu);
+    const buttonBox = box(scope.button);
+    assert(
+      buttonBox.top > height / 2,
+      "Fixture did not move the scope trigger toward the bottom",
+    );
+    assert(
+      menuBox.bottom <= buttonBox.top - 3,
+      "Low trigger menu did not flip above its button",
+    );
+    assert(menuBox.top >= 7, "Flipped menu extends above the viewport");
+    assert(
+      menuBox.bottom <= viewport.innerHeight - 7 + 1,
+      "Flipped menu extends below the viewport",
+    );
+    assert(
+      menu.scrollHeight > menu.clientHeight,
+      "Flipped short viewport menu is not scrollable",
+    );
+    items = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")];
+    const flippedLast = items.at(-1);
+    assert(flippedLast, "Flipped menu is missing its last option");
+    flippedLast.focus();
+    await nextFrame(viewport);
+    const flippedLastBox = box(flippedLast);
+    assert(
+      flippedLastBox.top >= menuBox.top - 1 &&
+        flippedLastBox.bottom <= menuBox.bottom + 1,
+      "Flipped menu last option is not reachable",
+    );
+    return [
+      "a short viewport constrains the menu height below its trigger",
+      "a low trigger flips the constrained menu above the button",
     ];
   } finally {
     sidebar.close();

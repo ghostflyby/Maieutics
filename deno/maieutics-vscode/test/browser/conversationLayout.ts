@@ -18,6 +18,7 @@ import {
   runSidebarLineageConformance,
   runSidebarManyScopesConformance,
   runSidebarResultsConformance,
+  runSidebarShortViewportConformance,
   runSingleFilterConformance,
   runUnsupportedScopeConformance,
 } from "./sidebarLayout.ts";
@@ -582,6 +583,7 @@ export async function runBrowserConformance(): Promise<string[]> {
       ...await runSidebarLineageConformance(),
       ...await runSidebarFullSearchConformance(),
       ...await runSidebarManyScopesConformance(),
+      ...await runSidebarShortViewportConformance(),
       ...await runSingleFilterConformance(),
       ...await runUnsupportedScopeConformance(),
     ];

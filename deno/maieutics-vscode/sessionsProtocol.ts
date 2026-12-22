@@ -1,3 +1,20 @@
+export type SessionsScopeId = string;
+
+export interface SessionsScopeOption {
+  id: SessionsScopeId;
+  label: string;
+  description?: string;
+  current?: boolean;
+}
+
+export type SessionsStatus = "active" | "archived" | "all";
+
+export type SessionsGroupBy = "time" | "workspace" | "none";
+
+export type SessionsGroupBySetting = SessionsGroupBy | "auto";
+
+export type SessionsSortBy = "lastActivity" | "createdAt";
+
 export interface SessionsSnapshotItem {
   id: string;
   title: string;
@@ -12,6 +29,9 @@ export interface SessionsSnapshotItem {
   workspaceRoot?: string;
   workspaceId?: string;
   workspaceLabel?: string;
+  parentSessionId?: string;
+  sortKey?: string;
+  searchTitle?: string;
 }
 
 export interface SessionsSnapshotGroup {
@@ -19,6 +39,7 @@ export interface SessionsSnapshotGroup {
   label: string;
   tooltip: string;
   current: boolean;
+  defaultExpanded: boolean;
   items: SessionsSnapshotItem[];
 }
 
@@ -27,9 +48,13 @@ export interface SessionsSnapshot {
   workspaceId?: string;
   workspaceLabel?: string;
   workspaceOwnershipSupported: boolean;
-  currentOnly: boolean;
-  /** Whether archived sessions are included in this snapshot. */
-  includeArchived: boolean;
+  scope: SessionsScopeId;
+  scopeOptions: SessionsScopeOption[];
+  status: SessionsStatus;
+  groupBy: SessionsGroupBy;
+  sortBy: SessionsSortBy;
+  creationTimeAvailable: boolean;
+  totalCount: number;
   loading: boolean;
   error?: string;
   groups: SessionsSnapshotGroup[];
@@ -54,8 +79,9 @@ export type SessionsMethod =
   | "resume"
   | "rename"
   | "copyId"
-  | "toggleCurrentOnly"
-  | "toggleArchived"
+  | "setScope"
+  | "setStatus"
+  | "clearFilters"
   | "refresh"
   | "openTasks"
   | "openPlugins"
@@ -71,6 +97,8 @@ export interface SessionsRequest {
   generation: string;
   method: SessionsMethod;
   sessionId?: string;
+  scope?: SessionsScopeId;
+  status?: SessionsStatus;
 }
 
 const allowedMethods = new Set<SessionsMethod>([
@@ -80,8 +108,9 @@ const allowedMethods = new Set<SessionsMethod>([
   "resume",
   "rename",
   "copyId",
-  "toggleCurrentOnly",
-  "toggleArchived",
+  "setScope",
+  "setStatus",
+  "clearFilters",
   "refresh",
   "openTasks",
   "openPlugins",
@@ -103,6 +132,21 @@ const sessionScopedMethods = new Set<SessionsMethod>([
   "delete",
   "assignWorkspace",
 ]);
+
+const statuses = new Set<SessionsStatus>(["active", "archived", "all"]);
+
+export function isSessionsStatus(value: unknown): value is SessionsStatus {
+  return typeof value === "string" && statuses.has(value as SessionsStatus);
+}
+
+export function isSessionsScopeId(value: unknown): value is SessionsScopeId {
+  if (
+    typeof value !== "string" || value.length === 0 ||
+    value.length > 2048 + "workspace:".length
+  ) return false;
+  if (value === "current" || value === "all" || value === "unassigned") return true;
+  return value.startsWith("workspace:") && value.length > "workspace:".length;
+}
 
 /** Validate a message posted from the sessions sidebar webview against the active generation. */
 export function readSessionsRequest(
@@ -126,5 +170,14 @@ export function readSessionsRequest(
     return { version: 1, generation, method, sessionId: record.sessionId };
   }
   if (record.sessionId !== undefined) return undefined;
+  if (method === "setScope") {
+    if (!isSessionsScopeId(record.scope)) return undefined;
+    return { version: 1, generation, method, scope: record.scope };
+  }
+  if (method === "setStatus") {
+    if (!isSessionsStatus(record.status)) return undefined;
+    return { version: 1, generation, method, status: record.status };
+  }
+  if (record.scope !== undefined || record.status !== undefined) return undefined;
   return { version: 1, generation, method };
 }

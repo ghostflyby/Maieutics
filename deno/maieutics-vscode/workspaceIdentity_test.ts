@@ -359,19 +359,33 @@ Deno.test("large multi-root workspaces use a bounded digest identity", () => {
   assertNotEquals(smaller?.id, association.id);
 });
 
-Deno.test("native workspace filter entry requires the workspace scope context", async () => {
+Deno.test("session filter commands stay registered without duplicate title buttons", async () => {
   const manifest = JSON.parse(
     await Deno.readTextFile(new URL("./package.json", import.meta.url)),
   ) as {
-    contributes: { menus: { "view/title": { command: string; when?: string }[] } };
+    contributes: {
+      commands: { command: string }[];
+      menus: { "view/title": { command: string; when?: string; group?: string }[] };
+    };
   };
-  const entry = manifest.contributes.menus["view/title"].find((item) =>
-    item.command === "maieutics.toggleCurrentWorkspaceFilter"
+  const title = manifest.contributes.menus["view/title"].filter((item) =>
+    item.when === "view == maieutics.sessions"
   );
-  assertEquals(
-    entry?.when,
-    "view == maieutics.sessions && maieutics.workspaceScopeAvailable",
-  );
+  const commands = new Set(manifest.contributes.commands.map((item) => item.command));
+  assertEquals(commands.has("maieutics.toggleCurrentWorkspaceFilter"), true);
+  assertEquals(commands.has("maieutics.toggleArchivedSessions"), true);
+  for (
+    const command of ["maieutics.toggleCurrentWorkspaceFilter", "maieutics.toggleArchivedSessions"]
+  ) {
+    assertEquals(title.some((item) => item.command === command), false);
+  }
+  for (const command of ["maieutics.newSession", "maieutics.refreshSessions"]) {
+    const entry = title.find((item) => item.command === command);
+    assertEquals(entry?.group?.startsWith("navigation"), true);
+  }
+  for (const command of ["maieutics.groupSessionsBy", "maieutics.sortSessionsBy"]) {
+    assertEquals(title.some((item) => item.command === command), true);
+  }
 });
 
 Deno.test("empty windows have no editor workspace association", () => {

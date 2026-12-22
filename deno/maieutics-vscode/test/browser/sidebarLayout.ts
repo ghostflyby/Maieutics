@@ -2,39 +2,295 @@
 /// <reference lib="es2024.promise" />
 import { assert } from "@std/assert";
 import { createApp, h, reactive } from "vue";
-import type { SessionsSnapshot } from "../../sessionsProtocol.ts";
+import type { SessionsSnapshot, SessionsStatus } from "../../sessionsProtocol.ts";
 import SessionsApp from "../../webview/SessionsApp.vue";
 
 export function mountSidebarLayoutFixture(): void {
   const params = new URLSearchParams(location.search);
   const noWorkspace = params.has("no-workspace");
+  const unsupportedScope = params.has("unsupported-scope");
+  const sample = params.has("sample");
+  const lineage = params.has("lineage");
+  const manyScopes = params.has("many-scopes");
+  const search = params.has("search");
+  const fixture = reactive({
+    filter: "",
+    clearCount: 0,
+    collapsed: new Set<string>(),
+  });
+  const scopeOptions = noWorkspace || unsupportedScope ? [] : manyScopes
+    ? [
+      { id: "current", label: "Current workspace", current: true, description: "/repos/current" },
+      { id: "all", label: "All workspaces" },
+      ...Array.from({ length: 24 }, (_, index) => ({
+        id: `workspace:file:///repo-${index + 1}`,
+        label: `Workspace ${String(index + 1).padStart(2, "0")}`,
+        description: `/repos/team/workspace-${index + 1}`,
+      })),
+      { id: "unassigned", label: "Unassigned" },
+    ]
+    : [
+      { id: "current", label: "Current workspace", current: true, description: "/repos/current" },
+      { id: "all", label: "All workspaces" },
+      {
+        id: "workspace:file:///long",
+        label: "A very long workspace name for wrapping checks",
+        description: "/repos/team/a-very-long-workspace",
+      },
+      {
+        id: "workspace:file:///duplicate",
+        label: "A very long workspace name for wrapping checks",
+        description: "/repos/other/a-very-long-workspace",
+      },
+      { id: "unassigned", label: "Unassigned" },
+    ];
   const state = reactive<SessionsSnapshot>({
     workspaceRoot: noWorkspace ? undefined : "workspace://fixture",
     workspaceId: noWorkspace ? undefined : "file:///fixture",
     workspaceLabel: noWorkspace ? undefined : "fixture",
-    workspaceOwnershipSupported: !params.has("unsupported-scope"),
-    currentOnly: false,
-    includeArchived: false,
+    workspaceOwnershipSupported: !unsupportedScope,
+    scope: noWorkspace || unsupportedScope ? "all" : "current",
+    scopeOptions,
+    status: "active",
+    groupBy: "time",
+    sortBy: "lastActivity",
+    creationTimeAvailable: true,
+    totalCount: sample || lineage ? 4 : search ? 3 : 0,
     loading: false,
     error: undefined,
-    groups: [],
+    groups: sample
+      ? [
+        {
+          key: "pinned",
+          label: "Pinned",
+          tooltip: "Pinned",
+          current: false,
+          defaultExpanded: true,
+          items: [{
+            id: "pinned-1",
+            title: "Pinned needle",
+            searchTitle: "Pinned needle",
+            subtitle: "2 turn(s)",
+            tooltip: "pinned-1",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            pinned: true,
+            workspaceId: "file:///other",
+            workspaceLabel: "Other",
+            sortKey: "2026-09-08T00:00:00Z",
+          }],
+        },
+        {
+          key: "workspace:file:///fixture",
+          label: "Alpha Workspace",
+          tooltip: "file:///fixture",
+          current: true,
+          defaultExpanded: true,
+          items: [
+            {
+              id: "alpha-title",
+              title: "Alpha needle",
+              searchTitle: "Alpha needle",
+              subtitle: "3 turn(s)",
+              tooltip: "alpha-title",
+              active: false,
+              busy: false,
+              branch: false,
+              stored: true,
+              workspaceId: "file:///fixture",
+              workspaceLabel: "Alpha Workspace",
+              sortKey: "2026-09-07T00:00:00Z",
+            },
+            {
+              id: "needle-id",
+              title: "Unrelated title",
+              searchTitle: "Unrelated title",
+              subtitle: "4 turn(s)",
+              tooltip: "needle-id",
+              active: false,
+              busy: false,
+              branch: false,
+              stored: true,
+              workspaceId: "file:///fixture",
+              workspaceLabel: "Alpha Workspace",
+              sortKey: "2026-09-06T00:00:00Z",
+            },
+          ],
+        },
+        {
+          key: "workspace:file:///other",
+          label: "Needle Workspace",
+          tooltip: "file:///other",
+          current: false,
+          defaultExpanded: false,
+          items: [{
+            id: "beta",
+            title: "Beta task",
+            searchTitle: "Beta task",
+            subtitle: "1 turn(s)",
+            tooltip: "beta",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            workspaceId: "file:///other",
+            workspaceLabel: "Needle Workspace",
+            sortKey: "2026-09-05T00:00:00Z",
+          }],
+        },
+      ]
+      : lineage
+      ? [{
+        key: "workspace:file:///fixture",
+        label: "Alpha Workspace",
+        tooltip: "file:///fixture",
+        current: true,
+        defaultExpanded: true,
+        items: [
+          {
+            id: "root",
+            title: "Root match",
+            searchTitle: "Root match",
+            subtitle: "1 turn(s)",
+            tooltip: "root",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            workspaceId: "file:///fixture",
+            workspaceLabel: "Alpha Workspace",
+            sortKey: "2026-09-01T00:00:00Z",
+          },
+          {
+            id: "middle",
+            title: "Middle hidden",
+            searchTitle: "Middle hidden",
+            subtitle: "1 turn(s)",
+            tooltip: "middle",
+            active: false,
+            busy: false,
+            branch: true,
+            stored: true,
+            workspaceId: "file:///fixture",
+            workspaceLabel: "Alpha Workspace",
+            parentSessionId: "root",
+            sortKey: "2026-09-05T00:00:00Z",
+          },
+          {
+            id: "leaf",
+            title: "Leaf match",
+            searchTitle: "Leaf match",
+            subtitle: "1 turn(s)",
+            tooltip: "leaf",
+            active: false,
+            busy: false,
+            branch: true,
+            stored: true,
+            workspaceId: "file:///fixture",
+            workspaceLabel: "Alpha Workspace",
+            parentSessionId: "middle",
+            sortKey: "2026-09-03T00:00:00Z",
+          },
+          {
+            id: "other",
+            title: "Other match",
+            searchTitle: "Other match",
+            subtitle: "1 turn(s)",
+            tooltip: "other",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            workspaceId: "file:///fixture",
+            workspaceLabel: "Alpha Workspace",
+            sortKey: "2026-09-04T00:00:00Z",
+          },
+        ],
+      }]
+      : search
+      ? [{
+        key: "workspace:file:///fixture",
+        label: "Alpha Workspace",
+        tooltip: "file:///fixture",
+        current: true,
+        defaultExpanded: true,
+        items: [
+          {
+            id: "long-title",
+            title: `${"x".repeat(60)}…`,
+            searchTitle: `${"x".repeat(70)}NeedleTail`,
+            subtitle: "1 turn(s)",
+            tooltip: "long-title",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            workspaceId: "file:///fixture",
+            workspaceLabel: "Alpha Workspace",
+            sortKey: "2026-09-08T00:00:00Z",
+          },
+          {
+            id: "preview-item",
+            title: "Preview text only",
+            searchTitle: "",
+            subtitle: "1 turn(s)",
+            tooltip: "preview-item",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            workspaceId: "file:///fixture",
+            workspaceLabel: "Alpha Workspace",
+            sortKey: "2026-09-07T00:00:00Z",
+          },
+          {
+            id: "short-title",
+            title: "Short title",
+            searchTitle: "Short title",
+            subtitle: "1 turn(s)",
+            tooltip: "short-title",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            workspaceId: "file:///fixture",
+            workspaceLabel: "Alpha Workspace",
+            sortKey: "2026-09-06T00:00:00Z",
+          },
+        ],
+      }]
+      : [],
   });
   const app = createApp({
     render: () =>
       h(SessionsApp, {
         state,
-        filter: "",
-        collapsed: new Set<string>(),
-        onFilter: () => {},
-        onToggleGroup: () => {},
+        filter: fixture.filter,
+        collapsed: fixture.collapsed,
+        onFilter: (value: string) => {
+          fixture.filter = value;
+        },
+        onToggleGroup: (key: string, expanded: boolean) => {
+          const next = new Set(fixture.collapsed);
+          if (expanded) next.delete(key);
+          else next.add(key);
+          fixture.collapsed = next;
+        },
         onNew: () => {},
         onSelect: () => {},
-        onToggleCurrentOnly: () => {
-          state.currentOnly = !state.currentOnly;
+        onSetScope: (scope: string) => {
+          state.scope = scope;
         },
-        includeArchived: state.includeArchived,
-        onToggleArchived: () => {
-          state.includeArchived = !state.includeArchived;
+        onSetStatus: (status: SessionsStatus) => {
+          state.status = status;
+        },
+        onClearFilters: () => {
+          fixture.clearCount++;
+          fixture.filter = "";
+          state.scope = "all";
+          state.status = "active";
         },
         onRefresh: () => {},
         onOpenTasks: () => {},
@@ -48,6 +304,10 @@ export function mountSidebarLayoutFixture(): void {
   const root = document.getElementById("sessions-app");
   assert(root, "Missing sidebar fixture root");
   app.mount(root);
+  (globalThis as unknown as { __maieuticsSidebarFixture: unknown }).__maieuticsSidebarFixture = {
+    state,
+    fixture,
+  };
   globalThis.addEventListener("pagehide", () => app.unmount(), { once: true });
 }
 
@@ -62,9 +322,9 @@ interface SidebarFrame {
   close(): void;
 }
 
-async function openSidebar(query: string, width: number): Promise<SidebarFrame> {
+async function openSidebar(query: string, width: number, height = 600): Promise<SidebarFrame> {
   const iframe = document.createElement("iframe");
-  iframe.style.cssText = `width:${width}px;height:600px;border:0;display:block`;
+  iframe.style.cssText = `width:${width}px;height:${height}px;border:0;display:block`;
   const owner = new AbortController();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -128,16 +388,6 @@ function assertAligned(first: HTMLButtonElement, second: HTMLButtonElement): voi
   assert(Math.abs(a.bottom - b.bottom) <= 1, "Filter buttons have different bottom edges");
 }
 
-function assertSeparateOrAligned(first: HTMLButtonElement, second: HTMLButtonElement): void {
-  const a = box(first);
-  const b = box(second);
-  if (Math.abs(a.top - b.top) <= 1) {
-    assert(Math.abs(a.bottom - b.bottom) <= 1, "Filter buttons have different bottom edges");
-    return;
-  }
-  assert(a.bottom <= b.top + 1 || b.bottom <= a.top + 1, "Filter buttons overlap");
-}
-
 function assertUnclipped(
   doc: Document,
   button: HTMLButtonElement,
@@ -199,34 +449,39 @@ export async function runSidebarConformance(): Promise<string[]> {
   try {
     const doc = sidebar.document;
     const viewport = sidebar.viewport;
-    const current = requireFilter(doc, "Current workspace");
-    const archived = requireFilter(doc, "Archived");
+    const scope = requireFilter(doc, "Current workspace");
+    const status = requireFilter(doc, "Active");
     await nextFrame(viewport);
 
-    const lineHeight = parseFloat(viewport.getComputedStyle(current.label).lineHeight);
+    const lineHeight = parseFloat(viewport.getComputedStyle(scope.label).lineHeight);
     assert(lineHeight > 0, "Filter label has no line height");
-    assert(box(current.label).height <= lineHeight * 1.5, "Filter label wraps at wide width");
-    assert(box(archived.label).height <= lineHeight * 1.5, "Filter label wraps at wide width");
-    assertAligned(current.button, archived.button);
+    assert(box(scope.label).height <= lineHeight * 1.5, "Scope label wraps at wide width");
+    assert(box(status.label).height <= lineHeight * 1.5, "Status label wraps at wide width");
+    assertAligned(scope.button, status.button);
     assert(
-      box(current.button).height <= 25 && box(archived.button).height <= 25,
-      "Wide sidebar filters are not compact",
+      box(scope.button).height <= 25 && box(status.button).height <= 25,
+      "Wide sidebar selectors are not compact",
     );
-    assertUnclipped(doc, current.button, current.label);
-    assertUnclipped(doc, archived.button, archived.label);
+    assertUnclipped(doc, scope.button, scope.label);
+    assertUnclipped(doc, status.button, status.label);
     assert(
-      current.button.tabIndex === 0 && archived.button.tabIndex === 0,
-      "Filter buttons are not keyboard focusable",
+      scope.button.tabIndex === 0 && status.button.tabIndex === 0,
+      "Selector buttons are not keyboard focusable",
+    );
+    assert(scope.button.getAttribute("aria-haspopup") === "menu", "Scope selector is not a menu");
+    assert(
+      status.button.getAttribute("aria-haspopup") === "menu",
+      "Status selector is not a menu",
     );
 
     let narrowWidth: number | undefined;
     for (let width = 340; width >= 100; width -= 1) {
       setWidth(sidebar, width);
-      const currentHeight = box(current.label).height;
-      const archivedHeight = box(archived.label).height;
+      const scopeHeight = box(scope.label).height;
+      const statusHeight = box(status.label).height;
       if (
-        currentHeight > lineHeight * 1.5 && archivedHeight <= lineHeight * 1.5 &&
-        Math.abs(box(current.button).top - box(archived.button).top) <= 1
+        scopeHeight > lineHeight * 1.5 && statusHeight <= lineHeight * 1.5 &&
+        Math.abs(box(scope.button).top - box(status.button).top) <= 1
       ) {
         narrowWidth = width;
         break;
@@ -234,94 +489,151 @@ export async function runSidebarConformance(): Promise<string[]> {
     }
     assert(narrowWidth !== undefined, "No sidebar width wraps only Current workspace");
     await nextFrame(viewport);
-    assertAligned(current.button, archived.button);
+    assertAligned(scope.button, status.button);
     assert(
-      box(archived.button).height > 25,
-      "Archived does not stretch to the taller Current workspace filter",
+      box(status.button).height > 25,
+      "Status selector does not stretch to the taller scope selector",
     );
-    assertUnclipped(doc, current.button, current.label);
-    assertUnclipped(doc, archived.button, archived.label);
-    assertFocusRing(doc, archived.button);
+    assertUnclipped(doc, scope.button, scope.label);
+    assertUnclipped(doc, status.button, status.label);
+    assertFocusRing(doc, status.button);
 
-    const archivedBox = box(archived.button);
+    const statusBox = box(status.button);
     const extraArea = doc.elementFromPoint(
-      archivedBox.left + archivedBox.width / 2,
-      archivedBox.top + 2,
+      statusBox.left + statusBox.width / 2,
+      statusBox.top + 2,
     );
     assert(
-      extraArea && archived.button.contains(extraArea),
-      "Stretched Archived area is not hit-testable",
+      extraArea && status.button.contains(extraArea),
+      "Stretched status area is not hit-testable",
     );
-    const pressed = archived.button.getAttribute("aria-pressed");
-    extraArea.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    await nextFrame(viewport);
-    assert(
-      archived.button.getAttribute("aria-pressed") !== pressed,
-      "Clicking the extra Archived area does not toggle it",
-    );
-    assertAligned(current.button, archived.button);
-    assertUnclipped(doc, current.button, current.label);
-    assertUnclipped(doc, archived.button, archived.label);
-    archived.button.click();
-    await nextFrame(viewport);
-    assert(
-      archived.button.getAttribute("aria-pressed") === pressed,
-      "Archived does not toggle back",
-    );
-    assertAligned(current.button, archived.button);
-    assertUnclipped(doc, current.button, current.label);
-    assertUnclipped(doc, archived.button, archived.label);
 
     setWidth(sidebar, 360);
     await nextFrame(viewport);
-    assertAligned(current.button, archived.button);
-    assert(box(current.label).height <= lineHeight * 1.5, "Current workspace stays wrapped");
-    assert(box(archived.label).height <= lineHeight * 1.5, "Archived stays wrapped");
+    assertAligned(scope.button, status.button);
+    assert(box(scope.label).height <= lineHeight * 1.5, "Scope label stays wrapped");
+    assert(box(status.label).height <= lineHeight * 1.5, "Status label stays wrapped");
     assert(
-      box(current.button).height <= 25 && box(archived.button).height <= 25,
-      "Widening the sidebar does not restore compact filter heights",
+      box(scope.button).height <= 25 && box(status.button).height <= 25,
+      "Widening the sidebar does not restore compact selector heights",
     );
-    assertUnclipped(doc, current.button, current.label);
-    assertUnclipped(doc, archived.button, archived.label);
+    assertUnclipped(doc, scope.button, scope.label);
+    assertUnclipped(doc, status.button, status.label);
 
-    const originalCurrent = current.label.textContent ?? "";
-    const originalArchived = archived.label.textContent ?? "";
+    const originalScope = scope.label.textContent ?? "";
+    const originalStatus = status.label.textContent ?? "";
     setWidth(sidebar, 240);
-    current.label.textContent = "Current workspace with a longer label";
+    scope.label.textContent = "Current workspace with a longer label";
+    status.label.textContent = "Archived sessions with a longer label";
     await nextFrame(viewport);
-    assertSeparateOrAligned(current.button, archived.button);
-    assertUnclipped(doc, current.button, current.label);
-    assertUnclipped(doc, archived.button, archived.label);
-    current.label.textContent = originalCurrent;
-    archived.label.textContent = "Archived sessions with a longer label";
+    assertAligned(scope.button, status.button);
+    assertUnclipped(doc, scope.button, scope.label);
+    assertUnclipped(doc, status.button, status.label);
+    assert(
+      box(scope.label).height > lineHeight * 1.5,
+      "Long scope label is not wrapping",
+    );
+    assert(box(status.label).height > lineHeight * 1.5, "Long status label is not wrapping");
+    status.label.textContent = originalStatus;
     await nextFrame(viewport);
-    assertSeparateOrAligned(current.button, archived.button);
-    assertUnclipped(doc, current.button, current.label);
-    assertUnclipped(doc, archived.button, archived.label);
-    current.label.textContent = "Current workspace with a longer label";
+    assertAligned(scope.button, status.button);
+    assert(box(status.button).height > 25, "Status selector does not grow with a long sibling");
+    assertUnclipped(doc, scope.button, scope.label);
+    assertUnclipped(doc, status.button, status.label);
+    scope.label.textContent = originalScope;
+    status.label.textContent = originalStatus;
+    scope.label.style.fontSize = "18px";
+    status.label.style.fontSize = "18px";
+    await nextFrame(viewport);
+    assertAligned(scope.button, status.button);
+    assertUnclipped(doc, scope.button, scope.label);
+    assertUnclipped(doc, status.button, status.label);
+    scope.label.style.fontSize = "";
+    status.label.style.fontSize = "";
+    scope.label.textContent = originalScope;
+    status.label.textContent = originalStatus;
+    setWidth(sidebar, 360);
+    await nextFrame(viewport);
+    assertAligned(scope.button, status.button);
+    assertUnclipped(doc, scope.button, scope.label);
+    assertUnclipped(doc, status.button, status.label);
+    assertFocusRing(doc, scope.button);
+
+    status.button.click();
+    await nextFrame(viewport);
+    let menu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(menu, "Status menu did not open");
+    const archivedOption = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")].find(
+      (item) => item.textContent?.trim() === "Archived",
+    );
+    assert(archivedOption, "Status menu is missing Archived");
+    assert(
+      archivedOption.getAttribute("role") === "menuitemradio",
+      "Status option is not a radio menu item",
+    );
+    archivedOption.click();
+    await nextFrame(viewport);
+    assert(!doc.querySelector(".vscode-selector-menu"), "Status menu stayed open");
+    assert(
+      status.label.textContent?.trim() === "Archived",
+      "Pointer selection did not update the status label",
+    );
+    assert(
+      status.button.getAttribute("aria-expanded") === "false",
+      "Status selector remains expanded after selection",
+    );
+    status.button.click();
+    await nextFrame(viewport);
+    menu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(menu, "Status menu did not reopen");
+    const activeOption = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")].find(
+      (item) => item.textContent?.trim() === "Active",
+    );
+    assert(activeOption, "Status menu is missing Active");
+    activeOption.click();
+    await nextFrame(viewport);
+    assert(status.label.textContent?.trim() === "Active", "Status did not return to Active");
+
+    scope.button.click();
+    await nextFrame(viewport);
+    menu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(menu, "Scope menu did not open");
+    const scopeLabels = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")]
+      .map((item) => item.textContent?.trim());
+    assert(scopeLabels.includes("All workspaces"), "Scope menu is missing All workspaces");
+    assert(scopeLabels.includes("Unassigned"), "Scope menu is missing Unassigned");
+    const allOption = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")].find(
+      (item) => item.textContent?.trim() === "All workspaces",
+    );
+    assert(allOption, "Scope menu is missing its All workspaces option");
+    allOption.click();
     await nextFrame(viewport);
     assert(
-      box(current.label).height > lineHeight * 1.5,
-      "Long Current workspace label is not wrapping",
+      scope.label.textContent?.trim() === "All workspaces",
+      "Pointer selection did not update the scope label",
     );
-    assert(box(archived.label).height > lineHeight * 1.5, "Long Archived label is not wrapping");
-    assertSeparateOrAligned(current.button, archived.button);
-    assertUnclipped(doc, current.button, current.label);
-    assertUnclipped(doc, archived.button, archived.label);
-    current.label.textContent = originalCurrent;
-    archived.label.textContent = originalArchived;
-    current.label.style.fontSize = "18px";
-    archived.label.style.fontSize = "18px";
+    scope.button.focus();
+    scope.button.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+    );
     await nextFrame(viewport);
-    assertSeparateOrAligned(current.button, archived.button);
-    assertUnclipped(doc, current.button, current.label);
-    assertUnclipped(doc, archived.button, archived.label);
-    assertFocusRing(doc, current.button);
+    menu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(menu, "ArrowDown did not open the scope menu");
+    assert(
+      menu.contains(doc.activeElement),
+      "Scope menu did not move focus to an option",
+    );
+    doc.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await nextFrame(viewport);
+    assert(!doc.querySelector(".vscode-selector-menu"), "Escape did not close the scope menu");
+    assert(doc.activeElement === scope.button, "Escape did not restore focus to the selector");
 
     return [
-      "the sidebar filters share the row height while labels shrink and wrap",
-      "the stretched Archived hit area toggles and focus remains unclipped",
-      "wide sidebars keep compact single-line filters",
+      "the sidebar selectors share the row height while labels shrink and wrap",
+      "the stretched status hit area opens its menu and focus remains unclipped",
+      "pointer and keyboard selector interactions update labels and restore focus",
     ];
   } finally {
     sidebar.close();
@@ -334,21 +646,21 @@ export async function runSingleFilterConformance(): Promise<string[]> {
     const doc = sidebar.document;
     await nextFrame(sidebar.viewport);
     const filters = [...doc.querySelectorAll<HTMLButtonElement>(".vscode-filter-pill")];
-    assert(filters.length === 1, "Hidden Current workspace filter still occupies a slot");
+    assert(filters.length === 1, "Hidden scope selector still occupies a slot");
     const toolbar = doc.querySelector(".vscode-sidebar-filters");
     assert(toolbar, "Missing sidebar filter row");
-    const archived = filters[0];
+    const status = filters[0];
     const toolbarBox = box(toolbar);
-    const buttonBox = box(archived);
+    const buttonBox = box(status);
     assert(
       Math.abs(buttonBox.left - (toolbarBox.left + 8)) <= 1,
-      "Lone filter does not start at the sidebar inset",
+      "Lone selector does not start at the sidebar inset",
     );
     assert(
       buttonBox.right < toolbarBox.right - 8,
-      "Lone filter reserves space for a hidden sibling",
+      "Lone selector reserves space for a hidden sibling",
     );
-    return ["a lone Archived filter occupies no space for the hidden Current workspace filter"];
+    return ["a lone status selector occupies no space for a hidden scope selector"];
   } finally {
     sidebar.close();
   }
@@ -361,6 +673,10 @@ export async function runUnsupportedScopeConformance(): Promise<string[]> {
     await nextFrame(sidebar.viewport);
     const filters = [...doc.querySelectorAll<HTMLButtonElement>(".vscode-filter-pill")];
     assert(filters.length === 1, "Unsupported scope still renders a workspace filter");
+    assert(
+      filters[0].querySelector(".vscode-filter-label")?.textContent?.trim() === "Active",
+      "Unsupported scope hid the status selector",
+    );
     const note = doc.querySelector<HTMLElement>(".vscode-sidebar-note");
     assert(note, "Missing unsupported workspace scope explanation");
     assert(
@@ -372,6 +688,365 @@ export async function runUnsupportedScopeConformance(): Promise<string[]> {
       "Unsupported workspace scope explanation is hidden",
     );
     return ["older kernels explain why workspace scope is unavailable"];
+  } finally {
+    sidebar.close();
+  }
+}
+
+export async function runSidebarResultsConformance(): Promise<string[]> {
+  const sidebar = await openSidebar("?sample=1", 360);
+  try {
+    const doc = sidebar.document;
+    const viewport = sidebar.viewport;
+    const fixture = (viewport as unknown as {
+      __maieuticsSidebarFixture: { fixture: { clearCount: number } };
+    }).__maieuticsSidebarFixture.fixture;
+    const input = doc.querySelector<HTMLInputElement>(".mui-session-search input");
+    assert(input, "Missing session search input");
+    const rowIds = () =>
+      [...doc.querySelectorAll<HTMLElement>(".mui-session-row")].map((row) => {
+        const context = JSON.parse(row.dataset.vscodeContext ?? "{}") as { sessionId?: string };
+        return context.sessionId ?? "";
+      });
+    const groupNames = () =>
+      [...doc.querySelectorAll<HTMLElement>(".mui-session-group-toggle")].map((button) => ({
+        name: button.querySelector(".mui-session-group-name")?.textContent?.trim() ?? "",
+        count: button.querySelector(".mui-session-group-count")?.textContent?.trim() ?? "",
+      }));
+    const setFilter = async (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextFrame(viewport);
+      await nextFrame(viewport);
+    };
+
+    await nextFrame(viewport);
+    assert(rowIds().length === 4, "Sample session fixture did not render every row");
+    assert(
+      rowIds().filter((id) => id === "pinned-1").length === 1,
+      "Pinned session rendered more than once",
+    );
+    assert(groupNames()[0]?.name === "Pinned", "Pinned group is not first");
+
+    await setFilter("Needle Workspace");
+    assert(rowIds().length === 0, "A matching workspace name selected all its children");
+    const empty = doc.querySelector<HTMLElement>(".mui-session-empty");
+    assert(empty, "Missing sidebar empty state");
+    assert(
+      empty.textContent?.includes("No matching sessions"),
+      "Empty search did not explain missing matches",
+    );
+    const clear = [...empty.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+      button.textContent?.includes("Clear filters")
+    );
+    assert(clear, "Empty search did not offer Clear filters");
+    clear.click();
+    await nextFrame(viewport);
+    await nextFrame(viewport);
+    assert(fixture.clearCount === 1, "Clear filters did not reach the host");
+    assert(rowIds().length === 4, "Clear filters did not restore rows");
+    assert(input.value === "", "Clear filters did not clear the search field");
+
+    await setFilter("needle");
+    assert(
+      JSON.stringify(rowIds()) === JSON.stringify(["pinned-1", "alpha-title", "needle-id"]),
+      `Search did not narrow by title or ID in group order: ${JSON.stringify(rowIds())}`,
+    );
+    assert(
+      rowIds().filter((id) => id === "pinned-1").length === 1,
+      "Matching pinned session duplicated under search",
+    );
+    assert(
+      JSON.stringify(groupNames()) === JSON.stringify([
+        { name: "Pinned", count: "1" },
+        { name: "Alpha Workspace", count: "2" },
+      ]),
+      `Matching counts or workspace-only groups are wrong: ${JSON.stringify(groupNames())}`,
+    );
+    const alphaToggle = () =>
+      [...doc.querySelectorAll<HTMLButtonElement>(".mui-session-group-toggle")].find((button) =>
+        button.querySelector(".mui-session-group-name")?.textContent?.trim() === "Alpha Workspace"
+      );
+    alphaToggle()?.click();
+    await nextFrame(viewport);
+    assert(
+      JSON.stringify(rowIds()) === JSON.stringify(["pinned-1"]),
+      "Collapsing a matching group left its rows visible",
+    );
+    await setFilter("needle-id");
+    assert(
+      JSON.stringify(groupNames()) === JSON.stringify([
+        { name: "Alpha Workspace", count: "1" },
+      ]),
+      `Collapsed group did not survive a query change: ${JSON.stringify(groupNames())}`,
+    );
+    assert(rowIds().length === 0, "ID-only match leaked out of a collapsed group");
+    alphaToggle()?.click();
+    await nextFrame(viewport);
+    assert(
+      JSON.stringify(rowIds()) === JSON.stringify(["needle-id"]),
+      "Search did not match the session ID",
+    );
+    await setFilter("ALPHA WORKSPACE");
+    assert(rowIds().length === 0, "Workspace name still selected children implicitly");
+
+    return [
+      "search narrows by session title or ID without matching workspace names",
+      "pinned matches stay at the top once with matching group counts",
+      "collapsed group keys persist across query changes and empty results clear explicitly",
+    ];
+  } finally {
+    sidebar.close();
+  }
+}
+
+export async function runSidebarLineageConformance(): Promise<string[]> {
+  const sidebar = await openSidebar("?lineage=1", 360);
+  try {
+    const doc = sidebar.document;
+    const viewport = sidebar.viewport;
+    await nextFrame(viewport);
+    const input = doc.querySelector<HTMLInputElement>(".mui-session-search input");
+    assert(input, "Missing lineage search input");
+    const rowIds = () =>
+      [...doc.querySelectorAll<HTMLElement>(".mui-session-row")].map((row) =>
+        (JSON.parse(row.dataset.vscodeContext ?? "{}") as { sessionId?: string }).sessionId ?? ""
+      );
+    input.value = "match";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextFrame(viewport);
+    await nextFrame(viewport);
+    assert(
+      JSON.stringify(rowIds()) === JSON.stringify(["other", "leaf", "root"]),
+      `Filtered grandchild was not promoted as a root: ${JSON.stringify(rowIds())}`,
+    );
+    input.value = "leaf";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextFrame(viewport);
+    await nextFrame(viewport);
+    assert(
+      JSON.stringify(rowIds()) === JSON.stringify(["leaf"]),
+      "A matching child was dropped when its parent was filtered out",
+    );
+    return ["filtered lineage promotes a child whose parent is hidden"];
+  } finally {
+    sidebar.close();
+  }
+}
+
+export async function runSidebarFullSearchConformance(): Promise<string[]> {
+  const sidebar = await openSidebar("?search=1", 360);
+  try {
+    const doc = sidebar.document;
+    const viewport = sidebar.viewport;
+    await nextFrame(viewport);
+    const input = doc.querySelector<HTMLInputElement>(".mui-session-search input");
+    assert(input, "Missing full-title search input");
+    const rowIds = () =>
+      [...doc.querySelectorAll<HTMLElement>(".mui-session-row")].map((row) =>
+        (JSON.parse(row.dataset.vscodeContext ?? "{}") as { sessionId?: string }).sessionId ?? ""
+      );
+    const setFilter = async (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextFrame(viewport);
+      await nextFrame(viewport);
+    };
+    await setFilter("NeedleTail");
+    assert(
+      JSON.stringify(rowIds()) === JSON.stringify(["long-title"]),
+      `Search did not match past the truncated display title: ${JSON.stringify(rowIds())}`,
+    );
+    await setFilter("Preview text");
+    assert(
+      rowIds().length === 0,
+      "Preview content matched search when the session has no title",
+    );
+    await setFilter("short title");
+    assert(
+      JSON.stringify(rowIds()) === JSON.stringify(["short-title"]),
+      "Normal title search did not match",
+    );
+    return ["search uses the full title and ignores preview content"];
+  } finally {
+    sidebar.close();
+  }
+}
+
+export async function runSidebarManyScopesConformance(): Promise<string[]> {
+  const sidebar = await openSidebar("?many-scopes=1", 360);
+  try {
+    const doc = sidebar.document;
+    const viewport = sidebar.viewport;
+    await nextFrame(viewport);
+    const scope = requireFilter(doc, "Current workspace");
+    scope.button.click();
+    await nextFrame(viewport);
+    const menu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(menu, "Scope menu did not open");
+    assert(
+      menu.scrollHeight > menu.clientHeight,
+      "Many workspace options do not overflow the menu viewport",
+    );
+    assert(
+      menu.textContent?.includes("/repos/team/workspace-1") === true,
+      "Workspace option description is missing",
+    );
+    menu.scrollTop = menu.scrollHeight;
+    menu.dispatchEvent(new Event("scroll"));
+    await nextFrame(viewport);
+    assert(
+      doc.querySelector(".vscode-selector-menu") === menu,
+      "Scrolling the menu contents closed the selector",
+    );
+    assert(
+      scope.button.getAttribute("aria-expanded") === "true",
+      "Scrolling the menu contents collapsed its trigger",
+    );
+    const lastOption = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")].find(
+      (item) => item.textContent?.trim() === "Unassigned",
+    );
+    assert(lastOption, "Scrolled menu lost its final option");
+    const firstOption = menu.querySelector<HTMLButtonElement>(".mui-menu-item");
+    assert(firstOption, "Scrolled menu lost its first option");
+    firstOption.focus();
+    menu.scrollTop = 0;
+    firstOption.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
+    );
+    await nextFrame(viewport);
+    await nextFrame(viewport);
+    assert(doc.activeElement === lastOption, "End key did not focus the last option");
+    assert(
+      menu.scrollTop > 0,
+      "Keyboard focus on a lower option did not scroll the menu",
+    );
+    assert(
+      doc.querySelector(".vscode-selector-menu") === menu,
+      "Keyboard-triggered menu scrolling closed the selector",
+    );
+    const workspace24 = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")].find(
+      (item) => item.textContent?.includes("Workspace 24"),
+    );
+    assert(workspace24, "Scrolled menu is missing Workspace 24");
+    workspace24.click();
+    await nextFrame(viewport);
+    assert(
+      scope.label.textContent?.trim() === "Workspace 24",
+      "Selecting a scrolled workspace did not update the trigger",
+    );
+    assert(!doc.querySelector(".vscode-selector-menu"), "Selected menu stayed open");
+    scope.button.click();
+    await nextFrame(viewport);
+    doc.dispatchEvent(new Event("scroll"));
+    await nextFrame(viewport);
+    assert(
+      !doc.querySelector(".vscode-selector-menu"),
+      "An external scroll did not dismiss the selector menu",
+    );
+    return [
+      "scrolling a long workspace menu keeps it open for pointer and keyboard selection",
+      "workspace option descriptions distinguish equal labels",
+      "external viewport scrolling still dismisses the menu",
+    ];
+  } finally {
+    sidebar.close();
+  }
+}
+
+export async function runSidebarShortViewportConformance(): Promise<string[]> {
+  const height = 300;
+  const sidebar = await openSidebar("?many-scopes=1", 360, height);
+  try {
+    const doc = sidebar.document;
+    const viewport = sidebar.viewport;
+    await nextFrame(viewport);
+    const scope = requireFilter(doc, "Current workspace");
+    scope.button.click();
+    await nextFrame(viewport);
+    let menu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(menu, "Scope menu did not open in a short viewport");
+    let menuBox = box(menu);
+    assert(
+      menu.scrollHeight > menu.clientHeight,
+      "Short viewport menu does not scroll its options",
+    );
+    assert(menuBox.top >= 7, "Short viewport menu extends above the viewport");
+    assert(
+      menuBox.bottom <= viewport.innerHeight - 7 + 1,
+      `Short viewport menu bottom escapes the viewport: ${menuBox.bottom}`,
+    );
+    let items = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")];
+    const firstOption = items[0];
+    const lastOption = items.at(-1);
+    assert(firstOption && lastOption, "Short viewport menu is missing options");
+    firstOption.focus();
+    menu.scrollTop = 0;
+    firstOption.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
+    );
+    await nextFrame(viewport);
+    await nextFrame(viewport);
+    assert(
+      doc.querySelector(".vscode-selector-menu") === menu,
+      "Keyboard scrolling closed the short viewport menu",
+    );
+    const lastBox = box(lastOption);
+    assert(
+      lastBox.top >= menuBox.top - 1 && lastBox.bottom <= menuBox.bottom + 1,
+      "Last option remains outside the short viewport menu",
+    );
+    const workspace24 = items.find((item) => item.textContent?.includes("Workspace 24"));
+    assert(workspace24, "Short viewport menu is missing Workspace 24");
+    workspace24.click();
+    await nextFrame(viewport);
+    assert(
+      scope.label.textContent?.trim() === "Workspace 24",
+      "Selecting an option in the short viewport failed",
+    );
+
+    const filters = doc.querySelector<HTMLElement>(".vscode-sidebar-filters");
+    assert(filters, "Missing sidebar filter row");
+    filters.style.marginTop = "180px";
+    await nextFrame(viewport);
+    scope.button.click();
+    await nextFrame(viewport);
+    menu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(menu, "Scope menu did not open above a low trigger");
+    menuBox = box(menu);
+    const buttonBox = box(scope.button);
+    assert(
+      buttonBox.top > height / 2,
+      "Fixture did not move the scope trigger toward the bottom",
+    );
+    assert(
+      menuBox.bottom <= buttonBox.top - 3,
+      "Low trigger menu did not flip above its button",
+    );
+    assert(menuBox.top >= 7, "Flipped menu extends above the viewport");
+    assert(
+      menuBox.bottom <= viewport.innerHeight - 7 + 1,
+      "Flipped menu extends below the viewport",
+    );
+    assert(
+      menu.scrollHeight > menu.clientHeight,
+      "Flipped short viewport menu is not scrollable",
+    );
+    items = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")];
+    const flippedLast = items.at(-1);
+    assert(flippedLast, "Flipped menu is missing its last option");
+    flippedLast.focus();
+    await nextFrame(viewport);
+    const flippedLastBox = box(flippedLast);
+    assert(
+      flippedLastBox.top >= menuBox.top - 1 &&
+        flippedLastBox.bottom <= menuBox.bottom + 1,
+      "Flipped menu last option is not reachable",
+    );
+    return [
+      "a short viewport constrains the menu height below its trigger",
+      "a low trigger flips the constrained menu above the button",
+    ];
   } finally {
     sidebar.close();
   }

@@ -38,6 +38,8 @@
     "onCommand:maieutics.mountSessionsFolder",
     "onCommand:maieutics.toggleCurrentWorkspaceFilter",
     "onCommand:maieutics.toggleArchivedSessions",
+    "onCommand:maieutics.groupSessionsBy",
+    "onCommand:maieutics.sortSessionsBy",
     "onFileSystem:maieutics",
     "onView:maieutics.sessions",
     "onCommand:maieutics.switchBranch",
@@ -79,7 +81,8 @@
       {
         "command": "maieutics.newSession",
         "title": "New Session",
-        "category": "Maieutics"
+        "category": "Maieutics",
+        "icon": "$(add)"
       },
       {
         "command": "maieutics.showStatus",
@@ -169,6 +172,18 @@
         "title": "Toggle Current-Workspace Filter",
         "category": "Maieutics",
         "icon": "$(filter)"
+      },
+      {
+        "command": "maieutics.groupSessionsBy",
+        "title": "Group Sessions By",
+        "category": "Maieutics",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "maieutics.sortSessionsBy",
+        "title": "Sort Sessions By",
+        "category": "Maieutics",
+        "icon": "$(sort-precedence)"
       },
       {
         "command": "maieutics.mountSessionsFolder",
@@ -400,6 +415,46 @@
           "type": "boolean",
           "default": true,
           "description": "Dim toolbar, message and composer buttons in inactive conversation editors."
+        },
+        "maieutics.sessions.defaultScope": {
+          "type": "string",
+          "enum": [
+            "current",
+            "all",
+            "unassigned"
+          ],
+          "default": "current",
+          "description": "Default session scope for a new window when no explicit choice is stored."
+        },
+        "maieutics.sessions.defaultStatus": {
+          "type": "string",
+          "enum": [
+            "active",
+            "archived",
+            "all"
+          ],
+          "default": "active",
+          "description": "Default session status filter for a new window when no explicit choice is stored."
+        },
+        "maieutics.sessions.defaultGroupBy": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "time",
+            "workspace",
+            "none"
+          ],
+          "default": "auto",
+          "description": "Default session grouping. Auto groups by time within one scope and by workspace across all workspaces."
+        },
+        "maieutics.sessions.defaultSortBy": {
+          "type": "string",
+          "enum": [
+            "lastActivity",
+            "createdAt"
+          ],
+          "default": "lastActivity",
+          "description": "Default session ordering descending by the selected timestamp."
         }
       }
     },
@@ -425,18 +480,23 @@
     "menus": {
       "view/title": [
         {
-          "command": "maieutics.refreshSessions",
-          "group": "navigation",
+          "command": "maieutics.newSession",
+          "group": "navigation@1",
           "when": "view == maieutics.sessions"
         },
         {
-          "command": "maieutics.toggleCurrentWorkspaceFilter",
-          "group": "navigation",
-          "when": "view == maieutics.sessions && maieutics.workspaceScopeAvailable"
+          "command": "maieutics.refreshSessions",
+          "group": "navigation@2",
+          "when": "view == maieutics.sessions"
         },
         {
-          "command": "maieutics.toggleArchivedSessions",
-          "group": "navigation",
+          "command": "maieutics.groupSessionsBy",
+          "group": "2_view@1",
+          "when": "view == maieutics.sessions"
+        },
+        {
+          "command": "maieutics.sortSessionsBy",
+          "group": "2_view@2",
           "when": "view == maieutics.sessions"
         },
         {

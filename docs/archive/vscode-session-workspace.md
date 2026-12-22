@@ -3,7 +3,7 @@
 ## Scope
 
 Make Current workspace select sessions created in this VS Code workspace. Keep the existing
-sidebar controls. The [sidebar design](../vscode-session-sidebar.md) consumes this contract.
+sidebar controls. The [sidebar design](vscode-session-sidebar.md) consumes this contract.
 
 ## Why the current scope collapses
 

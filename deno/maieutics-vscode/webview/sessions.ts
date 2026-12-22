@@ -5,6 +5,7 @@ import { createApp, h, reactive, ref } from "vue";
 import type {
   SessionsMethod,
   SessionsSnapshot,
+  SessionsStatus,
   SessionsViewConfig,
   SessionsViewEvent,
 } from "../sessionsProtocol.ts";
@@ -44,8 +45,13 @@ const state = reactive<SessionsSnapshot>({
   workspaceId: undefined,
   workspaceLabel: undefined,
   workspaceOwnershipSupported: true,
-  currentOnly: false,
-  includeArchived: false,
+  scope: "all",
+  scopeOptions: [],
+  status: "active",
+  groupBy: "workspace",
+  sortBy: "lastActivity",
+  creationTimeAvailable: false,
+  totalCount: 0,
   loading: true,
   error: undefined,
   groups: [],
@@ -63,17 +69,20 @@ function recomputeCollapsed() {
   const next = new Set<string>();
   for (const group of state.groups) {
     if (explicitCollapsed.has(group.key)) next.add(group.key);
-    else if (!explicitExpanded.has(group.key) && !group.current) next.add(group.key);
+    else if (!explicitExpanded.has(group.key) && !group.defaultExpanded) next.add(group.key);
   }
   collapsed.value = next;
 }
 
-function send(method: SessionsMethod, sessionId?: string) {
+function send(
+  method: SessionsMethod,
+  payload: { sessionId?: string; scope?: string; status?: SessionsStatus } = {},
+) {
   vscode.postMessage({
     version: 1,
     generation: config.generation,
     method,
-    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...payload,
   });
 }
 
@@ -100,18 +109,23 @@ const app = createApp({
         persist();
       },
       onNew: () => send("new"),
-      onSelect: (id: string, stored: boolean) => send(stored ? "resume" : "open", id),
-      onToggleCurrentOnly: () => send("toggleCurrentOnly"),
-      includeArchived: state.includeArchived,
-      onToggleArchived: () => send("toggleArchived"),
+      onSelect: (id: string, stored: boolean) =>
+        send(stored ? "resume" : "open", { sessionId: id }),
+      onSetScope: (scope: string) => send("setScope", { scope }),
+      onSetStatus: (status: SessionsStatus) => send("setStatus", { status }),
+      onClearFilters: () => {
+        filter.value = "";
+        persist();
+        send("clearFilters");
+      },
       onRefresh: () => send("refresh"),
       onOpenTasks: () => send("openTasks"),
       onOpenPlugins: () => send("openPlugins"),
       onOpenProviders: () => send("openProviders"),
-      onPin: (id: string) => send("pin", id),
-      onArchive: (id: string) => send("archive", id),
-      onDelete: (id: string) => send("delete", id),
-      onAssignWorkspace: (id: string) => send("assignWorkspace", id),
+      onPin: (id: string) => send("pin", { sessionId: id }),
+      onArchive: (id: string) => send("archive", { sessionId: id }),
+      onDelete: (id: string) => send("delete", { sessionId: id }),
+      onAssignWorkspace: (id: string) => send("assignWorkspace", { sessionId: id }),
       localize,
     }),
 });
@@ -127,8 +141,13 @@ globalThis.addEventListener("message", (event: MessageEvent<SessionsViewEvent>) 
   state.workspaceId = message.state.workspaceId;
   state.workspaceLabel = message.state.workspaceLabel;
   state.workspaceOwnershipSupported = message.state.workspaceOwnershipSupported;
-  state.currentOnly = message.state.currentOnly;
-  state.includeArchived = message.state.includeArchived;
+  state.scope = message.state.scope;
+  state.scopeOptions = message.state.scopeOptions;
+  state.status = message.state.status;
+  state.groupBy = message.state.groupBy;
+  state.sortBy = message.state.sortBy;
+  state.creationTimeAvailable = message.state.creationTimeAvailable;
+  state.totalCount = message.state.totalCount;
   state.loading = message.state.loading;
   state.error = message.state.error;
   state.groups = message.state.groups;

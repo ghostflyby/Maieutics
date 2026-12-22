@@ -22,6 +22,21 @@ session, open it from the Sessions tree.
 virtual entry displays its live conversation. File reads for search, copying, and diffing still
 materialize portable transcript snapshots.
 
+### Session navigation
+
+The Sessions sidebar keeps New Session and Refresh in the view title. Below the session search, the
+Scope selector chooses Current workspace, All workspaces, a recorded workspace, or Unassigned; the
+Status selector chooses Active, Archived, or All. Search matches session titles and IDs. Pinned
+matches appear once at the top, and groups show their visible match counts while keeping collapsed
+keys across refreshes and searches. Empty filtered results offer Clear filters without silently
+widening the current scope.
+
+The view menu groups sessions by Auto, Time, Workspace, or None and sorts them by Last activity or
+Creation time. New windows read the defaults from `maieutics.sessions.defaultScope`,
+`maieutics.sessions.defaultStatus`, `maieutics.sessions.defaultGroupBy`, and
+`maieutics.sessions.defaultSortBy`; explicit selector and view-menu choices persist in workspace
+state.
+
 ### Live rendering and connection ownership
 
 Live history loads bounded, server-owned pages and exact content revisions. An atomic WebSocket

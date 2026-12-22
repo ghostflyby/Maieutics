@@ -1,3 +1,5 @@
+/// <reference lib="deno.window" />
+
 import { assert, assertEquals } from "@std/assert";
 import {
   buildScopeOptions,

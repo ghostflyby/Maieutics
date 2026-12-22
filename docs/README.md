@@ -29,10 +29,9 @@ Other active architecture notes:
 ## VS Code and conversation design proposals
 
 Each proposal scopes one independently reviewable pull request. Follow the dependencies
-in each document. Only session navigation still depends on another active proposal,
-the workspace identity design.
+in each document. Only session navigation still depends on the archived workspace identity
+design.
 
-- [Session ownership by editor workspace](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-session-workspace.md)
 - [Session navigation and grouping](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-session-sidebar.md)
 - [Find and highlight conversation text](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-conversation-search.md)
 - [Stable streaming output and scroll position](https://github.com/ghostflyby/Maieutics/blob/main/docs/conversation-rendering-stability.md)

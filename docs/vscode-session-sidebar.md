@@ -2,7 +2,7 @@
 
 ## Scope and dependencies
 
-Build on [workspace ownership](vscode-session-workspace.md) and preserve the
+Build on [workspace ownership](archive/vscode-session-workspace.md) and preserve the
 [filter row layout](archive/vscode-filter-row.md). Limit this change to browsing sessions.
 Conversation text search has a [separate design](vscode-conversation-search.md).
 

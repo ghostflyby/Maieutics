@@ -104,6 +104,10 @@ const openPicker = async (kind: "profile" | "context", anchor: HTMLElement) => {
     if (controller.signal.aborted || localPicker.value !== entry || props.state.view !== view) {
       return;
     }
+    if (choices.status === "stale") {
+      if (localPicker.value === entry) closePicker(false);
+      return;
+    }
     if (choices.status === "error") {
       localPicker.value = {
         ...entry,
@@ -296,6 +300,14 @@ watch(usage, async () => {
 watch(
   () => [props.state.view, props.state.sessionId] as const,
   () => closePicker(false),
+);
+watch(
+  () => props.state.pickerDismissSequence,
+  () => {
+    const current = localPicker.value;
+    if (!current) return;
+    closePicker(false);
+  },
 );
 
 const closeUsage = (restoreFocus = false) => {

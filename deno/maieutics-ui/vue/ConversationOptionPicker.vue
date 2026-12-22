@@ -128,7 +128,8 @@ const moveActive = (delta: number) => {
   void nextTick(scrollActive);
 };
 
-const onKeyDown = (event: KeyboardEvent) => {
+const onSearchKeyDown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return;
   if (props.loading || props.error || props.unavailableReason) return;
   if (event.key === "ArrowDown") {
     event.preventDefault();
@@ -160,6 +161,7 @@ const onDocumentPointerDown = (event: PointerEvent) => {
 };
 
 const onDocumentKeyDown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key !== "Escape") return;
   event.preventDefault();
   event.stopImmediatePropagation();
@@ -224,7 +226,6 @@ onBeforeUnmount(() => {
     :aria-label="title"
     :style="dialogStyle"
     tabindex="-1"
-    @keydown="onKeyDown"
   >
     <header class="mui-picker-header">
       <div class="mui-picker-heading">
@@ -269,6 +270,7 @@ onBeforeUnmount(() => {
           :aria-expanded="filtered.length > 0"
           :aria-controls="listId"
           :aria-activedescendant="activeOptionId"
+          @keydown="onSearchKeyDown"
         >
       </label>
       <div :id="listId" class="mui-option-list" role="listbox" :aria-label="title">
@@ -284,6 +286,7 @@ onBeforeUnmount(() => {
             :aria-current="row.entry.current ? 'true' : undefined"
             :data-current="row.entry.current ? 'true' : undefined"
             :data-active="row.index === activeIndex ? 'true' : undefined"
+            @focus="activeIndex = row.index"
             @mouseenter="activeIndex = row.index"
             @mousemove="activeIndex = row.index"
             @click="choose(row.entry)"

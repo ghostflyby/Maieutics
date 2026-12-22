@@ -155,6 +155,64 @@ async function checkOptionPicker(): Promise<string[]> {
     passed.push("Escape and outside click dismiss the picker without changing its owner");
 
     state.open = true;
+    state.entries = entries;
+    await nextTick();
+    await nextTick();
+    const keyboardRoot = host.querySelector<HTMLElement>(".mui-option-picker");
+    assert(keyboardRoot, "picker did not reopen for keyboard activation checks");
+    const focusedOptions = [...keyboardRoot.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+    focusedOptions[1].focus();
+    await nextTick();
+    equal(
+      focusedOptions[1].getAttribute("aria-selected"),
+      "true",
+      "focusing an option did not align the active selection",
+    );
+    const close = keyboardRoot.querySelector<HTMLButtonElement>(".mui-picker-close");
+    assert(close, "picker close button missing");
+    const chosenBefore = state.chosen.length;
+    close.focus();
+    close.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await nextTick();
+    equal(
+      state.chosen.length,
+      chosenBefore,
+      "Enter on the close button selected the active option",
+    );
+    assert(state.open, "Enter on the close button was intercepted by list navigation");
+    close.click();
+    await nextTick();
+    equal(state.closed.at(-1), true, "close button did not dismiss and restore focus");
+
+    state.open = true;
+    await nextTick();
+    await nextTick();
+    const imeRoot = host.querySelector<HTMLElement>(".mui-option-picker");
+    const imeSearch = imeRoot?.querySelector<HTMLInputElement>('input[type="search"]');
+    assert(imeSearch, "IME picker search field missing");
+    imeSearch.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+    );
+    await nextTick();
+    assert(state.open, "composing Enter submitted a picker option");
+    const legacyComposing = new KeyboardEvent("keydown", { key: "Enter", bubbles: true });
+    Object.defineProperty(legacyComposing, "keyCode", { value: 229 });
+    imeSearch.dispatchEvent(legacyComposing);
+    await nextTick();
+    assert(state.open, "keyCode 229 Enter submitted a picker option");
+    imeSearch.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+    );
+    await nextTick();
+    assert(state.open, "composing Escape dismissed the picker");
+    imeSearch.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await nextTick();
+    assert(!host.querySelector(".mui-option-picker"), "non-composing Escape did not dismiss");
+    passed.push(
+      "close button retains native Enter activation and IME composition ignores Enter/Escape",
+    );
+
+    state.open = true;
     state.error = "model discovery failed";
     state.entries = [];
     await nextTick();

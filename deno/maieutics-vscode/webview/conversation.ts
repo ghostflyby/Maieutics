@@ -2,7 +2,7 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 import { observeState, viewStateCodec } from "../liveState.ts";
-import { createApp, h, markRaw, reactive } from "vue";
+import { createApp, h, markRaw, nextTick, reactive } from "vue";
 import messages from "../locales/en.json" with { type: "json" };
 import { localize } from "./localization.ts";
 // Browser-only build entry. The extension host imports only its own wire contract.
@@ -144,6 +144,7 @@ const state = reactive<ConversationAppState>({
   admissionUnknown: false,
   historyEnabled: false,
   managementEnabled: false,
+  pickerDismissSequence: 0,
   profileVisible: false,
   profileText: "Model",
   context: undefined,
@@ -537,6 +538,8 @@ async function handleViewCommand(command: ConversationViewCommand): Promise<void
   switch (command.kind) {
     case "selectModel": {
       const current = view;
+      dismissLocalPicker();
+      await nextTick();
       try {
         await management.profileQuickPick(current.signal);
       } catch (error) {
@@ -546,6 +549,8 @@ async function handleViewCommand(command: ConversationViewCommand): Promise<void
     }
     case "addContext": {
       const current = view;
+      dismissLocalPicker();
+      await nextTick();
       try {
         const selected = await session.contextQuickPick(current.signal);
         if (
@@ -589,6 +594,10 @@ async function handleViewCommand(command: ConversationViewCommand): Promise<void
       clickVisible("#checkpoints");
       return;
   }
+}
+
+function dismissLocalPicker(): void {
+  state.pickerDismissSequence = (state.pickerDismissSequence ?? 0) + 1;
 }
 
 async function applyContext(

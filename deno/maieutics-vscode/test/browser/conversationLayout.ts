@@ -123,6 +123,7 @@ export async function mountConversationAppFixture(): Promise<void> {
     admissionUnknown: false,
     historyEnabled: false,
     managementEnabled: false,
+    pickerDismissSequence: 0,
     profileVisible: true,
     profileText: "Model A",
     view: markRaw(view),
@@ -379,6 +380,23 @@ async function checkConversationApp(): Promise<string[]> {
       fixture.calls.filter((call) => call.method === "selectProfile").length,
       1,
       "Late profile discovery submitted a selection",
+    );
+
+    profile.click();
+    await frame();
+    await frame();
+    assert(doc.querySelector(".mui-option-picker"), "profile picker did not reopen");
+    fixture.state.pickerDismissSequence++;
+    await frame();
+    await frame();
+    assert(
+      !doc.querySelector(".mui-option-picker"),
+      "a competing surface did not dismiss the pending inline picker",
+    );
+    assertEquals(
+      fixture.calls.filter((call) => call.method === "selectProfile").length,
+      1,
+      "dismissing a pending inline picker applied a stale selection",
     );
 
     const addContext = requireElement<HTMLButtonElement>(doc, ".mui-add-context");

@@ -45,10 +45,14 @@ import { VfsScheme } from "./vfs.ts";
 import { parseSessionEntry } from "./vfsPaths.ts";
 import { QuickInputCoordinator } from "./quickInput.ts";
 import {
+  assertContextSkillAvailable,
   ComposerPickerRegistry,
   type ContextChoiceRecord,
+  discoverWithRetry,
   loadContextChoices,
   loadProfileChoices,
+  type PickerLocalizer,
+  refreshContextPrompt,
   validateContextChoice,
 } from "./composerPickers.ts";
 import {
@@ -450,7 +454,11 @@ export class ConversationPanel {
   private historyEnabled = false;
   private managementEnabled = false;
   private readonly composerPickers = new ComposerPickerRegistry();
-  private activeQuickPick: "profile" | "context" | undefined;
+  private activeQuickPick:
+    | { readonly kind: "profile" | "context"; readonly cancel: AbortController }
+    | undefined;
+  private readonly localizePicker: PickerLocalizer = (message, ...values) =>
+    vscode.l10n.t(message, ...values);
   private contextUsage: ContextUsage | undefined;
   private sessionUsage: UsageSummary | undefined;
   private composerUi: ComposerState = EmptyComposerState;
@@ -612,6 +620,7 @@ export class ConversationPanel {
   }
   private stop(): void {
     if (this.submissions > 0) this.admissionUnknown = true;
+    this.cancelActiveQuickPick();
     this.owner.abort();
     this.activeRunId = undefined;
     this.epoch = "";
@@ -621,7 +630,6 @@ export class ConversationPanel {
     this.historyEnabled = false;
     this.managementEnabled = false;
     this.composerPickers.clear();
-    this.activeQuickPick = undefined;
     this.composerUi = EmptyComposerState;
     this.contextChanged();
     if (this.presentation) {
@@ -943,9 +951,13 @@ export class ConversationPanel {
       this.admissionUnknown = false;
       return null;
     }
-    if (request.method === "contextOptions") return await this.contextChoices(client, signal);
+    if (request.method === "contextOptions") {
+      this.cancelActiveQuickPick();
+      return await this.contextChoices(client, signal);
+    }
     if (request.method === "selectContext") {
       return await this.selectContext(
+        client,
         text(params.operationId, 64),
         text(params.token, 64),
         signal,
@@ -964,7 +976,7 @@ export class ConversationPanel {
         throw new FrontendError(
           "structured_input_unavailable",
           400,
-          "Update the executable to select context.",
+          vscode.l10n.t(messages.contextPickerUnavailable),
         );
       }
       const prompt = readPromptChoice(params.prompt);
@@ -1081,7 +1093,10 @@ export class ConversationPanel {
     if (request.method === "continueTurn") {
       return await this.continueTurn(client, text(params.runId, 32), signal);
     }
-    if (request.method === "profileOptions") return await this.profileChoices(client, signal);
+    if (request.method === "profileOptions") {
+      this.cancelActiveQuickPick();
+      return await this.profileChoices(client, signal);
+    }
     if (request.method === "selectProfile") {
       await this.applyProfileChoice(
         client,
@@ -1453,7 +1468,7 @@ export class ConversationPanel {
       return {
         status: "unavailable",
         choices: [],
-        message: "Update the executable to use the model picker.",
+        message: vscode.l10n.t(messages.modelPickerUnavailable),
       };
     }
     return await loadProfileChoices(
@@ -1461,10 +1476,18 @@ export class ConversationPanel {
       this.sessionId,
       this.composerPickers,
       signal,
+      this.localizePicker,
       (profiles) => {
         this.profileCatalog = profiles;
       },
     );
+  }
+
+  private cancelActiveQuickPick(): void {
+    const active = this.activeQuickPick;
+    if (active === undefined) return;
+    this.activeQuickPick = undefined;
+    active.cancel.abort();
   }
 
   private async applyProfileChoice(
@@ -1477,7 +1500,7 @@ export class ConversationPanel {
       throw new FrontendError(
         "profile_unavailable",
         400,
-        "Update the executable to use the model picker.",
+        vscode.l10n.t(messages.modelPickerUnavailable),
       );
     }
     const record = this.composerPickers.consume("profile", operationId, token);
@@ -1489,7 +1512,7 @@ export class ConversationPanel {
         throw new FrontendError(
           "profile_unavailable",
           400,
-          "The selected model profile is no longer available.",
+          vscode.l10n.t(messages.profileGone),
         );
       }
     }
@@ -1497,7 +1520,7 @@ export class ConversationPanel {
       throw new FrontendError(
         "profile_unavailable",
         400,
-        "Update the executable to use the model picker.",
+        vscode.l10n.t(messages.modelPickerUnavailable),
       );
     }
     signal.throwIfAborted();
@@ -1509,44 +1532,44 @@ export class ConversationPanel {
     client: FrontendClient,
     signal: AbortSignal,
   ): Promise<void> {
-    if (!this.native || this.activeQuickPick !== undefined) return;
+    if (!this.native) return;
     const ui = this.native.quickInputs;
-    this.activeQuickPick = "profile";
+    this.cancelActiveQuickPick();
+    const active = { kind: "profile" as const, cancel: new AbortController() };
+    this.activeQuickPick = active;
     try {
-      const selection = this.selectionSignal(signal);
-      const result = await this.selection(
+      const selection = AbortSignal.any([
+        this.selectionSignal(signal),
+        active.cancel.signal,
+      ]);
+      const result = await discoverWithRetry(
+        () => this.selection(selection, () => this.profileChoices(client, selection)),
+        async (message) => {
+          const retry = vscode.l10n.t(messages.retry);
+          const action = await Promise.resolve(
+            vscode.window.showErrorMessage(message, retry),
+          ).catch(() => undefined);
+          return action === retry && !this.disposed && this.activeQuickPick === active;
+        },
         selection,
-        () => this.profileChoices(client, selection),
+        this.localizePicker,
       );
-      if (!result || selection.aborted) return;
+      if (!result || selection.aborted || result.status === "stale") return;
       if (result.status === "unavailable") {
         void Promise.resolve(
           vscode.window.showInformationMessage(
-            result.message ?? "Update the executable to use the model picker.",
+            result.message ?? vscode.l10n.t(messages.modelPickerUnavailable),
           ),
         ).catch(() => {});
-        return;
-      }
-      if (result.status === "error") {
-        void Promise.resolve(
-          vscode.window.showErrorMessage(
-            result.message ?? vscode.l10n.t("Could not load the available choices."),
-            "Retry",
-          ),
-        ).then((action) => {
-          if (action === "Retry" && !this.disposed) {
-            void this.profileQuickPick(client, this.owner.signal).catch((error) =>
-              this.log(`Model picker retry failed: ${String(error)}`)
-            );
-          }
-        }).catch(() => {});
         return;
       }
       if (!result.operationId) return;
       const items = result.choices.map((choice) => ({
         label: choice.label,
-        description: [choice.current ? vscode.l10n.t("Current") : "", choice.description]
-          .filter(Boolean).join(" · ") || undefined,
+        description: [
+          choice.current ? vscode.l10n.t(messages.currentChoice) : "",
+          choice.description,
+        ].filter(Boolean).join(" · ") || undefined,
         detail: choice.detail,
         token: choice.token,
       }));
@@ -1554,9 +1577,14 @@ export class ConversationPanel {
         ui.pick(
           items,
           {
-            title: vscode.l10n.t("Model for the next turn"),
+            title: vscode.l10n.t(messages.modelPickerTitle),
             ...(result.currentLabel
-              ? { placeHolder: vscode.l10n.t("Current: {0}", result.currentLabel) }
+              ? {
+                placeHolder: vscode.l10n.t(
+                  messages.currentProfile,
+                  result.currentLabel,
+                ),
+              }
               : {}),
           },
           undefined,
@@ -1570,7 +1598,7 @@ export class ConversationPanel {
         this.owner.signal,
       );
     } finally {
-      if (this.activeQuickPick === "profile") this.activeQuickPick = undefined;
+      if (this.activeQuickPick === active) this.activeQuickPick = undefined;
     }
   }
 
@@ -1727,13 +1755,19 @@ export class ConversationPanel {
       return {
         status: "unavailable",
         choices: [],
-        message: "Update the executable to select context.",
+        message: vscode.l10n.t(messages.contextPickerUnavailable),
       };
     }
-    return await loadContextChoices(client, this.composerPickers, signal);
+    return await loadContextChoices(
+      client,
+      this.composerPickers,
+      signal,
+      this.localizePicker,
+    );
   }
 
   private async applyContextChoice(
+    client: FrontendClient,
     record: ContextChoiceRecord,
     signal: AbortSignal,
   ): Promise<ContextChoice | undefined> {
@@ -1741,35 +1775,46 @@ export class ConversationPanel {
       const files = await vscode.window.showOpenDialog({
         canSelectMany: false,
         canSelectFolders: false,
-        title: vscode.l10n.t("Add context"),
+        title: vscode.l10n.t(messages.addContext),
       });
       if (signal.aborted || !files?.[0]) return undefined;
       if (!this.structured) {
         throw new FrontendError(
           "structured_input_unavailable",
           400,
-          "Update the executable to select context.",
+          vscode.l10n.t(messages.contextPickerUnavailable),
         );
       }
-      if (this.files.size >= 64) throw new Error("Too many pending files.");
+      if (this.files.size >= 64) {
+        throw new Error(vscode.l10n.t(messages.tooManyFiles));
+      }
       const handle = randomUUID();
       this.files.set(handle, files[0]);
       return { kind: "file", handle, name: files[0].path.split("/").pop() ?? "file" };
     }
     let chosen: InputContext;
     if (record.kind === "skill") {
+      await assertContextSkillAvailable(client, record.name, signal, this.localizePicker);
+      if (signal.aborted) return undefined;
       chosen = { kind: "skill", name: record.name };
     } else {
       if (!this.native) {
         throw new FrontendError(
           "structured_input_unavailable",
           400,
-          "Update the executable to select context.",
+          vscode.l10n.t(messages.contextPickerUnavailable),
         );
       }
+      const prompt = await refreshContextPrompt(
+        client,
+        record.prompt,
+        signal,
+        this.localizePicker,
+      );
+      if (signal.aborted) return undefined;
       const selected = await this.collectPromptArguments(
         this.native.quickInputs,
-        record.prompt,
+        prompt,
         signal,
       );
       if (!selected || signal.aborted) return undefined;
@@ -1780,13 +1825,14 @@ export class ConversationPanel {
       throw new FrontendError(
         "structured_input_unavailable",
         400,
-        "Update the executable to select context.",
+        vscode.l10n.t(messages.contextPickerUnavailable),
       );
     }
-    return validateContextChoice(chosen);
+    return validateContextChoice(chosen, this.localizePicker);
   }
 
   private async selectContext(
+    client: FrontendClient,
     operationId: string,
     token: string,
     signal: AbortSignal,
@@ -1795,56 +1841,54 @@ export class ConversationPanel {
       throw new FrontendError(
         "structured_input_unavailable",
         400,
-        "Update the executable to select context.",
+        vscode.l10n.t(messages.contextPickerUnavailable),
       );
     }
     signal.throwIfAborted();
     const record = this.composerPickers.consume("context", operationId, token);
     if (!record || record.kind === "profile") return undefined;
     const interaction = this.selectionSignal(signal);
-    return await this.applyContextChoice(record, interaction);
+    return await this.applyContextChoice(client, record, interaction);
   }
 
   private async contextQuickPick(
     client: FrontendClient,
     signal: AbortSignal,
   ): Promise<ContextChoice | undefined> {
-    if (!this.native || this.activeQuickPick !== undefined) return undefined;
+    if (!this.native) return undefined;
     const ui = this.native.quickInputs;
-    this.activeQuickPick = "context";
+    this.cancelActiveQuickPick();
+    const active = { kind: "context" as const, cancel: new AbortController() };
+    this.activeQuickPick = active;
     try {
-      const selection = this.selectionSignal(signal);
-      const result = await this.selection(
+      const selection = AbortSignal.any([
+        this.selectionSignal(signal),
+        active.cancel.signal,
+      ]);
+      const result = await discoverWithRetry(
+        () => this.selection(selection, () => this.contextChoices(client, selection)),
+        async (message) => {
+          const retry = vscode.l10n.t(messages.retry);
+          const action = await Promise.resolve(
+            vscode.window.showErrorMessage(message, retry),
+          ).catch(() => undefined);
+          return action === retry && !this.disposed && this.activeQuickPick === active;
+        },
         selection,
-        () => this.contextChoices(client, selection),
+        this.localizePicker,
       );
-      if (!result || selection.aborted) return undefined;
+      if (!result || selection.aborted || result.status === "stale") return undefined;
       if (result.status === "unavailable") {
         void Promise.resolve(
           vscode.window.showInformationMessage(
-            result.message ?? "Update the executable to select context.",
+            result.message ?? vscode.l10n.t(messages.contextPickerUnavailable),
           ),
         ).catch(() => {});
         return undefined;
       }
-      if (result.status === "error") {
-        void Promise.resolve(
-          vscode.window.showErrorMessage(
-            result.message ?? vscode.l10n.t("Could not load the available choices."),
-            "Retry",
-          ),
-        ).then((action) => {
-          if (action === "Retry" && !this.disposed) {
-            void this.contextQuickPick(client, this.owner.signal).catch((error) =>
-              this.log(`Context picker retry failed: ${String(error)}`)
-            );
-          }
-        }).catch(() => {});
-        return undefined;
-      }
       if (!result.operationId) return undefined;
       const items = result.choices.map((choice) => ({
-        label: choice.kind === "file" ? vscode.l10n.t("Select a file…") : choice.label,
+        label: choice.kind === "file" ? vscode.l10n.t(messages.selectFile) : choice.label,
         description: choice.description,
         detail: choice.detail,
         token: choice.token,
@@ -1853,7 +1897,7 @@ export class ConversationPanel {
         ui.pick(
           items,
           {
-            title: vscode.l10n.t("Add context"),
+            title: vscode.l10n.t(messages.addContext),
             matchOnDescription: true,
             matchOnDetail: true,
           },
@@ -1862,12 +1906,13 @@ export class ConversationPanel {
         ));
       if (!selected) return undefined;
       return await this.selectContext(
+        client,
         result.operationId,
         selected.token,
         this.owner.signal,
       );
     } finally {
-      if (this.activeQuickPick === "context") this.activeQuickPick = undefined;
+      if (this.activeQuickPick === active) this.activeQuickPick = undefined;
     }
   }
 
@@ -1885,7 +1930,9 @@ export class ConversationPanel {
             prompt: argument.description ?? argument.name,
             placeHolder: `${argument.name}${argument.required ? " (required)" : " (optional)"}`,
             validateInput: (value) =>
-              argument.required && !value ? "This argument is required." : undefined,
+              argument.required && !value
+                ? vscode.l10n.t(messages.promptArgumentRequired)
+                : undefined,
           },
           undefined,
           { signal },

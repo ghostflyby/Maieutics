@@ -14,7 +14,10 @@ import {
   formatModelProfileDisplay,
   resolveDefaultModelProfileLabel,
 } from "../maieutics-frontend/frontendProtocol.ts";
+import messages from "./locales/en.json" with { type: "json" };
 import { FrontendError } from "./protocol.ts";
+
+export type PickerLocalizer = (message: string, ...values: readonly (string | number)[]) => string;
 
 export type ProfileChoiceRecord = {
   readonly kind: "profile";
@@ -39,24 +42,41 @@ interface PickerOperation {
 }
 
 export class ComposerPickerRegistry {
+  private readonly generations: Record<ComposerPickerKind, number> = { profile: 0, context: 0 };
   private readonly operations: Partial<Record<ComposerPickerKind, PickerOperation>> = {};
 
   constructor(private readonly nextToken: () => string = () => crypto.randomUUID()) {}
 
+  begin(kind: ComposerPickerKind): number {
+    this.generations.profile++;
+    this.generations.context++;
+    delete this.operations.profile;
+    delete this.operations.context;
+    return this.generations[kind];
+  }
+
   invalidate(kind: ComposerPickerKind): void {
-    delete this.operations[kind];
+    this.begin(kind);
   }
 
   clear(): void {
-    this.invalidate("profile");
-    this.invalidate("context");
+    this.generations.profile++;
+    this.generations.context++;
+    delete this.operations.profile;
+    delete this.operations.context;
+  }
+
+  isCurrent(kind: ComposerPickerKind, generation: number): boolean {
+    return this.generations[kind] === generation;
   }
 
   open(
     kind: ComposerPickerKind,
+    generation: number,
     pending: readonly PendingChoice[],
-  ): { operationId: string; choices: ComposerPickerOption[] } {
-    this.invalidate(kind);
+  ): { operationId: string; choices: ComposerPickerOption[] } | undefined {
+    if (!this.isCurrent(kind, generation)) return undefined;
+    delete this.operations[kind];
     const operationId = this.nextToken();
     const tokens = new Map<string, PickerChoiceRecord>();
     const choices = pending.map(({ record, option }) => {
@@ -85,21 +105,15 @@ export class ComposerPickerRegistry {
   }
 }
 
-function errorMessage(error: unknown): string {
-  const message = error instanceof Error && error.message
-    ? error.message
-    : "Could not load the available choices.";
-  return message.slice(0, 512);
-}
-
 export async function loadProfileChoices(
   client: FrontendClient,
   sessionId: string,
   registry: ComposerPickerRegistry,
   signal: AbortSignal,
+  localize: PickerLocalizer,
   onProfiles?: (profiles: Awaited<ReturnType<FrontendClient["profiles"]>>) => void,
 ): Promise<ComposerPickerChoices> {
-  registry.invalidate("profile");
+  const generation = registry.begin("profile");
   try {
     const [profiles, current] = await Promise.all([
       client.profiles(signal, { discover: true }),
@@ -113,7 +127,9 @@ export async function loadProfileChoices(
         record: { kind: "profile", profileId: null },
         option: {
           kind: "profile",
-          label: defaultLabel ? `Follow default · ${defaultLabel}` : "Follow default",
+          label: defaultLabel
+            ? localize(messages.followDefaultWith, defaultLabel)
+            : localize(messages.followDefault),
           current: current.overrideProfileId == null,
         },
       },
@@ -132,7 +148,9 @@ export async function loadProfileChoices(
       }),
     ];
     const currentOption = pending.find(({ option }) => option.current === true);
-    const { operationId, choices } = registry.open("profile", pending);
+    const opened = registry.open("profile", generation, pending);
+    if (!opened) return { status: "stale", choices: [] };
+    const { operationId, choices } = opened;
     return {
       status: "ready",
       operationId,
@@ -141,7 +159,8 @@ export async function loadProfileChoices(
     };
   } catch (error) {
     signal.throwIfAborted();
-    return { status: "error", choices: [], message: errorMessage(error) };
+    if (!registry.isCurrent("profile", generation)) return { status: "stale", choices: [] };
+    return { status: "error", choices: [], message: errorMessage(error, localize) };
   }
 }
 
@@ -149,8 +168,9 @@ export async function loadContextChoices(
   client: FrontendClient,
   registry: ComposerPickerRegistry,
   signal: AbortSignal,
+  localize: PickerLocalizer,
 ): Promise<ComposerPickerChoices> {
-  registry.invalidate("context");
+  const generation = registry.begin("context");
   try {
     const [skills, prompts] = await Promise.all([
       client.skills(signal),
@@ -160,7 +180,7 @@ export async function loadContextChoices(
     const pending: PendingChoice[] = [
       {
         record: { kind: "file" },
-        option: { kind: "file", label: "Select a file…" },
+        option: { kind: "file", label: localize(messages.selectFile) },
       },
       ...skills.skills.map((skill): PendingChoice => ({
         record: { kind: "skill", name: skill.name },
@@ -182,15 +202,71 @@ export async function loadContextChoices(
         },
       })),
     ];
-    const { operationId, choices } = registry.open("context", pending);
+    const opened = registry.open("context", generation, pending);
+    if (!opened) return { status: "stale", choices: [] };
+    const { operationId, choices } = opened;
     return { status: "ready", operationId, choices };
   } catch (error) {
     signal.throwIfAborted();
-    return { status: "error", choices: [], message: errorMessage(error) };
+    if (!registry.isCurrent("context", generation)) return { status: "stale", choices: [] };
+    return { status: "error", choices: [], message: errorMessage(error, localize) };
   }
 }
 
-export function validateContextChoice(value: InputContext): InputContext {
+function errorMessage(error: unknown, localize: PickerLocalizer): string {
+  const message = error instanceof Error && error.message
+    ? error.message
+    : localize(messages.loadChoicesFailed);
+  return message.slice(0, 512);
+}
+
+export async function discoverWithRetry(
+  discover: () => Promise<ComposerPickerChoices | undefined>,
+  askRetry: (message: string) => Promise<boolean>,
+  signal: AbortSignal,
+  localize: PickerLocalizer,
+): Promise<ComposerPickerChoices | undefined> {
+  while (true) {
+    const result = await discover();
+    if (!result || signal.aborted) return undefined;
+    if (result.status !== "error") return result;
+    const retry = await askRetry(result.message ?? localize(messages.loadChoicesFailed));
+    if (!retry || signal.aborted) return undefined;
+  }
+}
+
+export async function assertContextSkillAvailable(
+  client: FrontendClient,
+  name: string,
+  signal: AbortSignal,
+  localize: PickerLocalizer,
+): Promise<void> {
+  const { skills } = await client.skills(signal);
+  if (!skills.some((skill) => skill.name === name)) {
+    throw new FrontendError("invalid_request", 400, localize(messages.contextGone));
+  }
+}
+
+export async function refreshContextPrompt(
+  client: FrontendClient,
+  prompt: PromptChoice,
+  signal: AbortSignal,
+  localize: PickerLocalizer,
+): Promise<PromptChoice> {
+  const { prompts } = await client.prompts(signal);
+  const current = prompts.find((item) =>
+    item.referencable && item.serverId === prompt.serverId && item.name === prompt.name
+  );
+  if (!current) {
+    throw new FrontendError("invalid_request", 400, localize(messages.contextGone));
+  }
+  return current;
+}
+
+export function validateContextChoice(
+  value: InputContext,
+  localize: PickerLocalizer,
+): InputContext {
   try {
     const context = readStructuredInput({ text: "", context: [value] }).context?.[0];
     if (context !== undefined) return context;
@@ -200,6 +276,6 @@ export function validateContextChoice(value: InputContext): InputContext {
   throw new FrontendError(
     "invalid_request",
     400,
-    "The selected context is no longer valid.",
+    localize(messages.contextInvalid),
   );
 }

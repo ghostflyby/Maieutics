@@ -2,7 +2,7 @@
 
 ## Scope and dependency
 
-Use the [conversation commands](archive/vscode-conversation-commands.md) to share model and
+Use the [conversation commands](vscode-conversation-commands.md) to share model and
 context operations across two entry points. The initiating action selects the surface.
 
 | Entry                                                         | Selection surface              |

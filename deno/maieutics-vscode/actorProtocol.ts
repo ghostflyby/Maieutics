@@ -97,7 +97,7 @@ export interface ComposerPickerOption {
 
 /** Discovery outcome shared by the anchored Webview list and the native QuickPick. */
 export interface ComposerPickerChoices {
-  readonly status: "ready" | "unavailable" | "error";
+  readonly status: "ready" | "unavailable" | "error" | "stale";
   readonly operationId?: string;
   readonly choices: readonly ComposerPickerOption[];
   readonly currentLabel?: string;

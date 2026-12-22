@@ -23,6 +23,7 @@ export interface ConversationAppState {
   admissionUnknown: boolean;
   historyEnabled: boolean;
   managementEnabled: boolean;
+  pickerDismissSequence: number;
   profileVisible: boolean;
   profileText: string;
   context?: import("../../maieutics-frontend/frontendProtocol.ts").ContextUsage;

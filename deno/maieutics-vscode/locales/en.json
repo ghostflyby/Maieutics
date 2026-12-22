@@ -35,5 +35,21 @@
   "cancelDelivery": "View cancellation delivery failed",
   "processApprovalPrompt": "Allow this command to run outside the process sandbox?",
   "processApprovalAccept": "Run outside sandbox once",
-  "processApprovalDetailsUnavailable": "The full command details could not be displayed."
+  "processApprovalDetailsUnavailable": "The full command details could not be displayed.",
+  "addContext": "Add context",
+  "selectFile": "Select a file…",
+  "retry": "Retry",
+  "modelPickerTitle": "Model for the next turn",
+  "currentChoice": "Current",
+  "currentProfile": "Current: {0}",
+  "loadChoicesFailed": "Could not load the available choices.",
+  "followDefault": "Follow default",
+  "followDefaultWith": "Follow default · {0}",
+  "modelPickerUnavailable": "Update the executable to use the model picker.",
+  "contextPickerUnavailable": "Update the executable to select context.",
+  "profileGone": "The selected model profile is no longer available.",
+  "contextInvalid": "The selected context is no longer valid.",
+  "contextGone": "The selected context is no longer available.",
+  "promptArgumentRequired": "This argument is required.",
+  "tooManyFiles": "Too many pending files."
 }

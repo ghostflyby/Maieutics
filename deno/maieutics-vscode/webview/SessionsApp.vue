@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import {
   type ActionMenuItem,
   type ConversationLocalizer,
@@ -11,7 +11,9 @@ import {
   UiButton,
 } from "../../maieutics-ui/mod.ts";
 import messages from "../locales/en.json" with { type: "json" };
-import type { SessionsSnapshot } from "../sessionsProtocol.ts";
+import { orderWithLineage } from "../sessionGroups.ts";
+import type { SessionsSnapshot, SessionsStatus } from "../sessionsProtocol.ts";
+import SidebarSelector from "./SidebarSelector.vue";
 
 const props = defineProps<{
   state: SessionsSnapshot;
@@ -21,9 +23,9 @@ const props = defineProps<{
   onToggleGroup: (key: string, expanded: boolean) => void;
   onNew: () => void;
   onSelect: (id: string, stored: boolean) => void;
-  onToggleCurrentOnly: () => void;
-  includeArchived: boolean;
-  onToggleArchived: () => void;
+  onSetScope: (scope: string) => void;
+  onSetStatus: (status: SessionsStatus) => void;
+  onClearFilters: () => void;
   onRefresh: () => void;
   onOpenTasks: () => void;
   onOpenPlugins: () => void;
@@ -69,6 +71,31 @@ const handleMenuAction = (item: SessionExplorerItem, actionId: string) => {
 };
 
 const needle = computed(() => props.filter.trim().toLowerCase());
+const showScope = computed(() =>
+  props.state.workspaceId !== undefined && props.state.workspaceOwnershipSupported !== false
+);
+const scopeLabel = computed(() =>
+  props.state.scopeOptions.find((option) => option.id === props.state.scope)?.label ??
+    props.state.scope
+);
+const statusOptions = computed(() => [
+  { id: "active", label: localize(messages.sidebarStatusActive) },
+  { id: "archived", label: localize(messages.sidebarArchived) },
+  { id: "all", label: localize(messages.sidebarStatusAll) },
+]);
+const statusLabel = computed(() => {
+  if (props.state.status === "active") return localize(messages.sidebarStatusActive);
+  if (props.state.status === "archived") return localize(messages.sidebarArchived);
+  return localize(messages.sidebarStatusAll);
+});
+const filtersActive = computed(() =>
+  needle.value.length > 0 || props.state.status !== "active" || props.state.scope !== "all"
+);
+const emptyText = computed(() => {
+  if (needle.value.length > 0) return localize(messages.sidebarNoMatches);
+  if (filtersActive.value) return localize(messages.sidebarNoFilteredSessions);
+  return localize(messages.sidebarNoSessions);
+});
 
 const itemStoredMap = computed(() => {
   const map = new Map<string, boolean>();
@@ -81,15 +108,25 @@ const itemStoredMap = computed(() => {
 const groups = computed<SessionExplorerGroup[]>(() => {
   const query = needle.value;
   return props.state.groups.flatMap((group) => {
-    const groupMatches = !query ||
-      `${group.label} ${group.tooltip}`.toLowerCase().includes(query);
-    const matchingItems = query && !groupMatches
-      ? group.items.filter((item) =>
-        `${item.title} ${item.subtitle} ${item.tooltip} ${item.id}`.toLowerCase().includes(query)
-      )
-      : group.items;
-    if (query && matchingItems.length === 0) return [];
-    const items: SessionExplorerItem[] = matchingItems.map((item) => ({
+    const matchingItems = !query
+      ? group.items
+      : group.items.filter((item) =>
+        item.title.toLowerCase().includes(query) || item.id.toLowerCase().includes(query)
+      );
+    if (matchingItems.length === 0) return [];
+    const byId = new Map(matchingItems.map((item) => [item.id, item]));
+    const ordered = orderWithLineage(
+      matchingItems.map((item) => ({
+        ...item,
+        turns: 0,
+        lastActivityAt: item.sortKey ?? "",
+      })),
+      props.state.sortBy,
+    ).flatMap((entry) => {
+      const item = byId.get(entry.id);
+      return item ? [item] : [];
+    });
+    const items: SessionExplorerItem[] = ordered.map((item) => ({
       id: item.id,
       title: item.title,
       subtitle: item.subtitle,
@@ -111,33 +148,15 @@ const groups = computed<SessionExplorerGroup[]>(() => {
       label: group.label,
       tooltip: group.tooltip,
       count: items.length,
-      collapsible: true,
-      defaultExpanded: group.current || Boolean(query),
+      collapsible: group.label.length > 0,
+      defaultExpanded: group.defaultExpanded,
       current: group.current,
       items,
     }];
   });
 });
 
-const searchCollapsed = ref<ReadonlySet<string>>(new Set());
-
-watch(needle, () => {
-  searchCollapsed.value = new Set();
-});
-
-const effectiveCollapsed = computed<ReadonlySet<string> | undefined>(() => {
-  if (needle.value) return searchCollapsed.value;
-  return props.collapsed;
-});
-
 const handleToggleGroup = (key: string, expanded: boolean) => {
-  if (needle.value) {
-    const next = new Set(searchCollapsed.value);
-    if (expanded) next.delete(key);
-    else next.add(key);
-    searchCollapsed.value = next;
-    return;
-  }
   props.onToggleGroup(key, expanded);
 };
 
@@ -151,13 +170,11 @@ const handleSelect = (item: SessionExplorerItem) => {
     class="vscode-sessions"
     :aria-label="localize(messages.sidebarSessions)"
     :groups="groups"
-    :create-label="localize(messages.sidebarNewSession)"
     :searchable="true"
     :filter="filter"
     :search-label="localize(messages.sidebarSearchLabel)"
     :search-placeholder="localize(messages.sidebarSearchPlaceholder)"
-    :collapsed-keys="effectiveCollapsed"
-    @create="onNew"
+    :collapsed-keys="collapsed"
     @select="handleSelect"
     @update:filter="onFilter"
     @toggle-group="handleToggleGroup"
@@ -169,25 +186,23 @@ const handleSelect = (item: SessionExplorerItem) => {
         role="note"
       >{{ localize(messages.workspaceScopeUnavailable) }}</div>
       <div class="vscode-sidebar-filters">
-        <UiButton
-          v-if="state.workspaceId && state.workspaceOwnershipSupported !== false"
-          variant="composer"
+        <SidebarSelector
+          v-if="showScope"
+          :label="localize(messages.sidebarScopeLabel)"
+          :value="state.scope"
+          :value-label="scopeLabel"
+          :options="state.scopeOptions"
           icon="filter"
-          class="vscode-filter-pill"
-          :aria-pressed="state.currentOnly"
-          :data-active="state.currentOnly ? 'true' : undefined"
-          @click="onToggleCurrentOnly"
-        ><span class="vscode-filter-label">{{
-          localize(messages.sidebarCurrentWorkspace)
-        }}</span></UiButton>
-        <UiButton
-          variant="composer"
+          @select="onSetScope"
+        />
+        <SidebarSelector
+          :label="localize(messages.sidebarStatusLabel)"
+          :value="state.status"
+          :value-label="statusLabel"
+          :options="statusOptions"
           icon="archive"
-          class="vscode-filter-pill"
-          :aria-pressed="includeArchived"
-          :data-active="includeArchived ? 'true' : undefined"
-          @click="onToggleArchived"
-        ><span class="vscode-filter-label">{{ localize(messages.sidebarArchived) }}</span></UiButton>
+          @select="onSetStatus"
+        />
       </div>
       <div v-if="state.error && groups.length > 0" class="vscode-sidebar-alert" role="alert">
         <span class="vscode-sidebar-error">{{ state.error }}</span>
@@ -217,11 +232,12 @@ const handleSelect = (item: SessionExplorerItem) => {
         }}</UiButton>
       </template>
       <template v-else>
-        <span>{{
-          filter.trim()
-            ? localize(messages.sidebarNoMatches)
-            : localize(messages.sidebarNoSessions)
-        }}</span>
+        <span>{{ emptyText }}</span>
+        <UiButton
+          v-if="filtersActive"
+          variant="ghost"
+          @click="onClearFilters"
+        >{{ localize(messages.sidebarClearFilters) }}</UiButton>
       </template>
     </template>
     <template #footer>

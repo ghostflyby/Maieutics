@@ -14,6 +14,8 @@ import ConversationApp from "../../webview/ConversationApp.vue";
 import type { ConversationAppState, ConversationPickerActions } from "../../webview/contracts.ts";
 import {
   runSidebarConformance,
+  runSidebarLineageConformance,
+  runSidebarResultsConformance,
   runSingleFilterConformance,
   runUnsupportedScopeConformance,
 } from "./sidebarLayout.ts";
@@ -574,6 +576,8 @@ export async function runBrowserConformance(): Promise<string[]> {
       "inactive conversation controls dim without changing message content and restore keyboard emphasis",
       ...await checkConversationApp(),
       ...await runSidebarConformance(),
+      ...await runSidebarResultsConformance(),
+      ...await runSidebarLineageConformance(),
       ...await runSingleFilterConformance(),
       ...await runUnsupportedScopeConformance(),
     ];

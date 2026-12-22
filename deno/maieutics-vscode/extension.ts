@@ -26,6 +26,8 @@ import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.t
 import { SessionSynchronizer } from "./sessionSync.ts";
 import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import { MaieuticsSessionsViewProvider, type SidebarEnvironment } from "./sessionsView.ts";
+import { resolveSessionPreferences } from "./sessionPreferences.ts";
+import { isSessionsScopeId, isSessionsStatus, type SessionsStatus } from "./sessionsProtocol.ts";
 import { editorWorkspaceAssociation, type WorkspaceAssociation } from "./workspaceIdentity.ts";
 import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPicks.ts";
 import { type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
@@ -50,10 +52,12 @@ import messages from "./locales/en.json" with { type: "json" };
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
-/** Workspace-state key for the current-workspace-only tree filter. */
-const CurrentOnlyStateKey = "maieutics.currentOnlySessions";
-/** Workspace-state key for listing archived sessions in the tree. */
-const ArchivedStateKey = "maieutics.archivedSessions";
+const LegacyCurrentOnlyStateKey = "maieutics.currentOnlySessions";
+const LegacyArchivedStateKey = "maieutics.archivedSessions";
+const ScopeStateKey = "maieutics.sessions.scope";
+const StatusStateKey = "maieutics.sessions.status";
+const GroupByStateKey = "maieutics.sessions.groupBy";
+const SortByStateKey = "maieutics.sessions.sortBy";
 
 let output: vscode.OutputChannel | undefined;
 let connection: Connection | undefined;
@@ -73,8 +77,10 @@ let refreshSessionsView: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
   workspaceOwnershipSupported: true,
   caseInsensitive: false,
-  currentOnly: false,
-  includeArchived: false,
+  scope: "all",
+  status: "active",
+  groupBy: "auto",
+  sortBy: "lastActivity",
 };
 
 function caseInsensitivePaths(): boolean {
@@ -94,6 +100,28 @@ function refreshEditorWorkspace(): void {
   treeEnvironment.workspaceId = workspace?.id;
   treeEnvironment.workspaceLabel = workspace?.label;
   updateWorkspaceScopeContext();
+}
+
+function applySessionPreferences(context: vscode.ExtensionContext): void {
+  const settings = vscode.workspace.getConfiguration("maieutics");
+  const preferences = resolveSessionPreferences({
+    scope: settings.get("sessions.defaultScope"),
+    status: settings.get("sessions.defaultStatus"),
+    groupBy: settings.get("sessions.defaultGroupBy"),
+    sortBy: settings.get("sessions.defaultSortBy"),
+  }, {
+    scope: context.workspaceState.get(ScopeStateKey),
+    status: context.workspaceState.get(StatusStateKey),
+    groupBy: context.workspaceState.get(GroupByStateKey),
+    sortBy: context.workspaceState.get(SortByStateKey),
+  }, {
+    currentOnly: context.workspaceState.get<boolean>(LegacyCurrentOnlyStateKey),
+    includeArchived: context.workspaceState.get<boolean>(LegacyArchivedStateKey),
+  });
+  treeEnvironment.scope = preferences.scope;
+  treeEnvironment.status = preferences.status;
+  treeEnvironment.groupBy = preferences.groupBy;
+  treeEnvironment.sortBy = preferences.sortBy;
 }
 
 function updateWorkspaceScopeContext(): void {
@@ -219,15 +247,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
 
-  treeEnvironment.currentOnly = context.workspaceState.get(CurrentOnlyStateKey, false);
-  treeEnvironment.includeArchived = context.workspaceState.get(ArchivedStateKey, false);
+  applySessionPreferences(context);
   refreshEditorWorkspace();
-  // Reflect the persisted filter in `when` clauses from the start.
-  void vscode.commands.executeCommand(
-    "setContext",
-    "maieutics.currentOnly",
-    treeEnvironment.currentOnly,
-  );
   const treeProvider = new MaieuticsSessionsViewProvider(
     context.extensionUri,
     clientOf,
@@ -243,8 +264,52 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerWebviewViewProvider("maieutics.sessions", treeProvider),
   );
   refreshSessionsView = () => treeProvider.refreshFromCache();
+  const persistSessionChoice = async (key: string, value: string): Promise<void> => {
+    await context.workspaceState.update(key, value);
+    applySessionPreferences(context);
+    treeProvider.refreshFromCache();
+  };
+  const applySessionChoice = (key: string, value: string): void => {
+    void persistSessionChoice(key, value).catch((error) => {
+      output?.appendLine(`Session view preference could not persist: ${String(error)}`);
+    });
+  };
   context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration("maieutics.sessions")) return;
+      applySessionPreferences(context);
+      treeProvider.refreshFromCache();
+    }),
     vscode.commands.registerCommand("maieutics.refreshSessions", () => treeProvider.refresh()),
+    vscode.commands.registerCommand("maieutics.setSessionScope", (scope: string) => {
+      if (!isSessionsScopeId(scope)) return;
+      if (
+        scope === "current" &&
+        (treeEnvironment.workspaceId === undefined ||
+          !treeEnvironment.workspaceOwnershipSupported)
+      ) {
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t(messages.workspaceScopeUnavailableNotice),
+        );
+        return;
+      }
+      applySessionChoice(ScopeStateKey, scope);
+    }),
+    vscode.commands.registerCommand("maieutics.setSessionStatus", (status: SessionsStatus) => {
+      if (!isSessionsStatus(status)) return;
+      applySessionChoice(StatusStateKey, status);
+    }),
+    vscode.commands.registerCommand("maieutics.clearSessionFilters", () => {
+      void Promise.all([
+        context.workspaceState.update(ScopeStateKey, "all"),
+        context.workspaceState.update(StatusStateKey, "active"),
+      ]).then(() => {
+        applySessionPreferences(context);
+        treeProvider.refreshFromCache();
+      }, (error) => {
+        output?.appendLine(`Session filters could not be cleared: ${String(error)}`);
+      });
+    }),
     vscode.commands.registerCommand("maieutics.toggleCurrentWorkspaceFilter", () => {
       if (
         treeEnvironment.workspaceId === undefined ||
@@ -255,14 +320,55 @@ export function activate(context: vscode.ExtensionContext): void {
         );
         return;
       }
-      treeEnvironment.currentOnly = !treeEnvironment.currentOnly;
-      void context.workspaceState.update(CurrentOnlyStateKey, treeEnvironment.currentOnly);
-      void vscode.commands.executeCommand(
-        "setContext",
-        "maieutics.currentOnly",
-        treeEnvironment.currentOnly,
-      );
-      treeProvider.refreshFromCache();
+      applySessionChoice(ScopeStateKey, treeEnvironment.scope === "current" ? "all" : "current");
+    }),
+    vscode.commands.registerCommand("maieutics.groupSessionsBy", async () => {
+      const current = treeProvider.currentGroupBy();
+      const currentLabel = vscode.l10n.t(messages.sidebarCurrentChoice);
+      const choices: (vscode.QuickPickItem & { id: "time" | "workspace" | "none" })[] = [
+        {
+          label: vscode.l10n.t(messages.sidebarGroupTime),
+          id: "time",
+          description: current === "time" ? currentLabel : undefined,
+        },
+        {
+          label: vscode.l10n.t(messages.sidebarGroupWorkspace),
+          id: "workspace",
+          description: current === "workspace" ? currentLabel : undefined,
+        },
+        {
+          label: vscode.l10n.t(messages.sidebarGroupNone),
+          id: "none",
+          description: current === "none" ? currentLabel : undefined,
+        },
+      ];
+      const choice = await quickInputs.pick(choices, {
+        title: vscode.l10n.t(messages.sidebarGroupBy),
+      });
+      if (choice === undefined) return;
+      applySessionChoice(GroupByStateKey, choice.id);
+    }),
+    vscode.commands.registerCommand("maieutics.sortSessionsBy", async () => {
+      const currentLabel = vscode.l10n.t(messages.sidebarCurrentChoice);
+      const choices: (vscode.QuickPickItem & { id: "lastActivity" | "createdAt" })[] = [
+        {
+          label: vscode.l10n.t(messages.sidebarSortLastActivity),
+          id: "lastActivity",
+          description: treeEnvironment.sortBy === "lastActivity" ? currentLabel : undefined,
+        },
+      ];
+      if (treeProvider.creationTimeAvailable()) {
+        choices.push({
+          label: vscode.l10n.t(messages.sidebarSortCreatedAt),
+          id: "createdAt",
+          description: treeEnvironment.sortBy === "createdAt" ? currentLabel : undefined,
+        });
+      }
+      const choice = await quickInputs.pick(choices, {
+        title: vscode.l10n.t(messages.sidebarSortBy),
+      });
+      if (choice === undefined) return;
+      applySessionChoice(SortByStateKey, choice.id);
     }),
   );
 
@@ -286,11 +392,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     vscode.commands.registerCommand("maieutics.toggleArchivedSessions", () => {
-      treeEnvironment.includeArchived = !treeEnvironment.includeArchived;
-      void context.workspaceState.update(ArchivedStateKey, treeEnvironment.includeArchived)
-        .then(() => treeProvider.refreshFromCache(), (error) => {
-          output?.appendLine(`Archived-session filter could not persist: ${String(error)}`);
-        });
+      applySessionChoice(
+        StatusStateKey,
+        treeEnvironment.status === "active" ? "all" : "active",
+      );
     }),
     vscode.commands.registerCommand("maieutics.newSession", async () => {
       const client = await clientOf();
@@ -1477,7 +1582,7 @@ function pickDescription(session: SessionLike): string {
 async function syncSessions(): Promise<void> {
   const synchronizer = sessionSynchronizer;
   if (!synchronizer) throw new Error("Session synchronization is not ready");
-  await synchronizer.sync(treeEnvironment.includeArchived);
+  await synchronizer.sync(treeEnvironment.status !== "active");
   refreshSessionsView?.();
 }
 

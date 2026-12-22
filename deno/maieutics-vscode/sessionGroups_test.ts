@@ -1,11 +1,17 @@
 import { assert, assertEquals } from "@std/assert";
 import {
+  buildScopeOptions,
+  filterSessions,
   groupSessions,
+  matchesSessionScope,
+  matchesSessionStatus,
   matchesWorkspace,
   matchesWorkspaceIdentity,
   orderWithLineage,
   sessionLabel,
   type SessionLike,
+  sessionTimeBucket,
+  sortSessions,
   workspaceGroupLabel,
 } from "./sessionGroups.ts";
 
@@ -47,139 +53,244 @@ Deno.test("matchesWorkspace normalizes separators and case", () => {
   assert(!matchesWorkspace(undefined, "/repos/alpha", false));
 });
 
-Deno.test("groupSessions orders current first, then others by recency, anonymous last", () => {
-  const sessions: SessionLike[] = [
+Deno.test("scope and status intersect over stored and active candidates", () => {
+  const rows: SessionLike[] = [
+    session({ id: "active", archived: false, workspaceId: "file:///a" }),
     session({
-      id: "1",
-      workspaceId: "file:///old",
-      workspaceLabel: "old",
+      id: "archived",
+      archived: true,
+      pinned: true,
+      workspaceId: "file:///a",
+    }),
+    session({ id: "other", workspaceId: "file:///b", workspaceLabel: "Beta" }),
+    session({ id: "unassigned" }),
+  ];
+  assertEquals(
+    filterSessions(rows, {
+      scope: "current",
+      status: "active",
+      currentWorkspaceId: "file:///a",
+    }).map((entry) => entry.id),
+    ["active"],
+  );
+  assertEquals(
+    filterSessions(rows, {
+      scope: "all",
+      status: "archived",
+      currentWorkspaceId: "file:///a",
+    }).map((entry) => entry.id),
+    ["archived"],
+  );
+  assertEquals(
+    filterSessions(rows, { scope: "workspace:file:///b", status: "all" })
+      .map((entry) => entry.id),
+    ["other"],
+  );
+  assertEquals(
+    filterSessions(rows, { scope: "unassigned", status: "all" })
+      .map((entry) => entry.id),
+    ["unassigned"],
+  );
+  assert(matchesSessionStatus(rows[0], "active"));
+  assert(!matchesSessionStatus(rows[1], "active"));
+  assert(matchesSessionStatus(rows[1], "archived"));
+  assert(matchesSessionScope(rows[1], "current", "file:///a"));
+  assert(!matchesSessionScope(rows[1], "current", "file:///b"));
+  assert(!matchesSessionScope(rows[2], "workspace:file:///a"));
+});
+
+Deno.test("scope choices list current, all, named workspaces, then unassigned", () => {
+  const rows = [
+    session({ workspaceId: "file:///current", workspaceLabel: "Current" }),
+    session({ workspaceId: "file:///beta", workspaceLabel: "Beta" }),
+    session({ workspaceId: "file:///alpha", workspaceLabel: "Alpha" }),
+    session({ workspaceId: "file:///current", workspaceLabel: "Current" }),
+  ];
+  const options = buildScopeOptions(rows, "file:///current", {
+    current: "Current workspace",
+    all: "All workspaces",
+    unassigned: "Unassigned",
+    workspace: "Workspace",
+  });
+  assertEquals(options.map((option) => option.id), [
+    "current",
+    "all",
+    "workspace:file:///alpha",
+    "workspace:file:///beta",
+    "unassigned",
+  ]);
+  assertEquals(options.map((option) => option.label), [
+    "Current workspace",
+    "All workspaces",
+    "Alpha",
+    "Beta",
+    "Unassigned",
+  ]);
+});
+
+Deno.test("pinned matches lead once and workspace groups stay current-first", () => {
+  const rows = [
+    session({
+      id: "pinned",
+      pinned: true,
+      workspaceId: "file:///a",
       lastActivityAt: "2026-01-01T00:00:00Z",
     }),
     session({
-      id: "2",
-      workspaceId: "file:///current",
-      workspaceLabel: "current",
-      lastActivityAt: "2026-09-08T09:00:00Z",
-    }),
-    session({ id: "3", lastActivityAt: "2026-05-01T00:00:00Z" }),
-    session({
-      id: "4",
-      workspaceId: "file:///current",
-      workspaceLabel: "current",
-      lastActivityAt: "2026-09-08T10:00:00Z",
+      id: "current-old",
+      workspaceId: "file:///a",
+      workspaceLabel: "Current",
+      lastActivityAt: "2026-09-01T00:00:00Z",
     }),
     session({
-      id: "5",
-      workspaceId: "file:///other",
-      workspaceLabel: "other",
-      lastActivityAt: "2026-06-01T00:00:00Z",
+      id: "other-new",
+      workspaceId: "file:///b",
+      workspaceLabel: "Other",
+      lastActivityAt: "2026-09-08T00:00:00Z",
     }),
+    session({ id: "none", lastActivityAt: "2026-09-09T00:00:00Z" }),
   ];
-
-  const groups = groupSessions(sessions, "file:///current");
-
-  assertEquals(groups.map((group) => group.label), [
-    "current",
-    "other",
-    "old",
-    "Unassigned",
+  const groups = groupSessions(rows, {
+    scope: "all",
+    status: "all",
+    currentWorkspaceId: "file:///a",
+    groupBy: "workspace",
+    sortBy: "lastActivity",
+    labels: { pinned: "Pinned", unassigned: "Unassigned" },
+  });
+  assertEquals(groups.map((group) => group.key), [
+    "pinned",
+    "workspace:file:///a",
+    "workspace:file:///b",
+    "workspace:__unassigned__",
   ]);
-  assert(groups[0].current);
+  assertEquals(groups[0].sessions.map((entry) => entry.id), ["pinned"]);
   assertEquals(
-    groups[0].sessions.map((entry) => entry.id),
-    ["4", "2"],
+    groups.flatMap((group) => group.sessions).map((entry) => entry.id).sort(),
+    rows.map((entry) => entry.id).sort(),
   );
+  assert(groups[1].current);
+  assertEquals(groups[3].label, "Unassigned");
 });
 
-Deno.test("groupSessions currentOnly keeps only the current group", () => {
-  const sessions: SessionLike[] = [
-    session({ id: "1", workspaceId: "file:///current", workspaceLabel: "current" }),
-    session({ id: "2", workspaceId: "file:///other", workspaceLabel: "other" }),
-    session({ id: "3" }),
+Deno.test("sorting uses creation time when requested and falls back to activity", () => {
+  const rows = [
+    session({
+      id: "a",
+      createdAt: "2026-09-03T00:00:00Z",
+      lastActivityAt: "2026-09-01T00:00:00Z",
+    }),
+    session({
+      id: "b",
+      createdAt: "2026-09-01T00:00:00Z",
+      lastActivityAt: "2026-09-08T00:00:00Z",
+    }),
+    session({ id: "c", lastActivityAt: "2026-08-30T00:00:00Z" }),
   ];
-
-  const groups = groupSessions(sessions, "file:///current", true);
-  assertEquals(groups.length, 1);
-  assertEquals(groups[0].sessions.map((entry) => entry.id), ["1"]);
-
-  // No match at all → empty list rather than an unfiltered fallback.
-  const none = groupSessions(sessions, "file:///missing", true);
-  assertEquals(none, []);
+  assertEquals(sortSessions(rows, "lastActivity").map((entry) => entry.id), ["b", "a", "c"]);
+  assertEquals(sortSessions(rows, "createdAt").map((entry) => entry.id), ["a", "b", "c"]);
 });
 
-Deno.test("groupSessions keys workspace groups by identity and never infers from Agent root", () => {
-  const sessions: SessionLike[] = [
-    session({
-      id: "1",
-      workspaceId: "file:///team-a/app",
-      workspaceLabel: "app",
-      workspaceRoot: "/agents/shared",
-    }),
-    session({
-      id: "2",
-      workspaceId: "file:///team-b/app",
-      workspaceLabel: "app",
-      workspaceRoot: "/agents/shared",
-    }),
-    session({
-      id: "3",
-      workspaceLabel: "ignored without identity",
-      workspaceRoot: "file:///team-a/app",
-    }),
+Deno.test("local calendar buckets stay disjoint around day boundaries", () => {
+  const now = new Date(2026, 8, 8, 12, 0, 0);
+  const local = (year: number, month: number, day: number, hour = 0, minute = 0) =>
+    new Date(year, month, day, hour, minute).toISOString();
+  assertEquals(sessionTimeBucket(local(2026, 8, 8, 0, 0), now), "today");
+  assertEquals(sessionTimeBucket(local(2026, 8, 7, 23, 59), now), "yesterday");
+  assertEquals(sessionTimeBucket(local(2026, 8, 7, 0, 0), now), "yesterday");
+  assertEquals(sessionTimeBucket(local(2026, 8, 6, 23, 59), now), "previous7");
+  assertEquals(sessionTimeBucket(local(2026, 7, 31, 0, 0), now), "previous7");
+  assertEquals(sessionTimeBucket(local(2026, 7, 30, 23, 59), now), "older");
+  assertEquals(sessionTimeBucket(undefined, now), "older");
+
+  const rows = [
+    session({ id: "today", lastActivityAt: local(2026, 8, 8, 8) }),
+    session({ id: "yesterday", lastActivityAt: local(2026, 8, 7, 8) }),
+    session({ id: "week", lastActivityAt: local(2026, 8, 3, 8) }),
+    session({ id: "old", lastActivityAt: local(2026, 7, 1, 8) }),
   ];
-
-  const groups = groupSessions(sessions, "file:///team-a/app", true);
-  assertEquals(groups.length, 1);
-  assertEquals(groups[0].key, "file:///team-a/app");
-  assertEquals(groups[0].sessions.map((entry) => entry.id), ["1"]);
-
-  const all = groupSessions(sessions, "file:///team-a/app");
-  assertEquals(all.map((group) => group.key), [
-    "file:///team-a/app",
-    "file:///team-b/app",
-    null,
+  const groups = groupSessions(rows, {
+    scope: "all",
+    status: "active",
+    groupBy: "time",
+    sortBy: "lastActivity",
+    now,
+  });
+  assertEquals(groups.map((group) => group.key), [
+    "time:today",
+    "time:yesterday",
+    "time:previous7",
+    "time:older",
   ]);
-  assertEquals(all[2].label, "Unassigned");
-  assertEquals(all[2].sessions.map((entry) => entry.id), ["3"]);
-  assert(matchesWorkspaceIdentity("file:///team-a/app", "file:///team-a/app"));
-  assert(!matchesWorkspaceIdentity(undefined, "file:///team-a/app"));
-  assert(!matchesWorkspaceIdentity("file:///team-a/app", "FILE:///team-a/app"));
+  assertEquals(groups.map((group) => group.sessions.map((entry) => entry.id)), [
+    ["today"],
+    ["yesterday"],
+    ["week"],
+    ["old"],
+  ]);
 });
 
-Deno.test("groupSessions renders fork branches under their root", () => {
+Deno.test("lineage stays adjacent and a filtered-out parent promotes its child", () => {
   const root = session({
-    id: "root00000000000000000000000001",
-    lastActivityAt: "2026-09-01T10:00:00Z",
+    id: "root",
+    lastActivityAt: "2026-09-01T00:00:00Z",
   });
   const branchOld = session({
-    id: "brav0000000000000000000000000001",
+    id: "branch-old",
     parentSessionId: root.id,
-    forkPointSeq: 2,
-    title: `${root.id.slice(0, 12)} · branch @ turn 3`,
-    lastActivityAt: "2026-09-02T10:00:00Z",
+    lastActivityAt: "2026-09-02T00:00:00Z",
   });
   const branchNew = session({
-    id: "brav0000000000000000000000000002",
+    id: "branch-new",
     parentSessionId: root.id,
-    forkPointSeq: 1,
-    lastActivityAt: "2026-09-05T10:00:00Z",
+    lastActivityAt: "2026-09-05T00:00:00Z",
+  });
+  const grandchild = session({
+    id: "grandchild",
+    parentSessionId: branchOld.id,
+    lastActivityAt: "2026-09-03T00:00:00Z",
   });
   const unrelated = session({
-    id: "zzzz00000000000000000000000001",
-    lastActivityAt: "2026-09-04T10:00:00Z",
+    id: "unrelated",
+    lastActivityAt: "2026-09-04T00:00:00Z",
   });
-
-  const groups = groupSessions([branchNew, unrelated, branchOld, root], undefined, false);
-  assertEquals(groups.length, 1);
-  // Depth-first lineage adjacency: each root leads its branch block (roots
-  // order by recency, so the unrelated session — newer than the root — comes
-  // first), with the branch's most recent descendant directly after it.
-  assertEquals(groups[0].sessions.map((entry) => entry.id), [
-    unrelated.id,
-    root.id,
-    branchNew.id,
-    branchOld.id,
+  const ordered = orderWithLineage(
+    [branchNew, unrelated, grandchild, branchOld, root],
+    "lastActivity",
+  );
+  assertEquals(ordered.map((entry) => entry.id), [
+    "unrelated",
+    "root",
+    "branch-new",
+    "branch-old",
+    "grandchild",
   ]);
+  assertEquals(
+    orderWithLineage([grandchild, branchOld], "lastActivity").map((entry) => entry.id),
+    ["branch-old", "grandchild"],
+  );
+  const promoted = orderWithLineage(
+    [grandchild, branchOld].filter((entry) => entry.id !== branchOld.id),
+    "lastActivity",
+  );
+  assertEquals(promoted.map((entry) => entry.id), ["grandchild"]);
+
+  const filtered = groupSessions([
+    session({ id: "hidden-parent", archived: true, lastActivityAt: "2026-09-08T00:00:00Z" }),
+    session({
+      id: "visible-child",
+      parentSessionId: "hidden-parent",
+      archived: false,
+      lastActivityAt: "2026-09-01T00:00:00Z",
+    }),
+  ], {
+    scope: "all",
+    status: "active",
+    groupBy: "none",
+    sortBy: "lastActivity",
+  });
+  assertEquals(filtered.length, 1);
+  assertEquals(filtered[0].sessions.map((entry) => entry.id), ["visible-child"]);
 });
 
 Deno.test("orderWithLineage tolerates dangling parents", () => {

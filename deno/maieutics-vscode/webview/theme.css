@@ -138,17 +138,17 @@ body.vscode-high-contrast #providers-app {
 }
 .vscode-sidebar-filters {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: stretch;
   gap: 4px;
   padding-inline: 8px;
   margin-block-end: 4px;
 }
 .vscode-filter-pill {
-  /* Clamp flexible widths to content limits so controls wrap only after labels reach min-content. */
+  /* Labels wrap inside the row while both buttons keep the tallest control's height. */
   flex: 1 1 0;
   block-size: auto;
-  min-inline-size: min-content;
+  min-inline-size: 0;
   max-inline-size: max-content;
   font-size: 11.5px;
   min-block-size: 24px;
@@ -157,6 +157,27 @@ body.vscode-high-contrast #providers-app {
 }
 .vscode-filter-label {
   text-align: center;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.vscode-selector-anchor {
+  display: contents;
+}
+.vscode-selector-menu {
+  min-inline-size: 160px;
+  max-inline-size: min(260px, calc(100vw - 16px));
+  max-block-size: min(260px, calc(100vh - 16px));
+  overflow: auto;
+}
+.vscode-selector-check {
+  display: inline-flex;
+  inline-size: 14px;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.vscode-selector-menu .mui-menu-item[aria-checked="true"] {
+  font-weight: 600;
 }
 .vscode-filter-pill[data-active="true"] {
   background: var(--vscode-list-inactiveSelectionBackground, var(--mui-accent-soft));

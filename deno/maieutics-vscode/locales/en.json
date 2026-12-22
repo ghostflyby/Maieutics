@@ -83,6 +83,7 @@
   "sidebarSearchLabel": "Filter sessions",
   "sidebarSearchPlaceholder": "Filter sessions…",
   "sidebarGroupBy": "Group sessions by",
+  "sidebarGroupAuto": "Auto",
   "sidebarGroupTime": "Time",
   "sidebarGroupWorkspace": "Workspace",
   "sidebarGroupNone": "None",

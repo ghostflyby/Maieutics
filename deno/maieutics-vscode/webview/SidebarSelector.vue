@@ -6,7 +6,7 @@ const props = defineProps<{
   label: string;
   value: string;
   valueLabel: string;
-  options: readonly { id: string; label: string }[];
+  options: readonly { id: string; label: string; description?: string }[];
   icon: IconName;
 }>();
 
@@ -80,7 +80,9 @@ const onDocumentKeyDown = (event: KeyboardEvent) => {
   close(true);
 };
 
-const onViewportChange = () => {
+const onViewportChange = (event: Event) => {
+  const menu = menuRef.value;
+  if (menu && event.target instanceof Node && menu.contains(event.target)) return;
   close();
 };
 
@@ -188,7 +190,13 @@ onBeforeUnmount(() => {
           v-if="option.id === props.value"
           name="check"
           :size="13"
-        /></span><span class="vscode-selector-label">{{ option.label }}</span>
+        /></span><span class="vscode-selector-text">
+          <span class="vscode-selector-label">{{ option.label }}</span>
+          <span
+            v-if="option.description"
+            class="vscode-selector-description"
+          >{{ option.description }}</span>
+        </span>
       </button>
     </div>
   </span>

@@ -83,6 +83,7 @@
   "sidebarSearchLabel": "筛选会话",
   "sidebarSearchPlaceholder": "筛选会话…",
   "sidebarGroupBy": "会话分组方式",
+  "sidebarGroupAuto": "自动",
   "sidebarGroupTime": "时间",
   "sidebarGroupWorkspace": "工作区",
   "sidebarGroupNone": "无",

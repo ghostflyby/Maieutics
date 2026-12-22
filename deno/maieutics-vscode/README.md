@@ -31,7 +31,7 @@ matches appear once at the top, and groups show their visible match counts while
 keys across refreshes and searches. Empty filtered results offer Clear filters without silently
 widening the current scope.
 
-The view menu groups sessions by Time, Workspace, or None and sorts them by Last activity or
+The view menu groups sessions by Auto, Time, Workspace, or None and sorts them by Last activity or
 Creation time. New windows read the defaults from `maieutics.sessions.defaultScope`,
 `maieutics.sessions.defaultStatus`, `maieutics.sessions.defaultGroupBy`, and
 `maieutics.sessions.defaultSortBy`; explicit selector and view-menu choices persist in workspace

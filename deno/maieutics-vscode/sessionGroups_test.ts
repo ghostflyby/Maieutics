@@ -7,12 +7,15 @@ import {
   matchesSessionStatus,
   matchesWorkspace,
   matchesWorkspaceIdentity,
+  mergeActiveSession,
   orderWithLineage,
   sessionLabel,
   type SessionLike,
   sessionTimeBucket,
   sortSessions,
   workspaceGroupLabel,
+  workspaceScopeDescription,
+  workspaceScopeLabel,
 } from "./sessionGroups.ts";
 
 function session(overrides: Partial<SessionLike> = {}): SessionLike {
@@ -126,6 +129,86 @@ Deno.test("scope choices list current, all, named workspaces, then unassigned", 
     "Beta",
     "Unassigned",
   ]);
+  assertEquals(options[0].description, "/current");
+  assertEquals(options[2].description, "/alpha");
+  assertEquals(workspaceScopeDescription("vscode-remote://host/repo"), "host/repo");
+  assertEquals(workspaceScopeLabel("file:///team/shared/repo"), "repo");
+});
+
+Deno.test("same-named workspaces keep distinguishing descriptions", () => {
+  const rows = [
+    session({
+      id: "one",
+      workspaceId: "file:///team-one/app",
+      workspaceLabel: "app",
+    }),
+    session({
+      id: "two",
+      workspaceId: "file:///team-two/app",
+      workspaceLabel: "app",
+    }),
+  ];
+  const options = buildScopeOptions(rows, undefined);
+  assertEquals(options.map((option) => option.label), [
+    "All workspaces",
+    "app",
+    "app",
+    "Unassigned",
+  ]);
+  assertEquals(options[1].description, "/team-one/app");
+  assertEquals(options[2].description, "/team-two/app");
+});
+
+Deno.test("workspace choices include workspaces that only hold archived sessions", () => {
+  const rows = [
+    session({
+      id: "active",
+      archived: false,
+      workspaceId: "file:///active",
+      workspaceLabel: "Active",
+    }),
+    session({
+      id: "archived",
+      archived: true,
+      workspaceId: "file:///archived",
+      workspaceLabel: "Archived only",
+    }),
+  ];
+  const options = buildScopeOptions(rows, "file:///active");
+  assert(
+    options.some((option) =>
+      option.id === "workspace:file:///archived" && option.label === "Archived only"
+    ),
+  );
+});
+
+Deno.test("live session metadata overrides cached retention in both directions", () => {
+  const cached = session({
+    id: "live",
+    archived: true,
+    pinned: true,
+    title: "Cached title",
+    workspaceId: "file:///old",
+    workspaceLabel: "Old",
+  });
+  const cleared = mergeActiveSession(cached, {
+    id: "live",
+    turns: 4,
+    title: "Live title",
+    archived: false,
+    pinned: false,
+    workspaceId: "file:///new",
+    workspaceLabel: "New",
+  });
+  assertEquals(cleared.archived, false);
+  assertEquals(cleared.pinned, false);
+  assertEquals(cleared.title, "Live title");
+  assertEquals(cleared.workspaceId, "file:///new");
+  assertEquals(cleared.workspaceLabel, "New");
+
+  const unknown = mergeActiveSession(cached, { id: "live", turns: 4 });
+  assertEquals(unknown.archived, true);
+  assertEquals(unknown.pinned, true);
 });
 
 Deno.test("pinned matches lead once and workspace groups stay current-first", () => {
@@ -189,6 +272,33 @@ Deno.test("sorting uses creation time when requested and falls back to activity"
   ];
   assertEquals(sortSessions(rows, "lastActivity").map((entry) => entry.id), ["b", "a", "c"]);
   assertEquals(sortSessions(rows, "createdAt").map((entry) => entry.id), ["a", "b", "c"]);
+});
+
+Deno.test("creation-time sorting also determines time group buckets", () => {
+  const now = new Date(2026, 8, 8, 12, 0, 0);
+  const local = (month: number, day: number) => new Date(2026, month, day, 8, 0, 0).toISOString();
+  const rows = [
+    session({
+      id: "old-created-today-active",
+      createdAt: local(5, 1),
+      lastActivityAt: local(8, 8),
+    }),
+    session({
+      id: "created-yesterday",
+      createdAt: local(8, 7),
+      lastActivityAt: local(8, 7),
+    }),
+  ];
+  const groups = groupSessions(rows, {
+    scope: "all",
+    status: "active",
+    groupBy: "time",
+    sortBy: "createdAt",
+    now,
+  });
+  assertEquals(groups.map((group) => group.key), ["time:yesterday", "time:older"]);
+  assertEquals(groups[0].sessions.map((entry) => entry.id), ["created-yesterday"]);
+  assertEquals(groups[1].sessions.map((entry) => entry.id), ["old-created-today-active"]);
 });
 
 Deno.test("local calendar buckets stay disjoint around day boundaries", () => {

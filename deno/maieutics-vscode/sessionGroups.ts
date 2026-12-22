@@ -65,6 +65,16 @@ export interface SessionGroupOptions {
   labels?: SessionGroupLabels;
 }
 
+export interface ActiveSessionMetadata {
+  id: string;
+  turns: number;
+  title?: string;
+  workspaceId?: string;
+  workspaceLabel?: string;
+  archived?: boolean;
+  pinned?: boolean;
+}
+
 /** The displayed name of a session: title, else preview, else id prefix.
  * Newlines in stored titles (the wire keeps them verbatim) collapse to spaces
  * so tree and quick-pick labels stay single-line. */
@@ -121,11 +131,14 @@ function sessionWorkspaceId(session: SessionLike): string | undefined {
   return id ? id : undefined;
 }
 
-function sortTimestamp(session: SessionLike, sortBy: SessionsSortBy): number {
-  const raw = sortBy === "createdAt"
+function sessionTimestamp(session: SessionLike, sortBy: SessionsSortBy): string {
+  return sortBy === "createdAt"
     ? session.createdAt ?? session.lastActivityAt
     : session.lastActivityAt;
-  const parsed = Date.parse(raw);
+}
+
+function sortTimestamp(session: SessionLike, sortBy: SessionsSortBy): number {
+  const parsed = Date.parse(sessionTimestamp(session, sortBy));
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
@@ -151,6 +164,22 @@ export function matchesSessionStatus(session: SessionLike, status: SessionsStatu
   if (status === "active") return session.archived !== true;
   if (status === "archived") return session.archived === true;
   return true;
+}
+
+/** Applies the live foreground session metadata over its cached stored row. */
+export function mergeActiveSession(
+  row: SessionLike,
+  active: ActiveSessionMetadata,
+): SessionLike {
+  return {
+    ...row,
+    turns: active.turns,
+    title: active.title ?? row.title,
+    workspaceId: active.workspaceId ?? row.workspaceId,
+    workspaceLabel: active.workspaceLabel ?? row.workspaceLabel,
+    archived: active.archived ?? row.archived,
+    pinned: active.pinned ?? row.pinned,
+  };
 }
 
 export function workspaceScopeId(workspaceId: string): string {
@@ -249,6 +278,7 @@ export function sessionTimeBucket(
 export interface SessionScopeOption {
   id: string;
   label: string;
+  description?: string;
   current?: boolean;
 }
 
@@ -257,6 +287,30 @@ export interface SessionScopeLabels {
   all?: string;
   unassigned?: string;
   workspace?: string;
+}
+
+/** Readable identifier for a workspace scope beside its recorded display label. */
+export function workspaceScopeDescription(workspaceId: string): string {
+  const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/]*)(\/.*)?$/.exec(workspaceId);
+  if (!match) return workspaceId;
+  const scheme = match[1].toLowerCase();
+  const authority = match[2];
+  const rawPath = match[3] ?? "";
+  let path = rawPath;
+  try {
+    path = decodeURIComponent(rawPath);
+  } catch {
+    path = rawPath;
+  }
+  if (scheme === "file") return path || workspaceId;
+  return `${authority}${path}` || workspaceId;
+}
+
+/** Fallback label when a selected workspace no longer has a loaded session. */
+export function workspaceScopeLabel(workspaceId: string): string {
+  const description = workspaceScopeDescription(workspaceId).replace(/[\\/]+$/, "");
+  const base = description.split(/[\\/]/).pop();
+  return base ? base : workspaceId;
 }
 
 /** Scope choices derived from stored and active candidates without changing ownership. */
@@ -270,6 +324,7 @@ export function buildScopeOptions(
     options.push({
       id: "current",
       label: labels.current ?? "Current workspace",
+      description: workspaceScopeDescription(currentWorkspaceId),
       current: true,
     });
   }
@@ -285,7 +340,11 @@ export function buildScopeOptions(
     a[1].localeCompare(b[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
   );
   for (const [id, label] of sortedNamed) {
-    options.push({ id: workspaceScopeId(id), label });
+    options.push({
+      id: workspaceScopeId(id),
+      label,
+      description: workspaceScopeDescription(id),
+    });
   }
   options.push({ id: "unassigned", label: labels.unassigned ?? "Unassigned" });
   return options;
@@ -380,7 +439,8 @@ export function groupSessions(
     older: 3,
   };
   for (const session of remaining) {
-    buckets[bucketIndex[sessionTimeBucket(session.lastActivityAt, options.now)]].push(session);
+    const timestamp = sessionTimestamp(session, options.sortBy);
+    buckets[bucketIndex[sessionTimeBucket(timestamp, options.now)]].push(session);
   }
   const definitions: readonly (readonly [SessionTimeBucket, string])[] = [
     ["today", labels.today ?? "Today"],

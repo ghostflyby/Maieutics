@@ -3,6 +3,7 @@ export type SessionsScopeId = string;
 export interface SessionsScopeOption {
   id: SessionsScopeId;
   label: string;
+  description?: string;
   current?: boolean;
 }
 
@@ -30,6 +31,7 @@ export interface SessionsSnapshotItem {
   workspaceLabel?: string;
   parentSessionId?: string;
   sortKey?: string;
+  searchTitle?: string;
 }
 
 export interface SessionsSnapshotGroup {

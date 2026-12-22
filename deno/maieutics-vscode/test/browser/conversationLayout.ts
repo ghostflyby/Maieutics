@@ -14,7 +14,9 @@ import ConversationApp from "../../webview/ConversationApp.vue";
 import type { ConversationAppState, ConversationPickerActions } from "../../webview/contracts.ts";
 import {
   runSidebarConformance,
+  runSidebarFullSearchConformance,
   runSidebarLineageConformance,
+  runSidebarManyScopesConformance,
   runSidebarResultsConformance,
   runSingleFilterConformance,
   runUnsupportedScopeConformance,
@@ -578,6 +580,8 @@ export async function runBrowserConformance(): Promise<string[]> {
       ...await runSidebarConformance(),
       ...await runSidebarResultsConformance(),
       ...await runSidebarLineageConformance(),
+      ...await runSidebarFullSearchConformance(),
+      ...await runSidebarManyScopesConformance(),
       ...await runSingleFilterConformance(),
       ...await runUnsupportedScopeConformance(),
     ];

@@ -323,23 +323,39 @@ export function activate(context: vscode.ExtensionContext): void {
       applySessionChoice(ScopeStateKey, treeEnvironment.scope === "current" ? "all" : "current");
     }),
     vscode.commands.registerCommand("maieutics.groupSessionsBy", async () => {
-      const current = treeProvider.currentGroupBy();
+      const effective = treeProvider.currentGroupBy();
+      const explicit = treeEnvironment.groupBy;
       const currentLabel = vscode.l10n.t(messages.sidebarCurrentChoice);
-      const choices: (vscode.QuickPickItem & { id: "time" | "workspace" | "none" })[] = [
+      const groupLabels: Record<"auto" | "time" | "workspace" | "none", string> = {
+        auto: vscode.l10n.t(messages.sidebarGroupAuto),
+        time: vscode.l10n.t(messages.sidebarGroupTime),
+        workspace: vscode.l10n.t(messages.sidebarGroupWorkspace),
+        none: vscode.l10n.t(messages.sidebarGroupNone),
+      };
+      const choices: (vscode.QuickPickItem & {
+        id: "auto" | "time" | "workspace" | "none";
+      })[] = [
         {
-          label: vscode.l10n.t(messages.sidebarGroupTime),
+          label: groupLabels.auto,
+          id: "auto",
+          description: explicit === "auto"
+            ? `${currentLabel} · ${groupLabels[effective]}`
+            : undefined,
+        },
+        {
+          label: groupLabels.time,
           id: "time",
-          description: current === "time" ? currentLabel : undefined,
+          description: explicit === "time" ? currentLabel : undefined,
         },
         {
-          label: vscode.l10n.t(messages.sidebarGroupWorkspace),
+          label: groupLabels.workspace,
           id: "workspace",
-          description: current === "workspace" ? currentLabel : undefined,
+          description: explicit === "workspace" ? currentLabel : undefined,
         },
         {
-          label: vscode.l10n.t(messages.sidebarGroupNone),
+          label: groupLabels.none,
           id: "none",
-          description: current === "none" ? currentLabel : undefined,
+          description: explicit === "none" ? currentLabel : undefined,
         },
       ];
       const choice = await quickInputs.pick(choices, {
@@ -1582,7 +1598,7 @@ function pickDescription(session: SessionLike): string {
 async function syncSessions(): Promise<void> {
   const synchronizer = sessionSynchronizer;
   if (!synchronizer) throw new Error("Session synchronization is not ready");
-  await synchronizer.sync(treeEnvironment.status !== "active");
+  await synchronizer.sync(true);
   refreshSessionsView?.();
 }
 

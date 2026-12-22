@@ -11,28 +11,51 @@ export function mountSidebarLayoutFixture(): void {
   const unsupportedScope = params.has("unsupported-scope");
   const sample = params.has("sample");
   const lineage = params.has("lineage");
+  const manyScopes = params.has("many-scopes");
+  const search = params.has("search");
   const fixture = reactive({
     filter: "",
     clearCount: 0,
     collapsed: new Set<string>(),
   });
+  const scopeOptions = noWorkspace || unsupportedScope ? [] : manyScopes
+    ? [
+      { id: "current", label: "Current workspace", current: true, description: "/repos/current" },
+      { id: "all", label: "All workspaces" },
+      ...Array.from({ length: 24 }, (_, index) => ({
+        id: `workspace:file:///repo-${index + 1}`,
+        label: `Workspace ${String(index + 1).padStart(2, "0")}`,
+        description: `/repos/team/workspace-${index + 1}`,
+      })),
+      { id: "unassigned", label: "Unassigned" },
+    ]
+    : [
+      { id: "current", label: "Current workspace", current: true, description: "/repos/current" },
+      { id: "all", label: "All workspaces" },
+      {
+        id: "workspace:file:///long",
+        label: "A very long workspace name for wrapping checks",
+        description: "/repos/team/a-very-long-workspace",
+      },
+      {
+        id: "workspace:file:///duplicate",
+        label: "A very long workspace name for wrapping checks",
+        description: "/repos/other/a-very-long-workspace",
+      },
+      { id: "unassigned", label: "Unassigned" },
+    ];
   const state = reactive<SessionsSnapshot>({
     workspaceRoot: noWorkspace ? undefined : "workspace://fixture",
     workspaceId: noWorkspace ? undefined : "file:///fixture",
     workspaceLabel: noWorkspace ? undefined : "fixture",
     workspaceOwnershipSupported: !unsupportedScope,
     scope: noWorkspace || unsupportedScope ? "all" : "current",
-    scopeOptions: noWorkspace || unsupportedScope ? [] : [
-      { id: "current", label: "Current workspace", current: true },
-      { id: "all", label: "All workspaces" },
-      { id: "workspace:file:///long", label: "A very long workspace name for wrapping checks" },
-      { id: "unassigned", label: "Unassigned" },
-    ],
+    scopeOptions,
     status: "active",
     groupBy: "time",
     sortBy: "lastActivity",
     creationTimeAvailable: true,
-    totalCount: sample || lineage ? 4 : 0,
+    totalCount: sample || lineage ? 4 : search ? 3 : 0,
     loading: false,
     error: undefined,
     groups: sample
@@ -46,6 +69,7 @@ export function mountSidebarLayoutFixture(): void {
           items: [{
             id: "pinned-1",
             title: "Pinned needle",
+            searchTitle: "Pinned needle",
             subtitle: "2 turn(s)",
             tooltip: "pinned-1",
             active: false,
@@ -68,6 +92,7 @@ export function mountSidebarLayoutFixture(): void {
             {
               id: "alpha-title",
               title: "Alpha needle",
+              searchTitle: "Alpha needle",
               subtitle: "3 turn(s)",
               tooltip: "alpha-title",
               active: false,
@@ -81,6 +106,7 @@ export function mountSidebarLayoutFixture(): void {
             {
               id: "needle-id",
               title: "Unrelated title",
+              searchTitle: "Unrelated title",
               subtitle: "4 turn(s)",
               tooltip: "needle-id",
               active: false,
@@ -102,6 +128,7 @@ export function mountSidebarLayoutFixture(): void {
           items: [{
             id: "beta",
             title: "Beta task",
+            searchTitle: "Beta task",
             subtitle: "1 turn(s)",
             tooltip: "beta",
             active: false,
@@ -125,6 +152,7 @@ export function mountSidebarLayoutFixture(): void {
           {
             id: "root",
             title: "Root match",
+            searchTitle: "Root match",
             subtitle: "1 turn(s)",
             tooltip: "root",
             active: false,
@@ -138,6 +166,7 @@ export function mountSidebarLayoutFixture(): void {
           {
             id: "middle",
             title: "Middle hidden",
+            searchTitle: "Middle hidden",
             subtitle: "1 turn(s)",
             tooltip: "middle",
             active: false,
@@ -152,6 +181,7 @@ export function mountSidebarLayoutFixture(): void {
           {
             id: "leaf",
             title: "Leaf match",
+            searchTitle: "Leaf match",
             subtitle: "1 turn(s)",
             tooltip: "leaf",
             active: false,
@@ -166,6 +196,7 @@ export function mountSidebarLayoutFixture(): void {
           {
             id: "other",
             title: "Other match",
+            searchTitle: "Other match",
             subtitle: "1 turn(s)",
             tooltip: "other",
             active: false,
@@ -175,6 +206,58 @@ export function mountSidebarLayoutFixture(): void {
             workspaceId: "file:///fixture",
             workspaceLabel: "Alpha Workspace",
             sortKey: "2026-09-04T00:00:00Z",
+          },
+        ],
+      }]
+      : search
+      ? [{
+        key: "workspace:file:///fixture",
+        label: "Alpha Workspace",
+        tooltip: "file:///fixture",
+        current: true,
+        defaultExpanded: true,
+        items: [
+          {
+            id: "long-title",
+            title: `${"x".repeat(60)}…`,
+            searchTitle: `${"x".repeat(70)}NeedleTail`,
+            subtitle: "1 turn(s)",
+            tooltip: "long-title",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            workspaceId: "file:///fixture",
+            workspaceLabel: "Alpha Workspace",
+            sortKey: "2026-09-08T00:00:00Z",
+          },
+          {
+            id: "preview-item",
+            title: "Preview text only",
+            searchTitle: "",
+            subtitle: "1 turn(s)",
+            tooltip: "preview-item",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            workspaceId: "file:///fixture",
+            workspaceLabel: "Alpha Workspace",
+            sortKey: "2026-09-07T00:00:00Z",
+          },
+          {
+            id: "short-title",
+            title: "Short title",
+            searchTitle: "Short title",
+            subtitle: "1 turn(s)",
+            tooltip: "short-title",
+            active: false,
+            busy: false,
+            branch: false,
+            stored: true,
+            workspaceId: "file:///fixture",
+            workspaceLabel: "Alpha Workspace",
+            sortKey: "2026-09-06T00:00:00Z",
           },
         ],
       }]
@@ -756,6 +839,126 @@ export async function runSidebarLineageConformance(): Promise<string[]> {
       "A matching child was dropped when its parent was filtered out",
     );
     return ["filtered lineage promotes a child whose parent is hidden"];
+  } finally {
+    sidebar.close();
+  }
+}
+
+export async function runSidebarFullSearchConformance(): Promise<string[]> {
+  const sidebar = await openSidebar("?search=1", 360);
+  try {
+    const doc = sidebar.document;
+    const viewport = sidebar.viewport;
+    await nextFrame(viewport);
+    const input = doc.querySelector<HTMLInputElement>(".mui-session-search input");
+    assert(input, "Missing full-title search input");
+    const rowIds = () =>
+      [...doc.querySelectorAll<HTMLElement>(".mui-session-row")].map((row) =>
+        (JSON.parse(row.dataset.vscodeContext ?? "{}") as { sessionId?: string }).sessionId ?? ""
+      );
+    const setFilter = async (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextFrame(viewport);
+      await nextFrame(viewport);
+    };
+    await setFilter("NeedleTail");
+    assert(
+      JSON.stringify(rowIds()) === JSON.stringify(["long-title"]),
+      `Search did not match past the truncated display title: ${JSON.stringify(rowIds())}`,
+    );
+    await setFilter("Preview text");
+    assert(
+      rowIds().length === 0,
+      "Preview content matched search when the session has no title",
+    );
+    await setFilter("short title");
+    assert(
+      JSON.stringify(rowIds()) === JSON.stringify(["short-title"]),
+      "Normal title search did not match",
+    );
+    return ["search uses the full title and ignores preview content"];
+  } finally {
+    sidebar.close();
+  }
+}
+
+export async function runSidebarManyScopesConformance(): Promise<string[]> {
+  const sidebar = await openSidebar("?many-scopes=1", 360);
+  try {
+    const doc = sidebar.document;
+    const viewport = sidebar.viewport;
+    await nextFrame(viewport);
+    const scope = requireFilter(doc, "Current workspace");
+    scope.button.click();
+    await nextFrame(viewport);
+    const menu = doc.querySelector<HTMLElement>(".vscode-selector-menu");
+    assert(menu, "Scope menu did not open");
+    assert(
+      menu.scrollHeight > menu.clientHeight,
+      "Many workspace options do not overflow the menu viewport",
+    );
+    assert(
+      menu.textContent?.includes("/repos/team/workspace-1") === true,
+      "Workspace option description is missing",
+    );
+    menu.scrollTop = menu.scrollHeight;
+    menu.dispatchEvent(new Event("scroll"));
+    await nextFrame(viewport);
+    assert(
+      doc.querySelector(".vscode-selector-menu") === menu,
+      "Scrolling the menu contents closed the selector",
+    );
+    assert(
+      scope.button.getAttribute("aria-expanded") === "true",
+      "Scrolling the menu contents collapsed its trigger",
+    );
+    const lastOption = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")].find(
+      (item) => item.textContent?.trim() === "Unassigned",
+    );
+    assert(lastOption, "Scrolled menu lost its final option");
+    const firstOption = menu.querySelector<HTMLButtonElement>(".mui-menu-item");
+    assert(firstOption, "Scrolled menu lost its first option");
+    firstOption.focus();
+    menu.scrollTop = 0;
+    firstOption.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
+    );
+    await nextFrame(viewport);
+    await nextFrame(viewport);
+    assert(doc.activeElement === lastOption, "End key did not focus the last option");
+    assert(
+      menu.scrollTop > 0,
+      "Keyboard focus on a lower option did not scroll the menu",
+    );
+    assert(
+      doc.querySelector(".vscode-selector-menu") === menu,
+      "Keyboard-triggered menu scrolling closed the selector",
+    );
+    const workspace24 = [...menu.querySelectorAll<HTMLButtonElement>(".mui-menu-item")].find(
+      (item) => item.textContent?.includes("Workspace 24"),
+    );
+    assert(workspace24, "Scrolled menu is missing Workspace 24");
+    workspace24.click();
+    await nextFrame(viewport);
+    assert(
+      scope.label.textContent?.trim() === "Workspace 24",
+      "Selecting a scrolled workspace did not update the trigger",
+    );
+    assert(!doc.querySelector(".vscode-selector-menu"), "Selected menu stayed open");
+    scope.button.click();
+    await nextFrame(viewport);
+    doc.dispatchEvent(new Event("scroll"));
+    await nextFrame(viewport);
+    assert(
+      !doc.querySelector(".vscode-selector-menu"),
+      "An external scroll did not dismiss the selector menu",
+    );
+    return [
+      "scrolling a long workspace menu keeps it open for pointer and keyboard selection",
+      "workspace option descriptions distinguish equal labels",
+      "external viewport scrolling still dismisses the menu",
+    ];
   } finally {
     sidebar.close();
   }

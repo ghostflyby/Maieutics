@@ -13,9 +13,12 @@ import { escapeHtml } from "./conversationChrome.ts";
 import {
   buildScopeOptions,
   groupSessions,
+  mergeActiveSession,
   type SessionGroupLabels,
   sessionLabel,
   type SessionLike,
+  workspaceScopeDescription,
+  workspaceScopeLabel,
 } from "./sessionGroups.ts";
 import messages from "./locales/en.json" with { type: "json" };
 import {
@@ -52,10 +55,6 @@ export interface SidebarEnvironment {
   groupBy: SessionsGroupBySetting;
   /** Selected sort key. */
   sortBy: SessionsSortBy;
-}
-
-function includeArchivedForStatus(status: SessionsStatus): boolean {
-  return status !== "active";
 }
 
 function resolvedScope(env: SidebarEnvironment): string {
@@ -139,13 +138,12 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
   }
 
   refreshFromCache(): void {
-    const includeArchived = includeArchivedForStatus(this.environment().status);
-    const pending = this.sessionSync?.pending(includeArchived);
+    const pending = this.sessionSync?.pending(true);
     if (pending) {
       void this.startRefresh(() => pending);
       return;
     }
-    const sessions = this.sessionSync?.cached(includeArchived);
+    const sessions = this.sessionSync?.cached(true);
     if (sessions && !this.sessionSync?.syncing) {
       void this.startRefresh(() => Promise.resolve(sessions));
       return;
@@ -165,10 +163,8 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     const generation = this.generation;
     return this.loadSnapshot(
       owner.signal,
-      loadSessions
-        ? loadSessions()
-        : this.sessionSync?.sync(includeArchivedForStatus(this.environment().status)) ??
-          Promise.reject(new Error("Session synchronization is not available")),
+      loadSessions ? loadSessions() : this.sessionSync?.sync(true) ??
+        Promise.reject(new Error("Session synchronization is not available")),
     ).then((snapshot) => {
       if (
         owner.signal.aborted || sequence !== this.refreshSequence || generation !== this.generation
@@ -326,9 +322,11 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       workspace: vscode.l10n.t(messages.workspaceFallbackLabel),
     });
     if (scope.startsWith("workspace:") && !options.some((option) => option.id === scope)) {
+      const workspaceId = scope.slice("workspace:".length);
       options.splice(Math.max(0, options.length - 1), 0, {
         id: scope,
-        label: vscode.l10n.t(messages.workspaceFallbackLabel),
+        label: workspaceScopeLabel(workspaceId),
+        description: workspaceScopeDescription(workspaceId),
       });
     }
     return options;
@@ -423,16 +421,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     if (active !== undefined) {
       const index = rows.findIndex((session) => session.id === active.id);
       if (index >= 0) {
-        const row = rows[index];
-        rows[index] = {
-          ...row,
-          turns: active.turns,
-          title: active.title ?? row.title,
-          workspaceId: active.workspaceId ?? row.workspaceId,
-          workspaceLabel: active.workspaceLabel ?? row.workspaceLabel,
-          archived: active.archived === true ? true : row.archived,
-          pinned: active.pinned === true ? true : row.pinned,
-        };
+        rows[index] = mergeActiveSession(rows[index], active);
       } else {
         const now = new Date().toISOString();
         rows.push({
@@ -473,9 +462,11 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           sortKey,
         };
         if (active !== undefined && session.id === active.id) {
+          const fullTitle = active.title ?? session.title;
           items.push({
             id: session.id,
-            title: sessionLabel({ ...session, title: active.title ?? session.title }),
+            title: sessionLabel({ ...session, title: fullTitle }),
+            searchTitle: fullTitle ?? "",
             subtitle: busy
               ? `active · ${active.turns} turn(s) · running`
               : `active · ${active.turns} turn(s)`,
@@ -499,6 +490,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
         items.push({
           id: session.id,
           title: sessionLabel(session),
+          searchTitle: session.title ?? "",
           subtitle: busy
             ? `${lineage}${session.turns} turn(s) · running`
             : `${lineage}${session.turns} turn(s)`,

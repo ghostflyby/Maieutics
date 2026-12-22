@@ -111,7 +111,8 @@ const groups = computed<SessionExplorerGroup[]>(() => {
     const matchingItems = !query
       ? group.items
       : group.items.filter((item) =>
-        item.title.toLowerCase().includes(query) || item.id.toLowerCase().includes(query)
+        (item.searchTitle ?? "").toLowerCase().includes(query) ||
+        item.id.toLowerCase().includes(query)
       );
     if (matchingItems.length === 0) return [];
     const byId = new Map(matchingItems.map((item) => [item.id, item]));

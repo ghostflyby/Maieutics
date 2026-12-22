@@ -21,10 +21,12 @@ import { createActorConnection, messageTransport } from "@maieutics/plugin-sdk/a
 import {
   ACTOR_ENVELOPE,
   actorEnvelope,
+  type ContextChoice,
   type ConversationActors,
   type ConversationViewCommand,
   readActorEnvelope,
 } from "../actorProtocol.ts";
+import type { ConversationPickerActions } from "./contracts.ts";
 import { createConnectionFormRenderer, createDetachedFormRenderer } from "./formActors.ts";
 import {
   createManagementClient,
@@ -194,19 +196,6 @@ function createComposerActions(localView: ConversationViewState): ComposerAction
       ) return false;
       localView.input.select(selected);
       return true;
-    },
-    pickContext: async () => {
-      const selected = await session.context(localView.signal);
-      if (
-        !selected || localView.signal.aborted || view !== localView ||
-        appRoot.dataset.conversationActive !== "true"
-      ) return;
-      if (selected.kind === "file") {
-        await localView.input.upload(
-          selected.name,
-          (signal, itemId, attempt) => session.upload(selected.handle, itemId, attempt, signal),
-        );
-      } else localView.input.select(selected);
     },
     uploadFiles: async (files: readonly File[]) => {
       for (const file of files) {
@@ -546,12 +535,29 @@ async function handleViewCommand(command: ConversationViewCommand): Promise<void
   }
   if (!view || view.signal.aborted) return;
   switch (command.kind) {
-    case "selectModel":
-      clickVisible("#profile");
+    case "selectModel": {
+      const current = view;
+      try {
+        await management.profileQuickPick(current.signal);
+      } catch (error) {
+        if (!current.signal.aborted) fail(error);
+      }
       return;
-    case "addContext":
-      clickVisible(".mui-add-context");
+    }
+    case "addContext": {
+      const current = view;
+      try {
+        const selected = await session.contextQuickPick(current.signal);
+        if (
+          !selected || current.signal.aborted || view !== current ||
+          appRoot.dataset.conversationActive !== "true"
+        ) return;
+        await applyContext(current, selected);
+      } catch (error) {
+        if (!current.signal.aborted) fail(error);
+      }
       return;
+    }
     case "inspectAttachments":
       await inspectAttachments();
       return;
@@ -585,16 +591,50 @@ async function handleViewCommand(command: ConversationViewCommand): Promise<void
   }
 }
 
+async function applyContext(
+  localView: ConversationViewState,
+  selected: ContextChoice,
+): Promise<void> {
+  if (
+    localView.signal.aborted || view !== localView ||
+    appRoot.dataset.conversationActive !== "true"
+  ) return;
+  if (selected.kind === "file") {
+    await localView.input.upload(
+      selected.name,
+      (signal, itemId, attempt) => session.upload(selected.handle, itemId, attempt, signal),
+    );
+  } else localView.input.select(selected);
+}
+
+const pickerActions: ConversationPickerActions = {
+  profileOptions: (signal) => management.profileOptions(signal),
+  selectProfile: (operationId, token, signal) =>
+    management.selectProfile(operationId, token, signal),
+  contextOptions: (signal) => session.contextOptions(signal),
+  selectContext: async (operationId, token, signal) => {
+    const localView = view;
+    if (!localView || localView.signal.aborted) return;
+    const selected = await session.selectContext(operationId, token, signal);
+    if (
+      !selected || signal.aborted || localView.signal.aborted || view !== localView ||
+      appRoot.dataset.conversationActive !== "true"
+    ) return;
+    await applyContext(localView, selected);
+  },
+};
+
 const app = createApp({
   render: () =>
     h(ConversationApp, {
       state,
       labels,
       localize,
+      picker: pickerActions,
+      onError: fail,
       onCancel: (runId?: string) => void session.cancel(runId).catch(fail),
       onQueue,
       onReopenInput: () => void session.reopenInput().catch(fail),
-      onProfile: () => void management.profile().catch(fail),
       onSearchHistory,
       onExportHistory: () => void management.exportHistory().catch(fail),
       onFileChanges: () => void management.fileChanges().catch(fail),

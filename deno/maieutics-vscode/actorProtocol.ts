@@ -82,6 +82,28 @@ export interface AttachmentChoice {
   error?: string;
 }
 
+export type ComposerPickerKind = "profile" | "context";
+export type ComposerPickerOptionKind = "profile" | "file" | "skill" | "prompt";
+
+/** One host-issued option; the token is opaque to the Webview and consumed once. */
+export interface ComposerPickerOption {
+  readonly token: string;
+  readonly kind: ComposerPickerOptionKind;
+  readonly label: string;
+  readonly description?: string;
+  readonly detail?: string;
+  readonly current?: boolean;
+}
+
+/** Discovery outcome shared by the anchored Webview list and the native QuickPick. */
+export interface ComposerPickerChoices {
+  readonly status: "ready" | "unavailable" | "error";
+  readonly operationId?: string;
+  readonly choices: readonly ComposerPickerOption[];
+  readonly currentLabel?: string;
+  readonly message?: string;
+}
+
 /** Business failures cross as data; actor errors would lose the frontend code/status. */
 export type SessionResult<T> =
   | { ok: true; value: T }
@@ -103,7 +125,13 @@ export type SessionSurface = {
   cancel(runId?: string, signal?: AbortSignal): Rpc<void>;
   copy(text: string): Rpc<void>;
   draft(update: DraftUpdate): Rpc<void>;
-  context(signal?: AbortSignal): Rpc<ContextChoice | undefined>;
+  contextOptions(signal?: AbortSignal): Rpc<ComposerPickerChoices>;
+  selectContext(
+    operationId: string,
+    token: string,
+    signal?: AbortSignal,
+  ): Rpc<ContextChoice | undefined>;
+  contextQuickPick(signal?: AbortSignal): Rpc<ContextChoice | undefined>;
   pluginViews(signal?: AbortSignal): Rpc<PluginViewsState>;
   pluginView(
     plugin: string,
@@ -143,7 +171,13 @@ export type SessionSurface = {
 
 /** Session-management pickers and history actions served by the Extension Host. */
 export type ManagementSurface = {
-  profile(signal?: AbortSignal): Rpc<void>;
+  profileOptions(signal?: AbortSignal): Rpc<ComposerPickerChoices>;
+  selectProfile(
+    operationId: string,
+    token: string,
+    signal?: AbortSignal,
+  ): Rpc<void>;
+  profileQuickPick(signal?: AbortSignal): Rpc<void>;
   search(signal?: AbortSignal): Rpc<HistoryLocation | undefined>;
   exportHistory(signal?: AbortSignal): Rpc<void>;
   fileChanges(signal?: AbortSignal): Rpc<void>;

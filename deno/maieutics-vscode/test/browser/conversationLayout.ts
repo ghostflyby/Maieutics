@@ -1,12 +1,17 @@
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
 import { assert, assertEquals } from "@std/assert";
+import { createApp, markRaw, reactive } from "vue";
 import {
   ConversationRuntime,
+  formatConversationMessage,
   mountConversationComposer,
   mountConversationHistory,
 } from "../../../maieutics-ui/mod.ts";
 import { FixtureConversation } from "../../../maieutics-ui/fixtures/conversation.ts";
+import type { ComposerPickerChoices } from "../../actorProtocol.ts";
+import ConversationApp from "../../webview/ConversationApp.vue";
+import type { ConversationAppState, ConversationPickerActions } from "../../webview/contracts.ts";
 import { runSidebarConformance, runSingleFilterConformance } from "./sidebarLayout.ts";
 export { mountSidebarLayoutFixture } from "./sidebarLayout.ts";
 
@@ -38,6 +43,143 @@ export async function mountLayoutFixture(): Promise<void> {
 
 async function frame(): Promise<void> {
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+export interface ConversationAppFixture {
+  readonly state: ConversationAppState;
+  readonly calls: { method: string; args?: readonly string[] }[];
+  readonly errors: string[];
+  resolveProfiles(choices: ComposerPickerChoices): void;
+  resolveContexts(choices: ComposerPickerChoices): void;
+  readonly draft: () => string;
+  readonly contextLabels: () => string[];
+}
+
+export async function mountConversationAppFixture(): Promise<void> {
+  const source = new FixtureConversation("app-picker", 1);
+  const runtime = new ConversationRuntime(source.sessionId, source);
+  await runtime.loadPage();
+  const view = runtime.attachView("app-picker");
+  view.setDraft("keep draft");
+  view.input.select({ kind: "skill", name: "existing" });
+  view.input.select({
+    kind: "object",
+    sha256: "a".repeat(64),
+    mediaType: "text/plain",
+    name: "notes.txt",
+  });
+  const calls: { method: string; args?: readonly string[] }[] = [];
+  let resolveProfiles: ((choices: ComposerPickerChoices) => void) | undefined;
+  let resolveContexts: ((choices: ComposerPickerChoices) => void) | undefined;
+  const pending = (
+    signal: AbortSignal,
+    set: (resolve: (value: ComposerPickerChoices) => void) => void,
+  ) =>
+    new Promise<ComposerPickerChoices>((resolve, reject) => {
+      const abort = () => reject(signal.reason ?? new DOMException("aborted", "AbortError"));
+      if (signal.aborted) {
+        abort();
+        return;
+      }
+      signal.addEventListener("abort", abort, { once: true });
+      set((value) => {
+        signal.removeEventListener("abort", abort);
+        resolve(value);
+      });
+    });
+  const picker: ConversationPickerActions = {
+    profileOptions: (signal) => {
+      calls.push({ method: "profileOptions" });
+      return pending(signal, (resolve) => {
+        resolveProfiles = resolve;
+      });
+    },
+    selectProfile: (operationId, token, signal) => {
+      calls.push({ method: "selectProfile", args: [operationId, token] });
+      signal.throwIfAborted();
+      state.profileText = "Model B";
+      return Promise.resolve();
+    },
+    contextOptions: (signal) => {
+      calls.push({ method: "contextOptions" });
+      return pending(signal, (resolve) => {
+        resolveContexts = resolve;
+      });
+    },
+    selectContext: (operationId, token, signal) => {
+      calls.push({ method: "selectContext", args: [operationId, token] });
+      signal.throwIfAborted();
+      if (token === "new-skill") view.input.select({ kind: "skill", name: "new-skill" });
+      return Promise.resolve();
+    },
+  };
+  const state: ConversationAppState = reactive({
+    sessionId: view.runtime.sessionId,
+    readonly: false,
+    status: "",
+    notice: "",
+    running: false,
+    sending: false,
+    admissionUnknown: false,
+    historyEnabled: false,
+    managementEnabled: false,
+    profileVisible: true,
+    profileText: "Model A",
+    view: markRaw(view),
+    host: markRaw({ writeText: () => Promise.resolve() }),
+    composerActions: markRaw({ pickContext: () => Promise.resolve() }),
+  });
+  const fixture: ConversationAppFixture = {
+    state,
+    calls,
+    errors: [],
+    resolveProfiles(choices) {
+      const resolve = resolveProfiles;
+      resolveProfiles = undefined;
+      resolve?.(choices);
+    },
+    resolveContexts(choices) {
+      const resolve = resolveContexts;
+      resolveContexts = undefined;
+      resolve?.(choices);
+    },
+    draft: () => view.draft,
+    contextLabels: () => view.input.items.map((item) => item.label),
+  };
+  const app = createApp(ConversationApp, {
+    state,
+    labels: { actions: "Actions", stop: "Stop", queue: "Queue", pendingInput: "Pending" },
+    localize: formatConversationMessage,
+    picker,
+    onError: (error: unknown) => {
+      state.notice = error instanceof Error ? error.message : String(error);
+    },
+    onCancel: () => {},
+    onQueue: () => {},
+    onReopenInput: () => {},
+    onSearchHistory: () => {},
+    onExportHistory: () => {},
+    onFileChanges: () => {},
+    onCheckpoints: () => {},
+    onSubmit: () => {},
+  });
+  app.config.errorHandler = (error) => {
+    fixture.errors.push(String(error));
+  };
+  app.config.warnHandler = (message) => {
+    fixture.errors.push(message);
+  };
+  app.mount(requireElement(document, "#app"));
+  const globalFixture = globalThis as typeof globalThis & {
+    __maieuticsAppFixture?: ConversationAppFixture;
+  };
+  globalFixture.__maieuticsAppFixture = fixture;
+  globalThis.addEventListener("pagehide", () => {
+    delete globalFixture.__maieuticsAppFixture;
+    app.unmount();
+    view.dispose();
+    void runtime.dispose();
+  }, { once: true });
 }
 
 function assertContained(outer: Element, element: Element, name: string): void {
@@ -108,6 +250,199 @@ async function assertInactiveControlStyling(
   button.blur();
   app.dataset.conversationActive = "true";
   await frame();
+}
+
+async function checkConversationApp(): Promise<string[]> {
+  const iframe = document.createElement("iframe");
+  iframe.style.cssText = "width:360px;height:620px;border:0;display:block";
+  const owner = new AbortController();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const deadline = setTimeout(
+        () => reject(new Error("Conversation app picker fixture did not mount")),
+        5_000,
+      );
+      owner.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
+      globalThis.addEventListener("message", (event) => {
+        if (event.source !== iframe.contentWindow || event.origin !== location.origin) return;
+        if (event.data?.appReady === true) {
+          clearTimeout(deadline);
+          resolve();
+        } else if (typeof event.data?.appError === "string") {
+          reject(new Error(event.data.appError));
+        }
+      }, { signal: owner.signal });
+      iframe.src = "/app";
+      document.body.append(iframe);
+    });
+    const doc = iframe.contentDocument;
+    const viewport = iframe.contentWindow;
+    assert(doc && viewport);
+    const fixture = (viewport as unknown as { __maieuticsAppFixture: ConversationAppFixture })
+      .__maieuticsAppFixture;
+    assert(fixture, "Conversation app fixture handle is missing");
+    assertEquals(fixture.draft(), "keep draft");
+    assertEquals(fixture.contextLabels().join(","), "existing,notes.txt");
+    const profile = doc.querySelector<HTMLButtonElement>("#profile");
+    assert(
+      profile,
+      `Missing #profile: errors=${JSON.stringify(fixture.errors)} html=${
+        doc.body.innerHTML.slice(0, 900)
+      }`,
+    );
+    const editor = requireElement<HTMLTextAreaElement>(doc, ".mui-editor");
+    profile.click();
+    await frame();
+    await frame();
+    let picker = doc.querySelectorAll(".mui-option-picker");
+    assert(
+      picker.length === 1,
+      `Composer profile button did not open exactly one local list: count=${picker.length} calls=${
+        JSON.stringify(fixture.calls)
+      } errors=${JSON.stringify(fixture.errors)} html=${doc.body.innerHTML.slice(0, 900)}`,
+    );
+    assert(
+      picker[0].textContent?.includes("Loading"),
+      "Local profile list did not open while discovery was pending",
+    );
+    profile.click();
+    await frame();
+    assert(
+      doc.querySelectorAll(".mui-option-picker").length === 1,
+      "Repeated profile activation opened a duplicate local list",
+    );
+    fixture.resolveProfiles({
+      status: "ready",
+      operationId: "profile-op",
+      currentLabel: "Model A",
+      choices: [
+        { token: "p1", kind: "profile", label: "Model A", current: true },
+        { token: "p2", kind: "profile", label: "Model B", description: "provider" },
+      ],
+    });
+    await frame();
+    await frame();
+    picker = doc.querySelectorAll(".mui-option-picker");
+    assert(
+      picker.length === 1 && picker[0].textContent?.includes("Current: Model A"),
+      "Local profile list did not show the current profile",
+    );
+    const search = requireElement<HTMLInputElement>(
+      picker[0],
+      'input[type="search"]',
+    );
+    assertEquals(doc.activeElement, search);
+    search.value = "Model B";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await frame();
+    const options = [...doc.querySelectorAll<HTMLButtonElement>(
+      '.mui-option-picker [role="option"]',
+    )];
+    assert(
+      options.length === 1 && options[0].textContent?.includes("Model B"),
+      "Local profile search did not filter the choices",
+    );
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await frame();
+    await frame();
+    assert(!doc.querySelector(".mui-option-picker"), "Profile selection did not close the list");
+    assertEquals(
+      fixture.calls.find((call) => call.method === "selectProfile")?.args?.join(","),
+      "profile-op,p2",
+    );
+    assertEquals(fixture.state.profileText, "Model B");
+    assertEquals(editor.value, "keep draft");
+    assertEquals(fixture.draft(), "keep draft");
+    assertEquals(fixture.contextLabels().join(","), "existing,notes.txt");
+
+    profile.click();
+    await frame();
+    await frame();
+    assertEquals(
+      fixture.calls.filter((call) => call.method === "profileOptions").length,
+      2,
+      "Profile discovery did not start a fresh operation",
+    );
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+    assert(!doc.querySelector(".mui-option-picker"), "Escape did not dismiss the profile list");
+    assert(doc.activeElement === profile, "Escape did not restore focus to the profile trigger");
+    fixture.resolveProfiles({
+      status: "ready",
+      operationId: "late-profile",
+      choices: [{ token: "late", kind: "profile", label: "Late profile" }],
+    });
+    await frame();
+    await frame();
+    assert(!doc.querySelector(".mui-option-picker"), "Late profile discovery reopened the list");
+    assertEquals(
+      fixture.calls.filter((call) => call.method === "selectProfile").length,
+      1,
+      "Late profile discovery submitted a selection",
+    );
+
+    const addContext = requireElement<HTMLButtonElement>(doc, ".mui-add-context");
+    addContext.click();
+    await frame();
+    await frame();
+    assertEquals(
+      fixture.calls.filter((call) => call.method === "contextOptions").length,
+      1,
+    );
+    fixture.resolveContexts({
+      status: "ready",
+      operationId: "context-op",
+      choices: [{ token: "new-skill", kind: "skill", label: "new-skill" }],
+    });
+    await frame();
+    await frame();
+    const contextOption = requireElement<HTMLButtonElement>(
+      doc,
+      '.mui-option-picker [role="option"]',
+    );
+    contextOption.click();
+    contextOption.click();
+    await frame();
+    await frame();
+    assertEquals(
+      fixture.calls.filter((call) => call.method === "selectContext").map((call) =>
+        call.args?.join(",")
+      ).join(";"),
+      "context-op,new-skill",
+      "Duplicate clicks attached the same context more than once",
+    );
+    assertEquals(fixture.draft(), "keep draft");
+    assertEquals(fixture.contextLabels().join(","), "existing,notes.txt,new-skill");
+
+    addContext.click();
+    await frame();
+    await frame();
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await frame();
+    await frame();
+    assert(!doc.querySelector(".mui-option-picker"), "Escape did not dismiss the context list");
+    assert(
+      doc.activeElement === editor,
+      "Closing the context list did not restore composer focus",
+    );
+    fixture.resolveContexts({
+      status: "ready",
+      operationId: "late-context",
+      choices: [{ token: "late", kind: "skill", label: "late" }],
+    });
+    await frame();
+    await frame();
+    assertEquals(fixture.calls.filter((call) => call.method === "selectContext").length, 1);
+    assertEquals(fixture.draft(), "keep draft");
+    assertEquals(fixture.contextLabels().join(","), "existing,notes.txt,new-skill");
+    return [
+      "composer buttons open one anchored picker, filter models and keep drafts and attachments across changes",
+      "late picker discovery and duplicate context clicks cannot change another panel or attach twice",
+    ];
+  } finally {
+    owner.abort();
+    iframe.remove();
+  }
 }
 
 export async function runBrowserConformance(): Promise<string[]> {
@@ -215,6 +550,7 @@ export async function runBrowserConformance(): Promise<string[]> {
       "the conversation output stylesheet removes shadow content edge margins",
       "the conversation shell keeps actual editor and submit control visible at narrow and wide viewport sizes",
       "inactive conversation controls dim without changing message content and restore keyboard emphasis",
+      ...await checkConversationApp(),
       ...await runSidebarConformance(),
       ...await runSingleFilterConformance(),
     ];

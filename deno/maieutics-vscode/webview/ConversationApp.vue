@@ -1,33 +1,223 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import {
+  type AnchoredPickerEntry,
+  type ComposerActions,
   ConversationComposer,
   ConversationDock,
   ConversationHistory,
   type ConversationLocalizer,
+  ConversationOptionPicker,
   ConversationPlan,
   type ConversationSubmission,
   ConversationToolbar,
   StatusBadge,
   UiButton,
 } from "../../maieutics-ui/mod.ts";
+import messages from "../../maieutics-ui/locales/en.json" with { type: "json" };
 import { contextUsageIndicator, usageDetails } from "../../maieutics-frontend/usageDetails.ts";
-import type { ConversationAppState, ConversationLabels } from "./contracts.ts";
+import type {
+  ConversationAppState,
+  ConversationLabels,
+  ConversationPickerActions,
+} from "./contracts.ts";
 
 const props = defineProps<{
   state: ConversationAppState;
   labels: ConversationLabels;
   localize: ConversationLocalizer;
+  picker: ConversationPickerActions;
+  onError: (error: unknown) => void;
   onCancel: (runId?: string) => void;
   onQueue: () => void;
   onReopenInput: () => void;
-  onProfile: () => void;
   onSearchHistory: () => void;
   onExportHistory: () => void;
   onFileChanges: () => void;
   onCheckpoints: () => void;
   onSubmit: (submission: ConversationSubmission) => void;
 }>();
+
+const localize: ConversationLocalizer = (template, ...values) =>
+  props.localize(template, ...values);
+
+interface LocalPicker {
+  kind: "profile" | "context";
+  anchor: HTMLElement;
+  loading: boolean;
+  operationId?: string;
+  entries: AnchoredPickerEntry[];
+  currentLabel?: string;
+  error?: string;
+  retryable?: boolean;
+  unavailableReason?: string;
+}
+
+const localPicker = shallowRef<LocalPicker>();
+let pickerLoad: AbortController | undefined;
+const lifetime = new AbortController();
+let contextCloseResolve: ((restoreEditor: boolean) => void) | undefined;
+let contextOpenPromise: Promise<boolean> | undefined;
+const finishContextPicker = (restoreEditor: boolean) => {
+  const resolve = contextCloseResolve;
+  contextCloseResolve = undefined;
+  contextOpenPromise = undefined;
+  resolve?.(restoreEditor);
+};
+const closePicker = (restoreFocus = false, completeContext = true) => {
+  const current = localPicker.value;
+  if (!current) return;
+  localPicker.value = undefined;
+  pickerLoad?.abort();
+  pickerLoad = undefined;
+  if (current.kind === "context" && completeContext) finishContextPicker(restoreFocus);
+  if (restoreFocus && current.kind === "profile") {
+    const anchor = current.anchor;
+    void nextTick(() => {
+      if (anchor.isConnected) anchor.focus({ preventScroll: true });
+    });
+  }
+};
+const pickerTitle = computed(() =>
+  localPicker.value?.kind === "profile"
+    ? localize(messages.modelPickerTitle)
+    : localize(messages.addContext)
+);
+const pickerSearchLabel = computed(() =>
+  localPicker.value?.kind === "profile"
+    ? localize(messages.searchModels)
+    : localize(messages.searchContext)
+);
+
+const openPicker = async (kind: "profile" | "context", anchor: HTMLElement) => {
+  const view = props.state.view;
+  if (!view || view.signal.aborted) return;
+  pickerLoad?.abort();
+  const controller = new AbortController();
+  pickerLoad = controller;
+  const entry: LocalPicker = { kind, anchor, loading: true, entries: [] };
+  localPicker.value = entry;
+  try {
+    const choices = kind === "profile"
+      ? await props.picker.profileOptions(controller.signal)
+      : await props.picker.contextOptions(controller.signal);
+    if (controller.signal.aborted || localPicker.value !== entry || props.state.view !== view) {
+      return;
+    }
+    if (choices.status === "error") {
+      localPicker.value = {
+        ...entry,
+        loading: false,
+        error: choices.message ?? localize(messages.loadChoicesFailed),
+        retryable: true,
+      };
+      return;
+    }
+    if (choices.status === "unavailable") {
+      localPicker.value = {
+        ...entry,
+        loading: false,
+        unavailableReason: choices.message ?? localize(messages.unavailable),
+      };
+      return;
+    }
+    const entries = choices.choices.map((choice): AnchoredPickerEntry => ({
+      token: choice.token,
+      label: choice.kind === "file" ? localize(messages.selectFile) : choice.label,
+      description: choice.description,
+      detail: choice.detail,
+      group: choice.kind === "skill"
+        ? localize(messages.skillsList)
+        : choice.kind === "prompt"
+        ? localize(messages.promptsList)
+        : undefined,
+      current: choice.current,
+    }));
+    localPicker.value = {
+      ...entry,
+      loading: false,
+      operationId: choices.operationId,
+      entries,
+      currentLabel: choices.currentLabel,
+      retryable: false,
+    };
+  } catch (error) {
+    if (controller.signal.aborted || localPicker.value !== entry) return;
+    localPicker.value = {
+      ...entry,
+      loading: false,
+      error: error instanceof Error && error.message
+        ? error.message
+        : localize(messages.loadChoicesFailed),
+      retryable: true,
+    };
+  }
+};
+
+const retryPicker = () => {
+  const current = localPicker.value;
+  if (!current || current.loading) return;
+  const { kind, anchor } = current;
+  localPicker.value = undefined;
+  pickerLoad?.abort();
+  pickerLoad = undefined;
+  void openPicker(kind, anchor);
+};
+
+const onProfileClick = (event: MouseEvent) => {
+  const anchor = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
+  if (!anchor || !props.state.profileVisible || !props.state.view || props.state.readonly) return;
+  if (localPicker.value?.kind === "profile") return;
+  if (localPicker.value) closePicker(false);
+  closeUsage(false);
+  void openPicker("profile", anchor);
+};
+
+const openContextPicker = (anchor?: HTMLElement): Promise<boolean | void> => {
+  const target = anchor ??
+    document.querySelector<HTMLElement>(".mui-add-context") ??
+    document.querySelector<HTMLElement>("#composer .mui-composer");
+  if (!target || !props.state.view || props.state.readonly) return Promise.resolve();
+  if (localPicker.value?.kind === "context") {
+    return contextOpenPromise ?? Promise.resolve(false);
+  }
+  if (localPicker.value) closePicker(false);
+  closeUsage(false);
+  contextCloseResolve?.(false);
+  const promise = new Promise<boolean>((resolve) => {
+    contextCloseResolve = resolve;
+  });
+  contextOpenPromise = promise;
+  void openPicker("context", target);
+  return promise;
+};
+
+const choosePickerEntry = (entry: AnchoredPickerEntry) => {
+  const current = localPicker.value;
+  const view = props.state.view;
+  if (!current || current.loading || !current.operationId || !view || view.signal.aborted) return;
+  const operationId = current.operationId;
+  const signal = AbortSignal.any([view.signal, lifetime.signal]);
+  if (current.kind === "profile") {
+    closePicker(true);
+    void props.picker.selectProfile(operationId, entry.token, signal).catch((error) => {
+      if (!signal.aborted) props.onError(error);
+    });
+  } else {
+    closePicker(true, false);
+    void props.picker.selectContext(operationId, entry.token, signal).catch((error) => {
+      if (!signal.aborted) props.onError(error);
+    }).finally(() => {
+      finishContextPicker(true);
+    });
+  }
+};
+
+const composerActions = computed<ComposerActions | undefined>(() => {
+  const base = props.state.composerActions;
+  if (!base) return undefined;
+  return { ...base, pickContext: (anchor?: HTMLElement) => openContextPicker(anchor) };
+});
 
 const usageOpen = ref(false);
 const usageAnchor = ref<HTMLElement>();
@@ -42,7 +232,9 @@ const usage = computed(() =>
   })
 );
 const toggleUsage = () => {
-  usageOpen.value = !usageOpen.value;
+  const next = !usageOpen.value;
+  if (next) closePicker(false);
+  usageOpen.value = next;
 };
 
 const positionUsagePopover = () => {
@@ -101,6 +293,10 @@ watch(usage, async () => {
   await nextTick();
   positionUsagePopover();
 });
+watch(
+  () => [props.state.view, props.state.sessionId] as const,
+  () => closePicker(false),
+);
 
 const closeUsage = (restoreFocus = false) => {
   if (!usageOpen.value) return;
@@ -134,6 +330,8 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onPointerDown, true);
   document.removeEventListener("keydown", onKeyDown, true);
   window.removeEventListener("resize", positionUsagePopover);
+  closePicker(false);
+  lifetime.abort();
 });
 </script>
 
@@ -208,7 +406,7 @@ onBeforeUnmount(() => {
       :disabled="state.sending || state.admissionUnknown"
       :host-shortcuts="true"
       :submit-label="state.running ? localize('Queue') : undefined"
-      :actions="state.composerActions"
+      :actions="composerActions"
       @submit="onSubmit"
     >
       <template #leading-actions>
@@ -216,7 +414,7 @@ onBeforeUnmount(() => {
           id="profile"
           variant="composer"
           :hidden="!state.profileVisible"
-          @click="onProfile"
+          @click="onProfileClick"
         >{{ state.profileText }}</UiButton>
         <span ref="usageAnchor" class="conversation-usage-anchor">
           <UiButton
@@ -286,4 +484,20 @@ onBeforeUnmount(() => {
     </ConversationComposer>
   </ConversationDock>
   <p v-else id="notice" role="alert">{{ state.notice }}</p>
+  <ConversationOptionPicker
+    v-if="localPicker"
+    :anchor="localPicker.anchor"
+    :title="pickerTitle"
+    :search-label="pickerSearchLabel"
+    :entries="localPicker.entries"
+    :current-label="localPicker.currentLabel"
+    :loading="localPicker.loading"
+    :error="localPicker.error"
+    :retryable="localPicker.retryable"
+    :unavailable-reason="localPicker.unavailableReason"
+    :localize="localize"
+    :on-choose="choosePickerEntry"
+    :on-retry="retryPicker"
+    :on-close="closePicker"
+  />
 </template>

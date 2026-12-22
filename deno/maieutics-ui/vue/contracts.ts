@@ -47,7 +47,7 @@ export interface ComposerState {
 /** Explicit host actions; components receive no credentials or native file paths. */
 export interface ComposerActions {
   pluginViews?: import("../../maieutics-frontend/frontendProtocol.ts").PluginViews;
-  pickContext?(): Promise<void>;
+  pickContext?(anchor?: HTMLElement): Promise<boolean | void>;
   complete?(text: string, cursor: number, signal: AbortSignal): Promise<CommandCompletion>;
   loadContextCatalog?(signal: AbortSignal): Promise<ComposerContextCatalog>;
   selectPrompt?(prompt: PromptChoice): Promise<boolean | void>;

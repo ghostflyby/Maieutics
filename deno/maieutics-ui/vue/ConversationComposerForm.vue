@@ -539,10 +539,11 @@ const onCompletionsKeydown = (event: KeyboardEvent) => {
   buttons[next]?.focus();
 };
 
-const onPickContext = () => {
-  void props.actions?.pickContext?.().then(() => editor.value?.focus()).catch((error) =>
-    notice.value = String(error)
-  );
+const onPickContext = (event?: MouseEvent) => {
+  const anchor = event?.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
+  void props.actions?.pickContext?.(anchor).then((restoreEditor) => {
+    if (restoreEditor !== false) editor.value?.focus();
+  }).catch((error) => notice.value = String(error));
 };
 </script>
 

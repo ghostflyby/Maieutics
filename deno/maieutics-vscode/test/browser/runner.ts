@@ -53,6 +53,18 @@ for (
               { headers: { "content-type": "text/html" } },
             );
           }
+          if (path === "/app") {
+            return new Response(
+              `<!doctype html><html><head><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/theme.css"></head><body><div id="app"></div><script type="module">
+              try {
+                const {mountConversationAppFixture} = await import("/test.js");
+                await mountConversationAppFixture();
+                parent.postMessage({appReady:true}, location.origin);
+              } catch(error) { parent.postMessage({appError:String(error.stack || error)}, location.origin); }
+            </script></body></html>`,
+              { headers: { "content-type": "text/html" } },
+            );
+          }
           if (path in stylesheetFiles) {
             return new Response(await Deno.readFile(stylesheetFiles[path]), {
               headers: { "content-type": "text/css" },

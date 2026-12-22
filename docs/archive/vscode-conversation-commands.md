@@ -4,7 +4,7 @@
 
 Make the active conversation the single target for VS Code commands and keyboard
 shortcuts. This change owns the command routing and active-editor styling. Keep the
-existing interactive pickers until the [picker change](../vscode-composer-pickers.md).
+existing interactive pickers until the [picker change](vscode-composer-pickers.md).
 
 ## Command surface
 

@@ -58,12 +58,14 @@ Deno.test("typed management client calls the management actor surface", async ()
   const connection = connectionWith({
     management: {
       checkpoints: () => Promise.resolve({ ok: true, value: undefined }),
-      profile: () => Promise.resolve({ ok: true, value: undefined }),
+      profileQuickPick: () => Promise.resolve({ ok: true, value: undefined }),
+      selectProfile: () => Promise.resolve({ ok: true, value: undefined }),
     },
   });
   const management = createManagementClient(connection);
   await management.checkpoints();
-  await management.profile();
+  await management.profileQuickPick();
+  await management.selectProfile("operation", "token");
 });
 
 Deno.test("pre-aborted session calls never reach the actor", async () => {

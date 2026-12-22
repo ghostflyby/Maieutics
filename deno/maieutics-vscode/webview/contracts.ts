@@ -3,6 +3,7 @@ import type {
   ConversationHost,
   ConversationViewState,
 } from "../../maieutics-ui/mod.ts";
+import type { ComposerPickerChoices } from "../actorProtocol.ts";
 
 export interface ConversationLabels {
   actions: string;
@@ -22,6 +23,7 @@ export interface ConversationAppState {
   admissionUnknown: boolean;
   historyEnabled: boolean;
   managementEnabled: boolean;
+  pickerDismissSequence: number;
   profileVisible: boolean;
   profileText: string;
   context?: import("../../maieutics-frontend/frontendProtocol.ts").ContextUsage;
@@ -32,4 +34,11 @@ export interface ConversationAppState {
   view?: ConversationViewState;
   host?: ConversationHost;
   composerActions?: ComposerActions;
+}
+
+export interface ConversationPickerActions {
+  profileOptions(signal: AbortSignal): Promise<ComposerPickerChoices>;
+  selectProfile(operationId: string, token: string, signal: AbortSignal): Promise<void>;
+  contextOptions(signal: AbortSignal): Promise<ComposerPickerChoices>;
+  selectContext(operationId: string, token: string, signal: AbortSignal): Promise<void>;
 }

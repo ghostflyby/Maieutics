@@ -19,6 +19,8 @@ import { type ViewAddress } from "./conversationProtocol.ts";
 import { waitForStartup } from "./startupWait.ts";
 import {
   type AttachmentChoice,
+  type ComposerPickerChoices,
+  type ContextChoice,
   type ConversationViewCommand,
   readActorEnvelope,
   readCancellationRunId,
@@ -34,7 +36,6 @@ import {
   type ContextUsage,
   formatModelProfileDisplay,
   formatProfileIdFallback,
-  resolveDefaultModelProfileLabel,
   type UsageSummary,
 } from "../maieutics-frontend/frontendProtocol.ts";
 import type { ConversationUsageInput } from "../maieutics-frontend/usageDetails.ts";
@@ -43,6 +44,17 @@ import { SnapshotConversation } from "../maieutics-frontend/snapshotConversation
 import { VfsScheme } from "./vfs.ts";
 import { parseSessionEntry } from "./vfsPaths.ts";
 import { QuickInputCoordinator } from "./quickInput.ts";
+import {
+  assertContextSkillAvailable,
+  ComposerPickerRegistry,
+  type ContextChoiceRecord,
+  discoverWithRetry,
+  loadContextChoices,
+  loadProfileChoices,
+  type PickerLocalizer,
+  refreshContextPrompt,
+  validateContextChoice,
+} from "./composerPickers.ts";
 import {
   type DraftSnapshot,
   QueueDraftRecovery,
@@ -441,6 +453,12 @@ export class ConversationPanel {
   private typedManagement = false;
   private historyEnabled = false;
   private managementEnabled = false;
+  private readonly composerPickers = new ComposerPickerRegistry();
+  private activeQuickPick:
+    | { readonly kind: "profile" | "context"; readonly cancel: AbortController }
+    | undefined;
+  private readonly localizePicker: PickerLocalizer = (message, ...values) =>
+    vscode.l10n.t(message, ...values);
   private contextUsage: ContextUsage | undefined;
   private sessionUsage: UsageSummary | undefined;
   private composerUi: ComposerState = EmptyComposerState;
@@ -602,6 +620,7 @@ export class ConversationPanel {
   }
   private stop(): void {
     if (this.submissions > 0) this.admissionUnknown = true;
+    this.cancelActiveQuickPick();
     this.owner.abort();
     this.activeRunId = undefined;
     this.epoch = "";
@@ -610,6 +629,7 @@ export class ConversationPanel {
     this.typedManagement = false;
     this.historyEnabled = false;
     this.managementEnabled = false;
+    this.composerPickers.clear();
     this.composerUi = EmptyComposerState;
     this.contextChanged();
     if (this.presentation) {
@@ -674,7 +694,10 @@ export class ConversationPanel {
       cancel: (runId, signal) => this.run("cancel", runId === undefined ? {} : { runId }, signal),
       copy: (text) => this.run("copy", { text }),
       draft: (update) => this.run("draft", { ...update }),
-      context: (signal) => this.run("context", {}, signal),
+      contextOptions: (signal) => this.run("contextOptions", {}, signal),
+      selectContext: (operationId, token, signal) =>
+        this.run("selectContext", { operationId, token }, signal),
+      contextQuickPick: (signal) => this.run("contextQuickPick", {}, signal),
       pluginViews: (signal) => this.run("pluginViews", {}, signal),
       pluginView: (plugin, body, signal) => this.run("pluginView", { plugin, body }, signal),
       pluginPage: (plugin, signal) => this.run("pluginPage", { plugin }, signal),
@@ -699,7 +722,10 @@ export class ConversationPanel {
   }
   private managementSurface(): ManagementSurface {
     return {
-      profile: (signal) => this.run("profile", {}, signal),
+      profileOptions: (signal) => this.run("profileOptions", {}, signal),
+      selectProfile: (operationId, token, signal) =>
+        this.run("selectProfile", { operationId, token }, signal),
+      profileQuickPick: (signal) => this.run("profileQuickPick", {}, signal),
       search: (signal) => this.run("search", {}, signal),
       exportHistory: (signal) => this.run("exportHistory", {}, signal),
       fileChanges: (signal) => this.run("fileChanges", {}, signal),
@@ -925,7 +951,21 @@ export class ConversationPanel {
       this.admissionUnknown = false;
       return null;
     }
-    if (request.method === "context") return await this.pickContext(client, signal);
+    if (request.method === "contextOptions") {
+      this.cancelActiveQuickPick();
+      return await this.contextChoices(client, signal);
+    }
+    if (request.method === "selectContext") {
+      return await this.selectContext(
+        client,
+        text(params.operationId, 64),
+        text(params.token, 64),
+        signal,
+      );
+    }
+    if (request.method === "contextQuickPick") {
+      return await this.contextQuickPick(client, signal);
+    }
     if (request.method === "catalog") {
       if (!this.structured) return { skills: [], prompts: [] };
       const [skills, prompts] = await Promise.all([client.skills(signal), client.prompts(signal)]);
@@ -936,7 +976,7 @@ export class ConversationPanel {
         throw new FrontendError(
           "structured_input_unavailable",
           400,
-          "Update the executable to select context.",
+          vscode.l10n.t(messages.contextPickerUnavailable),
         );
       }
       const prompt = readPromptChoice(params.prompt);
@@ -1053,7 +1093,23 @@ export class ConversationPanel {
     if (request.method === "continueTurn") {
       return await this.continueTurn(client, text(params.runId, 32), signal);
     }
-    if (request.method === "profile") return await this.pickProfile(client, signal);
+    if (request.method === "profileOptions") {
+      this.cancelActiveQuickPick();
+      return await this.profileChoices(client, signal);
+    }
+    if (request.method === "selectProfile") {
+      await this.applyProfileChoice(
+        client,
+        text(params.operationId, 64),
+        text(params.token, 64),
+        signal,
+      );
+      return null;
+    }
+    if (request.method === "profileQuickPick") {
+      await this.profileQuickPick(client, signal);
+      return null;
+    }
     if (request.method === "search") return await this.searchHistory(client, signal);
     if (request.method === "exportHistory") return await this.saveHistory(client, signal);
     if (request.method === "fileChanges") return await this.reviewFiles(client, signal);
@@ -1384,7 +1440,8 @@ export class ConversationPanel {
 
   async selectModel(): Promise<void> {
     const signal = this.owner.signal;
-    await this.pickProfile(await waitForStartup(this.clientOf(), signal), signal);
+    const client = await waitForStartup(this.clientOf(), signal);
+    await this.profileQuickPick(client, signal);
   }
 
   /** Usage projection for the active conversation, including recorded snapshot totals. */
@@ -1402,45 +1459,154 @@ export class ConversationPanel {
     };
   }
 
-  private async pickProfile(client: FrontendClient, signal: AbortSignal): Promise<void> {
-    if (!this.native || !this.typedProfile) {
+  private async profileChoices(
+    client: FrontendClient,
+    signal: AbortSignal,
+  ): Promise<ComposerPickerChoices> {
+    if (!this.typedProfile) {
+      this.composerPickers.invalidate("profile");
+      return {
+        status: "unavailable",
+        choices: [],
+        message: vscode.l10n.t(messages.modelPickerUnavailable),
+      };
+    }
+    return await loadProfileChoices(
+      client,
+      this.sessionId,
+      this.composerPickers,
+      signal,
+      this.localizePicker,
+      (profiles) => {
+        this.profileCatalog = profiles;
+      },
+    );
+  }
+
+  private cancelActiveQuickPick(): void {
+    const active = this.activeQuickPick;
+    if (active === undefined) return;
+    this.activeQuickPick = undefined;
+    active.cancel.abort();
+  }
+
+  private async applyProfileChoice(
+    client: FrontendClient,
+    operationId: string,
+    token: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!this.typedProfile) {
       throw new FrontendError(
         "profile_unavailable",
         400,
-        "Update the executable to use the model picker.",
+        vscode.l10n.t(messages.modelPickerUnavailable),
       );
     }
+    if (signal.aborted) return;
+    const record = this.composerPickers.consume("profile", operationId, token);
+    if (record?.kind !== "profile") return;
+    if (record.profileId !== null) {
+      let profiles: Awaited<ReturnType<FrontendClient["profiles"]>>;
+      try {
+        profiles = await client.profiles(signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        throw error;
+      }
+      if (signal.aborted) return;
+      if (!profiles.some((profile) => profile.id === record.profileId)) {
+        throw new FrontendError(
+          "profile_unavailable",
+          400,
+          vscode.l10n.t(messages.profileGone),
+        );
+      }
+    }
+    if (signal.aborted || this.owner.signal.aborted) return;
+    if (!this.typedProfile) {
+      throw new FrontendError(
+        "profile_unavailable",
+        400,
+        vscode.l10n.t(messages.modelPickerUnavailable),
+      );
+    }
+    await client.selectProfile(this.sessionId, record.profileId, this.owner.signal);
+    await this.refreshProfile(client, this.owner.signal);
+  }
+
+  private async profileQuickPick(
+    client: FrontendClient,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!this.native) return;
     const ui = this.native.quickInputs;
-    const selection = this.selectionSignal(signal);
-    const available = await this.selection(selection, () =>
-      Promise.all([
-        client.profiles(selection, { discover: true }),
-        client.sessionInfo(this.sessionId, selection),
-      ]));
-    if (!available) return;
-    const [profiles, current] = available;
-    this.profileCatalog = profiles;
-    const defaultLabel = resolveDefaultModelProfileLabel(profiles, current.effectiveProfileId);
-    const selected = await this.selection(selection, () =>
-      ui.pick(
-        [
-          { label: `Follow default · ${defaultLabel}`, profileId: null },
-          ...profiles.map((profile) => {
-            const display = formatModelProfileDisplay(profile);
-            return {
-              label: display.label,
-              description: display.detail,
-              profileId: profile.id,
-            };
-          }),
-        ],
-        { title: "Model for the next turn" },
-        undefined,
-        { signal: selection },
-      ));
-    if (!selected) return;
-    await client.selectProfile(this.sessionId, selected.profileId, signal);
-    await this.refreshProfile(client, signal);
+    this.cancelActiveQuickPick();
+    const active = { kind: "profile" as const, cancel: new AbortController() };
+    this.activeQuickPick = active;
+    try {
+      const selection = AbortSignal.any([
+        this.selectionSignal(signal),
+        active.cancel.signal,
+      ]);
+      const result = await discoverWithRetry(
+        () => this.selection(selection, () => this.profileChoices(client, selection)),
+        async (message) => {
+          const retry = vscode.l10n.t(messages.retry);
+          const action = await Promise.resolve(
+            vscode.window.showErrorMessage(message, retry),
+          ).catch(() => undefined);
+          return action === retry && !this.disposed && this.activeQuickPick === active;
+        },
+        selection,
+        this.localizePicker,
+      );
+      if (!result || selection.aborted || result.status === "stale") return;
+      if (result.status === "unavailable") {
+        void Promise.resolve(
+          vscode.window.showInformationMessage(
+            result.message ?? vscode.l10n.t(messages.modelPickerUnavailable),
+          ),
+        ).catch(() => {});
+        return;
+      }
+      if (!result.operationId) return;
+      const items = result.choices.map((choice) => ({
+        label: choice.label,
+        description: [
+          choice.current ? vscode.l10n.t(messages.currentChoice) : "",
+          choice.description,
+        ].filter(Boolean).join(" · ") || undefined,
+        detail: choice.detail,
+        token: choice.token,
+      }));
+      const selected = await this.selection(selection, () =>
+        ui.pick(
+          items,
+          {
+            title: vscode.l10n.t(messages.modelPickerTitle),
+            ...(result.currentLabel
+              ? {
+                placeHolder: vscode.l10n.t(
+                  messages.currentProfile,
+                  result.currentLabel,
+                ),
+              }
+              : {}),
+          },
+          undefined,
+          { signal: selection },
+        ));
+      if (!selected) return;
+      await this.applyProfileChoice(
+        client,
+        result.operationId,
+        selected.token,
+        selection,
+      );
+    } finally {
+      if (this.activeQuickPick === active) this.activeQuickPick = undefined;
+    }
   }
 
   /** Resumes and opens one sibling branch picked by the inline switcher. */
@@ -1587,63 +1753,180 @@ export class ConversationPanel {
     this.openBranch(id, input);
   }
 
-  private async pickContext(
+  private async contextChoices(
     client: FrontendClient,
     signal: AbortSignal,
-  ): Promise<InputContext | { kind: "file"; handle: string; name: string } | undefined> {
+  ): Promise<ComposerPickerChoices> {
+    if (!this.structured || !this.native) {
+      this.composerPickers.invalidate("context");
+      return {
+        status: "unavailable",
+        choices: [],
+        message: vscode.l10n.t(messages.contextPickerUnavailable),
+      };
+    }
+    return await loadContextChoices(
+      client,
+      this.composerPickers,
+      signal,
+      this.localizePicker,
+    );
+  }
+
+  private async applyContextChoice(
+    client: FrontendClient,
+    record: ContextChoiceRecord,
+    signal: AbortSignal,
+  ): Promise<ContextChoice | undefined> {
+    if (record.kind === "file") {
+      const files = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        canSelectFolders: false,
+        title: vscode.l10n.t(messages.addContext),
+      });
+      if (signal.aborted || !files?.[0]) return undefined;
+      if (!this.structured) {
+        throw new FrontendError(
+          "structured_input_unavailable",
+          400,
+          vscode.l10n.t(messages.contextPickerUnavailable),
+        );
+      }
+      if (this.files.size >= 64) {
+        throw new Error(vscode.l10n.t(messages.tooManyFiles));
+      }
+      const handle = randomUUID();
+      this.files.set(handle, files[0]);
+      return { kind: "file", handle, name: files[0].path.split("/").pop() ?? "file" };
+    }
+    let chosen: InputContext;
+    if (record.kind === "skill") {
+      await assertContextSkillAvailable(client, record.name, signal, this.localizePicker);
+      if (signal.aborted) return undefined;
+      chosen = { kind: "skill", name: record.name };
+    } else {
+      if (!this.native) {
+        throw new FrontendError(
+          "structured_input_unavailable",
+          400,
+          vscode.l10n.t(messages.contextPickerUnavailable),
+        );
+      }
+      const prompt = await refreshContextPrompt(
+        client,
+        record.prompt,
+        signal,
+        this.localizePicker,
+      );
+      if (signal.aborted) return undefined;
+      const selected = await this.collectPromptArguments(
+        this.native.quickInputs,
+        prompt,
+        signal,
+      );
+      if (!selected || signal.aborted) return undefined;
+      chosen = selected;
+    }
+    if (signal.aborted) return undefined;
+    if (!this.structured) {
+      throw new FrontendError(
+        "structured_input_unavailable",
+        400,
+        vscode.l10n.t(messages.contextPickerUnavailable),
+      );
+    }
+    return validateContextChoice(chosen, this.localizePicker);
+  }
+
+  private async selectContext(
+    client: FrontendClient,
+    operationId: string,
+    token: string,
+    signal: AbortSignal,
+  ): Promise<ContextChoice | undefined> {
     if (!this.structured || !this.native) {
       throw new FrontendError(
         "structured_input_unavailable",
         400,
-        "Update the executable to select context.",
+        vscode.l10n.t(messages.contextPickerUnavailable),
       );
     }
-    const ui = this.native.quickInputs;
-    const selection = this.selectionSignal(signal);
-    const catalogs = await this.selection(
-      selection,
-      () => Promise.all([client.skills(selection), client.prompts(selection)]),
-    );
-    if (!catalogs) return;
-    const [skills, prompts] = catalogs;
-    const items = [
-      { label: "Select a file…", selectionKind: "file" as const },
-      ...skills.skills.map((skill) => ({
-        label: skill.name,
-        description: skill.description,
-        selectionKind: "skill" as const,
-        skill,
-      })),
-      ...prompts.prompts.filter((prompt) => prompt.referencable).map((prompt) => ({
-        label: prompt.name,
-        description: prompt.serverId,
-        detail: prompt.description,
-        selectionKind: "prompt" as const,
-        prompt,
-      })),
-    ];
-    const selected = await this.selection(selection, () =>
-      ui.pick(
-        items,
-        { title: "Add context", matchOnDescription: true, matchOnDetail: true },
-        undefined,
-        { signal: selection },
-      ));
-    if (!selected) return;
-    if (selected.selectionKind === "skill") return { kind: "skill", name: selected.skill.name };
-    if (selected.selectionKind === "prompt") {
-      return await this.collectPromptArguments(ui, selected.prompt, selection);
+    if (signal.aborted) return undefined;
+    const record = this.composerPickers.consume("context", operationId, token);
+    if (!record || record.kind === "profile") return undefined;
+    const interaction = this.selectionSignal(signal);
+    try {
+      return await this.applyContextChoice(client, record, interaction);
+    } catch (error) {
+      if (interaction.aborted) return undefined;
+      throw error;
     }
-    const files = await vscode.window.showOpenDialog({
-      canSelectMany: false,
-      canSelectFolders: false,
-      title: "Add context",
-    });
-    if (selection.aborted || !files?.[0]) return;
-    if (this.files.size >= 64) throw new Error("Too many pending files.");
-    const handle = randomUUID();
-    this.files.set(handle, files[0]);
-    return { kind: "file", handle, name: files[0].path.split("/").pop() ?? "file" };
+  }
+
+  private async contextQuickPick(
+    client: FrontendClient,
+    signal: AbortSignal,
+  ): Promise<ContextChoice | undefined> {
+    if (!this.native) return undefined;
+    const ui = this.native.quickInputs;
+    this.cancelActiveQuickPick();
+    const active = { kind: "context" as const, cancel: new AbortController() };
+    this.activeQuickPick = active;
+    try {
+      const selection = AbortSignal.any([
+        this.selectionSignal(signal),
+        active.cancel.signal,
+      ]);
+      const result = await discoverWithRetry(
+        () => this.selection(selection, () => this.contextChoices(client, selection)),
+        async (message) => {
+          const retry = vscode.l10n.t(messages.retry);
+          const action = await Promise.resolve(
+            vscode.window.showErrorMessage(message, retry),
+          ).catch(() => undefined);
+          return action === retry && !this.disposed && this.activeQuickPick === active;
+        },
+        selection,
+        this.localizePicker,
+      );
+      if (!result || selection.aborted || result.status === "stale") return undefined;
+      if (result.status === "unavailable") {
+        void Promise.resolve(
+          vscode.window.showInformationMessage(
+            result.message ?? vscode.l10n.t(messages.contextPickerUnavailable),
+          ),
+        ).catch(() => {});
+        return undefined;
+      }
+      if (!result.operationId) return undefined;
+      const items = result.choices.map((choice) => ({
+        label: choice.kind === "file" ? vscode.l10n.t(messages.selectFile) : choice.label,
+        description: choice.description,
+        detail: choice.detail,
+        token: choice.token,
+      }));
+      const selected = await this.selection(selection, () =>
+        ui.pick(
+          items,
+          {
+            title: vscode.l10n.t(messages.addContext),
+            matchOnDescription: true,
+            matchOnDetail: true,
+          },
+          undefined,
+          { signal: selection },
+        ));
+      if (!selected) return undefined;
+      const choice = await this.selectContext(
+        client,
+        result.operationId,
+        selected.token,
+        selection,
+      );
+      return selection.aborted ? undefined : choice;
+    } finally {
+      if (this.activeQuickPick === active) this.activeQuickPick = undefined;
+    }
   }
 
   private async collectPromptArguments(
@@ -1658,9 +1941,16 @@ export class ConversationPanel {
           {
             title: prompt.name,
             prompt: argument.description ?? argument.name,
-            placeHolder: `${argument.name}${argument.required ? " (required)" : " (optional)"}`,
+            placeHolder: vscode.l10n.t(
+              argument.required
+                ? messages.promptArgumentRequiredPlaceholder
+                : messages.promptArgumentOptionalPlaceholder,
+              argument.name,
+            ),
             validateInput: (value) =>
-              argument.required && !value ? "This argument is required." : undefined,
+              argument.required && !value
+                ? vscode.l10n.t(messages.promptArgumentRequired)
+                : undefined,
           },
           undefined,
           { signal },

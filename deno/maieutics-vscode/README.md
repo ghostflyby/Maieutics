@@ -136,16 +136,20 @@ complete suite.
 
 ## Permissions
 
-Add context uses native Skill/prompt Quick Picks and the native file dialog. A selected file is held
-as an opaque handle in the extension host, bounded to the current view generation; the webview never
-receives its URI or bytes. Upload reads only that explicitly selected VS Code filesystem resource
-(at most 24 MiB) and posts native binary bytes to the existing authenticated object endpoint.
-Removing the item cancels its upload. This adds no Deno grants. One window-owned Quick Input
-coordinator gives Agent requests priority and preserves interrupted input values. Hiding a pending
-request sends no answer; use **Maieutics: Reopen Pending Input** or **Pending input** in the
-conversation to reopen it. A status message explains that the request is still pending after hiding.
-Each structured form field has an explicit **Cancel request** title button. Use that button to
-cancel the request; Esc only hides the dialog and preserves its values.
+The composer model and context buttons open anchored, searchable lists inside the visible editor;
+the command palette uses native Quick Picks with the same discovered choices, current selection,
+unavailable reasons and errors. Discovery, opaque single-use selections and validation stay in the
+extension host, and file dialogs or required prompt arguments follow a selection without changing
+the draft on cancel. A selected file is held as an opaque handle in the extension host, bounded to
+the current view generation; the webview never receives its URI or bytes. Upload reads only that
+explicitly selected VS Code filesystem resource (at most 24 MiB) and posts native binary bytes to
+the existing authenticated object endpoint. Removing the item cancels its upload. This adds no Deno
+grants. One window-owned Quick Input coordinator gives Agent requests priority and preserves
+interrupted input values. Hiding a pending request sends no answer; use **Maieutics: Reopen Pending
+Input** or **Pending input** in the conversation to reopen it. A status message explains that the
+request is still pending after hiding. Each structured form field has an explicit **Cancel request**
+title button. Use that button to cancel the request; Esc only hides the dialog and preserves its
+values.
 
 Streamed attachments use the existing loopback network access. If the kernel rejects the attachment
 early, the Webview receives the failure directly.

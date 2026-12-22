@@ -1,7 +1,9 @@
 import { runBrowserConformance as checkPluginViews } from "./plugin_views.ts";
-import { createApp, defineComponent, h, nextTick, ref, shallowRef } from "vue";
+import { createApp, defineComponent, h, nextTick, reactive, ref, shallowRef } from "vue";
 import {
+  type AnchoredPickerEntry,
   type ConversationAnchorRestoration,
+  ConversationOptionPicker,
   ConversationRuntime,
   type ConversationSubmission,
   ConversationView,
@@ -16,6 +18,238 @@ import { runReviewConformance } from "./review_conformance.ts";
 import { runComponentConformance } from "./component_conformance.ts";
 import { checkBottomFollowing, checkShortScroll } from "./scroll_recovery_conformance.ts";
 
+async function checkOptionPicker(): Promise<string[]> {
+  const passed: string[] = [];
+  const anchor = document.createElement("button");
+  anchor.type = "button";
+  anchor.textContent = "Model trigger";
+  anchor.style.cssText = `position:fixed;left:120px;bottom:12px;width:150px;height:30px;padding:0`;
+  const host = document.createElement("div");
+  document.body.append(anchor, host);
+  const entries: AnchoredPickerEntry[] = [
+    { token: "follow", label: "Follow default · GPT", current: true },
+    { token: "mini", label: "GPT mini", description: "fast · openai" },
+    { token: "large", label: "GPT large", description: "quality · openai" },
+  ];
+  const state = reactive({
+    open: true,
+    loading: false,
+    error: undefined as string | undefined,
+    unavailable: undefined as string | undefined,
+    entries,
+    currentLabel: "Follow default · GPT",
+    chosen: [] as string[],
+    retries: 0,
+    closed: [] as (boolean | undefined)[],
+  });
+  const app = createApp(defineComponent({
+    setup() {
+      return () =>
+        state.open
+          ? h(ConversationOptionPicker, {
+            anchor,
+            title: "Model for the next turn",
+            searchLabel: "Search models",
+            entries: state.entries,
+            currentLabel: state.currentLabel,
+            loading: state.loading,
+            error: state.error,
+            retryable: true,
+            unavailableReason: state.unavailable,
+            onChoose: (entry: AnchoredPickerEntry) => {
+              state.chosen.push(entry.token);
+              state.open = false;
+            },
+            onRetry: () => {
+              state.retries++;
+            },
+            onClose: (restoreFocus?: boolean) => {
+              state.closed.push(restoreFocus);
+              state.open = false;
+            },
+          })
+          : h("span", "closed");
+    },
+  }));
+  app.mount(host);
+  try {
+    await nextTick();
+    await nextTick();
+    const picker = host.querySelector<HTMLElement>(".mui-option-picker");
+    assert(picker, "anchored picker did not render");
+    const anchorRect = anchor.getBoundingClientRect();
+    const pickerRect = picker.getBoundingClientRect();
+    assert(
+      pickerRect.bottom <= anchorRect.top - 5,
+      "a trigger near the lower edge did not flip the picker above it",
+    );
+    assert(
+      pickerRect.left >= 0 && pickerRect.right <= globalThis.innerWidth &&
+        pickerRect.top >= 0 && pickerRect.bottom <= globalThis.innerHeight,
+      "anchored picker escaped the visible viewport",
+    );
+    assert(
+      picker.textContent?.includes("Current: Follow default · GPT") &&
+        picker.querySelector('[data-current="true"]'),
+      "current profile marker missing from the anchored picker",
+    );
+    const search = picker.querySelector<HTMLInputElement>('input[type="search"]');
+    assert(search, "searchable picker input missing");
+    assert(
+      document.activeElement === search,
+      `search field did not receive initial focus: active=${document.activeElement?.outerHTML} search=${search.outerHTML} visibility=${
+        getComputedStyle(picker).visibility
+      }`,
+    );
+    const allOptions = [...picker.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+    equal(allOptions.length, 3, "anchored picker did not show every discovered option");
+    equal(allOptions[0].getAttribute("aria-selected"), "true", "initial active option missing");
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await nextTick();
+    equal(
+      allOptions[1].getAttribute("aria-selected"),
+      "true",
+      "ArrowDown did not advance the active option",
+    );
+    search.value = "mini";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    equal(
+      picker.querySelectorAll('[role="option"]').length,
+      1,
+      "searchable choices did not filter to the matching model",
+    );
+    assert(
+      picker.querySelector('[role="option"]')?.textContent?.includes("GPT mini"),
+      "filtered option is not the expected model",
+    );
+    const option = picker.querySelector<HTMLButtonElement>('[role="option"]');
+    assert(option, "filtered option disappeared before keyboard selection");
+    option.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await nextTick();
+    equal(state.chosen.join(","), "mini", "keyboard selection submitted the wrong option");
+    assert(!host.querySelector(".mui-option-picker"), "picker remained open after selection");
+    passed.push("anchored picker flips above the trigger, filters and selects by keyboard");
+
+    state.open = true;
+    state.entries = entries;
+    await nextTick();
+    await nextTick();
+    const reopened = host.querySelector<HTMLElement>(".mui-option-picker");
+    assert(reopened, "anchored picker did not reopen for dismissal checks");
+    reopened.querySelector<HTMLInputElement>('input[type="search"]')?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await nextTick();
+    equal(state.closed.at(-1), true, "Escape did not request focus restoration");
+    assert(!host.querySelector(".mui-option-picker"), "Escape did not dismiss the picker");
+
+    state.open = true;
+    await nextTick();
+    await nextTick();
+    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    await nextTick();
+    equal(state.closed.at(-1), false, "outside click should not steal focus");
+    assert(!host.querySelector(".mui-option-picker"), "outside click did not dismiss the picker");
+    passed.push("Escape and outside click dismiss the picker without changing its owner");
+
+    state.open = true;
+    state.entries = entries;
+    await nextTick();
+    await nextTick();
+    const keyboardRoot = host.querySelector<HTMLElement>(".mui-option-picker");
+    assert(keyboardRoot, "picker did not reopen for keyboard activation checks");
+    const focusedOptions = [...keyboardRoot.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+    focusedOptions[1].focus();
+    await nextTick();
+    equal(
+      focusedOptions[1].getAttribute("aria-selected"),
+      "true",
+      "focusing an option did not align the active selection",
+    );
+    const close = keyboardRoot.querySelector<HTMLButtonElement>(".mui-picker-close");
+    assert(close, "picker close button missing");
+    const chosenBefore = state.chosen.length;
+    close.focus();
+    close.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await nextTick();
+    equal(
+      state.chosen.length,
+      chosenBefore,
+      "Enter on the close button selected the active option",
+    );
+    assert(state.open, "Enter on the close button was intercepted by list navigation");
+    close.click();
+    await nextTick();
+    equal(state.closed.at(-1), true, "close button did not dismiss and restore focus");
+
+    state.open = true;
+    await nextTick();
+    await nextTick();
+    const imeRoot = host.querySelector<HTMLElement>(".mui-option-picker");
+    const imeSearch = imeRoot?.querySelector<HTMLInputElement>('input[type="search"]');
+    assert(imeSearch, "IME picker search field missing");
+    imeSearch.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+    );
+    await nextTick();
+    assert(state.open, "composing Enter submitted a picker option");
+    const legacyComposing = new KeyboardEvent("keydown", { key: "Enter", bubbles: true });
+    Object.defineProperty(legacyComposing, "keyCode", { value: 229 });
+    imeSearch.dispatchEvent(legacyComposing);
+    await nextTick();
+    assert(state.open, "keyCode 229 Enter submitted a picker option");
+    imeSearch.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+    );
+    await nextTick();
+    assert(state.open, "composing Escape dismissed the picker");
+    imeSearch.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await nextTick();
+    assert(!host.querySelector(".mui-option-picker"), "non-composing Escape did not dismiss");
+    passed.push(
+      "close button retains native Enter activation and IME composition ignores Enter/Escape",
+    );
+
+    state.open = true;
+    state.error = "model discovery failed";
+    state.entries = [];
+    await nextTick();
+    await nextTick();
+    const errorRoot = host.querySelector<HTMLElement>(".mui-option-picker");
+    assert(errorRoot, "discovery failure removed the picker root");
+    assert(
+      errorRoot.textContent?.includes("model discovery failed") &&
+        errorRoot.querySelector<HTMLButtonElement>(".mui-picker-retry"),
+      "discovery failure did not show the error and retry action",
+    );
+    errorRoot.querySelector<HTMLButtonElement>(".mui-picker-retry")?.click();
+    equal(state.retries, 1, "retry action was not forwarded");
+    state.error = undefined;
+    state.loading = true;
+    await nextTick();
+    assert(
+      host.querySelector(".mui-option-picker")?.textContent?.includes("Loading"),
+      "loading state was not shown while retrying discovery",
+    );
+    state.loading = false;
+    state.entries = entries;
+    await nextTick();
+    await nextTick();
+    assert(
+      host.querySelector('[role="option"]'),
+      "retrying discovery did not restore the option list",
+    );
+    passed.push("discovery errors and retries stay inside the anchored picker");
+  } finally {
+    app.unmount();
+    anchor.remove();
+    host.remove();
+  }
+  return passed;
+}
+
 /** Signal-driven scenarios run against actual Vue, geometry and browser Selection. */
 export async function runBrowserConformance(): Promise<string[]> {
   const artifact = await import(new URL("/conversation.js", location.href).href) as Artifact;
@@ -24,6 +258,7 @@ export async function runBrowserConformance(): Promise<string[]> {
   passed.push(...await checkFollowing());
   passed.push(...await checkShortScroll(artifact));
   passed.push(...await checkBottomFollowing(artifact));
+  passed.push(...await checkOptionPicker());
   const fixture = new FixtureConversation("browser", 10_000);
   const contentReads = new Map<string, number>();
   const runtime = new ConversationRuntime(fixture.sessionId, {

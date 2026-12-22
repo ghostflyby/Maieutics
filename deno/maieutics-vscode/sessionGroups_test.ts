@@ -6,7 +6,6 @@ import {
   matchesSessionScope,
   matchesSessionStatus,
   matchesWorkspace,
-  matchesWorkspaceIdentity,
   mergeActiveSession,
   orderWithLineage,
   sessionLabel,

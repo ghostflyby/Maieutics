@@ -388,16 +388,6 @@ function assertAligned(first: HTMLButtonElement, second: HTMLButtonElement): voi
   assert(Math.abs(a.bottom - b.bottom) <= 1, "Filter buttons have different bottom edges");
 }
 
-function assertSeparateOrAligned(first: HTMLButtonElement, second: HTMLButtonElement): void {
-  const a = box(first);
-  const b = box(second);
-  if (Math.abs(a.top - b.top) <= 1) {
-    assert(Math.abs(a.bottom - b.bottom) <= 1, "Filter buttons have different bottom edges");
-    return;
-  }
-  assert(a.bottom <= b.top + 1 || b.bottom <= a.top + 1, "Filter buttons overlap");
-}
-
 function assertUnclipped(
   doc: Document,
   button: HTMLButtonElement,

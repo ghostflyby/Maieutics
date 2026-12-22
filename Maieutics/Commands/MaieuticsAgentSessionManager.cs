@@ -14,6 +14,9 @@ namespace Maieutics.Commands;
 /// <summary>One session's user-facing retention metadata.</summary>
 internal readonly record struct SessionRetention(bool Archived, bool Pinned);
 
+/// <summary>The optional editor workspace association recorded for one session.</summary>
+internal sealed record SessionWorkspaceAssociation(string Id, string Label);
+
 /// <summary>Outcome of deleting one session from the recovery surface.</summary>
 internal enum SessionDeleteOutcome
 {
@@ -92,6 +95,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private IAgentSession _foreground;
     private readonly Dictionary<AgentSessionId, SessionTitleState> _volatileTitles = [];
     private readonly Dictionary<AgentSessionId, SessionRetention> _volatileRetention = [];
+    private readonly Dictionary<AgentSessionId, SessionWorkspaceAssociation> _volatileWorkspaces = [];
     private TaskCompletionSource _profileChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public MaieuticsAgentSessionManager(
@@ -324,16 +328,29 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
     /// <summary>Replaces the foreground session with a fresh one. The previous session stays
     /// live until evicted; its stored history remains.</summary>
-    public AgentSessionId StartNew()
+    public AgentSessionId StartNew(SessionWorkspaceAssociation? workspace = null)
     {
         var sessionId = AgentSessionId.Create();
         var wrapper = CreateWrapper();
+        var store = OpenStore(sessionId);
         IAgentSession session = new AgentSession(
             ProviderFor(wrapper, sessionId),
-            transcriptStore: OpenStore(sessionId),
+            transcriptStore: store,
             objectStore: _objectStore,
             sessionId: sessionId);
         session = new TitledAgentSession(session, this);
+        if (workspace is not null)
+        {
+            if (store is not null)
+            {
+                if (!store.AssignWorkspace(sessionId, workspace.Id, workspace.Label))
+                    throw new InvalidOperationException("The new session could not record its workspace association.");
+            }
+            else
+            {
+                lock (_gate) _volatileWorkspaces[sessionId] = workspace;
+            }
+        }
         lock (_gate)
         {
             _live[sessionId.Value.ToString("N")] = new LiveSession(session, wrapper);
@@ -343,6 +360,40 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _logger.LogDebug("Created session {SessionId}.", sessionId);
         EnforceLiveCapacity(sessionId);
         return sessionId;
+    }
+
+    /// <summary>Reads the editor workspace association recorded when the session was created,
+    /// or <see langword="null" /> when the session is unassociated.</summary>
+    internal SessionWorkspaceAssociation? GetSessionWorkspace(AgentSessionId sessionId)
+    {
+        if (_storeFactory is not null)
+        {
+            if (FindDescriptor(sessionId) is { WorkspaceId: { Length: > 0 } id } descriptor)
+                return new SessionWorkspaceAssociation(
+                    id,
+                    descriptor.WorkspaceLabel is { Length: > 0 } label ? label : id);
+            return null;
+        }
+
+        lock (_gate) return _volatileWorkspaces.GetValueOrDefault(sessionId);
+    }
+
+    /// <summary>Associates an unassociated session with an editor workspace without claiming
+    /// sessions that already carry an association.</summary>
+    internal bool AssignWorkspace(AgentSessionId sessionId, SessionWorkspaceAssociation workspace)
+    {
+        if (_storeFactory is not null)
+        {
+            var family = ResolveFamily(sessionId) ?? sessionId;
+            return RequiredStore(family).AssignWorkspace(sessionId, workspace.Id, workspace.Label);
+        }
+
+        lock (_gate)
+        {
+            if (_volatileWorkspaces.ContainsKey(sessionId)) return false;
+            _volatileWorkspaces[sessionId] = workspace;
+            return true;
+        }
     }
 
     /// <summary>Forks a stored session: creates a new head in the source's root family database
@@ -700,7 +751,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <summary>Deletes one session from the recovery surface. The stored row keeps its turns
     /// so forks that inherit from it stay readable; it no longer appears in listings and can no
     /// longer be addressed. Deleting the foreground session starts a fresh foreground.</summary>
-    internal SessionDeleteOutcome DeleteSession(AgentSessionId sessionId)
+    internal SessionDeleteOutcome DeleteSession(
+        AgentSessionId sessionId,
+        SessionWorkspaceAssociation? replacementWorkspace = null)
     {
         var key = sessionId.Value.ToString("N");
         LiveSession? entry;
@@ -734,11 +787,12 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 _live.Remove(key);
                 _volatileTitles.Remove(sessionId);
                 _volatileRetention.Remove(sessionId);
+                _volatileWorkspaces.Remove(sessionId);
                 PromptReports.Remove(sessionId);
             }
         }
 
-        if (wasForeground) StartNew();
+        if (wasForeground) StartNew(replacementWorkspace);
         _plans?.Forget(sessionId);
         _logger.LogInformation("Deleted session {SessionId}.", sessionId.Value.ToString("N"));
         return SessionDeleteOutcome.Deleted;

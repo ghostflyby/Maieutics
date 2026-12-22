@@ -2,6 +2,7 @@ import { assert, assertEquals } from "@std/assert";
 import {
   groupSessions,
   matchesWorkspace,
+  matchesWorkspaceIdentity,
   orderWithLineage,
   sessionLabel,
   type SessionLike,
@@ -48,20 +49,40 @@ Deno.test("matchesWorkspace normalizes separators and case", () => {
 
 Deno.test("groupSessions orders current first, then others by recency, anonymous last", () => {
   const sessions: SessionLike[] = [
-    session({ id: "1", workspaceRoot: "/repos/old", lastActivityAt: "2026-01-01T00:00:00Z" }),
-    session({ id: "2", workspaceRoot: "/repos/current", lastActivityAt: "2026-09-08T09:00:00Z" }),
+    session({
+      id: "1",
+      workspaceId: "file:///old",
+      workspaceLabel: "old",
+      lastActivityAt: "2026-01-01T00:00:00Z",
+    }),
+    session({
+      id: "2",
+      workspaceId: "file:///current",
+      workspaceLabel: "current",
+      lastActivityAt: "2026-09-08T09:00:00Z",
+    }),
     session({ id: "3", lastActivityAt: "2026-05-01T00:00:00Z" }),
-    session({ id: "4", workspaceRoot: "/repos/current", lastActivityAt: "2026-09-08T10:00:00Z" }),
-    session({ id: "5", workspaceRoot: "/repos/other", lastActivityAt: "2026-06-01T00:00:00Z" }),
+    session({
+      id: "4",
+      workspaceId: "file:///current",
+      workspaceLabel: "current",
+      lastActivityAt: "2026-09-08T10:00:00Z",
+    }),
+    session({
+      id: "5",
+      workspaceId: "file:///other",
+      workspaceLabel: "other",
+      lastActivityAt: "2026-06-01T00:00:00Z",
+    }),
   ];
 
-  const groups = groupSessions(sessions, "/repos/current/", false);
+  const groups = groupSessions(sessions, "file:///current");
 
   assertEquals(groups.map((group) => group.label), [
     "current",
     "other",
     "old",
-    "Without workspace",
+    "Unassigned",
   ]);
   assert(groups[0].current);
   assertEquals(
@@ -72,18 +93,57 @@ Deno.test("groupSessions orders current first, then others by recency, anonymous
 
 Deno.test("groupSessions currentOnly keeps only the current group", () => {
   const sessions: SessionLike[] = [
-    session({ id: "1", workspaceRoot: "/repos/current" }),
-    session({ id: "2", workspaceRoot: "/repos/other" }),
+    session({ id: "1", workspaceId: "file:///current", workspaceLabel: "current" }),
+    session({ id: "2", workspaceId: "file:///other", workspaceLabel: "other" }),
     session({ id: "3" }),
   ];
 
-  const groups = groupSessions(sessions, "/repos/current", false, true);
+  const groups = groupSessions(sessions, "file:///current", true);
   assertEquals(groups.length, 1);
   assertEquals(groups[0].sessions.map((entry) => entry.id), ["1"]);
 
   // No match at all → empty list rather than an unfiltered fallback.
-  const none = groupSessions(sessions, "/repos/missing", false, true);
+  const none = groupSessions(sessions, "file:///missing", true);
   assertEquals(none, []);
+});
+
+Deno.test("groupSessions keys workspace groups by identity and never infers from Agent root", () => {
+  const sessions: SessionLike[] = [
+    session({
+      id: "1",
+      workspaceId: "file:///team-a/app",
+      workspaceLabel: "app",
+      workspaceRoot: "/agents/shared",
+    }),
+    session({
+      id: "2",
+      workspaceId: "file:///team-b/app",
+      workspaceLabel: "app",
+      workspaceRoot: "/agents/shared",
+    }),
+    session({
+      id: "3",
+      workspaceLabel: "ignored without identity",
+      workspaceRoot: "file:///team-a/app",
+    }),
+  ];
+
+  const groups = groupSessions(sessions, "file:///team-a/app", true);
+  assertEquals(groups.length, 1);
+  assertEquals(groups[0].key, "file:///team-a/app");
+  assertEquals(groups[0].sessions.map((entry) => entry.id), ["1"]);
+
+  const all = groupSessions(sessions, "file:///team-a/app");
+  assertEquals(all.map((group) => group.key), [
+    "file:///team-a/app",
+    "file:///team-b/app",
+    null,
+  ]);
+  assertEquals(all[2].label, "Unassigned");
+  assertEquals(all[2].sessions.map((entry) => entry.id), ["3"]);
+  assert(matchesWorkspaceIdentity("file:///team-a/app", "file:///team-a/app"));
+  assert(!matchesWorkspaceIdentity(undefined, "file:///team-a/app"));
+  assert(!matchesWorkspaceIdentity("file:///team-a/app", "FILE:///team-a/app"));
 });
 
 Deno.test("groupSessions renders fork branches under their root", () => {

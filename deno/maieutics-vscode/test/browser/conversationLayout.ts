@@ -12,7 +12,11 @@ import { FixtureConversation } from "../../../maieutics-ui/fixtures/conversation
 import type { ComposerPickerChoices } from "../../actorProtocol.ts";
 import ConversationApp from "../../webview/ConversationApp.vue";
 import type { ConversationAppState, ConversationPickerActions } from "../../webview/contracts.ts";
-import { runSidebarConformance, runSingleFilterConformance } from "./sidebarLayout.ts";
+import {
+  runSidebarConformance,
+  runSingleFilterConformance,
+  runUnsupportedScopeConformance,
+} from "./sidebarLayout.ts";
 export { mountSidebarLayoutFixture } from "./sidebarLayout.ts";
 
 function requireElement<T extends Element>(root: ParentNode, selector: string): T {
@@ -571,6 +575,7 @@ export async function runBrowserConformance(): Promise<string[]> {
       ...await checkConversationApp(),
       ...await runSidebarConformance(),
       ...await runSingleFilterConformance(),
+      ...await runUnsupportedScopeConformance(),
     ];
   } finally {
     owner.abort();

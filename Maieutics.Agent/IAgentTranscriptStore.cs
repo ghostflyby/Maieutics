@@ -70,7 +70,9 @@ public sealed record AgentSessionDescriptor
         AgentSessionId? parentSessionId = null,
         int? forkPointSeq = null,
         bool archived = false,
-        bool pinned = false)
+        bool pinned = false,
+        string? workspaceId = null,
+        string? workspaceLabel = null)
     {
         Id = id;
         CreatedAt = createdAt;
@@ -83,6 +85,8 @@ public sealed record AgentSessionDescriptor
         ForkPointSeq = forkPointSeq;
         Archived = archived;
         Pinned = pinned;
+        WorkspaceId = workspaceId;
+        WorkspaceLabel = workspaceLabel;
     }
 
     /// <summary>Gets the session identifier.</summary>
@@ -127,4 +131,12 @@ public sealed record AgentSessionDescriptor
 
     /// <summary>Gets whether the user pinned this session to the top of the conversation list.</summary>
     public bool Pinned { get; }
+
+    /// <summary>Gets the optional editor workspace identity recorded when the session was
+    /// created, or <see langword="null" /> for unassociated legacy sessions.</summary>
+    public string? WorkspaceId { get; }
+
+    /// <summary>Gets the display label recorded with <see cref="WorkspaceId" />, or
+    /// <see langword="null" /> when the session has no editor workspace association.</summary>
+    public string? WorkspaceLabel { get; }
 }

@@ -6,10 +6,13 @@ import type { SessionsSnapshot } from "../../sessionsProtocol.ts";
 import SessionsApp from "../../webview/SessionsApp.vue";
 
 export function mountSidebarLayoutFixture(): void {
+  const params = new URLSearchParams(location.search);
+  const noWorkspace = params.has("no-workspace");
   const state = reactive<SessionsSnapshot>({
-    workspaceRoot: new URLSearchParams(location.search).has("no-workspace")
-      ? undefined
-      : "workspace://fixture",
+    workspaceRoot: noWorkspace ? undefined : "workspace://fixture",
+    workspaceId: noWorkspace ? undefined : "file:///fixture",
+    workspaceLabel: noWorkspace ? undefined : "fixture",
+    workspaceOwnershipSupported: !params.has("unsupported-scope"),
     currentOnly: false,
     includeArchived: false,
     loading: false,
@@ -39,6 +42,7 @@ export function mountSidebarLayoutFixture(): void {
         onPin: () => {},
         onArchive: () => {},
         onDelete: () => {},
+        onAssignWorkspace: () => {},
       }),
   });
   const root = document.getElementById("sessions-app");
@@ -345,6 +349,29 @@ export async function runSingleFilterConformance(): Promise<string[]> {
       "Lone filter reserves space for a hidden sibling",
     );
     return ["a lone Archived filter occupies no space for the hidden Current workspace filter"];
+  } finally {
+    sidebar.close();
+  }
+}
+
+export async function runUnsupportedScopeConformance(): Promise<string[]> {
+  const sidebar = await openSidebar("?unsupported-scope=1", 360);
+  try {
+    const doc = sidebar.document;
+    await nextFrame(sidebar.viewport);
+    const filters = [...doc.querySelectorAll<HTMLButtonElement>(".vscode-filter-pill")];
+    assert(filters.length === 1, "Unsupported scope still renders a workspace filter");
+    const note = doc.querySelector<HTMLElement>(".vscode-sidebar-note");
+    assert(note, "Missing unsupported workspace scope explanation");
+    assert(
+      note.textContent?.includes("Workspace scope unavailable") === true,
+      "Unsupported workspace scope is not explained",
+    );
+    assert(
+      note.getBoundingClientRect().height > 0,
+      "Unsupported workspace scope explanation is hidden",
+    );
+    return ["older kernels explain why workspace scope is unavailable"];
   } finally {
     sidebar.close();
   }

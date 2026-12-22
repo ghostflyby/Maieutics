@@ -2,12 +2,15 @@
 import { computed, ref, watch } from "vue";
 import {
   type ActionMenuItem,
+  type ConversationLocalizer,
+  formatConversationMessage,
   SessionExplorer,
   type SessionExplorerGroup,
   type SessionExplorerItem,
   UiActionMenu,
   UiButton,
 } from "../../maieutics-ui/mod.ts";
+import messages from "../locales/en.json" with { type: "json" };
 import type { SessionsSnapshot } from "../sessionsProtocol.ts";
 
 const props = defineProps<{
@@ -28,18 +31,41 @@ const props = defineProps<{
   onPin: (id: string) => void;
   onArchive: (id: string) => void;
   onDelete: (id: string) => void;
+  onAssignWorkspace: (id: string) => void;
+  localize?: ConversationLocalizer;
 }>();
+const localize: ConversationLocalizer = (template, ...values) =>
+  (props.localize ?? formatConversationMessage)(template, ...values);
 
 const openMenuId = ref<string | null>(null);
 const menuItems = (item: SessionExplorerItem): ActionMenuItem[] => [
-  { id: "pin", label: item.pinned ? "Unpin session" : "Pin session", icon: "pin" },
-  { id: "archive", label: item.archived ? "Unarchive session" : "Archive session", icon: "archive" },
-  { id: "delete", label: "Delete session", icon: "trash" },
+  {
+    id: "pin",
+    label: item.pinned ? localize(messages.sidebarUnpin) : localize(messages.sidebarPin),
+    icon: "pin",
+  },
+  {
+    id: "archive",
+    label: item.archived
+      ? localize(messages.sidebarUnarchive)
+      : localize(messages.sidebarArchive),
+    icon: "archive",
+  },
+  ...(!item.workspaceId && props.state.workspaceId &&
+      props.state.workspaceOwnershipSupported !== false
+    ? [{
+      id: "assignWorkspace",
+      label: localize(messages.sidebarAssignWorkspace),
+      icon: "folder" as const,
+    }]
+    : []),
+  { id: "delete", label: localize(messages.sidebarDelete), icon: "trash" },
 ];
 const handleMenuAction = (item: SessionExplorerItem, actionId: string) => {
   if (actionId === "pin") props.onPin(item.id);
   else if (actionId === "archive") props.onArchive(item.id);
   else if (actionId === "delete") props.onDelete(item.id);
+  else if (actionId === "assignWorkspace") props.onAssignWorkspace(item.id);
 };
 
 const needle = computed(() => props.filter.trim().toLowerCase());
@@ -73,6 +99,7 @@ const groups = computed<SessionExplorerGroup[]>(() => {
       branch: item.branch,
       pinned: item.pinned,
       archived: item.archived,
+      workspaceId: item.workspaceId,
       context: JSON.stringify({
         webviewSection: "session",
         sessionId: item.id,
@@ -122,13 +149,13 @@ const handleSelect = (item: SessionExplorerItem) => {
 <template>
   <SessionExplorer
     class="vscode-sessions"
-    aria-label="Sessions"
+    :aria-label="localize(messages.sidebarSessions)"
     :groups="groups"
-    create-label="New Session"
+    :create-label="localize(messages.sidebarNewSession)"
     :searchable="true"
     :filter="filter"
-    search-label="Filter sessions or workspaces"
-    search-placeholder="Filter sessions…"
+    :search-label="localize(messages.sidebarSearchLabel)"
+    :search-placeholder="localize(messages.sidebarSearchPlaceholder)"
     :collapsed-keys="effectiveCollapsed"
     @create="onNew"
     @select="handleSelect"
@@ -136,16 +163,23 @@ const handleSelect = (item: SessionExplorerItem) => {
     @toggle-group="handleToggleGroup"
   >
     <template #toolbar>
+      <div
+        v-if="state.workspaceId && state.workspaceOwnershipSupported === false"
+        class="vscode-sidebar-note"
+        role="note"
+      >{{ localize(messages.workspaceScopeUnavailable) }}</div>
       <div class="vscode-sidebar-filters">
         <UiButton
-          v-if="state.workspaceRoot"
+          v-if="state.workspaceId && state.workspaceOwnershipSupported !== false"
           variant="composer"
           icon="filter"
           class="vscode-filter-pill"
           :aria-pressed="state.currentOnly"
           :data-active="state.currentOnly ? 'true' : undefined"
           @click="onToggleCurrentOnly"
-        ><span class="vscode-filter-label">Current workspace</span></UiButton>
+        ><span class="vscode-filter-label">{{
+          localize(messages.sidebarCurrentWorkspace)
+        }}</span></UiButton>
         <UiButton
           variant="composer"
           icon="archive"
@@ -153,16 +187,18 @@ const handleSelect = (item: SessionExplorerItem) => {
           :aria-pressed="includeArchived"
           :data-active="includeArchived ? 'true' : undefined"
           @click="onToggleArchived"
-        ><span class="vscode-filter-label">Archived</span></UiButton>
+        ><span class="vscode-filter-label">{{ localize(messages.sidebarArchived) }}</span></UiButton>
       </div>
       <div v-if="state.error && groups.length > 0" class="vscode-sidebar-alert" role="alert">
         <span class="vscode-sidebar-error">{{ state.error }}</span>
-        <UiButton variant="ghost" icon="refresh" :icon-size="12" @click="onRefresh">Retry</UiButton>
+        <UiButton variant="ghost" icon="refresh" :icon-size="12" @click="onRefresh">{{
+          localize(messages.retry)
+        }}</UiButton>
       </div>
     </template>
     <template #item-actions="{ item }">
       <UiActionMenu
-        :label="`Actions for ${item.title}`"
+        :label="localize(messages.sidebarActionsFor, item.title)"
         :items="menuItems(item)"
         :open="openMenuId === item.id"
         @update:open="(open) =>
@@ -172,21 +208,33 @@ const handleSelect = (item: SessionExplorerItem) => {
     </template>
     <template #empty>
       <template v-if="state.loading">
-        <span>Loading sessions…</span>
+        <span>{{ localize(messages.sidebarLoading) }}</span>
       </template>
       <template v-else-if="state.error">
         <span role="alert" class="vscode-sidebar-error">{{ state.error }}</span>
-        <UiButton variant="ghost" icon="refresh" @click="onRefresh">Retry</UiButton>
+        <UiButton variant="ghost" icon="refresh" @click="onRefresh">{{
+          localize(messages.retry)
+        }}</UiButton>
       </template>
       <template v-else>
-        <span>{{ filter.trim() ? "No matching sessions." : "No sessions yet." }}</span>
+        <span>{{
+          filter.trim()
+            ? localize(messages.sidebarNoMatches)
+            : localize(messages.sidebarNoSessions)
+        }}</span>
       </template>
     </template>
     <template #footer>
       <div class="vscode-sidebar-footer-actions">
-        <UiButton variant="ghost" icon="checklist" @click="onOpenTasks">Tasks</UiButton>
-        <UiButton variant="ghost" icon="plug" @click="onOpenPlugins">Plugins</UiButton>
-        <UiButton variant="ghost" icon="settings" @click="onOpenProviders">API &amp; Models</UiButton>
+        <UiButton variant="ghost" icon="checklist" @click="onOpenTasks">{{
+          localize(messages.sidebarTasks)
+        }}</UiButton>
+        <UiButton variant="ghost" icon="plug" @click="onOpenPlugins">{{
+          localize(messages.sidebarPlugins)
+        }}</UiButton>
+        <UiButton variant="ghost" icon="settings" @click="onOpenProviders">{{
+          localize(messages.sidebarApiModels)
+        }}</UiButton>
       </div>
     </template>
   </SessionExplorer>

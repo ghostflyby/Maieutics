@@ -306,6 +306,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var title = _sessionManager.GetTitleState(id);
         var profile = DescribeProfile(id);
         var retention = _sessionManager.GetSessionRetention(id);
+        var workspace = _sessionManager.GetSessionWorkspace(id);
         return new FrontendSessionInfo(
             id.Value.ToString("N"),
             turns,
@@ -314,7 +315,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             profile.EffectiveProfileId, profile.OverrideProfileId, profile.EffectiveProfileId,
             DescribeContextUsage(_sessionManager, profile),
             Archived: retention.Archived, Pinned: retention.Pinned,
-            Plan: DescribePlan(id.Value.ToString("N")));
+            Plan: DescribePlan(id.Value.ToString("N")),
+            WorkspaceId: workspace?.Id, WorkspaceLabel: workspace?.Label);
     }
 
     internal IDisposable ReserveWorkspaceMutation(AgentSessionId sessionId)
@@ -360,6 +362,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         var title = _sessionManager.GetTitleState(session.Id);
         var profile = DescribeProfile(session.Id);
         var retention = _sessionManager.GetSessionRetention(session.Id);
+        var workspace = _sessionManager.GetSessionWorkspace(session.Id);
         return new FrontendSessionInfo(
             session.Id.Value.ToString("N"),
             session.GetTranscriptSnapshot().Turns.Length,
@@ -369,7 +372,8 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             DescribeContextUsage(session, profile),
             FrontendTranscriptMapper.ToSessionUsage(_sessionManager.ReadSessionTurnUsages(session.Id)),
             retention.Archived, retention.Pinned,
-            DescribePlan(session.Id.Value.ToString("N")));
+            DescribePlan(session.Id.Value.ToString("N")),
+            WorkspaceId: workspace?.Id, WorkspaceLabel: workspace?.Label);
     }
 
     /// <summary>Subscribes one socket to the session's typed history notifications. The session
@@ -560,7 +564,9 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
                 session.ParentSessionId?.Value.ToString("N"),
                 session.ForkPointSeq,
                 session.Archived,
-                session.Pinned))
+                session.Pinned,
+                session.WorkspaceId,
+                session.WorkspaceLabel))
             .ToArray();
     }
 
@@ -612,19 +618,23 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// <summary>Deletes one stored session from the recovery surface. The transcript rows stay
     /// as a fork parent's lineage, so a session that other sessions fork from is refused with
     /// a typed conflict instead of silently breaking them. Deleting the current session
-    /// starts and returns a fresh foreground.</summary>
+    /// starts and returns a fresh foreground, optionally associated with the editor workspace
+    /// supplied by the deleting client.</summary>
     /// <exception cref="FrontendFailureException">The session id is invalid or unknown
     /// (<c>not_found</c>), has forks (<c>session_has_children</c>), or is running
     /// (<c>session_busy</c>).</exception>
-    public FrontendSessionDeleteResponse Delete(string sessionId)
+    public FrontendSessionDeleteResponse Delete(
+        string sessionId,
+        FrontendSessionWorkspaceRequest? workspaceRequest = null)
     {
+        var replacementWorkspace = ParseWorkspace(workspaceRequest, allowAbsent: true);
         var session = ResolveSession(sessionId);
         var id = session.Id;
         if (session.IsRunInProgress)
             throw new FrontendFailureException(
                 "session_busy", "The session is running; stop it before deleting it.");
         var wasForeground = _sessionManager.Id == id;
-        var outcome = _sessionManager.DeleteSession(id);
+        var outcome = _sessionManager.DeleteSession(id, replacementWorkspace);
         switch (outcome)
         {
             case SessionDeleteOutcome.Deleted:
@@ -665,10 +675,47 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
 
     /// <summary>Starts a new session and makes it the foreground. The returned
     /// description is always the created session, even under concurrent switches.</summary>
-    public FrontendSessionInfo StartNew()
+    public FrontendSessionInfo StartNew(FrontendSessionWorkspaceRequest? request = null)
     {
-        var id = _sessionManager.StartNew();
+        var workspace = ParseWorkspace(request, allowAbsent: true);
+        var id = _sessionManager.StartNew(workspace);
         return DescribeSession(id.Value.ToString("N"));
+    }
+
+    /// <summary>Associates an unassociated session with an editor workspace. Sessions that
+    /// already carry ownership are never reassigned.</summary>
+    public FrontendSessionInfo AssignWorkspace(string sessionId, FrontendSessionWorkspaceRequest? request)
+    {
+        var workspace = ParseWorkspace(request, allowAbsent: false) ??
+            throw new FrontendFailureException(
+                FrontendErrors.InvalidRequest, "workspaceId and workspaceLabel are required.");
+        var id = ResolveSession(sessionId).Id;
+        if (!_sessionManager.AssignWorkspace(id, workspace))
+            throw new FrontendFailureException(
+                "workspace_already_assigned",
+                "The session already belongs to an editor workspace.");
+        return DescribeSession(id.Value.ToString("N"));
+    }
+
+    private static SessionWorkspaceAssociation? ParseWorkspace(
+        FrontendSessionWorkspaceRequest? request, bool allowAbsent)
+    {
+        if (request is null) return null;
+        var id = request.WorkspaceId?.Trim();
+        var label = request.WorkspaceLabel?.Trim();
+        if (string.IsNullOrEmpty(id) && string.IsNullOrEmpty(label))
+        {
+            if (allowAbsent) return null;
+            throw new FrontendFailureException(
+                FrontendErrors.InvalidRequest, "workspaceId and workspaceLabel are required.");
+        }
+        if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(label) ||
+            id.Length > 2048 || label.Length > 200 ||
+            id.Any(char.IsControl) || label.Any(char.IsControl))
+            throw new FrontendFailureException(
+                FrontendErrors.InvalidRequest,
+                "workspaceId and workspaceLabel must both be non-empty and bounded.");
+        return new SessionWorkspaceAssociation(id, label);
     }
 
     /// <summary>Forks a stored session and makes the fork the active session. Not

@@ -23,6 +23,7 @@ Jupyter libraries were extracted to the standalone JupyterSharp repository and a
 
 ## Frontend
 
+- [Session ownership by editor workspace](vscode-session-workspace.md) — optional editor workspace identity and label on sessions, write-once ownership, fork inheritance, explicit assignment and Unassigned fallback
 - [Conversation commands, shortcuts and editor focus](vscode-conversation-commands.md) — VS Code command routing, keybindings and inactive editor styling
 - [Connection status and conversation usage](vscode-status-and-usage.md) — window connection diagnostics, owned reconnect and retry, and per-conversation usage details
 - [Equal-height session filters](vscode-filter-row.md) — VS Code sidebar filter wrapping, shared row height and keyboard focus

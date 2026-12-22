@@ -11,6 +11,7 @@ import type { StoredSession } from "../maieutics-frontend/frontendProtocol.ts";
 import type { SessionSynchronizer } from "./sessionSync.ts";
 import { escapeHtml } from "./conversationChrome.ts";
 import { groupSessions, sessionLabel, type SessionLike } from "./sessionGroups.ts";
+import messages from "./locales/en.json" with { type: "json" };
 import {
   readSessionsRequest,
   type SessionsRequest,
@@ -24,6 +25,12 @@ import {
 export interface SidebarEnvironment {
   /** The current workspace root (undefined when no real folder is open). */
   workspaceRoot?: string;
+  /** The current editor workspace identity, absent for empty windows. */
+  workspaceId?: string;
+  /** The current editor workspace display label. */
+  workspaceLabel?: string;
+  /** Whether the connected kernel supports editor workspace ownership. */
+  workspaceOwnershipSupported: boolean;
   /** Whether local paths compare case-insensitively (Windows/macOS). */
   caseInsensitive: boolean;
   /** Whether the "current workspace only" filter is engaged. */
@@ -39,6 +46,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
   private refreshOwner?: AbortController;
   private refreshSequence = 0;
   private lastSnapshot: SessionsSnapshot = {
+    workspaceOwnershipSupported: true,
     currentOnly: false,
     includeArchived: false,
     loading: true,
@@ -128,9 +136,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       }
       const env = this.environment();
       const snapshot: SessionsSnapshot = {
-        workspaceRoot: env.workspaceRoot,
-        currentOnly: env.currentOnly,
-        includeArchived: env.includeArchived,
+        ...this.snapshotEnvironment(env),
         loading: false,
         error: error instanceof Error ? error.message : String(error),
         groups: [],
@@ -202,6 +208,11 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           this.runCommand("maieutics.deleteSession", request.sessionId);
         }
         break;
+      case "assignWorkspace":
+        if (request.sessionId) {
+          this.runCommand("maieutics.assignSessionWorkspace", request.sessionId);
+        }
+        break;
       case "toggleCurrentOnly":
         this.runCommand("maieutics.toggleCurrentWorkspaceFilter");
         break;
@@ -236,6 +247,19 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     });
   }
 
+  private snapshotEnvironment(env: SidebarEnvironment) {
+    const currentOnly = env.currentOnly && env.workspaceOwnershipSupported &&
+      env.workspaceId !== undefined;
+    return {
+      workspaceRoot: env.workspaceRoot,
+      workspaceId: env.workspaceId,
+      workspaceLabel: env.workspaceLabel,
+      workspaceOwnershipSupported: env.workspaceOwnershipSupported,
+      currentOnly,
+      includeArchived: env.includeArchived,
+    };
+  }
+
   private postSnapshot(
     view: vscode.WebviewView,
     generation: string,
@@ -261,9 +285,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     ]);
     if (signal.aborted) {
       return {
-        workspaceRoot: env.workspaceRoot,
-        currentOnly: env.currentOnly,
-        includeArchived: env.includeArchived,
+        ...this.snapshotEnvironment(env),
         loading: false,
         groups: [],
       };
@@ -271,9 +293,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     if (clientResult.status === "rejected") {
       const error = clientResult.reason;
       return {
-        workspaceRoot: env.workspaceRoot,
-        currentOnly: env.currentOnly,
-        includeArchived: env.includeArchived,
+        ...this.snapshotEnvironment(env),
         loading: false,
         error: error instanceof Error ? error.message : String(error),
         groups: [],
@@ -289,9 +309,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
     }
     if (signal.aborted) {
       return {
-        workspaceRoot: env.workspaceRoot,
-        currentOnly: env.currentOnly,
-        includeArchived: env.includeArchived,
+        ...this.snapshotEnvironment(env),
         loading: false,
         groups: [],
       };
@@ -307,9 +325,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
 
     if (active === undefined && stored.length === 0) {
       return {
-        workspaceRoot: env.workspaceRoot,
-        currentOnly: env.currentOnly,
-        includeArchived: env.includeArchived,
+        ...this.snapshotEnvironment(env),
         loading: false,
         ...(error !== undefined ? { error } : {}),
         groups: [],
@@ -324,18 +340,17 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
         lastActivityAt: new Date().toISOString(),
         title: active.title,
         workspaceRoot: env.workspaceRoot,
+        workspaceId: active.workspaceId,
+        workspaceLabel: active.workspaceLabel,
       });
     }
 
-    const grouped = groupSessions(
-      rows,
-      env.workspaceRoot,
-      env.caseInsensitive,
-      env.currentOnly,
-    );
-    const effective = grouped.length > 0 && grouped.every((group) => !group.current)
-      ? groupSessions(rows, env.workspaceRoot, env.caseInsensitive)
-      : grouped;
+    const currentOnly = env.currentOnly && env.workspaceOwnershipSupported &&
+      env.workspaceId !== undefined;
+    const effective = groupSessions(rows, env.workspaceId, currentOnly, {
+      unassigned: vscode.l10n.t(messages.workspaceUnassigned),
+      workspace: vscode.l10n.t(messages.workspaceFallbackLabel),
+    });
 
     const groups: SessionsSnapshotGroup[] = effective.map((group) => {
       const items: SessionsSnapshotItem[] = [];
@@ -355,6 +370,8 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           pinned: active.pinned,
           archived: active.archived,
           workspaceRoot: group.key ?? undefined,
+          workspaceId: active.workspaceId,
+          workspaceLabel: active.workspaceLabel,
         });
       }
       for (const session of group.sessions) {
@@ -379,21 +396,21 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
           pinned: session.pinned,
           archived: session.archived,
           workspaceRoot: session.workspaceRoot,
+          workspaceId: session.workspaceId,
+          workspaceLabel: session.workspaceLabel,
         });
       }
       return {
         key: group.key ?? "__none__",
         label: group.label,
-        tooltip: group.key ?? "Sessions without a recorded workspace",
+        tooltip: group.key ?? vscode.l10n.t(messages.workspaceUnassignedTooltip),
         current: group.current,
         items,
       };
     });
 
     return {
-      workspaceRoot: env.workspaceRoot,
-      currentOnly: env.currentOnly,
-      includeArchived: env.includeArchived,
+      ...this.snapshotEnvironment(env),
       loading: false,
       ...(error !== undefined ? { error } : {}),
       groups,

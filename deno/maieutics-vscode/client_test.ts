@@ -46,6 +46,10 @@ function startMockServer(): Promise<{
   onEventsConnection(handler: (connection: MockEventsConnection) => void): void;
   /** The input answers the mock received, in arrival order. */
   inputAnswers(): { requestId: string; body: { value: unknown; action?: unknown } }[];
+  /** The JSON bodies posted to session creation and workspace assignment. */
+  sessionBodies(): unknown[];
+  /** The JSON bodies sent when deleting sessions. */
+  deletedSessionBodies(): unknown[];
 }> {
   let sockets: WebSocket[] = [];
   let broadcast: ((frame: unknown) => void) | null = null;
@@ -54,6 +58,8 @@ function startMockServer(): Promise<{
   const eventConnections: MockEventsConnection[] = [];
   let onEventsConnection: ((connection: MockEventsConnection) => void) | undefined;
   const inputAnswers: { requestId: string; body: { value: unknown; action?: unknown } }[] = [];
+  const sessionBodies: unknown[] = [];
+  const deletedSessionBodies: unknown[] = [];
   const abort = new AbortController();
 
   // The session task plane's fixture list: a full agent snapshot (working),
@@ -119,7 +125,49 @@ function startMockServer(): Promise<{
         if (request.method === "DELETE") return new Response(null, { status: 204 });
       }
 
+      if (
+        url.pathname.startsWith("/v1/agent/sessions/") &&
+        url.pathname.endsWith("/workspace") && request.method === "POST"
+      ) {
+        const body = await request.json() as Record<string, unknown>;
+        sessionBodies.push(body);
+        return json(200, {
+          id: url.pathname.split("/")[4],
+          turns: 0,
+          persistenceEnabled: true,
+          ...body,
+        });
+      }
+
+      if (
+        /^\/v1\/agent\/sessions\/[^/]+$/.test(url.pathname) && request.method === "DELETE"
+      ) {
+        const body = request.headers.get("content-type")?.includes("application/json")
+          ? await request.json() as Record<string, unknown>
+          : undefined;
+        deletedSessionBodies.push(body);
+        return json(200, {
+          deletedId: url.pathname.split("/").pop(),
+          session: {
+            id: "c".repeat(32),
+            turns: 0,
+            persistenceEnabled: true,
+            ...body,
+          },
+        });
+      }
+
       if (url.pathname === "/v1/agent/sessions") {
+        if (request.method === "POST") {
+          const body = await request.json() as Record<string, unknown>;
+          sessionBodies.push(body);
+          return json(200, {
+            id: "a".repeat(32),
+            turns: 0,
+            persistenceEnabled: true,
+            ...body,
+          });
+        }
         return json(200, [{
           id: "a".repeat(32),
           turns: 2,
@@ -335,6 +383,8 @@ function startMockServer(): Promise<{
       onEventsConnection = handler;
     },
     inputAnswers: () => inputAnswers.map((entry) => ({ ...entry })),
+    sessionBodies: () => sessionBodies,
+    deletedSessionBodies: () => deletedSessionBodies,
     shutdown: async () => {
       // Upgraded WebSocket requests and keep-alive connections are long-lived: on Linux,
       // shutdown() waits for them. Close every open socket and abort the serve signal so
@@ -419,6 +469,43 @@ Deno.test("stored sessions carry display metadata and capabilities carry the wor
     assertEquals(session.title, "Design review");
     assertEquals(session.preview, "First question");
     assertEquals(session.workspaceRoot, "/repos/alpha");
+  } finally {
+    await shutdown();
+  }
+});
+
+Deno.test("session creation and assignment send and return workspace ownership", async () => {
+  const { discovery, shutdown, sessionBodies, deletedSessionBodies } = await startMockServer();
+  const client = FrontendClient.fromDiscovery(discovery);
+  try {
+    const created = await client.newSession(undefined, {
+      id: "file:///repos/alpha",
+      label: "Alpha",
+    });
+    assertEquals(created.workspaceId, "file:///repos/alpha");
+    assertEquals(created.workspaceLabel, "Alpha");
+
+    const assigned = await client.assignWorkspace("b".repeat(32), {
+      id: "file:///repos/beta",
+      label: "Beta",
+    });
+    assertEquals(assigned.workspaceId, "file:///repos/beta");
+    assertEquals(assigned.workspaceLabel, "Beta");
+    assertEquals(sessionBodies(), [
+      { workspaceId: "file:///repos/alpha", workspaceLabel: "Alpha" },
+      { workspaceId: "file:///repos/beta", workspaceLabel: "Beta" },
+    ]);
+
+    const deleted = await client.deleteSession("b".repeat(32), undefined, {
+      id: "file:///repos/beta",
+      label: "Beta",
+    });
+    assertEquals(deleted.deletedId, "b".repeat(32));
+    assertEquals(deleted.session?.workspaceId, "file:///repos/beta");
+    assertEquals(deleted.session?.workspaceLabel, "Beta");
+    assertEquals(deletedSessionBodies(), [
+      { workspaceId: "file:///repos/beta", workspaceLabel: "Beta" },
+    ]);
   } finally {
     await shutdown();
   }

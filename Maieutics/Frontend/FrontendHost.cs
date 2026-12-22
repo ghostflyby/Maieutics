@@ -213,6 +213,9 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapDelete("/v1/agent/sessions/{sessionId}", HandleDeleteSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/archive", HandleArchiveSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/pin", HandlePinSession);
+        frontend.MapPost(
+            "/v1/agent/sessions/{sessionId}/workspace",
+            HandleAssignSessionWorkspace);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/title-policy", async (HttpContext context, string sessionId) =>
         {
             var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendTitlePolicyRequest);
@@ -809,7 +812,8 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             Context: new FrontendContextCapability(1),
             Memory: _service.HasMemory ? new FrontendMemoryCapability(1) : null,
             Terminal: _terminals is null ? null : new FrontendTerminalCapability(1),
-            Providers: _providerConfig is null ? null : new FrontendProvidersCapability(1)),
+            Providers: _providerConfig is null ? null : new FrontendProvidersCapability(1),
+            WorkspaceOwnership: new FrontendWorkspaceOwnershipCapability(1)),
             FrontendJsonContext.Default.FrontendCapabilities);
     }
 
@@ -850,9 +854,30 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         return Results.Json(_service.DescribeSession(), FrontendJsonContext.Default.FrontendSessionInfo);
     }
 
-    private IResult HandleNewSession()
+    private async Task HandleNewSession(HttpContext context)
     {
-        return Results.Json(_service.StartNew(), FrontendJsonContext.Default.FrontendSessionInfo);
+        FrontendSessionWorkspaceRequest? request = null;
+        if (context.Request.ContentLength is > 0 ||
+            context.Request.Headers.ContainsKey("Transfer-Encoding"))
+        {
+            request = await ReadJsonAsync(
+                context,
+                FrontendJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
+            if (request is null) return;
+        }
+        await GuardAsync(context, () => Task.FromResult(Results.Json(
+            _service.StartNew(request), FrontendJsonContext.Default.FrontendSessionInfo))).ConfigureAwait(false);
+    }
+
+    private async Task HandleAssignSessionWorkspace(HttpContext context, string sessionId)
+    {
+        var request = await ReadJsonAsync(
+            context,
+            FrontendJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
+        if (request is null) return;
+        await GuardAsync(context, () => Task.FromResult(Results.Json(
+            _service.AssignWorkspace(sessionId, request),
+            FrontendJsonContext.Default.FrontendSessionInfo))).ConfigureAwait(false);
     }
 
     private IResult HandleListSessions(HttpContext context)
@@ -881,8 +906,18 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandleDeleteSession(HttpContext context, string sessionId)
     {
+        FrontendSessionWorkspaceRequest? request = null;
+        if (context.Request.ContentLength is > 0 ||
+            context.Request.Headers.ContainsKey("Transfer-Encoding"))
+        {
+            request = await ReadJsonAsync(
+                context,
+                FrontendJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
+            if (request is null) return;
+        }
         await GuardAsync(context, () => Task.FromResult(Results.Json(
-            _service.Delete(sessionId), FrontendJsonContext.Default.FrontendSessionDeleteResponse)));
+            _service.Delete(sessionId, request),
+            FrontendJsonContext.Default.FrontendSessionDeleteResponse))).ConfigureAwait(false);
     }
 
     private async Task HandleArchiveSession(HttpContext context, string sessionId)
@@ -3429,6 +3464,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 "configuration_conflict" or
                 "workspace_write_conflict" or "workspace_review_unavailable" or
                 "workspace_checkpoint_conflict" or "workspace_checkpoint_incomplete" => StatusCodes.Status409Conflict,
+            "workspace_already_assigned" => StatusCodes.Status409Conflict,
             "workspace_checkpoint_restore_failed" => StatusCodes.Status500InternalServerError,
             "workspace_read_forbidden" or "workspace_write_forbidden" or "instructions_write_forbidden" => StatusCodes.Status403Forbidden,
             "history_turn_too_large" or "plugin_declaration_too_large" or FrontendErrors.SubmissionTooLarge

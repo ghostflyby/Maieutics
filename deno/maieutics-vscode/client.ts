@@ -825,12 +825,20 @@ export class FrontendClient {
     return await this.post(`/v1/agent/sessions/${sessionId}/pin`, { pinned }, signal);
   }
 
-  /** Deletes one stored session; a deleted foreground answers its replacement. */
+  /** Deletes one stored session; a deleted foreground answers its replacement, which
+   * inherits the supplied editor workspace association when provided. */
   async deleteSession(
     sessionId: string,
     signal?: AbortSignal,
+    workspace?: WorkspaceAssociation,
   ): Promise<{ deletedId: string; session?: SessionInfo }> {
-    return await this.delete(`/v1/agent/sessions/${sessionId}`, signal);
+    return await this.delete(
+      `/v1/agent/sessions/${sessionId}`,
+      signal,
+      workspace === undefined
+        ? undefined
+        : { workspaceId: workspace.id, workspaceLabel: workspace.label },
+    );
   }
 
   /** Appends a continuation turn after the latest interrupted turn. */
@@ -1276,8 +1284,12 @@ export class FrontendClient {
     return await response.json() as T;
   }
 
-  private async delete<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const response = await this.fetchJson("DELETE", path, undefined, signal);
+  private async delete<T>(
+    path: string,
+    signal?: AbortSignal,
+    body?: unknown,
+  ): Promise<T> {
+    const response = await this.fetchJson("DELETE", path, body, signal);
     if (!response.ok) throw await this.errorOf(response);
     if (response.status === 204) return undefined as T;
     return await response.json() as T;

@@ -9,6 +9,7 @@ import type {
   SessionsViewEvent,
 } from "../sessionsProtocol.ts";
 import SessionsApp from "./SessionsApp.vue";
+import { localize } from "./localization.ts";
 
 interface PersistedSidebarState {
   filter?: string;
@@ -111,6 +112,7 @@ const app = createApp({
       onArchive: (id: string) => send("archive", id),
       onDelete: (id: string) => send("delete", id),
       onAssignWorkspace: (id: string) => send("assignWorkspace", id),
+      localize,
     }),
 });
 app.mount(appRoot);

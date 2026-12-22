@@ -906,8 +906,18 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandleDeleteSession(HttpContext context, string sessionId)
     {
+        FrontendSessionWorkspaceRequest? request = null;
+        if (context.Request.ContentLength is > 0 ||
+            context.Request.Headers.ContainsKey("Transfer-Encoding"))
+        {
+            request = await ReadJsonAsync(
+                context,
+                FrontendJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
+            if (request is null) return;
+        }
         await GuardAsync(context, () => Task.FromResult(Results.Json(
-            _service.Delete(sessionId), FrontendJsonContext.Default.FrontendSessionDeleteResponse)));
+            _service.Delete(sessionId, request),
+            FrontendJsonContext.Default.FrontendSessionDeleteResponse))).ConfigureAwait(false);
     }
 
     private async Task HandleArchiveSession(HttpContext context, string sessionId)

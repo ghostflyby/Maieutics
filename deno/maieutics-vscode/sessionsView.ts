@@ -11,6 +11,7 @@ import type { StoredSession } from "../maieutics-frontend/frontendProtocol.ts";
 import type { SessionSynchronizer } from "./sessionSync.ts";
 import { escapeHtml } from "./conversationChrome.ts";
 import { groupSessions, sessionLabel, type SessionLike } from "./sessionGroups.ts";
+import messages from "./locales/en.json" with { type: "json" };
 import {
   readSessionsRequest,
   type SessionsRequest,
@@ -346,7 +347,10 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
 
     const currentOnly = env.currentOnly && env.workspaceOwnershipSupported &&
       env.workspaceId !== undefined;
-    const effective = groupSessions(rows, env.workspaceId, currentOnly);
+    const effective = groupSessions(rows, env.workspaceId, currentOnly, {
+      unassigned: vscode.l10n.t(messages.workspaceUnassigned),
+      workspace: vscode.l10n.t(messages.workspaceFallbackLabel),
+    });
 
     const groups: SessionsSnapshotGroup[] = effective.map((group) => {
       const items: SessionsSnapshotItem[] = [];
@@ -399,7 +403,7 @@ export class MaieuticsSessionsViewProvider implements vscode.WebviewViewProvider
       return {
         key: group.key ?? "__none__",
         label: group.label,
-        tooltip: group.key ?? "Sessions without a recorded workspace association",
+        tooltip: group.key ?? vscode.l10n.t(messages.workspaceUnassignedTooltip),
         current: group.current,
         items,
       };

@@ -48,6 +48,8 @@ function startMockServer(): Promise<{
   inputAnswers(): { requestId: string; body: { value: unknown; action?: unknown } }[];
   /** The JSON bodies posted to session creation and workspace assignment. */
   sessionBodies(): unknown[];
+  /** The JSON bodies sent when deleting sessions. */
+  deletedSessionBodies(): unknown[];
 }> {
   let sockets: WebSocket[] = [];
   let broadcast: ((frame: unknown) => void) | null = null;
@@ -57,6 +59,7 @@ function startMockServer(): Promise<{
   let onEventsConnection: ((connection: MockEventsConnection) => void) | undefined;
   const inputAnswers: { requestId: string; body: { value: unknown; action?: unknown } }[] = [];
   const sessionBodies: unknown[] = [];
+  const deletedSessionBodies: unknown[] = [];
   const abort = new AbortController();
 
   // The session task plane's fixture list: a full agent snapshot (working),
@@ -133,6 +136,24 @@ function startMockServer(): Promise<{
           turns: 0,
           persistenceEnabled: true,
           ...body,
+        });
+      }
+
+      if (
+        /^\/v1\/agent\/sessions\/[^/]+$/.test(url.pathname) && request.method === "DELETE"
+      ) {
+        const body = request.headers.get("content-type")?.includes("application/json")
+          ? await request.json() as Record<string, unknown>
+          : undefined;
+        deletedSessionBodies.push(body);
+        return json(200, {
+          deletedId: url.pathname.split("/").pop(),
+          session: {
+            id: "c".repeat(32),
+            turns: 0,
+            persistenceEnabled: true,
+            ...body,
+          },
         });
       }
 
@@ -363,6 +384,7 @@ function startMockServer(): Promise<{
     },
     inputAnswers: () => inputAnswers.map((entry) => ({ ...entry })),
     sessionBodies: () => sessionBodies,
+    deletedSessionBodies: () => deletedSessionBodies,
     shutdown: async () => {
       // Upgraded WebSocket requests and keep-alive connections are long-lived: on Linux,
       // shutdown() waits for them. Close every open socket and abort the serve signal so
@@ -453,7 +475,7 @@ Deno.test("stored sessions carry display metadata and capabilities carry the wor
 });
 
 Deno.test("session creation and assignment send and return workspace ownership", async () => {
-  const { discovery, shutdown, sessionBodies } = await startMockServer();
+  const { discovery, shutdown, sessionBodies, deletedSessionBodies } = await startMockServer();
   const client = FrontendClient.fromDiscovery(discovery);
   try {
     const created = await client.newSession(undefined, {
@@ -471,6 +493,17 @@ Deno.test("session creation and assignment send and return workspace ownership",
     assertEquals(assigned.workspaceLabel, "Beta");
     assertEquals(sessionBodies(), [
       { workspaceId: "file:///repos/alpha", workspaceLabel: "Alpha" },
+      { workspaceId: "file:///repos/beta", workspaceLabel: "Beta" },
+    ]);
+
+    const deleted = await client.deleteSession("b".repeat(32), undefined, {
+      id: "file:///repos/beta",
+      label: "Beta",
+    });
+    assertEquals(deleted.deletedId, "b".repeat(32));
+    assertEquals(deleted.session?.workspaceId, "file:///repos/beta");
+    assertEquals(deleted.session?.workspaceLabel, "Beta");
+    assertEquals(deletedSessionBodies(), [
       { workspaceId: "file:///repos/beta", workspaceLabel: "Beta" },
     ]);
   } finally {

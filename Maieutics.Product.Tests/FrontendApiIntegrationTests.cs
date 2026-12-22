@@ -3377,6 +3377,91 @@ public sealed class FrontendApiIntegrationTests
         Assert.Equal("workspace_already_assigned", reassigned.GetProperty("code").GetString());
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task WorkspaceOwnershipSeparatesWindowsAndReplacementInheritsDeleterWorkspace()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+            TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(
+            ModelApiFlavor.ChatCompletions,
+            ProviderGateMode.Scripted,
+            answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+
+        using var windowAResponse = await harness.Client.PostAsJsonAsync(
+            "/v1/agent/sessions",
+            new { workspaceId = "file:///team-a/app", workspaceLabel = "app" },
+            token);
+        windowAResponse.EnsureSuccessStatusCode();
+        var windowASession = await windowAResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+        var windowAId = windowASession.GetProperty("id").GetString();
+
+        using var windowBResponse = await harness.Client.PostAsJsonAsync(
+            "/v1/agent/sessions",
+            new { workspaceId = "file:///team-b/app", workspaceLabel = "app" },
+            token);
+        windowBResponse.EnsureSuccessStatusCode();
+        var windowBSession = await windowBResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+        var windowBId = windowBSession.GetProperty("id").GetString();
+        Assert.NotEqual(windowAId, windowBId);
+
+        var listed = (await harness.Client.GetFromJsonAsync<JsonElement>(
+            "/v1/agent/sessions?includeArchived=1",
+            token)).EnumerateArray().ToDictionary(row => row.GetProperty("id").GetString() ?? "");
+        Assert.Equal("file:///team-a/app", listed[windowAId ?? ""].GetProperty("workspaceId").GetString());
+        Assert.Equal("file:///team-b/app", listed[windowBId ?? ""].GetProperty("workspaceId").GetString());
+        Assert.Equal("app", listed[windowAId ?? ""].GetProperty("workspaceLabel").GetString());
+        Assert.Equal("app", listed[windowBId ?? ""].GetProperty("workspaceLabel").GetString());
+
+        using (var currentB = await harness.Client.GetAsync("/v1/agent/session", token))
+        {
+            currentB.EnsureSuccessStatusCode();
+            var current = await currentB.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.Equal(windowBId, current.GetProperty("id").GetString());
+            Assert.Equal("file:///team-b/app", current.GetProperty("workspaceId").GetString());
+        }
+
+        using (var resumeA = await harness.Client.PostAsync(
+                   $"/v1/agent/sessions/{windowAId}/resume",
+                   null,
+                   token))
+        {
+            resumeA.EnsureSuccessStatusCode();
+            var current = await resumeA.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.Equal(windowAId, current.GetProperty("id").GetString());
+            Assert.Equal("file:///team-a/app", current.GetProperty("workspaceId").GetString());
+        }
+
+        using var deleteRequest = new HttpRequestMessage(
+            HttpMethod.Delete,
+            $"/v1/agent/sessions/{windowAId}")
+        {
+            Content = JsonContent.Create(new
+            {
+                workspaceId = "file:///team-a/app",
+                workspaceLabel = "app"
+            })
+        };
+        using var deleteResponse = await harness.Client.SendAsync(deleteRequest, token);
+        deleteResponse.EnsureSuccessStatusCode();
+        var deleted = await deleteResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+        var replacement = deleted.GetProperty("session");
+        var replacementId = replacement.GetProperty("id").GetString();
+        Assert.NotEqual(windowAId, replacementId);
+        Assert.Equal("file:///team-a/app", replacement.GetProperty("workspaceId").GetString());
+        Assert.Equal("app", replacement.GetProperty("workspaceLabel").GetString());
+
+        var afterDelete = (await harness.Client.GetFromJsonAsync<JsonElement>(
+            "/v1/agent/sessions?includeArchived=1",
+            token)).EnumerateArray().ToDictionary(row => row.GetProperty("id").GetString() ?? "");
+        Assert.Equal("file:///team-a/app",
+            afterDelete[replacementId ?? ""].GetProperty("workspaceId").GetString());
+        Assert.Equal("file:///team-b/app",
+            afterDelete[windowBId ?? ""].GetProperty("workspaceId").GetString());
+    }
+
     /// <summary>The harness points at a loopback endpoint, and an unknown endpoint is assumed to
     /// host nothing, so a test that needs a hosted capability declares it explicitly here.</summary>
     private static string DeclareEndpointCapability(string body, Uri endpoint, string capability)

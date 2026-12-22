@@ -432,7 +432,7 @@
         {
           "command": "maieutics.toggleCurrentWorkspaceFilter",
           "group": "navigation",
-          "when": "view == maieutics.sessions"
+          "when": "view == maieutics.sessions && maieutics.workspaceScopeAvailable"
         },
         {
           "command": "maieutics.toggleArchivedSessions",

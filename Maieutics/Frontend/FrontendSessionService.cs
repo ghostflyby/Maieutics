@@ -618,19 +618,23 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     /// <summary>Deletes one stored session from the recovery surface. The transcript rows stay
     /// as a fork parent's lineage, so a session that other sessions fork from is refused with
     /// a typed conflict instead of silently breaking them. Deleting the current session
-    /// starts and returns a fresh foreground.</summary>
+    /// starts and returns a fresh foreground, optionally associated with the editor workspace
+    /// supplied by the deleting client.</summary>
     /// <exception cref="FrontendFailureException">The session id is invalid or unknown
     /// (<c>not_found</c>), has forks (<c>session_has_children</c>), or is running
     /// (<c>session_busy</c>).</exception>
-    public FrontendSessionDeleteResponse Delete(string sessionId)
+    public FrontendSessionDeleteResponse Delete(
+        string sessionId,
+        FrontendSessionWorkspaceRequest? workspaceRequest = null)
     {
+        var replacementWorkspace = ParseWorkspace(workspaceRequest, allowAbsent: true);
         var session = ResolveSession(sessionId);
         var id = session.Id;
         if (session.IsRunInProgress)
             throw new FrontendFailureException(
                 "session_busy", "The session is running; stop it before deleting it.");
         var wasForeground = _sessionManager.Id == id;
-        var outcome = _sessionManager.DeleteSession(id);
+        var outcome = _sessionManager.DeleteSession(id, replacementWorkspace);
         switch (outcome)
         {
             case SessionDeleteOutcome.Deleted:

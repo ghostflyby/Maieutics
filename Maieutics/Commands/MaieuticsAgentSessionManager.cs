@@ -751,7 +751,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <summary>Deletes one session from the recovery surface. The stored row keeps its turns
     /// so forks that inherit from it stay readable; it no longer appears in listings and can no
     /// longer be addressed. Deleting the foreground session starts a fresh foreground.</summary>
-    internal SessionDeleteOutcome DeleteSession(AgentSessionId sessionId)
+    internal SessionDeleteOutcome DeleteSession(
+        AgentSessionId sessionId,
+        SessionWorkspaceAssociation? replacementWorkspace = null)
     {
         var key = sessionId.Value.ToString("N");
         LiveSession? entry;
@@ -790,7 +792,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             }
         }
 
-        if (wasForeground) StartNew();
+        if (wasForeground) StartNew(replacementWorkspace);
         _plans?.Forget(sessionId);
         _logger.LogInformation("Deleted session {SessionId}.", sessionId.Value.ToString("N"));
         return SessionDeleteOutcome.Deleted;

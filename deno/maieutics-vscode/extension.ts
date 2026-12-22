@@ -46,6 +46,7 @@ import { showChatGptAuthStatus, signInChatGpt, signOutChatGpt } from "./chatGptA
 import { ProvidersPanel } from "./providersPanel.ts";
 import { manageModelProbes } from "./modelProbes.ts";
 import type { ConversationViewCommand } from "./actorProtocol.ts";
+import messages from "./locales/en.json" with { type: "json" };
 
 export const ExecutablePathSetting = "maieutics.executablePath";
 export const DiscoveryFileSetting = "maieutics.discoveryFile";
@@ -81,13 +82,28 @@ function caseInsensitivePaths(): boolean {
 }
 
 function currentWorkspaceAssociation(): WorkspaceAssociation | undefined {
-  return editorWorkspaceAssociation(vscode.workspace, caseInsensitivePaths());
+  return editorWorkspaceAssociation(
+    vscode.workspace,
+    caseInsensitivePaths(),
+    vscode.l10n.t(messages.workspaceFallbackLabel),
+  );
 }
 
 function refreshEditorWorkspace(): void {
   const workspace = currentWorkspaceAssociation();
   treeEnvironment.workspaceId = workspace?.id;
   treeEnvironment.workspaceLabel = workspace?.label;
+  updateWorkspaceScopeContext();
+}
+
+function updateWorkspaceScopeContext(): void {
+  const available = treeEnvironment.workspaceId !== undefined &&
+    treeEnvironment.workspaceOwnershipSupported;
+  void vscode.commands.executeCommand(
+    "setContext",
+    "maieutics.workspaceScopeAvailable",
+    available,
+  );
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -230,6 +246,15 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand("maieutics.refreshSessions", () => treeProvider.refresh()),
     vscode.commands.registerCommand("maieutics.toggleCurrentWorkspaceFilter", () => {
+      if (
+        treeEnvironment.workspaceId === undefined ||
+        !treeEnvironment.workspaceOwnershipSupported
+      ) {
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t(messages.workspaceScopeUnavailableNotice),
+        );
+        return;
+      }
       treeEnvironment.currentOnly = !treeEnvironment.currentOnly;
       void context.workspaceState.update(CurrentOnlyStateKey, treeEnvironment.currentOnly);
       void vscode.commands.executeCommand(
@@ -965,14 +990,14 @@ export function activate(context: vscode.ExtensionContext): void {
         const capabilities = await client.capabilities();
         if (capabilities.workspaceOwnership?.version !== 1) {
           await vscode.window.showWarningMessage(
-            "Maieutics: workspace ownership requires a newer kernel.",
+            vscode.l10n.t(messages.workspaceOwnershipRequired),
           );
           return;
         }
         const workspace = currentWorkspaceAssociation();
         if (workspace === undefined) {
           await vscode.window.showWarningMessage(
-            "Maieutics: open a workspace folder or saved workspace to assign a session.",
+            vscode.l10n.t(messages.workspaceAssignmentNeedsWorkspace),
           );
           return;
         }
@@ -984,7 +1009,7 @@ export function activate(context: vscode.ExtensionContext): void {
           );
           if (unassigned.length === 0) {
             await vscode.window.showInformationMessage(
-              "Maieutics: no unassociated sessions are available.",
+              vscode.l10n.t(messages.workspaceNoUnassignedSessions),
             );
             return;
           }
@@ -995,8 +1020,8 @@ export function activate(context: vscode.ExtensionContext): void {
               session,
             })),
             {
-              title: "Assign session to current workspace",
-              placeHolder: "Select an unassociated session",
+              title: vscode.l10n.t(messages.workspaceAssignTitle),
+              placeHolder: vscode.l10n.t(messages.workspaceAssignPlaceholder),
             },
           );
           if (picked === undefined) return;
@@ -1006,15 +1031,14 @@ export function activate(context: vscode.ExtensionContext): void {
         try {
           const updated = await client.assignWorkspace(sessionId, workspace);
           treeProvider.refresh();
+          const assignedLabel = label ?? sessionLabel({
+            id: updated.id,
+            turns: updated.turns,
+            title: updated.title,
+            lastActivityAt: "",
+          });
           await vscode.window.showInformationMessage(
-            `Maieutics: assigned ${
-              label ?? sessionLabel({
-                id: updated.id,
-                turns: updated.turns,
-                title: updated.title,
-                lastActivityAt: "",
-              })
-            } to ${workspace.label}.`,
+            vscode.l10n.t(messages.workspaceAssigned, assignedLabel, workspace.label),
           );
         } catch (error) {
           if (!(error instanceof DOMException && error.name === "AbortError")) {
@@ -1046,7 +1070,11 @@ export function activate(context: vscode.ExtensionContext): void {
         );
         if (choice !== "Delete") return;
         try {
-          const answer = await client.deleteSession(session.id);
+          const answer = await client.deleteSession(
+            session.id,
+            undefined,
+            currentWorkspaceAssociation(),
+          );
           treeProvider.refresh();
           conversations?.forgetBranchDraft(session.id);
           if (conversations?.activeSessionId === session.id && answer.session?.id) {
@@ -1440,7 +1468,7 @@ async function pickSession(
 }
 
 function pickDescription(session: SessionLike): string {
-  const workspace = session.workspaceLabel ?? "Unassigned";
+  const workspace = session.workspaceLabel ?? vscode.l10n.t(messages.workspaceUnassigned);
   return `${session.turns} turn(s) · ${workspace} · last active ${session.lastActivityAt}`;
 }
 
@@ -1803,6 +1831,7 @@ async function openConnection(cancellation: AbortSignal): Promise<Connection> {
     const capabilities = await handle.capabilities(signal);
     treeEnvironment.workspaceRoot = capabilities.workspaceRoot;
     treeEnvironment.workspaceOwnershipSupported = capabilities.workspaceOwnership?.version === 1;
+    updateWorkspaceScopeContext();
     refreshSessionsView?.();
     output?.appendLine(`Connected to ${sanitizeDiagnostic(handle.client.baseUrl)}.`);
     return handle;

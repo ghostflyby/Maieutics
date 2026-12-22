@@ -39,6 +39,12 @@ export interface SessionGroup {
   sessions: SessionLike[];
 }
 
+/** Display labels for groups without an explicit editor workspace label. */
+export interface SessionGroupLabels {
+  unassigned?: string;
+  workspace?: string;
+}
+
 /** The displayed name of a session: title, else preview, else id prefix.
  * Newlines in stored titles (the wire keeps them verbatim) collapse to spaces
  * so tree and quick-pick labels stay single-line. */
@@ -140,7 +146,10 @@ export function groupSessions(
   sessions: SessionLike[],
   currentWorkspaceId: string | undefined,
   currentOnly = false,
+  labels: SessionGroupLabels = {},
 ): SessionGroup[] {
+  const unassignedLabel = labels.unassigned ?? "Unassigned";
+  const workspaceLabel = labels.workspace ?? "Workspace";
   const groups = new Map<string, SessionGroup>();
   for (const session of sessions) {
     const key = session.workspaceId?.trim() || null;
@@ -149,7 +158,7 @@ export function groupSessions(
       const recordedLabel = session.workspaceLabel?.trim();
       group = {
         key,
-        label: key === null ? "Unassigned" : recordedLabel || "Workspace",
+        label: key === null ? unassignedLabel : recordedLabel || workspaceLabel,
         current: false,
         sessions: [],
       };

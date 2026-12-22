@@ -196,6 +196,62 @@ Deno.test("explicit credential names rotate without changing identity", () => {
   }
 });
 
+Deno.test("presigned URL rotation keeps identity while resource parameters distinguish it", () => {
+  const association = (query: string) =>
+    editorWorkspaceAssociation({
+      workspaceFolders: [{ uri: uri("provider", "server", "/object", { query }) }],
+    }, false)?.id;
+  const awsOld = [
+    "X-Amz-Algorithm=AWS4-HMAC-SHA256",
+    "X-Amz-Credential=old-key%2F20260101%2Fus-east-1%2Fs3%2Faws4_request",
+    "X-Amz-Date=20260101T000000Z",
+    "X-Amz-Expires=900",
+    "X-Amz-Security-Token=old-session-token",
+    "X-Amz-SignedHeaders=host",
+    "X-Amz-Signature=old-signature",
+    "versionId=v1",
+  ].join("&");
+  const awsRotated = [
+    "versionId=v1",
+    "X-Amz-Signature=new-signature",
+    "X-Amz-SignedHeaders=host",
+    "X-Amz-Security-Token=new-session-token",
+    "X-Amz-Expires=1800",
+    "X-Amz-Date=20260202T010203Z",
+    "X-Amz-Credential=new-key%2F20260202%2Fus-west-2%2Fs3%2Faws4_request",
+    "X-Amz-Algorithm=AWS4-HMAC-SHA256",
+  ].join("&");
+  const googleOld = [
+    "X-Goog-Algorithm=GOOG4-RSA-SHA256",
+    "X-Goog-Credential=old%2F20260101%2Fstorage%2Fstorage.googleapis.com%2Fgoog4_request",
+    "X-Goog-Date=20260101T000000Z",
+    "X-Goog-Expires=300",
+    "X-Goog-SignedHeaders=host",
+    "X-Goog-Signature=old-signature",
+    "generation=7",
+  ].join("&");
+  const googleRotated = [
+    "generation=7",
+    "X-Goog-Signature=new-signature",
+    "X-Goog-SignedHeaders=host",
+    "X-Goog-Expires=600",
+    "X-Goog-Date=20260303T040506Z",
+    "X-Goog-Credential=new%2F20260303%2Fstorage%2Fstorage.googleapis.com%2Fgoog4_request",
+    "X-Goog-Algorithm=GOOG4-RSA-SHA256",
+  ].join("&");
+
+  assertEquals(association(awsOld), association(awsRotated));
+  assertEquals(association(googleOld), association(googleRotated));
+  assertNotEquals(
+    association(awsOld),
+    association(awsOld.replace("versionId=v1", "versionId=v2")),
+  );
+  assertNotEquals(
+    association(googleOld),
+    association(googleOld.replace("generation=7", "generation=8")),
+  );
+});
+
 Deno.test("generic resource parameters remain part of workspace identity", () => {
   for (
     const [name, left, right] of [

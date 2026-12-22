@@ -159,6 +159,71 @@ Deno.test("credential rotation preserves workspace identity while resource param
   assertEquals(plain?.id, "provider://server/tenant/repo");
 });
 
+Deno.test("explicit credential names rotate without changing identity", () => {
+  for (
+    const name of [
+      "access_token",
+      "accessToken",
+      "refresh_token",
+      "id_token",
+      "api_key",
+      "api-key",
+      "X-Amz-Signature",
+      "X-Goog-Signature",
+      "client_secret",
+      "session_token",
+      "security_token",
+      "expires_at",
+      "signature",
+      "sig",
+      "auth_token",
+      "oauth_token",
+      "password",
+    ]
+  ) {
+    const oldValue = editorWorkspaceAssociation({
+      workspaceFolders: [{
+        uri: uri("provider", "server", "/repo", { query: `${name}=old-value` }),
+      }],
+    }, false);
+    const newValue = editorWorkspaceAssociation({
+      workspaceFolders: [{
+        uri: uri("provider", "server", "/repo", { query: `${name}=new-value` }),
+      }],
+    }, false);
+    assertEquals(oldValue?.id, newValue?.id, name);
+    assert(!oldValue?.id.includes("value"), name);
+  }
+});
+
+Deno.test("generic resource parameters remain part of workspace identity", () => {
+  for (
+    const [name, left, right] of [
+      ["project_key", "alpha", "beta"],
+      ["code", "draft", "published"],
+      ["state", "active", "archived"],
+      ["session", "one", "two"],
+      ["key", "north", "south"],
+      ["client_id", "app-a", "app-b"],
+      ["monkey", "a", "b"],
+      ["x-session-id", "first", "second"],
+    ]
+  ) {
+    const first = editorWorkspaceAssociation({
+      workspaceFolders: [{
+        uri: uri("provider", "server", "/repo", { query: `${name}=${left}` }),
+      }],
+    }, false);
+    const second = editorWorkspaceAssociation({
+      workspaceFolders: [{
+        uri: uri("provider", "server", "/repo", { query: `${name}=${right}` }),
+      }],
+    }, false);
+    assertNotEquals(first?.id, second?.id, name);
+    assert(first?.id.startsWith("workspace-sha256:"), name);
+  }
+});
+
 Deno.test("structured URI serialization keeps field boundaries unambiguous", () => {
   const left = editorWorkspaceAssociation({
     workspaceFolders: [{

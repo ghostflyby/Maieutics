@@ -52,67 +52,51 @@ function digestIdentity(value: string): string {
 
 const MaxWorkspaceIdentityLength = 2048;
 
+/*
+ * Add only explicit authentication fields here. Generic resource parameters such as
+ * project_key, code, state, or session must remain part of the workspace identity.
+ */
 const credentialParameterNames = new Set([
+  "accesstoken",
   "auth",
   "authorization",
-  "code",
+  "authtoken",
+  "clientsecret",
   "credential",
   "credentials",
   "expires",
+  "expiresat",
+  "expiresin",
   "expiry",
-  "key",
-  "nonce",
+  "idtoken",
+  "oauthtoken",
   "password",
   "passwd",
   "pwd",
+  "refreshtoken",
   "secret",
-  "session",
-  "sessionid",
-  "sig",
-  "signature",
-  "state",
-  "ticket",
-  "token",
-]);
-
-const credentialParameterSegments = new Set([
-  "auth",
-  "authorization",
-  "credential",
-  "credentials",
-  "key",
-  "nonce",
-  "password",
-  "passwd",
-  "pwd",
-  "secret",
-  "session",
-  "sessionid",
+  "securitytoken",
+  "sessiontoken",
   "sig",
   "signature",
   "ticket",
   "token",
+  "xamzcredential",
+  "xamzexpires",
+  "xamzsecuritytoken",
+  "xamzsignature",
+  "xgoogcredential",
+  "xgoogexpires",
+  "xgoogsignature",
+  "xmsexpiry",
+  "xmssignature",
+  "apikey",
+  "xapikey",
 ]);
 
 function isCredentialParameter(name: string): boolean {
-  const normalized = name.toLowerCase();
-  if (
-    normalized.startsWith("x-amz-") || normalized.startsWith("x-goog-") ||
-    normalized.startsWith("x-ms-") || normalized.startsWith("expires") ||
-    normalized.startsWith("expiry") || normalized.startsWith("issued")
-  ) return true;
-  if (credentialParameterNames.has(normalized)) return true;
-  const segments = normalized.split(/[^a-z0-9]+/).filter(Boolean);
-  return segments.some((segment) =>
-    credentialParameterSegments.has(segment) ||
-    segment.endsWith("token") ||
-    segment.endsWith("secret") ||
-    segment.endsWith("password") ||
-    segment.endsWith("signature") ||
-    segment.endsWith("credential") ||
-    segment.endsWith("session") ||
-    segment.endsWith("apikey")
-  );
+  const normalized = name.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return credentialParameterNames.has(normalized);
 }
 
 function compareStrings(left: string, right: string): number {

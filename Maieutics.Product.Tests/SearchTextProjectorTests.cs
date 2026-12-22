@@ -4,7 +4,7 @@ namespace Maieutics.Product.Tests;
 
 public sealed class SearchTextProjectorTests
 {
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task MissingRendererUsesUnavailableSourceFallback()
     {
         var projector = new SearchTextProjector();

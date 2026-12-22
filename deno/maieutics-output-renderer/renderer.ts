@@ -386,18 +386,20 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
     };
     return await Promise.resolve<OutputRenderer>({
       render,
-      async projectSearchText(source, signal) {
-        signal?.throwIfAborted();
-        if (disposed) throw new OutputRenderingError("disposed");
-        if (source.length > MaximumSourceCharacters) {
-          throw new OutputRenderingError("source_too_large");
-        }
-        const env: Record<string, unknown> = { documentId: "search-text" };
-        const text = projectSearchText(md, prepareMarkdown(source, env), env);
-        if (new TextEncoder().encode(text).byteLength > MaximumSearchTextItemBytes) {
-          throw new OutputRenderingError("output_too_large");
-        }
-        return text;
+      projectSearchText(source, signal) {
+        return Promise.resolve().then(() => {
+          signal?.throwIfAborted();
+          if (disposed) throw new OutputRenderingError("disposed");
+          if (source.length > MaximumSourceCharacters) {
+            throw new OutputRenderingError("source_too_large");
+          }
+          const env: Record<string, unknown> = { documentId: "search-text" };
+          const text = projectSearchText(md, prepareMarkdown(source, env), env);
+          if (new TextEncoder().encode(text).byteLength > MaximumSearchTextItemBytes) {
+            throw new OutputRenderingError("output_too_large");
+          }
+          return text;
+        });
       },
       async renderTemplate(documentId, source, context, signal) {
         return await render(documentId, source, signal, {

@@ -673,6 +673,8 @@ void session.ready().then(async (readyState) => {
   state.admissionUnknown = readyState?.admissionUnknown === true;
   state.historyEnabled = readyState?.history === true;
   state.managementEnabled = readyState?.management === true;
+  if (typeof readyState?.active === "boolean") setActive(readyState.active);
+  if (typeof readyState?.dimInactive === "boolean") setDimInactive(readyState.dimInactive);
   if (config.readonly || owner.signal.aborted) return;
   const refs = await connection.actor("live").subscribe();
   observeState(refs, owner.signal, {

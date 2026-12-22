@@ -50,6 +50,8 @@ export interface ReadyState {
   admissionUnknown: boolean;
   history: boolean;
   management: boolean;
+  active?: boolean;
+  dimInactive?: boolean;
 }
 
 export type ContextChoice = InputContext | { kind: "file"; handle: string; name: string };

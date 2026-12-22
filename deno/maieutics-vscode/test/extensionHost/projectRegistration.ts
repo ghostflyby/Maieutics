@@ -423,36 +423,47 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         await vscode.window.tabGroups.close(liveTabs());
       }
 
+      const expectActiveConversation = (sessionId: string, active: boolean) =>
+        probe.inspect(
+          `new Promise(resolve => {
+            const target = ${JSON.stringify(sessionId)};
+            const expected = ${JSON.stringify(active ? "true" : "false")};
+            const check = () => {
+              const documents = [document, ...[...document.querySelectorAll("iframe")]
+                .map(frame => frame.contentDocument)];
+              for (const doc of documents) {
+                try {
+                  const configuration = doc?.getElementById("configuration");
+                  if (!configuration || JSON.parse(configuration.textContent).sessionId !== target) {
+                    continue;
+                  }
+                  if (doc.querySelector("#composer textarea") &&
+                      (!doc.querySelector("#status") ||
+                        doc.querySelector("#status")?.textContent === "") &&
+                      doc.querySelector("#app")?.dataset.conversationActive === expected) {
+                    resolve(true);
+                    return;
+                  }
+                } catch {}
+              }
+              requestAnimationFrame(check);
+            };
+            check();
+          })`,
+          (value): value is true => value === true,
+        );
       await expectOpen(
         activeSession,
         () => vscode.commands.executeCommand("maieutics.openSessionConversation", activeSession),
       );
       await observeConnected();
-      await probe.inspect(
-        `(() => {
-          const documents = [document, ...[...document.querySelectorAll("iframe")]
-            .map(frame => frame.contentDocument)];
-          return documents.some(doc =>
-            doc?.getElementById("app")?.dataset.conversationActive === "true"
-          );
-        })()`,
-        (value): value is true => value === true,
-      );
+      await expectActiveConversation(activeSession, true);
       const selecting = Promise.resolve(
         vscode.commands.executeCommand("maieutics.selectModel"),
       );
       void selecting.catch(() => {});
       await waitForQuickPick(probe, "Model for the next turn");
-      await probe.inspect(
-        `(() => {
-          const documents = [document, ...[...document.querySelectorAll("iframe")]
-            .map(frame => frame.contentDocument)];
-          return documents.some(doc =>
-            doc?.getElementById("app")?.dataset.conversationActive === "true"
-          );
-        })()`,
-        (value): value is true => value === true,
-      );
+      await expectActiveConversation(activeSession, true);
       await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
       await waitForStartup(selecting, signal);
       await waitForStartup(
@@ -529,34 +540,6 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
         submittedTurns.length === 1 && submittedTurns[0] === "command draft",
         "the send command reached the active conversation once",
       );
-      const expectActiveConversation = (sessionId: string, active: boolean) =>
-        probe.inspect(
-          `new Promise(resolve => {
-            const target = ${JSON.stringify(sessionId)};
-            const expected = ${JSON.stringify(active ? "true" : "false")};
-            const check = () => {
-              const documents = [document, ...[...document.querySelectorAll("iframe")]
-                .map(frame => frame.contentDocument)];
-              for (const doc of documents) {
-                try {
-                  const configuration = doc?.getElementById("configuration");
-                  if (!configuration || JSON.parse(configuration.textContent).sessionId !== target) {
-                    continue;
-                  }
-                  if (doc.querySelector("#composer textarea") &&
-                      (!doc.querySelector("#status") ||
-                        doc.querySelector("#status")?.textContent === "") &&
-                      doc.querySelector("#app")?.dataset.conversationActive === expected) {
-                    resolve(true);
-                  }
-                } catch {}
-              }
-              requestAnimationFrame(check);
-            };
-            check();
-          })`,
-          (value): value is true => value === true,
-        );
       const cover = vscode.window.createWebviewPanel(
         "maieutics.active-editor-cover",
         "Active editor cover",

@@ -827,6 +827,8 @@ export class ConversationPanel {
         admissionUnknown: this.admissionUnknown,
         history: this.historyEnabled,
         management: this.managementEnabled,
+        active: this.panel.active,
+        dimInactive: this.dimInactiveEnabled(),
       };
     }
     if (!this.epoch) {
@@ -2051,7 +2053,13 @@ export class ConversationPanel {
         type: "view.snapshot",
         page: snapshot.page(undefined, 80),
       });
-      return null;
+      return {
+        admissionUnknown: false,
+        history: false,
+        management: false,
+        active: this.panel.active,
+        dimInactive: this.dimInactiveEnabled(),
+      };
     }
     if (method === "page") {
       const { offset, limit } = pageParameters(params);

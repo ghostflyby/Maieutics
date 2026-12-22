@@ -115,6 +115,8 @@ export interface OutputRendererOptions {
   sendMessage(message: OutputMessage): void;
   /** Trusted host stylesheet applied after SSR styles and to default Markdown shadow roots. */
   readonly stylesheetUrl?: string;
+  /** Notify the host after a backend or fallback render replaces the visible output DOM. */
+  readonly onCommit?: (outputId: string) => void;
   /** Optional native Markdown adapter; the default is passive, bundled Markdown-it. */
   renderMarkdown?(
     text: string,

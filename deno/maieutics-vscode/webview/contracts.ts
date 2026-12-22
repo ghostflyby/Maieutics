@@ -36,6 +36,7 @@ export interface ConversationAppState {
   host?: ConversationHost;
   composerActions?: ComposerActions;
   findRequest?: ConversationFindRequest;
+  blockCommitSequence?: number;
 }
 
 export interface ConversationPickerActions {

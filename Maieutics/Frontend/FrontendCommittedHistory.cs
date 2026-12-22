@@ -114,9 +114,11 @@ internal sealed class FrontendCommittedHistory(MaieuticsAgentSessionManager sess
             AddMatches(authored.Text);
             return (count, selected.ToArray());
         }
+        var markdown = message.Role != "user";
         foreach (var part in message.Parts)
         {
-            if (part.Text is { } text) AddMatches(text);
+            if (part.Text is { } text)
+                AddMatches(markdown ? MarkdownSearchText.Project(text) : text);
             if (part.Name is { } name) AddMatches(name);
             if (part.Value is { } value) AddMatches(value.GetRawText());
         }

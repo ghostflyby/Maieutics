@@ -71,6 +71,7 @@
   "findFailed": "Search failed. Try again.",
   "findSearching": "Searching…",
   "findHighlightUnavailable": "Message found; precise highlighting is unavailable.",
+  "findStaleResult": "This search result changed. Search again.",
   "skillsList": "Skills",
   "promptsList": "MCP prompts",
   "emptySkills": "No matching skills.",

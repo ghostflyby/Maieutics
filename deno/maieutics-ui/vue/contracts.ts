@@ -38,6 +38,8 @@ export interface ConversationHost {
     ): Promise<HistorySearchPage>;
     locate(hit: HistoryHit, signal: AbortSignal): Promise<HistoryLocation>;
     state?(value: { open: boolean; blocked: boolean }): void;
+    hostShortcuts?: boolean;
+    highlightStylesheetUrl?: string;
   };
 }
 /** The draft snapshot remains provisional until the host confirms acceptance. */

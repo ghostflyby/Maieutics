@@ -355,6 +355,35 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task HistorySearchProjectsRenderedMarkdownInlineFormatting()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = budget.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+            answer: "**wo**rld Hello **world** 你**好**世界");
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var runId = await harness.SubmitTurnAsync(sessionId, "question", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        foreach (var (query, expected) in new[] { ("world", 2), ("Hello world", 1), ("你好世界", 1) })
+        {
+            var search = await harness.Client.GetFromJsonAsync<JsonElement>(
+                $"{path}/search?q={Uri.EscapeDataString(query)}", token);
+            var hits = search.GetProperty("hits").EnumerateArray().ToArray();
+            Assert.Equal(expected, hits.Length);
+            for (var index = 0; index < hits.Length; index++)
+            {
+                Assert.Equal(query, hits[index].GetProperty("query").GetString());
+                Assert.Equal(index, hits[index].GetProperty("occurrence").GetInt32());
+                Assert.Equal(expected, hits[index].GetProperty("occurrenceCount").GetInt32());
+            }
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task RetainedHistoryRejectsTamperedAndSupersededCursors()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

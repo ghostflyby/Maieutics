@@ -2,6 +2,7 @@ import { nextTick } from "vue";
 import { ConversationFindHighlights, findTextMatches } from "../core/find.ts";
 import {
   type ConversationEntry,
+  type ConversationHistoryBinding,
   type ConversationHost,
   type ConversationPage,
   ConversationRuntime,
@@ -10,6 +11,9 @@ import {
   type mountConversationHistory,
   type TextContent,
 } from "../mod.ts";
+import { formatConversationMessage } from "../localization.ts";
+import { createConversationSurfaces } from "../../maieutics-output-client/conversation.ts";
+import type { OutputMessage } from "../../maieutics-output-client/mod.ts";
 import type {
   HistoryHit,
   HistorySearchPage,
@@ -158,7 +162,7 @@ async function checkFindSurface(
   artifact: { mountConversationHistory: typeof mountConversationHistory },
 ): Promise<string[]> {
   const passed: string[] = [];
-  const { source } = fixtureEntries();
+  const { source, texts } = fixtureEntries();
   const runtime = new ConversationRuntime("find-session", source);
   await runtime.loadPage();
   const view: ConversationViewState = runtime.attachView("find-view");
@@ -225,6 +229,7 @@ async function checkFindSurface(
       };
     },
     find: {
+      hostShortcuts: true,
       async search(query, cursor, signal): Promise<HistorySearchPage> {
         signal.throwIfAborted();
         if (query === "error") throw new Error("fixture_search_failed");
@@ -323,6 +328,11 @@ async function checkFindSurface(
       rangeRect.bottom > viewportRect.top && rangeRect.top < viewportRect.bottom,
       "find did not scroll the actual match into view",
     );
+    equal(
+      document.activeElement,
+      input,
+      "a find hit stole focus from the find input",
+    );
     passed.push("find opens, highlights repeated matches inside shadow roots and scrolls to them");
 
     input.value = "late";
@@ -347,27 +357,62 @@ async function checkFindSurface(
     );
     passed.push("find discards late search responses after a rapid query edit");
 
-    handle.update({ view, host, findRequest: { sequence: 2, kind: "next" } });
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await nextTick();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    equal(
+      root.querySelector(".mui-find-count")?.textContent,
+      "1 of 4",
+      "IME confirmation advanced find",
+    );
+    root.querySelector(".mui-find")?.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await nextTick();
+    equal(
+      root.querySelector(".mui-find-count")?.textContent,
+      "1 of 4",
+      "form submission advanced find during composition",
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
     await waitFor(
       () => root.querySelector(".mui-find-count")?.textContent === "2 of 4",
-      "next match did not advance within the same message",
+      "Enter did not advance within the same message",
     );
-    handle.update({ view, host, findRequest: { sequence: 3, kind: "previous" } });
+    handle.update({ view, host, findRequest: { sequence: 2, kind: "previous" } });
     await waitFor(
       () => root.querySelector(".mui-find-count")?.textContent === "1 of 4",
       "previous match did not step back",
     );
-    handle.update({ view, host, findRequest: { sequence: 4, kind: "previous" } });
+    handle.update({ view, host, findRequest: { sequence: 3, kind: "previous" } });
     await waitFor(
       () => root.querySelector(".mui-find-count")?.textContent === "4 of 4",
       "previous match did not wrap at the start",
     );
-    handle.update({ view, host, findRequest: { sequence: 5, kind: "next" } });
+    handle.update({ view, host, findRequest: { sequence: 4, kind: "next" } });
     await waitFor(
       () => root.querySelector(".mui-find-count")?.textContent === "1 of 4",
       "next match did not wrap at the end",
     );
-    handle.update({ view, host, findRequest: { sequence: 6, kind: "close" } });
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await nextTick();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    assert(
+      root.querySelector(".mui-find"),
+      "the shared widget closed a host-owned Escape shortcut",
+    );
+    handle.update({ view, host, findRequest: { sequence: 5, kind: "close" } });
     await waitFor(() => !root.querySelector(".mui-find"), "close find did not dismiss the widget");
     assert(!registry.has("maieutics-find-active"), "close find retained active highlights");
     assert(!registry.has("maieutics-find-secondary"), "close find retained secondary highlights");
@@ -381,13 +426,66 @@ async function checkFindSurface(
     equal(view.selection, undefined, "close find changed message selection");
     passed.push("find navigation wraps and closing clears ranges, styles and focus state");
 
-    handle.update({ view, host, findRequest: { sequence: 7, kind: "open" } });
+    view.reveal({
+      available: true,
+      epoch: runtime.projection.epoch,
+      entryId: "entry-1",
+      ordinal: 1,
+      revision: "0",
+      query: "needle",
+      occurrence: 0,
+      occurrenceCount: 1,
+    });
+    await nextTick();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await nextTick();
+    equal(
+      (document.activeElement as HTMLElement | null)?.dataset.entryId,
+      "entry-1",
+      "ordinary history search reveal no longer focuses its target",
+    );
+    passed.push("history search reveals with location metadata still use normal focus");
+
+    handle.update({ view, host, findRequest: { sequence: 6, kind: "open" } });
     await waitFor(
       () => !!root.querySelector<HTMLInputElement>(".mui-find-input"),
       "find did not reopen",
     );
     const reopened = root.querySelector<HTMLInputElement>(".mui-find-input");
     assert(reopened, "find did not reopen");
+    await waitFor(
+      () => root.querySelector(".mui-find-count")?.textContent === "1 of 4",
+      "find did not restore its query after reopening",
+    );
+    texts.set("entry-0", {
+      entryId: "entry-0",
+      revision: "1",
+      text: "Alpha needle needle 你好 needle",
+      presentation: { version: 1, kind: "markdown" },
+    });
+    const current = runtime.projection.find("entry-0");
+    assert(current, "find fixture lost its target entry");
+    const epoch = runtime.projection.epoch;
+    assert(epoch, "find fixture lost its projection epoch");
+    runtime.apply({
+      epoch,
+      baseRevision: runtime.projection.revision,
+      revision: "2",
+      total: runtime.projection.total,
+      operations: [{ type: "upsert", entry: { ...current, contentRevision: "1" } }],
+    });
+    await waitFor(
+      () =>
+        root.querySelector(".mui-find-notice")?.textContent ===
+          "This search result changed. Search again.",
+      "find did not invalidate a result after the entry revision changed",
+    );
+    assert(
+      !registry.has("maieutics-find-active") && !registry.has("maieutics-find-secondary"),
+      "find retained highlights for a stale revision",
+    );
+    passed.push("find binds results to the transcript epoch, entry and revision");
+
     reopened.value = "missing";
     reopened.dispatchEvent(new Event("input", { bubbles: true }));
     await waitFor(
@@ -408,7 +506,7 @@ async function checkFindSurface(
           "1 of 500+ (more matches exist)",
       "find presented a capped page as a complete count",
     );
-    handle.update({ view, host, findRequest: { sequence: 8, kind: "close" } });
+    handle.update({ view, host, findRequest: { sequence: 7, kind: "close" } });
     await waitFor(() => !root.querySelector(".mui-find"), "find did not close after error states");
     passed.push("find distinguishes no matches, failed requests and incomplete results");
     assert(states.some((state) => state.open), "find never reported its open state");
@@ -423,11 +521,235 @@ async function checkFindSurface(
   return passed;
 }
 
+async function checkAsyncRenderCommit(
+  artifact: { mountConversationHistory: typeof mountConversationHistory },
+): Promise<string[]> {
+  const passed: string[] = [];
+  const text = "Alpha needle needle 你好 needle";
+  const entry: ConversationEntry = {
+    id: "entry-0",
+    ordinal: 0,
+    interactionId: "turn-1",
+    kind: "message",
+    contentRevision: "0",
+    preview: text,
+    state: "sealed",
+  };
+  const source: ConversationSource = {
+    readPage(_query, signal): Promise<ConversationPage> {
+      signal.throwIfAborted();
+      return Promise.resolve({
+        sessionId: "commit-session",
+        epoch: "commit-epoch",
+        revision: "1",
+        total: 1,
+        entries: [entry],
+      });
+    },
+    readContent(id, _revision, signal): Promise<TextContent> {
+      signal.throwIfAborted();
+      return id === entry.id
+        ? Promise.resolve({
+          entryId: entry.id,
+          revision: "0",
+          text,
+          presentation: { version: 1, kind: "markdown" },
+        })
+        : Promise.reject(new Error("missing_fixture_content"));
+    },
+  };
+  const runtime = new ConversationRuntime("commit-session", source);
+  await runtime.loadPage();
+  const view = runtime.attachView("commit-view");
+  const root = document.createElement("div");
+  root.style.height = "600px";
+  document.body.append(root);
+  let commitSequence = 0;
+  const mounted: {
+    history?: { update(binding: ConversationHistoryBinding): void };
+    host?: ConversationHost;
+  } = {};
+  const renders: OutputMessage[] = [];
+  const surfaces = createConversationSurfaces(
+    (message) => {
+      const value = message as { source?: string; type?: string };
+      if (value.source === "maieutics-output" && value.type === "render") {
+        renders.push(message as OutputMessage);
+      }
+    },
+    "",
+    formatConversationMessage,
+    false,
+    undefined,
+    {
+      onCommit: () => {
+        commitSequence++;
+        if (mounted.history && mounted.host) {
+          mounted.history.update({
+            view,
+            host: mounted.host,
+            blockCommitSequence: commitSequence,
+          });
+        }
+      },
+    },
+  );
+  const hits: HistoryHit[] = [{
+    runId: "turn-1",
+    messageIndex: 0,
+    role: "assistant",
+    excerpt: text,
+    query: "needle",
+    occurrence: 0,
+    occurrenceCount: 3,
+  }];
+  const worldHit: HistoryHit = {
+    runId: "turn-1",
+    messageIndex: 0,
+    role: "assistant",
+    excerpt: "Alpha world needle needle 你好 needle",
+    query: "world",
+    occurrence: 0,
+    occurrenceCount: 1,
+  };
+  const host: ConversationHost = {
+    writeText: () => Promise.resolve(),
+    mountBlock: surfaces.mountBlock,
+    find: {
+      hostShortcuts: true,
+      search(query, _cursor, signal): Promise<HistorySearchPage> {
+        signal.throwIfAborted();
+        return Promise.resolve({
+          coverage: "durable",
+          hits: query === "needle" ? hits : query === "world" ? [worldHit] : [],
+        });
+      },
+      locate(hit, signal) {
+        signal.throwIfAborted();
+        return Promise.resolve({
+          available: true,
+          epoch: runtime.projection.epoch,
+          entryId: entry.id,
+          ordinal: entry.ordinal,
+          revision: "0",
+          query: hit.query,
+          occurrence: hit.occurrence,
+          occurrenceCount: hit.occurrenceCount,
+        });
+      },
+    },
+  };
+  mounted.host = host;
+  const handle = artifact.mountConversationHistory(root, {
+    view,
+    host,
+    blockCommitSequence: commitSequence,
+  });
+  mounted.history = handle;
+  try {
+    await waitFor(
+      () => !!root.querySelector('[data-entry-id="entry-0"] .mui-rendered [data-markdown-index]'),
+      "real output renderer did not prepare its Markdown fallback",
+    );
+    const markdown = root.querySelector<HTMLElement>(
+      '[data-entry-id="entry-0"] .mui-rendered [data-markdown-index]',
+    );
+    assert(markdown?.shadowRoot, "real output renderer did not attach its Markdown shadow root");
+    await waitFor(
+      () => markdown.shadowRoot?.textContent?.includes("needle") === true,
+      "real output renderer did not populate its Markdown fallback",
+      markdown.shadowRoot,
+    );
+    assert(renders.length > 0, "real output renderer did not send a render request");
+    handle.update({
+      view,
+      host,
+      blockCommitSequence: commitSequence,
+      findRequest: { sequence: 1, kind: "open" },
+    });
+    await waitFor(
+      () => !!root.querySelector<HTMLInputElement>(".mui-find-input"),
+      "find did not open over the real output renderer",
+    );
+    const input = root.querySelector<HTMLInputElement>(".mui-find-input");
+    assert(input, "find input missing over the real output renderer");
+    input.value = "needle";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelector(".mui-find-count")?.textContent === "1 of 1",
+      "find did not locate the Markdown fallback occurrence",
+    );
+    await nextTick();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const registry = highlightRegistry();
+    assert(registry, "CSS Custom Highlight API is unavailable in the browser harness");
+    const before = registry.get("maieutics-find-active");
+    assert(before && before.size === 1, "find did not highlight the Markdown fallback");
+    const beforeRange = [...before][0];
+    const beforeRoot = beforeRange.startContainer.getRootNode();
+    const request = renders.at(-1);
+    assert(request, "real output renderer did not retain its render request");
+    await surfaces.receive({
+      ...request,
+      type: "rendered",
+      html: "<p>Alpha <em>wo</em>rld needle needle 你好 needle</p>",
+      css: "",
+    });
+    await nextTick();
+    await nextTick();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const after = registry.get("maieutics-find-active");
+    assert(after && after.size === 1, "async render commit lost the active highlight");
+    const afterRange = [...after][0];
+    equal(afterRange.toString(), "needle", "async render commit changed the matched text");
+    assert(
+      afterRange.startContainer.isConnected,
+      "async render commit left the highlight attached to a detached node",
+    );
+    equal(
+      afterRange.startContainer.getRootNode(),
+      beforeRoot,
+      "async render commit did not rebuild the range in its committed shadow root",
+    );
+    assert(afterRange !== beforeRange, "async render commit retained the obsolete range");
+    assert(
+      commitSequence >= 2,
+      "async render commit did not notify the host after replacing visible output",
+    );
+    passed.push("async enhanced rendering rebuilds find ranges after committing its DOM");
+    input.value = "world";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelector(".mui-find-count")?.textContent === "1 of 1",
+      "find did not search the committed Markdown projection",
+    );
+    await nextTick();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const worldHighlight = registry.get("maieutics-find-active");
+    assert(worldHighlight && worldHighlight.size === 1, "cross-format hit was not highlighted");
+    const worldRange = [...worldHighlight][0];
+    equal(worldRange.toString(), "world", "cross-format hit did not span inline emphasis");
+    assert(
+      worldRange.startContainer !== worldRange.endContainer,
+      "cross-format hit did not map across rendered text nodes",
+    );
+    passed.push("find maps a committed Markdown query across inline formatting");
+  } finally {
+    handle.unmount();
+    view.dispose();
+    await runtime.dispose();
+    await surfaces.dispose();
+    root.remove();
+  }
+  return passed;
+}
+
 export async function runFindConformance(
   artifact: { mountConversationHistory: typeof mountConversationHistory },
 ): Promise<string[]> {
   return [
     ...checkDomFind(),
     ...await checkFindSurface(artifact),
+    ...await checkAsyncRenderCommit(artifact),
   ];
 }

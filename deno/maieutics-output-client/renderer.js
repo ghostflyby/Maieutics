@@ -508,6 +508,7 @@ export function createRenderer(
         (element, code, progressive) => mountVueIsland(element, code, progressive)
       ),
     localize = formatOutputMessage,
+    onCommit = /** @type {(outputId: string) => void} */ (() => {}),
   },
 ) {
   const t = localize;
@@ -694,6 +695,7 @@ export function createRenderer(
         notice.append(label, retry);
         root.append(notice);
       }
+      onCommit(request.outputId);
       acknowledge("native");
     };
     if (message.type === "unavailable") {
@@ -738,6 +740,7 @@ export function createRenderer(
           previousRegion.key = request.key;
           updateStatus();
           if (progress) progress.stream.committedRevision = progress.revision;
+          onCommit(request.outputId);
           acknowledge("vue");
         },
       ).catch(() => {
@@ -875,6 +878,7 @@ export function createRenderer(
         if (!current(request.outputId, state, request.revision, request.signal)) {
           Object.assign(mountingRegion, { ready: true, mounting: false });
           request.node.dataset.renderEngine = "ssr";
+          onCommit(request.outputId);
           acknowledge("ssr");
           return;
         }
@@ -888,6 +892,7 @@ export function createRenderer(
     request.node.dataset.renderEngine = engine;
     if (progress) progress.stream.committedRevision = progress.revision;
     if (current(request.outputId, state, request.revision, request.signal)) updateStatus();
+    onCommit(request.outputId);
     // An append may retire the drawing request while retaining this setup and its epoch.
     acknowledge(engine);
   };
@@ -1125,6 +1130,7 @@ export function createRenderer(
         }, { signal: state.interactions.signal });
       }
       flush();
+      onCommit(output.id);
     },
     disposeOutput(id) {
       for (const copy of copies.values()) {

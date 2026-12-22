@@ -34,6 +34,7 @@ export interface ConversationHistoryBinding {
   readonly title?: string;
   readonly findBlocked?: boolean;
   readonly findRequest?: ConversationFindRequest;
+  readonly blockCommitSequence?: number;
   readonly onReady?: () => void;
   readonly onAnchorRestored?: (anchor: ConversationAnchorRestoration) => void;
 }

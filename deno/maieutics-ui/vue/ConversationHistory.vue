@@ -17,6 +17,7 @@ const props = withDefaults(
     localize?: ConversationLocalizer;
     findBlocked?: boolean;
     findRequest?: ConversationFindRequest;
+    blockCommitSequence?: number;
   }>(),
   {
     title: "",
@@ -43,6 +44,7 @@ watch(() => props.view, () => {
     :localize="localize"
     :find-blocked="findBlocked"
     :find-request="findRequest"
+    :block-commit-sequence="blockCommitSequence"
     @ready="emit('ready')"
     @anchor-restored="emit('anchorRestored', $event)"
   />

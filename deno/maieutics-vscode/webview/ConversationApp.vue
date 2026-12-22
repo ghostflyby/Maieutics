@@ -408,6 +408,7 @@ onBeforeUnmount(() => {
       :localize="localize"
       :find-blocked="findBlocked"
       :find-request="state.findRequest"
+      :block-commit-sequence="state.blockCommitSequence"
     />
   </div>
   <ConversationDock v-if="!state.readonly" id="composer">

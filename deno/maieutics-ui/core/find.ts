@@ -40,14 +40,6 @@ const blockTags = new Set([
   "UL",
 ]);
 const skippedTags = new Set(["LINK", "META", "NOSCRIPT", "SCRIPT", "STYLE", "TEMPLATE"]);
-const shadowHighlightStyle = [
-  `::highlight(${secondaryHighlightName}) {`,
-  "  background-color: color-mix(in srgb, var(--mui-warning) 28%, transparent);",
-  "}",
-  `::highlight(${activeHighlightName}) {`,
-  "  background-color: color-mix(in srgb, var(--mui-accent) 40%, transparent);",
-  "}",
-].join("\n");
 
 interface TextSegment {
   readonly node: Text;
@@ -81,6 +73,30 @@ function highlightRegistry():
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function highlightRuleText(): string | undefined {
+  const rules = new Set<string>();
+  const visit = (list: CSSRuleList) => {
+    for (const rule of Array.from(list)) {
+      const selector = (rule as CSSStyleRule).selectorText;
+      if (
+        typeof selector === "string" &&
+        (selector.includes(`::highlight(${activeHighlightName})`) ||
+          selector.includes(`::highlight(${secondaryHighlightName})`))
+      ) {
+        rules.add(rule.cssText);
+      }
+      const nested = (rule as { cssRules?: CSSRuleList }).cssRules;
+      if (nested) visit(nested);
+    }
+  };
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      visit(sheet.cssRules);
+    } catch { /* Cross-origin stylesheets do not expose their rules. */ }
+  }
+  return rules.size ? [...rules].join("\n") : undefined;
 }
 
 function collectText(root: Node): { text: string; segments: TextSegment[] } {
@@ -174,7 +190,13 @@ export function findTextMatches(root: Node, query: string): Range[] {
 /** Owns the active and secondary registrations for one mounted history surface. */
 export class ConversationFindHighlights {
   #styledRoots = new Set<ShadowRoot>();
+  #linkedRoots = new Map<ShadowRoot, HTMLLinkElement>();
   #styleSheet: CSSStyleSheet | undefined;
+  readonly #stylesheetUrl: string | undefined;
+
+  constructor(stylesheetUrl?: string) {
+    this.#stylesheetUrl = stylesheetUrl;
+  }
 
   /** Returns false when the host browser does not support the CSS Custom Highlight API. */
   apply(active: Range | undefined, secondary: readonly Range[]): boolean {
@@ -207,14 +229,7 @@ export class ConversationFindHighlights {
     const support = highlightRegistry();
     support?.registry.delete(secondaryHighlightName);
     support?.registry.delete(activeHighlightName);
-    if (this.#styleSheet) {
-      for (const root of this.#styledRoots) {
-        root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) =>
-          sheet !== this.#styleSheet
-        );
-      }
-    }
-    this.#styledRoots.clear();
+    this.#removeShadowStyles();
   }
 
   dispose(): void {
@@ -224,17 +239,68 @@ export class ConversationFindHighlights {
 
   #syncShadowStyles(roots: ReadonlySet<ShadowRoot>): void {
     const sheet = this.#shadowStyleSheet();
-    if (!sheet) return;
-    for (const root of this.#styledRoots) {
-      if (roots.has(root)) continue;
-      root.adoptedStyleSheets = root.adoptedStyleSheets.filter((candidate) => candidate !== sheet);
+    if (sheet) {
+      for (const [root, link] of this.#linkedRoots) {
+        if (link.parentNode === root) link.remove();
+      }
+      this.#linkedRoots.clear();
+      for (const root of this.#styledRoots) {
+        if (roots.has(root)) continue;
+        root.adoptedStyleSheets = root.adoptedStyleSheets.filter((candidate) =>
+          candidate !== sheet
+        );
+      }
+      for (const root of roots) {
+        if (!root.adoptedStyleSheets.includes(sheet)) {
+          root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+        }
+      }
+      this.#styledRoots = new Set(roots);
+      return;
     }
-    for (const root of roots) {
-      if (!root.adoptedStyleSheets.includes(sheet)) {
-        root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+    if (this.#styleSheet) {
+      for (const root of this.#styledRoots) {
+        root.adoptedStyleSheets = root.adoptedStyleSheets.filter((candidate) =>
+          candidate !== this.#styleSheet
+        );
+      }
+      this.#styledRoots.clear();
+    }
+    if (!this.#stylesheetUrl) {
+      for (const link of this.#linkedRoots.values()) link.remove();
+      this.#linkedRoots.clear();
+      return;
+    }
+    for (const [root, link] of [...this.#linkedRoots]) {
+      if (!roots.has(root)) {
+        link.remove();
+        this.#linkedRoots.delete(root);
+      } else if (link.parentNode !== root) {
+        root.append(link);
       }
     }
-    this.#styledRoots = new Set(roots);
+    for (const root of roots) {
+      if (this.#linkedRoots.has(root)) continue;
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = this.#stylesheetUrl;
+      link.dataset.maieuticsFindStyle = "true";
+      root.append(link);
+      this.#linkedRoots.set(root, link);
+    }
+  }
+
+  #removeShadowStyles(): void {
+    if (this.#styleSheet) {
+      for (const root of this.#styledRoots) {
+        root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) =>
+          sheet !== this.#styleSheet
+        );
+      }
+    }
+    this.#styledRoots.clear();
+    for (const link of this.#linkedRoots.values()) link.remove();
+    this.#linkedRoots.clear();
   }
 
   #shadowStyleSheet(): CSSStyleSheet | undefined {
@@ -242,8 +308,10 @@ export class ConversationFindHighlights {
     if (typeof CSSStyleSheet !== "function" || !("adoptedStyleSheets" in ShadowRoot.prototype)) {
       return undefined;
     }
+    const css = highlightRuleText();
+    if (!css) return undefined;
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync(shadowHighlightStyle);
+    sheet.replaceSync(css);
     this.#styleSheet = sheet;
     return sheet;
   }

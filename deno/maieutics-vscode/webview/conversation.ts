@@ -99,6 +99,7 @@ const forms = config.readonly
     localize,
     log: (message) => console.warn(message),
   });
+let notifyBlockCommit: (() => void) | undefined;
 const surfaces = createConversationSurfaces(
   (message) => {
     void rendering.deliver(message as OutputMessage).catch((error) => {
@@ -113,6 +114,7 @@ const surfaces = createConversationSurfaces(
     mountVueIsland: (element, code, progressive, signal) =>
       components.mount(element, code, progressive, signal),
     forms,
+    onCommit: () => notifyBlockCommit?.(),
   },
 );
 
@@ -154,7 +156,11 @@ const state = reactive<ConversationAppState>({
   view: undefined,
   host: undefined,
   composerActions: undefined,
+  blockCommitSequence: 0,
 });
+notifyBlockCommit = () => {
+  state.blockCommitSequence = (state.blockCommitSequence ?? 0) + 1;
+};
 
 let runtime: ConversationRuntime | undefined;
 let view: ConversationViewState | undefined;
@@ -383,6 +389,10 @@ async function apply(frame: ViewFrame): Promise<void> {
       find: config.readonly ? undefined : {
         search: (query, cursor, signal) => session.search(query, cursor, signal),
         locate: (hit, signal) => session.locate(hit, signal),
+        hostShortcuts: true,
+        highlightStylesheetUrl: document.querySelector<HTMLLinkElement>(
+          'link[rel="stylesheet"]',
+        )?.href,
         state: (value) => {
           void session.findState(value).catch((error) => {
             if (!owner.signal.aborted) fail(error);

@@ -71,6 +71,7 @@
   "findFailed": "搜索失败，请重试。",
   "findSearching": "正在搜索…",
   "findHighlightUnavailable": "已找到消息，但无法精确高亮匹配文本。",
+  "findStaleResult": "搜索结果已更新，请重新搜索。",
   "skillsList": "技能",
   "promptsList": "MCP 提示词",
   "emptySkills": "没有匹配的技能。",

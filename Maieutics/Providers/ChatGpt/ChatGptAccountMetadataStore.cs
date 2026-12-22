@@ -111,7 +111,8 @@ internal sealed class ChatGptAccountMetadataStore
         {
             try
             {
-                var bytes = File.ReadAllBytes(_path);
+                var bytes = ReadAllBytesShared(_path);
+                if (bytes is null) return loaded;
                 var parsed = JsonSerializer.Deserialize(bytes, ChatGptJsonContext.Default.ChatGptAccountMetadataFile);
                 if (parsed?.Accounts is { } accounts)
                 {
@@ -130,6 +131,36 @@ internal sealed class ChatGptAccountMetadataStore
         }
 
         return loaded;
+    }
+
+    private static byte[]? ReadAllBytesShared(string path)
+    {
+        const int maxAttempts = 5;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                using var buffer = new MemoryStream();
+                stream.CopyTo(buffer);
+                return buffer.ToArray();
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return null;
+            }
+            catch (Exception exception) when (
+                OperatingSystem.IsWindows() &&
+                attempt + 1 < maxAttempts &&
+                exception is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(5 * (attempt + 1));
+            }
+        }
     }
 
     private void SaveLocked(Dictionary<string, ChatGptAccountRecord> map)

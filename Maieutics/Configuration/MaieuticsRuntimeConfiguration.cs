@@ -237,6 +237,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
         ProfileGeneration[] generations;
         Task[] retired;
+        TaskCompletionSource reloadSignal;
         lock (_gate)
         {
             generations = (_current is { } snapshot
@@ -255,7 +256,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
             _sessionOverride = null;
             Volatile.Read(ref _pluginHosts)?.SetPluginEnabledResolver(null);
             retired = _retiredGenerations.ToArray();
+            reloadSignal = _reloadCompletionSignal;
         }
+
+        reloadSignal.TrySetResult();
 
         var currentRetirements = generations.Select(static generation => generation.Retire());
         await Task.WhenAll(retired.Concat(currentRetirements)).ConfigureAwait(false);
@@ -991,6 +995,15 @@ internal sealed class MaieuticsRuntimeConfiguration :
         bool refresh = false,
         CancellationToken cancellationToken = default)
     {
+        RuntimeSnapshot initialSnapshot;
+        lock (_gate)
+        {
+            initialSnapshot = GetCurrent();
+        }
+
+        if (HasMissingChatGptSubscriptionSource(initialSnapshot, sourceId))
+            await RequestReloadAndWaitAsync(cancellationToken).ConfigureAwait(false);
+
         IReadOnlyList<(string sourceId, string provider, IConfiguredChatClientSource source, long version)> targets;
         lock (_gate)
         {
@@ -1550,6 +1563,20 @@ internal sealed class MaieuticsRuntimeConfiguration :
         }
     }
 
+    private async Task RequestReloadAndWaitAsync(CancellationToken cancellationToken)
+    {
+        long targetRequest;
+        lock (_gate)
+        {
+            if (_disposed != 0) return;
+
+            targetRequest = Interlocked.Increment(ref _reloadRequest);
+            _reloadSignals.Writer.TryWrite(0);
+        }
+
+        await WaitForReloadCompletionCoreAsync(targetRequest - 1, cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task WaitForReloadCompletionCoreAsync(long afterRequest, CancellationToken cancellationToken)
     {
         while (true)
@@ -1560,6 +1587,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
             lock (_gate)
             {
                 if (_completedReloadRequest > afterRequest) return;
+                ObjectDisposedException.ThrowIf(_disposed != 0, this);
 
                 signal = _reloadCompletionSignal;
             }
@@ -2150,6 +2178,34 @@ internal sealed class MaieuticsRuntimeConfiguration :
             if (allowDefaultProfile && string.IsNullOrWhiteSpace(defaultProfileId))
                 defaultProfileId = profileId;
         }
+    }
+
+    private bool HasMissingChatGptSubscriptionSource(RuntimeSnapshot snapshot, string? sourceId)
+    {
+        if (_chatGptAuth is null) return false;
+        if (!_factories.TryGetValue(ChatGptProtocol.ProviderName, out var registeredFactory) ||
+            registeredFactory is not ChatGptChatClientFactory)
+            return false;
+
+        var signedInAccounts = _chatGptAuth.ListSignedInAccountNames();
+        if (signedInAccounts.Count == 0) return false;
+
+        var coveredAccounts = snapshot.Sources.Values
+            .OfType<IChatGptModelSource>()
+            .Select(static source => source.Account)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var account in signedInAccounts)
+        {
+            if (coveredAccounts.Contains(account)) continue;
+            var syntheticId = ChatGptProtocol.SyntheticSourceId(account);
+            if (sourceId is not null && !string.Equals(syntheticId, sourceId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!snapshot.Sources.ContainsKey(syntheticId))
+                return true;
+        }
+
+        return false;
     }
 
     private void AddChatGptSubscriptionSources(List<BoundSource> sources)

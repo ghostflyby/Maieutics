@@ -315,6 +315,7 @@ public sealed class ChatGptSubscriptionTests
             var runtime = app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
             var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
             await runtime.InitializeAsync(pluginHosts, TestContext.Current.CancellationToken);
+            await runtime.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
 
             // Initially zero-config has no profiles or sources.
             Assert.Empty(runtime.GetModelSourceIds());
@@ -1190,6 +1191,7 @@ public sealed class ChatGptSubscriptionTests
             var runtime = app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
             var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
             await runtime.InitializeAsync(pluginHosts, TestContext.Current.CancellationToken);
+            await runtime.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
 
             var sessionService = app.Services.GetRequiredService<FrontendSessionService>();
             var listed = sessionService.ListModelProfiles();
@@ -1862,6 +1864,7 @@ public sealed class ChatGptSubscriptionTests
             var runtime = app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
             var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
             await runtime.InitializeAsync(pluginHosts, TestContext.Current.CancellationToken);
+            await runtime.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
 
             // Start discovery on Instance A while Revision 1 is active; pause in-flight.
             var discoverTask = runtime.GetDiscoveredModelsAsync("chatgpt", refresh: true, TestContext.Current.CancellationToken).AsTask();
@@ -1905,6 +1908,104 @@ public sealed class ChatGptSubscriptionTests
             var thirdGroups = await runtime.GetDiscoveredModelsAsync("chatgpt", refresh: false, TestContext.Current.CancellationToken);
             Assert.Single(thirdGroups);
             Assert.Equal(["gpt-third-session"], thirdGroups[0].Models.Select(static m => m.Id).ToArray());
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task ModelDiscoveryRecoversSyntheticChatGptSourceAfterCrossProcessRelogin()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var secrets = new InMemorySecretStore();
+            var metadataPath = Path.Combine(tempDir, "credentials", "chatgpt-accounts.json");
+            var jwtFirst = BuildTestJwt("acct-first", "first@example.com", "plus", DateTimeOffset.UtcNow.AddHours(1));
+            var jwtSecond = BuildTestJwt("acct-second", "second@example.com", "pro", DateTimeOffset.UtcNow.AddHours(1));
+
+            var loopbackA = new FakeLoopbackListenerFactory();
+            var oauthHandlerA = new StubHttpMessageHandler((req, _) =>
+                Task.FromResult(req.RequestUri?.AbsolutePath == "/oauth/token"
+                    ? JsonResponse($"{{\"access_token\":\"{jwtFirst}\",\"refresh_token\":\"ref-first\",\"expires_in\":3600}}")
+                    : JsonResponse("{\"models\":[]}")));
+
+            var loopbackB = new FakeLoopbackListenerFactory();
+            var oauthHandlerB = new StubHttpMessageHandler((req, _) =>
+                Task.FromResult(req.RequestUri?.AbsolutePath == "/oauth/token"
+                    ? JsonResponse($"{{\"access_token\":\"{jwtSecond}\",\"refresh_token\":\"ref-second\",\"expires_in\":3600}}")
+                    : JsonResponse("{\"models\":[{\"slug\":\"gpt-recovered-session\",\"priority\":1,\"visibility\":\"list\",\"supported_in_api\":true}]}")));
+
+            var discoveryHandler = new StubHttpMessageHandler((_, _) =>
+                Task.FromResult(JsonResponse(
+                    """{"models":[{"slug":"gpt-recovered-session","priority":1,"visibility":"list","supported_in_api":true}]}""")));
+
+            await using var authA = new ChatGptAuthService(
+                secrets,
+                new ChatGptAccountMetadataStore(metadataPath),
+                oauthHttpClient: new HttpClient(oauthHandlerA),
+                loopbackFactory: loopbackA);
+            await using var authB = new ChatGptAuthService(
+                secrets,
+                new ChatGptAccountMetadataStore(metadataPath),
+                oauthHttpClient: new HttpClient(oauthHandlerB),
+                loopbackFactory: loopbackB);
+
+            var startedA = await authA.StartLoginAsync("default", ChatGptLoginMode.Pkce, TestContext.Current.CancellationToken);
+            Assert.NotNull(startedA.AuthorizeUrl);
+            var stateA = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(startedA.AuthorizeUrl).Query)["state"];
+            loopbackA.Deliver("code-first", stateA);
+            Assert.Equal("completed", (await authA.WaitForLoginFlowAsync(startedA.FlowId, TestContext.Current.CancellationToken))?.Status);
+
+            var configPath = Path.Combine(tempDir, "maieutics.json");
+            var workspaceDir = Path.Combine(tempDir, "workspace");
+            Directory.CreateDirectory(workspaceDir);
+            await File.WriteAllTextAsync(
+                configPath,
+                "{\"Maieutics\":{\"Workspace\":{\"Root\":" + JsonSerializer.Serialize(workspaceDir) + "}}}",
+                TestContext.Current.CancellationToken);
+
+            var builder = MaieuticsHost.CreateApplicationBuilder(
+            [
+                "--config", configPath,
+                $"--Maieutics:DataRoot={tempDir}",
+                "--Maieutics:Secrets:Backend=file",
+                "--Maieutics:Agent:Persistence:Enabled=false"
+            ]);
+            builder.Services.Replace(ServiceDescriptor.Singleton<ISecretStore>(secrets));
+            builder.Services.Replace(ServiceDescriptor.Singleton(authA));
+            for (var i = builder.Services.Count - 1; i >= 0; i--)
+            {
+                if (builder.Services[i].ServiceType == typeof(IConfiguredChatClientFactory) &&
+                    builder.Services[i].ImplementationType == typeof(ChatGptChatClientFactory))
+                {
+                    builder.Services.RemoveAt(i);
+                }
+            }
+            builder.Services.AddSingleton<IConfiguredChatClientFactory>(
+                new ChatGptChatClientFactory(authA, innerHandlerFactory: () => discoveryHandler));
+
+            await using var app = builder.Build();
+            var runtime = app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>();
+            var pluginHosts = app.Services.GetRequiredService<PluginHostManager>();
+            await runtime.InitializeAsync(pluginHosts, TestContext.Current.CancellationToken);
+            await runtime.WaitForReloadCompletionAsync(0, TestContext.Current.CancellationToken);
+
+            // Simulate a reload observing the brief signed-out window during another instance's re-login.
+            Assert.True(await authB.LogoutAsync("default", TestContext.Current.CancellationToken));
+            await runtime.ReloadNowAsync(TestContext.Current.CancellationToken);
+
+            var startedB = await authB.StartLoginAsync("default", ChatGptLoginMode.Pkce, TestContext.Current.CancellationToken);
+            Assert.NotNull(startedB.AuthorizeUrl);
+            var stateB = HttpChatGptLoopbackListenerFactory.ParseQuery(new Uri(startedB.AuthorizeUrl).Query)["state"];
+            loopbackB.Deliver("code-second", stateB);
+            Assert.Equal("completed", (await authB.WaitForLoginFlowAsync(startedB.FlowId, TestContext.Current.CancellationToken))?.Status);
+
+            var groups = await runtime.GetDiscoveredModelsAsync("chatgpt", refresh: false, TestContext.Current.CancellationToken);
+            Assert.Single(groups);
+            Assert.Equal(["gpt-recovered-session"], groups[0].Models.Select(static m => m.Id).ToArray());
         }
         finally
         {

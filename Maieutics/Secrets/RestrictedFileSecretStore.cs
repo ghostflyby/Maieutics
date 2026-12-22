@@ -151,7 +151,7 @@ internal sealed class RestrictedFileSecretStore : ISecretStore
                 stream.Flush(flushToDisk: true);
             }
 
-            File.Move(temporary, destinationPath, overwrite: true);
+            MoveWithWindowsRetry(temporary, destinationPath);
         }
         finally
         {
@@ -165,6 +165,26 @@ internal sealed class RestrictedFileSecretStore : ISecretStore
                 {
                     // Best-effort cleanup of abandoned staging file.
                 }
+            }
+        }
+    }
+
+    private static void MoveWithWindowsRetry(string sourcePath, string destinationPath)
+    {
+        const int maxAttempts = 5;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(sourcePath, destinationPath, overwrite: true);
+                return;
+            }
+            catch (Exception exception) when (
+                OperatingSystem.IsWindows() &&
+                attempt + 1 < maxAttempts &&
+                exception is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(5 * (attempt + 1));
             }
         }
     }

@@ -120,7 +120,6 @@ export async function loadProfileChoices(
       client.sessionInfo(sessionId, signal),
     ]);
     signal.throwIfAborted();
-    onProfiles?.(profiles);
     const defaultLabel = resolveDefaultModelProfileLabel(profiles, current.effectiveProfileId);
     const pending: PendingChoice[] = [
       {
@@ -150,6 +149,7 @@ export async function loadProfileChoices(
     const currentOption = pending.find(({ option }) => option.current === true);
     const opened = registry.open("profile", generation, pending);
     if (!opened) return { status: "stale", choices: [] };
+    onProfiles?.(profiles);
     const { operationId, choices } = opened;
     return {
       status: "ready",

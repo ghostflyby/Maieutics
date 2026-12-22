@@ -51,5 +51,7 @@
   "contextInvalid": "The selected context is no longer valid.",
   "contextGone": "The selected context is no longer available.",
   "promptArgumentRequired": "This argument is required.",
+  "promptArgumentRequiredPlaceholder": "{0} (required)",
+  "promptArgumentOptionalPlaceholder": "{0} (optional)",
   "tooManyFiles": "Too many pending files."
 }

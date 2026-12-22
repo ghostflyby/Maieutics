@@ -1,3 +1,4 @@
+/// <reference lib="deno.ns" />
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import type { FrontendClient } from "./client.ts";
 import {
@@ -253,8 +254,13 @@ Deno.test("deferred discovery cannot register after a newer operation starts", a
   });
   const sessionId = "a".repeat(32);
   const signal = new AbortController().signal;
-  const older = loadProfileChoices(client, sessionId, registry, signal, localize);
-  const newer = loadProfileChoices(client, sessionId, registry, signal, localize);
+  const catalogs: string[][] = [];
+  const older = loadProfileChoices(client, sessionId, registry, signal, localize, (profiles) => {
+    catalogs.push(profiles.map((item) => item.id));
+  });
+  const newer = loadProfileChoices(client, sessionId, registry, signal, localize, (profiles) => {
+    catalogs.push(profiles.map((item) => item.id));
+  });
   assertEquals(pendingProfiles.length, 2);
   pendingProfiles[1]([profile("newer", "openai", "gpt-5", true)]);
   const newerResult = await newer;
@@ -264,6 +270,7 @@ Deno.test("deferred discovery cannot register after a newer operation starts", a
   const olderResult = await older;
   assertEquals(olderResult.status, "stale");
   assertEquals(olderResult.choices, []);
+  assertEquals(catalogs, [["newer"]], "stale discovery overwrote the profile cache");
   assertEquals(
     registry.consume("profile", newerResult.operationId ?? "", newerResult.choices[1].token),
     {

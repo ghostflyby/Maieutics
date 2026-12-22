@@ -51,5 +51,7 @@
   "contextInvalid": "所选的上下文已不再有效。",
   "contextGone": "所选的上下文已不再可用。",
   "promptArgumentRequired": "此参数为必填项。",
+  "promptArgumentRequiredPlaceholder": "{0}（必填）",
+  "promptArgumentOptionalPlaceholder": "{0}（可选）",
   "tooManyFiles": "待处理的文件过多。"
 }

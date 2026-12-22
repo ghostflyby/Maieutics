@@ -1503,11 +1503,18 @@ export class ConversationPanel {
         vscode.l10n.t(messages.modelPickerUnavailable),
       );
     }
+    if (signal.aborted) return;
     const record = this.composerPickers.consume("profile", operationId, token);
     if (record?.kind !== "profile") return;
-    signal.throwIfAborted();
     if (record.profileId !== null) {
-      const profiles = await client.profiles(signal);
+      let profiles: Awaited<ReturnType<FrontendClient["profiles"]>>;
+      try {
+        profiles = await client.profiles(signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        throw error;
+      }
+      if (signal.aborted) return;
       if (!profiles.some((profile) => profile.id === record.profileId)) {
         throw new FrontendError(
           "profile_unavailable",
@@ -1516,6 +1523,7 @@ export class ConversationPanel {
         );
       }
     }
+    if (signal.aborted || this.owner.signal.aborted) return;
     if (!this.typedProfile) {
       throw new FrontendError(
         "profile_unavailable",
@@ -1523,9 +1531,8 @@ export class ConversationPanel {
         vscode.l10n.t(messages.modelPickerUnavailable),
       );
     }
-    signal.throwIfAborted();
-    await client.selectProfile(this.sessionId, record.profileId, signal);
-    await this.refreshProfile(client, signal);
+    await client.selectProfile(this.sessionId, record.profileId, this.owner.signal);
+    await this.refreshProfile(client, this.owner.signal);
   }
 
   private async profileQuickPick(
@@ -1595,7 +1602,7 @@ export class ConversationPanel {
         client,
         result.operationId,
         selected.token,
-        this.owner.signal,
+        selection,
       );
     } finally {
       if (this.activeQuickPick === active) this.activeQuickPick = undefined;
@@ -1844,11 +1851,16 @@ export class ConversationPanel {
         vscode.l10n.t(messages.contextPickerUnavailable),
       );
     }
-    signal.throwIfAborted();
+    if (signal.aborted) return undefined;
     const record = this.composerPickers.consume("context", operationId, token);
     if (!record || record.kind === "profile") return undefined;
     const interaction = this.selectionSignal(signal);
-    return await this.applyContextChoice(client, record, interaction);
+    try {
+      return await this.applyContextChoice(client, record, interaction);
+    } catch (error) {
+      if (interaction.aborted) return undefined;
+      throw error;
+    }
   }
 
   private async contextQuickPick(
@@ -1905,12 +1917,13 @@ export class ConversationPanel {
           { signal: selection },
         ));
       if (!selected) return undefined;
-      return await this.selectContext(
+      const choice = await this.selectContext(
         client,
         result.operationId,
         selected.token,
-        this.owner.signal,
+        selection,
       );
+      return selection.aborted ? undefined : choice;
     } finally {
       if (this.activeQuickPick === active) this.activeQuickPick = undefined;
     }
@@ -1928,7 +1941,12 @@ export class ConversationPanel {
           {
             title: prompt.name,
             prompt: argument.description ?? argument.name,
-            placeHolder: `${argument.name}${argument.required ? " (required)" : " (optional)"}`,
+            placeHolder: vscode.l10n.t(
+              argument.required
+                ? messages.promptArgumentRequiredPlaceholder
+                : messages.promptArgumentOptionalPlaceholder,
+              argument.name,
+            ),
             validateInput: (value) =>
               argument.required && !value
                 ? vscode.l10n.t(messages.promptArgumentRequired)

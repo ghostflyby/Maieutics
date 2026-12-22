@@ -78,7 +78,10 @@ export async function testProjectRegistrationAsync(root: vscode.Uri): Promise<vo
       statuses++;
       return reply(200, { markdown: "Kernel remains usable" });
     }
-    if (request.url === "/v1/agent/sessions") {
+    if (
+      request.url === "/v1/agent/sessions" ||
+      request.url?.startsWith("/v1/agent/sessions?") === true
+    ) {
       return reply(200, request.method === "POST" ? info(newSession) : stored);
     }
     if (request.url === "/v1/model/profiles" || request.url?.startsWith("/v1/model/profiles?")) {

@@ -224,6 +224,7 @@ const composerActions = computed<ComposerActions | undefined>(() => {
 });
 
 const usageOpen = ref(false);
+const findBlocked = computed(() => !!localPicker.value || usageOpen.value);
 const usageAnchor = ref<HTMLElement>();
 const usageDialog = ref<HTMLElement>();
 const usageStyle = ref<Record<string, string>>({});
@@ -405,6 +406,8 @@ onBeforeUnmount(() => {
       :view="state.view"
       :host="state.host"
       :localize="localize"
+      :find-blocked="findBlocked"
+      :find-request="state.findRequest"
     />
   </div>
   <ConversationDock v-if="!state.readonly" id="composer">

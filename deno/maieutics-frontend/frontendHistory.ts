@@ -41,7 +41,13 @@ export function locateHit(
   hit: HistoryHit,
   signal: AbortSignal,
 ): Promise<HistoryLocation> {
-  const params = new URLSearchParams({ runId: hit.runId, messageIndex: String(hit.messageIndex) });
+  const params = new URLSearchParams({
+    runId: hit.runId,
+    messageIndex: String(hit.messageIndex),
+    q: hit.query,
+    occurrence: String(hit.occurrence),
+    occurrences: String(hit.occurrenceCount),
+  });
   return read(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/view/locate?${params}`, signal);
 }
 

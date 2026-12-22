@@ -9,6 +9,7 @@ import ConversationComposer from "./ConversationComposer.vue";
 import type {
   ComposerActions,
   ConversationAnchorRestoration,
+  ConversationFindRequest,
   ConversationHost,
   ConversationSubmission,
 } from "./contracts.ts";
@@ -31,6 +32,8 @@ export interface ConversationHistoryBinding {
   readonly view: ConversationViewState;
   readonly host: ConversationHost;
   readonly title?: string;
+  readonly findBlocked?: boolean;
+  readonly findRequest?: ConversationFindRequest;
   readonly onReady?: () => void;
   readonly onAnchorRestored?: (anchor: ConversationAnchorRestoration) => void;
 }

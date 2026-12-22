@@ -15,17 +15,26 @@ import {
 } from "../localization.ts";
 import { ConversationViewState } from "../core/runtime.ts";
 import { FrozenScrollLayout } from "../core/scroll_layout.ts";
+import { ConversationFindHighlights, findTextMatches } from "../core/find.ts";
 import {
   ConversationError,
   type ConversationRow,
   type PageLoadProgress,
   type TextPoint,
 } from "../core/types.ts";
-import type { ConversationAnchorRestoration, ConversationHost } from "./contracts.ts";
+import type { HistoryHit, HistoryLocation } from "../../maieutics-frontend/frontendConversation.ts";
+import type {
+  ConversationAnchorRestoration,
+  ConversationFindRequest,
+  ConversationHost,
+} from "./contracts.ts";
 import OutputBlockHost from "./OutputBlockHost.vue";
+import UiIcon from "./UiIcon.vue";
 
 const estimatedHeight = 120;
 const liveEndTolerance = 1;
+const maximumFindHits = 500;
+const maximumFindPages = 64;
 
 function isAtLiveEnd(scrollTop: number, bottomOffset: number): boolean {
   return Math.max(0, bottomOffset) - Math.max(0, scrollTop) <= liveEndTolerance;
@@ -37,9 +46,12 @@ const props = withDefaults(
     host: ConversationHost;
     title?: string;
     localize?: ConversationLocalizer;
+    findBlocked?: boolean;
+    findRequest?: ConversationFindRequest;
   }>(),
   {
     title: "",
+    findBlocked: false,
   },
 );
 
@@ -87,6 +99,26 @@ let rangeRequest: {
 } | undefined;
 let navigation = 0;
 let geometryGeneration = 0;
+const findInput = ref<HTMLInputElement>();
+const findOpen = ref(false);
+const findQuery = ref("");
+const findHits = shallowRef<readonly HistoryHit[]>([]);
+const findIndex = ref(-1);
+const findIncomplete = ref(false);
+const findStatus = ref<"idle" | "searching" | "ready" | "empty" | "error">("idle");
+const findNotice = ref("");
+const findHighlights = new ConversationFindHighlights();
+let findSearch: AbortController | undefined;
+let findLocate: AbortController | undefined;
+let findSearchGeneration = 0;
+let findLocateGeneration = 0;
+let findReturnFocus: HTMLElement | undefined;
+let findTarget: HistoryLocation | undefined;
+let findPendingReveal: HistoryLocation | undefined;
+let findScrollPending = false;
+let findHighlightRequest = 0;
+let findHighlightGeneration = 0;
+let findDisposed = false;
 
 const close = () => {
   rows.value = [];
@@ -151,6 +183,385 @@ const stopSubscriptions = () => {
   stopView();
 };
 signal.addEventListener("abort", stopSubscriptions, { once: true });
+
+const reportFindState = () => {
+  props.host.find?.state?.({ open: findOpen.value, blocked: props.findBlocked });
+};
+
+const clearFindHighlights = () => {
+  findHighlightGeneration++;
+  findHighlightRequest++;
+  findHighlights.clear();
+};
+
+const findStatusText = computed(() => {
+  if (findStatus.value === "searching") return localize(messages.findSearching);
+  if (findStatus.value === "error") return localize(messages.findFailed);
+  if (findStatus.value === "empty") {
+    return localize(
+      findIncomplete.value ? messages.findIncompleteNoMatches : messages.findNoMatches,
+    );
+  }
+  if (findHits.value.length && findIndex.value >= 0) {
+    return localize(
+      findIncomplete.value ? messages.findIncompleteCount : messages.findCount,
+      findIndex.value + 1,
+      findHits.value.length,
+    );
+  }
+  return "";
+});
+
+const scrollFindRange = (range: Range): void => {
+  const element = viewport.value;
+  if (!element) return;
+  const rect = range.getBoundingClientRect();
+  if (!rect.width && !rect.height) return;
+  const bounds = element.getBoundingClientRect();
+  const margin = 24;
+  if (rect.top >= bounds.top + margin && rect.bottom <= bounds.bottom - margin) return;
+  const target = element.scrollTop + rect.top - bounds.top -
+    Math.max(0, (bounds.height - rect.height) / 2);
+  const clamped = Math.max(0, Math.min(target, element.scrollHeight - element.clientHeight));
+  if (Math.abs(clamped - element.scrollTop) < 1) return;
+  navigation++;
+  programmaticOffset = clamped;
+  element.scrollTop = clamped;
+};
+
+const rebuildFindHighlights = (): void => {
+  const target = findTarget;
+  const query = findQuery.value;
+  if (
+    !findOpen.value || !props.host.find || !target?.query || target.occurrence === undefined ||
+    target.query !== query || !target.entryId || !root.value
+  ) {
+    clearFindHighlights();
+    return;
+  }
+  const secondary: Range[] = [];
+  let active: Range | undefined;
+  let targetFound = false;
+  let targetReady = false;
+  let targetMismatch = false;
+  for (const row of root.value.querySelectorAll<HTMLElement>("[data-entry-id]")) {
+    const entryId = row.dataset.entryId;
+    if (!entryId) continue;
+    const contentRoots = [...row.querySelectorAll<HTMLElement>(".mui-text, .mui-rendered")];
+    const ranges = contentRoots.flatMap((content) =>
+      findTextMatches(content, target.query ?? query)
+    );
+    if (entryId !== target.entryId) {
+      secondary.push(...ranges);
+      continue;
+    }
+    targetFound = true;
+    targetReady = contentRoots.length > 0;
+    if (!targetReady) continue;
+    const occurrence = target.occurrence;
+    const mismatch = (target.occurrenceCount !== undefined &&
+      ranges.length !== target.occurrenceCount) ||
+      occurrence < 0 ||
+      occurrence >= ranges.length;
+    if (mismatch) {
+      targetMismatch = true;
+      continue;
+    }
+    active = ranges[occurrence];
+    for (let index = 0; index < ranges.length; index++) {
+      if (index !== occurrence) secondary.push(ranges[index]);
+    }
+  }
+  if (targetMismatch) {
+    findNotice.value = messages.findHighlightUnavailable;
+  } else if (active && findNotice.value === messages.findHighlightUnavailable) {
+    findNotice.value = "";
+  }
+  if (!targetFound || !targetReady) {
+    findHighlights.apply(undefined, secondary);
+    return;
+  }
+  if (!active) {
+    findHighlights.apply(undefined, secondary);
+    return;
+  }
+  if (!findHighlights.apply(active, secondary)) {
+    findNotice.value = messages.findHighlightUnavailable;
+    if (findScrollPending) {
+      findScrollPending = false;
+      scrollFindRange(active);
+    }
+    return;
+  }
+  if (findScrollPending) {
+    findScrollPending = false;
+    scrollFindRange(active);
+  }
+};
+
+const scheduleFindHighlight = (): void => {
+  if (!findOpen.value || !findTarget) return;
+  const generation = findHighlightGeneration;
+  const request = ++findHighlightRequest;
+  void nextTick(() => {
+    if (
+      signal.aborted || generation !== findHighlightGeneration ||
+      request !== findHighlightRequest
+    ) return;
+    rebuildFindHighlights();
+  });
+};
+
+const selectFindIndex = (index: number): void => {
+  const find = props.host.find;
+  const hits = findHits.value;
+  if (!findOpen.value || !find || !hits.length) return;
+  const normalized = ((index % hits.length) + hits.length) % hits.length;
+  const hit = hits[normalized];
+  findIndex.value = normalized;
+  findNotice.value = "";
+  findLocate?.abort();
+  const controller = new AbortController();
+  findLocate = controller;
+  const locateGeneration = ++findLocateGeneration;
+  const searchGeneration = findSearchGeneration;
+  const caller = AbortSignal.any([signal, controller.signal]);
+  void (async () => {
+    try {
+      const location = await find.locate(hit, caller);
+      caller.throwIfAborted();
+      if (
+        searchGeneration !== findSearchGeneration ||
+        locateGeneration !== findLocateGeneration ||
+        !findOpen.value || findHits.value[findIndex.value] !== hit ||
+        findQuery.value !== hit.query
+      ) return;
+      if (
+        !location.available || location.epoch !== runtime.projection.epoch ||
+        location.ordinal === undefined || !location.entryId
+      ) {
+        findTarget = undefined;
+        findPendingReveal = undefined;
+        findScrollPending = false;
+        clearFindHighlights();
+        findNotice.value = messages.historyLocationUnavailable;
+        return;
+      }
+      const target: HistoryLocation = {
+        ...location,
+        query: hit.query,
+        occurrence: hit.occurrence,
+        occurrenceCount: hit.occurrenceCount,
+      };
+      findTarget = target;
+      findPendingReveal = target;
+      findScrollPending = true;
+      view.reveal(target);
+    } catch (error) {
+      if (
+        caller.aborted || searchGeneration !== findSearchGeneration ||
+        locateGeneration !== findLocateGeneration
+      ) return;
+      findNotice.value = messages.findFailed;
+    }
+  })();
+};
+
+const stepFind = (direction: 1 | -1): void => {
+  if (!findOpen.value) return;
+  if (!findHits.value.length) {
+    if (findStatus.value === "idle" && findQuery.value.trim()) void searchFind();
+    return;
+  }
+  selectFindIndex((findIndex.value < 0 ? 0 : findIndex.value) + direction);
+};
+
+const searchFind = async (): Promise<void> => {
+  const find = props.host.find;
+  const query = findQuery.value;
+  findSearch?.abort();
+  findLocate?.abort();
+  findSearch = undefined;
+  findLocate = undefined;
+  const generation = ++findSearchGeneration;
+  findLocateGeneration++;
+  findTarget = undefined;
+  findPendingReveal = undefined;
+  findHits.value = [];
+  findIndex.value = -1;
+  findIncomplete.value = false;
+  findNotice.value = "";
+  findScrollPending = false;
+  clearFindHighlights();
+  if (!findOpen.value || !find || !query.trim()) {
+    findStatus.value = "idle";
+    return;
+  }
+  const controller = new AbortController();
+  findSearch = controller;
+  findStatus.value = "searching";
+  const caller = AbortSignal.any([signal, controller.signal]);
+  try {
+    const hits: HistoryHit[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    let incomplete = false;
+    do {
+      const page = await find.search(query, cursor, caller);
+      caller.throwIfAborted();
+      if (
+        generation !== findSearchGeneration || findQuery.value !== query || !findOpen.value
+      ) return;
+      hits.push(...page.hits);
+      cursor = page.cursor;
+      pages++;
+      if (hits.length > maximumFindHits) {
+        hits.length = maximumFindHits;
+        incomplete = true;
+        break;
+      }
+      if (hits.length === maximumFindHits) {
+        incomplete = cursor !== undefined;
+        break;
+      }
+      if (cursor && pages >= maximumFindPages) {
+        incomplete = true;
+        break;
+      }
+    } while (cursor);
+    if (
+      generation !== findSearchGeneration || findQuery.value !== query || !findOpen.value
+    ) return;
+    findHits.value = hits;
+    findIncomplete.value = incomplete;
+    findStatus.value = hits.length ? "ready" : "empty";
+    if (!hits.length) {
+      findIndex.value = -1;
+      clearFindHighlights();
+      return;
+    }
+    selectFindIndex(0);
+  } catch (error) {
+    if (
+      caller.aborted || generation !== findSearchGeneration ||
+      findQuery.value !== query || !findOpen.value
+    ) return;
+    findHits.value = [];
+    findIndex.value = -1;
+    findIncomplete.value = false;
+    findStatus.value = "error";
+    clearFindHighlights();
+  }
+};
+
+const focusFindInput = (): void => {
+  void nextTick(() => {
+    const input = findInput.value;
+    if (!input) return;
+    input.focus();
+    input.select();
+  });
+};
+
+const openFind = (): void => {
+  if (!props.host.find) return;
+  if (!findOpen.value) {
+    const active = document.activeElement;
+    findReturnFocus = active instanceof HTMLElement && active !== document.body
+      ? active
+      : undefined;
+    findOpen.value = true;
+    reportFindState();
+    if (findQuery.value.trim()) void searchFind();
+    else findStatus.value = "idle";
+  }
+  focusFindInput();
+};
+
+const closeFind = (restoreFocus = false): void => {
+  if (!findOpen.value) return;
+  findSearch?.abort();
+  findLocate?.abort();
+  findSearch = undefined;
+  findLocate = undefined;
+  findSearchGeneration++;
+  findLocateGeneration++;
+  findOpen.value = false;
+  findHits.value = [];
+  findIndex.value = -1;
+  findIncomplete.value = false;
+  findStatus.value = "idle";
+  findNotice.value = "";
+  findTarget = undefined;
+  findPendingReveal = undefined;
+  findScrollPending = false;
+  clearFindHighlights();
+  reportFindState();
+  if (restoreFocus) {
+    const target = findReturnFocus;
+    findReturnFocus = undefined;
+    void nextTick(() => {
+      if (target?.isConnected) target.focus({ preventScroll: true });
+      else viewport.value?.focus({ preventScroll: true });
+    });
+  }
+};
+
+const onFindInput = (event: Event): void => {
+  findQuery.value = (event.target as HTMLInputElement).value;
+  void searchFind();
+};
+
+const onFindKeydown = (event: KeyboardEvent): void => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeFind(true);
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    event.stopPropagation();
+    stepFind(event.shiftKey ? -1 : 1);
+  }
+};
+
+const onRowRendered = (_entryId: string): void => {
+  if (findOpen.value && findTarget) scheduleFindHighlight();
+};
+
+const disposeFind = (): void => {
+  if (findDisposed) return;
+  findDisposed = true;
+  findSearch?.abort();
+  findLocate?.abort();
+  findSearch = undefined;
+  findLocate = undefined;
+  findSearchGeneration++;
+  findLocateGeneration++;
+  findOpen.value = false;
+  findHits.value = [];
+  findIndex.value = -1;
+  findTarget = undefined;
+  findPendingReveal = undefined;
+  clearFindHighlights();
+  findHighlights.dispose();
+  props.host.find?.state?.({ open: false, blocked: props.findBlocked });
+};
+
+signal.addEventListener("abort", disposeFind, { once: true });
+
+watch(
+  () => props.findRequest?.sequence,
+  () => {
+    const request = props.findRequest;
+    if (!request || !props.host.find) return;
+    if (request.kind === "open") openFind();
+    else if (request.kind === "close") closeFind(true);
+    else if (!findOpen.value) openFind();
+    else stepFind(request.kind === "next" ? 1 : -1);
+  },
+  { immediate: true },
+);
+watch(() => props.findBlocked, reportFindState);
 
 const pinIndexes = computed(() =>
   [...pins.value, ...(focused.value === undefined ? [] : [focused.value])].flatMap((ordinal) => {
@@ -258,6 +669,7 @@ watch(reveal, (pending, _prior, cleanup) => {
     ];
     return;
   }
+  const findReveal = target.query !== undefined && target.occurrence !== undefined;
   const { epoch, ordinal, entryId } = target;
   const owner = new AbortController();
   cleanup(() => {
@@ -275,6 +687,7 @@ watch(reveal, (pending, _prior, cleanup) => {
     if (!entry || entry.ordinal !== ordinal) {
       throw new ConversationError("history_location_unavailable");
     }
+    if (findReveal && (!findOpen.value || findTarget !== target)) return;
     navigation++;
     geometryGeneration++;
     following.value = false;
@@ -286,11 +699,16 @@ watch(reveal, (pending, _prior, cleanup) => {
     focused.value = ordinal;
     await nextTick();
     caller.throwIfAborted();
+    if (findReveal && (!findOpen.value || findTarget !== target)) return;
     const index = rows.value.findIndex((row) => row.type === "entry" && row.key === entryId);
     if (index < 0) throw new ConversationError("history_location_unavailable");
     const position = virtual.value.getOffsetForIndex(index, "center");
     if (position) virtual.value.scrollToOffset(position[0]);
     revealFocus.value = entryId;
+    if (findOpen.value && pending.target === findPendingReveal) {
+      findPendingReveal = undefined;
+      scheduleFindHighlight();
+    }
   })().catch((error) => {
     if (!caller.aborted) status.value = messages[historyErrorMessageKey(error)];
   });
@@ -497,6 +915,7 @@ watch(items, (currentItems) => {
       return row?.type === "entry" ? [row.ordinal] : [];
     }));
     if (viewportReady) requestRangeScan();
+    if (findOpen.value && findTarget) scheduleFindHighlight();
   }
 }, { immediate: true });
 
@@ -609,6 +1028,7 @@ watch(viewport, async (element) => {
 
 onScopeDispose(() => {
   lifetime.abort(new DOMException("History unmounted", "AbortError"));
+  disposeFind();
   revealFocus.value = undefined;
   document.removeEventListener("selectionchange", selectionChanged);
   globalThis.removeEventListener("pointerup", releasePointer, true);
@@ -700,11 +1120,57 @@ const measureRow = (element: HTMLElement) => virtual.value.measureElement(elemen
     class="mui-history"
     :aria-label="title || localize(messages.history)"
     :data-history-view-id="view.id"
+    :data-find-open="findOpen ? 'true' : 'false'"
     @copy="copy"
     @focusin="onFocusin"
     @focusout="onFocusout"
   >
     <h2 class="mui-history-heading">{{ title || localize(messages.history) }}</h2>
+    <form
+      v-if="host.find && findOpen"
+      class="mui-find"
+      role="search"
+      :aria-label="localize(messages.findInConversation)"
+      @submit.prevent="stepFind(1)"
+    >
+      <UiIcon name="search" :size="14" />
+      <input
+        ref="findInput"
+        class="mui-find-input"
+        type="search"
+        maxlength="256"
+        :value="findQuery"
+        :placeholder="localize(messages.findInConversation)"
+        :aria-label="localize(messages.findInConversation)"
+        @input="onFindInput"
+        @keydown="onFindKeydown"
+      >
+      <span class="mui-find-count" role="status" aria-live="polite">{{ findStatusText }}</span>
+      <button
+        type="button"
+        class="mui-button mui-find-button"
+        :aria-label="localize(messages.findPrevious)"
+        :title="localize(messages.findPrevious)"
+        :disabled="!findHits.length"
+        @click="stepFind(-1)"
+      ><UiIcon name="arrowUp" :size="13" /></button>
+      <button
+        type="button"
+        class="mui-button mui-find-button"
+        :aria-label="localize(messages.findNext)"
+        :title="localize(messages.findNext)"
+        :disabled="!findHits.length"
+        @click="stepFind(1)"
+      ><UiIcon name="arrowDown" :size="13" /></button>
+      <button
+        type="button"
+        class="mui-button mui-find-button"
+        :aria-label="localize(messages.findClose)"
+        :title="localize(messages.findClose)"
+        @click="closeFind(true)"
+      ><UiIcon name="close" :size="13" /></button>
+      <p v-if="findNotice" class="mui-find-notice" role="status">{{ localize(findNotice) }}</p>
+    </form>
     <div
       ref="viewport"
       class="mui-viewport"
@@ -773,6 +1239,7 @@ const measureRow = (element: HTMLElement) => virtual.value.measureElement(elemen
               :joins-previous-tool="entry.joinsPreviousTool"
               :joins-next-tool="entry.joinsNextTool"
               :measure="measureRow"
+              @rendered="onRowRendered"
             />
           </li>
         </template>

@@ -27,6 +27,9 @@ export class QuickInputCoordinator implements vscode.Disposable {
   get pending(): number {
     return this.tickets.filter((ticket) => ticket.priority).length;
   }
+  get activeCount(): number {
+    return this.tickets.filter((ticket) => !ticket.paused).length;
+  }
   hasPaused(scope: string): boolean {
     return this.tickets.some((item) => item.priority && item.paused && item.scope === scope);
   }

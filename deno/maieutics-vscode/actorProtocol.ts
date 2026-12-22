@@ -7,7 +7,9 @@
  */
 
 import type {
+  HistoryHit,
   HistoryLocation,
+  HistorySearchPage,
   ViewContent,
   ViewFrame,
   ViewPage,
@@ -169,6 +171,13 @@ export type SessionSurface = {
   branch(runId: string, signal?: AbortSignal): Rpc<void>;
   switchBranch(sessionId: string, signal?: AbortSignal): Rpc<void>;
   continueTurn(runId: string, signal?: AbortSignal): Rpc<void>;
+  search(
+    query: string,
+    cursor?: string,
+    signal?: AbortSignal,
+  ): Rpc<HistorySearchPage>;
+  locate(hit: HistoryHit, signal?: AbortSignal): Rpc<HistoryLocation>;
+  findState(value: { open: boolean; blocked: boolean }): Rpc<void>;
 };
 
 /** Session-management pickers and history actions served by the Extension Host. */
@@ -214,6 +223,10 @@ export type ConversationViewCommand =
   | { kind: "stop" }
   | { kind: "reload" }
   | { kind: "searchHistory" }
+  | { kind: "find" }
+  | { kind: "findNext" }
+  | { kind: "findPrevious" }
+  | { kind: "closeFind" }
   | { kind: "exportHistory" }
   | { kind: "fileChanges" }
   | { kind: "checkpoints" };

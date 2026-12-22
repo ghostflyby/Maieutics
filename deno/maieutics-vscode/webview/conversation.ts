@@ -8,6 +8,7 @@ import { localize } from "./localization.ts";
 // Browser-only build entry. The extension host imports only its own wire contract.
 import {
   type ComposerActions,
+  type ConversationHost,
   ConversationRuntime,
   type ConversationSubmission,
   type ConversationViewState,
@@ -163,6 +164,7 @@ const draftSync = new DraftSync((snapshot) => {
 let stopDraft: (() => void) | undefined;
 let frameQueue = Promise.resolve();
 let queuedFrames = 0;
+let findRequestSequence = 0;
 
 const MaximumUploadBytes = 24 * 1024 * 1024;
 
@@ -363,7 +365,7 @@ async function apply(frame: ViewFrame): Promise<void> {
     owner.signal.throwIfAborted();
     const localView = current.attachView(config.viewId);
     view = localView;
-    const host = markRaw({
+    const host: ConversationHost = markRaw({
       writeText: (text: string) => session.copy(text),
       mountBlock: surfaces.mountBlock,
       openBranchActions: config.readonly ? undefined : (target: { runId: string }) => {
@@ -377,6 +379,15 @@ async function apply(frame: ViewFrame): Promise<void> {
       continueTurn: config.readonly ? undefined : (runId: string) => {
         const signal = view?.signal;
         if (signal) void session.continueTurn(runId, signal).catch(fail);
+      },
+      find: config.readonly ? undefined : {
+        search: (query, cursor, signal) => session.search(query, cursor, signal),
+        locate: (hit, signal) => session.locate(hit, signal),
+        state: (value) => {
+          void session.findState(value).catch((error) => {
+            if (!owner.signal.aborted) fail(error);
+          });
+        },
       },
     });
     if (!config.readonly) {
@@ -485,6 +496,10 @@ function clickVisible(selector: string): void {
   }
 }
 
+function requestFind(kind: "open" | "next" | "previous" | "close"): void {
+  state.findRequest = { sequence: ++findRequestSequence, kind };
+}
+
 function focusComposer(): void {
   if (!view || view.signal.aborted) return;
   globalThis.focus();
@@ -583,6 +598,18 @@ async function handleViewCommand(command: ConversationViewCommand): Promise<void
       return;
     case "searchHistory":
       clickVisible("#search-history");
+      return;
+    case "find":
+      requestFind("open");
+      return;
+    case "findNext":
+      requestFind("next");
+      return;
+    case "findPrevious":
+      requestFind("previous");
+      return;
+    case "closeFind":
+      requestFind("close");
       return;
     case "exportHistory":
       clickVisible("#export-history");

@@ -70,50 +70,75 @@ internal sealed class FrontendCommittedHistory(MaieuticsAgentSessionManager sess
         var hits = new List<FrontendHistoryHit>();
         var offset = position.Offset;
         var messageIndex = position.MessageIndex;
+        var occurrence = position.Occurrence;
         foreach (var turn in turns)
         {
             var mapped = FrontendTranscriptMapper.ToTurn(turn, sanitize: position.Durable);
-            for (; messageIndex < mapped.Messages.Count; messageIndex++)
+            for (; messageIndex < mapped.Messages.Count; messageIndex++, occurrence = 0)
             {
                 var message = mapped.Messages[messageIndex];
-                if (FindExcerpt(message, messageIndex == 0 ? mapped.AuthoredInput : null, query) is not { } excerpt) continue;
-                hits.Add(new(mapped.RunId, messageIndex, message.Role, excerpt));
-                if (hits.Count == limit)
+                var matches = FindOccurrences(message, messageIndex == 0 ? mapped.AuthoredInput : null,
+                    query, occurrence, limit - hits.Count);
+                foreach (var match in matches.Selected)
                 {
-                    var next = messageIndex + 1 == mapped.Messages.Count
-                        ? position with { Offset = offset + 1, MessageIndex = 0 }
-                        : position with { Offset = offset, MessageIndex = messageIndex + 1 };
-                    return SearchPage(position, hits, next);
+                    hits.Add(new(mapped.RunId, messageIndex, message.Role, match.Excerpt, query,
+                        match.Occurrence, matches.Count));
+                    if (hits.Count == limit)
+                    {
+                        var next = match.Occurrence + 1 < matches.Count
+                            ? position with { Offset = offset, MessageIndex = messageIndex, Occurrence = match.Occurrence + 1 }
+                            : messageIndex + 1 == mapped.Messages.Count
+                                ? position with { Offset = offset + 1, MessageIndex = 0, Occurrence = 0 }
+                                : position with { Offset = offset, MessageIndex = messageIndex + 1, Occurrence = 0 };
+                        return SearchPage(position, hits, next);
+                    }
                 }
             }
             messageIndex = 0;
             offset++;
         }
-        return SearchPage(position, hits, position with { Offset = offset, MessageIndex = 0 });
+        return SearchPage(position, hits, position with { Offset = offset, MessageIndex = 0, Occurrence = 0 });
     }
 
     private FrontendHistorySearchPage SearchPage(FrontendHistoryCursor position, List<FrontendHistoryHit> hits,
         FrontendHistoryCursor next) => new(position.Durable ? "durable" : "retained", hits.ToArray(),
             next.Offset < position.Total ? Encode(next) : null);
 
-    private static string? FindExcerpt(FrontendMessage message, FrontendStructuredInput? input, string query)
+    private static (int Count, (int Occurrence, string Excerpt)[] Selected) FindOccurrences(
+        FrontendMessage message, FrontendStructuredInput? input, string query, int occurrenceFloor, int limit)
     {
-        if (input is { } authored && Excerpt(authored.Text, query) is { } original) return original;
+        var selected = new List<(int Occurrence, string Excerpt)>();
+        var count = 0;
+        if (input is { } authored)
+        {
+            AddMatches(authored.Text);
+            return (count, selected.ToArray());
+        }
         foreach (var part in message.Parts)
         {
-            if (part.Text is { } text && Excerpt(text, query) is { } excerpt) return excerpt;
-            if (part.Name is { } name && Excerpt(name, query) is { } named) return named;
-            if (part.Value is { } value && Excerpt(value.GetRawText(), query) is { } structured) return structured;
+            if (part.Text is { } text) AddMatches(text);
+            if (part.Name is { } name) AddMatches(name);
+            if (part.Value is { } value) AddMatches(value.GetRawText());
         }
-        return null;
-    }
+        return (count, selected.ToArray());
 
-    private static string? Excerpt(string text, string query)
-    {
-        var match = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
-        if (match < 0) return null;
-        var start = Math.Max(0, match - 80);
-        return text.Substring(start, Math.Min(400, text.Length - start));
+        void AddMatches(string text)
+        {
+            var start = 0;
+            while (start < text.Length)
+            {
+                var match = text.IndexOf(query, start, StringComparison.OrdinalIgnoreCase);
+                if (match < 0) return;
+                if (count >= occurrenceFloor && selected.Count < limit)
+                {
+                    var excerptStart = Math.Max(0, match - 80);
+                    selected.Add((count,
+                        text.Substring(excerptStart, Math.Min(400, text.Length - excerptStart))));
+                }
+                count++;
+                start = match + query.Length;
+            }
+        }
     }
 
     private FrontendHistoryCursor Begin(string sessionId, string? cursor, string? query, int limit, long start)

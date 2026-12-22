@@ -1,5 +1,6 @@
 import type {
   ComposerActions,
+  ConversationFindRequest,
   ConversationHost,
   ConversationViewState,
 } from "../../maieutics-ui/mod.ts";
@@ -34,6 +35,7 @@ export interface ConversationAppState {
   view?: ConversationViewState;
   host?: ConversationHost;
   composerActions?: ComposerActions;
+  findRequest?: ConversationFindRequest;
 }
 
 export interface ConversationPickerActions {

@@ -350,12 +350,14 @@ internal sealed record FrontendBranchNavigation(
     FrontendBranchSibling[] Options);
 internal sealed record FrontendCommittedInput(FrontendBranchTarget Target, FrontendStructuredInput? Input);
 internal sealed record FrontendHistoryPage(string Coverage, long Total, long Offset, FrontendTranscriptTurn[] Turns, string? Cursor);
-internal sealed record FrontendHistoryHit(string RunId, int MessageIndex, string Role, string Excerpt);
+internal sealed record FrontendHistoryHit(string RunId, int MessageIndex, string Role, string Excerpt,
+    string Query, int Occurrence, int OccurrenceCount);
 internal sealed record FrontendHistorySearchPage(string Coverage, FrontendHistoryHit[] Hits, string? Cursor);
 internal sealed record FrontendHistoryCursor(string SessionId, string? Query, int Limit, long Offset, int MessageIndex,
-    long Total, long Version, bool Durable, long Expires);
+    long Total, long Version, bool Durable, long Expires, int Occurrence = 0);
 internal sealed record FrontendHistoryLocation(bool Available, string? Epoch = null, string? EntryId = null,
-    int? Ordinal = null, string? Revision = null);
+    int? Ordinal = null, string? Revision = null, string? Query = null, int? Occurrence = null,
+    int? OccurrenceCount = null);
 
 /// <summary>An atomic index page; revision belongs to the projection, not an Agent run.</summary>
 internal sealed record FrontendViewPage(string SessionId, string Epoch, string Revision, int Total,

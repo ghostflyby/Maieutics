@@ -35,7 +35,8 @@ export type IconName =
   | "pin"
   | "archive"
   | "trash"
-  | "arrowDown";
+  | "arrowDown"
+  | "arrowUp";
 
 export const iconPaths: Record<IconName, readonly string[]> = {
   plus: ["M12 5v14", "M5 12h14"],
@@ -122,6 +123,7 @@ export const iconPaths: Record<IconName, readonly string[]> = {
     "M6 6l1 15a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-15",
   ],
   arrowDown: ["M12 5v14", "M19 12l-7 7-7-7"],
+  arrowUp: ["M12 19V5", "M5 12l7-7 7 7"],
 };
 
 /** Decorative inline SVG icon; produces no text nodes so accessible button labels remain exact. */

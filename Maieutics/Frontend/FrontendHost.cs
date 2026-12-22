@@ -249,8 +249,10 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 Task.FromResult(Results.Json(_service.History.Search(sessionId, q ?? "", cursor, limit ?? 16),
                     FrontendJsonContext.Default.FrontendHistorySearchPage))));
         frontend.MapGet("/v1/agent/sessions/{sessionId}/view/locate",
-            (HttpContext context, string sessionId, string runId, int messageIndex) => GuardAsync(context, () =>
-                Task.FromResult(Results.Json(_service.LocateHistory(sessionId, runId, messageIndex),
+            (HttpContext context, string sessionId, string runId, int messageIndex, string? q, int? occurrence,
+                int? occurrences) => GuardAsync(context, () =>
+                Task.FromResult(Results.Json(_service.LocateHistory(sessionId, runId, messageIndex, q,
+                        occurrence ?? 0, occurrences),
                     FrontendJsonContext.Default.FrontendHistoryLocation))));
         frontend.MapPost("/v1/agent/sessions/{sessionId}/gc", HandleGcSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/repair", HandleRepairSession);

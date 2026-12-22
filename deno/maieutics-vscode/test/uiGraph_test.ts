@@ -1,5 +1,5 @@
 /// <reference lib="deno.ns" />
-import { assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { join } from "node:path";
 
 const deno = new URL("../../", import.meta.url);
@@ -133,4 +133,48 @@ Deno.test("public UI entry points exclude the retired rendering engine", async (
       `Retired UI path exists: ${path}`,
     );
   }
+});
+
+Deno.test("conversation find commands have scoped, rebindable shortcuts", async () => {
+  const manifest = JSON.parse(
+    await Deno.readTextFile(new URL("maieutics-vscode/package.json", deno)),
+  ) as {
+    contributes: {
+      commands: { command: string }[];
+      keybindings: { command: string; key: string; mac?: string; when: string }[];
+    };
+  };
+  const commands = new Set(manifest.contributes.commands.map((item) => item.command));
+  for (
+    const id of [
+      "maieutics.findConversation",
+      "maieutics.findNextMatch",
+      "maieutics.findPreviousMatch",
+      "maieutics.closeConversationFind",
+    ]
+  ) {
+    assert(commands.has(id), `missing conversation find command ${id}`);
+  }
+  const binding = (command: string) => {
+    const item = manifest.contributes.keybindings.find((candidate) =>
+      candidate.command === command
+    );
+    assert(item, `missing conversation find shortcut ${command}`);
+    return item;
+  };
+  const open = binding("maieutics.findConversation");
+  assertEquals(open.key, "ctrl+f");
+  assertEquals(open.mac, "cmd+f");
+  assert(open.when.includes("maieutics.conversationFindAvailable"));
+  assert(open.when.includes("maieutics.conversationLive"));
+  const next = binding("maieutics.findNextMatch");
+  assertEquals(next.key, "f3");
+  assert(next.when.includes("maieutics.conversationFindOpen"));
+  assert(next.when.includes("!maieutics.composerFocus"));
+  const previous = binding("maieutics.findPreviousMatch");
+  assertEquals(previous.key, "shift+f3");
+  const close = binding("maieutics.closeConversationFind");
+  assertEquals(close.key, "escape");
+  assert(close.when.includes("maieutics.conversationFindOpen"));
+  assert(close.when.includes("!maieutics.quickInputActive"));
 });

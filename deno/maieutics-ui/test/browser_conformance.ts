@@ -16,6 +16,7 @@ import { FixtureConversation } from "../fixtures/conversation.ts";
 import { assert, equal, geometryApplied, guarded, waitFor } from "./browser_assertions.ts";
 import { runReviewConformance } from "./review_conformance.ts";
 import { runComponentConformance } from "./component_conformance.ts";
+import { runFindConformance } from "./find_conformance.ts";
 import { checkBottomFollowing, checkShortScroll } from "./scroll_recovery_conformance.ts";
 
 async function checkOptionPicker(): Promise<string[]> {
@@ -259,6 +260,7 @@ export async function runBrowserConformance(): Promise<string[]> {
   passed.push(...await checkShortScroll(artifact));
   passed.push(...await checkBottomFollowing(artifact));
   passed.push(...await checkOptionPicker());
+  passed.push(...await runFindConformance(artifact));
   const fixture = new FixtureConversation("browser", 10_000);
   const contentReads = new Map<string, number>();
   const runtime = new ConversationRuntime(fixture.sessionId, {

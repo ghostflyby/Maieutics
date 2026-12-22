@@ -308,6 +308,53 @@ public sealed class FrontendApiIntegrationTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task HistorySearchEnumeratesAndLocatesRepeatedMessageOccurrences()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = budget.Token;
+        await using var harness = await StartHostAsync(token);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var runId = await harness.SubmitTurnAsync(sessionId, "needle needle", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        var first = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&limit=1", token);
+        var firstHit = Assert.Single(first.GetProperty("hits").EnumerateArray());
+        Assert.Equal("needle", firstHit.GetProperty("query").GetString());
+        Assert.Equal(0, firstHit.GetProperty("occurrence").GetInt32());
+        Assert.Equal(2, firstHit.GetProperty("occurrenceCount").GetInt32());
+        var messageIndex = firstHit.GetProperty("messageIndex").GetInt32();
+        var cursor = Assert.IsType<string>(first.GetProperty("cursor").GetString());
+
+        var second = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&limit=1&cursor={Uri.EscapeDataString(cursor)}", token);
+        var secondHit = Assert.Single(second.GetProperty("hits").EnumerateArray());
+        Assert.Equal(messageIndex, secondHit.GetProperty("messageIndex").GetInt32());
+        Assert.Equal(1, secondHit.GetProperty("occurrence").GetInt32());
+        Assert.Equal(2, secondHit.GetProperty("occurrenceCount").GetInt32());
+        var secondCursor = Assert.IsType<string>(second.GetProperty("cursor").GetString());
+        var last = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&limit=1&cursor={Uri.EscapeDataString(secondCursor)}", token);
+        Assert.Empty(last.GetProperty("hits").EnumerateArray());
+        Assert.True(!last.TryGetProperty("cursor", out var nextCursor) ||
+            nextCursor.ValueKind == JsonValueKind.Null);
+
+        var location = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/view/locate?runId={runId}&messageIndex={messageIndex}&q=needle&occurrence=1&occurrences=2",
+            token);
+        Assert.True(location.GetProperty("available").GetBoolean());
+        Assert.Equal("needle", location.GetProperty("query").GetString());
+        Assert.Equal(1, location.GetProperty("occurrence").GetInt32());
+        Assert.Equal(2, location.GetProperty("occurrenceCount").GetInt32());
+        var page = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/view/entries", token);
+        var input = Assert.Single(page.GetProperty("entries").EnumerateArray(),
+            entry => entry.GetProperty("kind").GetString() == "input");
+        Assert.Equal(input.GetProperty("id").GetString(), location.GetProperty("entryId").GetString());
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task RetainedHistoryRejectsTamperedAndSupersededCursors()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

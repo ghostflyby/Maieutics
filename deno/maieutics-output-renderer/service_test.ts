@@ -84,6 +84,35 @@ Deno.test("internal render API authenticates, validates versions and renders wit
   assertEquals(oversized.status, 413);
 });
 
+Deno.test("internal search text endpoint projects a validated Markdown batch", async () => {
+  using renderer = await createOutputRenderer();
+  const handle = createRenderHandler(renderer, "secret");
+  const request = (body: unknown) =>
+    new Request("http://localhost/v1/search-text", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify(body),
+    });
+  const response = await handle(request({
+    version: 1,
+    sources: ["Hello **world**", "    **code**", "matrix[row][column]"],
+  }));
+  assertEquals(response.status, 200);
+  assertEquals(await response.json(), {
+    version: 1,
+    texts: ["Hello world", "**code**", "matrix[row][column]"],
+  });
+  assertEquals((await handle(request({ version: 2, sources: ["x"] }))).status, 400);
+  assertEquals(
+    (await handle(request({ version: 1, sources: ["x".repeat(200_001)] }))).status,
+    400,
+  );
+  assertEquals(
+    (await handle(request({ version: 1, sources: Array(65).fill("x") }))).status,
+    400,
+  );
+});
+
 Deno.test("the explicit template endpoint validates bindings and leaves Markdown expressions passive", async () => {
   using renderer = await createOutputRenderer();
   const handler = createRenderHandler(renderer, "secret");

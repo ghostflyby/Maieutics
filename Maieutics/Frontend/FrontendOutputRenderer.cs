@@ -1,5 +1,5 @@
-using System.IO.Compression;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -253,6 +253,87 @@ internal sealed class FrontendOutputRenderer(
                     character is not '.' and not '_' and not ':' and not '-')))
             throw Unavailable();
         lease.Record(executed);
+    }
+
+    internal async Task<string[]> ProjectSearchTextAsync(IReadOnlyList<string> sources,
+        CancellationToken cancellationToken)
+    {
+        if (sources.Count is 0) return [];
+        if (sources.Count > 64 || sources.Any(source => source is null || source.Length > 200_000) ||
+            sources.Sum(source => source.Length) > 500_000)
+            throw new FrontendFailureException("invalid_request", "Invalid Markdown projection request.");
+        var lifetime = Admit();
+        var entered = false;
+        Generation? generation = null;
+        try
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken, lifetime, budget.Token);
+            await _requests.WaitAsync(operation.Token).ConfigureAwait(false);
+            entered = true;
+            await _startup.WaitAsync(operation.Token).ConfigureAwait(false);
+            try
+            {
+                generation = await AcquireGenerationAsync(operation.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _startup.Release();
+            }
+            using var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(
+                operation.Token, generation.Token);
+            int port;
+            lock (_stateGate)
+            {
+                if (generation is not { Exited: false, Stopping: false, Port: { } readyPort })
+                    throw Unavailable();
+                port = readyPort;
+            }
+            using var message = new HttpRequestMessage(
+                HttpMethod.Post, $"http://127.0.0.1:{port}/v1/search-text");
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", generation.Nonce);
+            message.Content = JsonContent.Create(
+                new FrontendMarkdownProjectionRequest(1, sources.ToArray()),
+                FrontendJsonContext.Default.FrontendMarkdownProjectionRequest);
+            using var response = await _http.SendAsync(message, requestLifetime.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                if (response.StatusCode == HttpStatusCode.BadRequest)
+                    throw new FrontendFailureException("invalid_request",
+                        "Invalid Markdown projection request.");
+                throw Unavailable();
+            }
+            var result = await response.Content.ReadFromJsonAsync(
+                FrontendJsonContext.Default.FrontendMarkdownProjectionResponse,
+                requestLifetime.Token).ConfigureAwait(false);
+            if (result is null || result.Version != 1 || result.Texts is null ||
+                result.Texts.Length != sources.Count ||
+                result.Texts.Any(text => text is null || text.Length > 4_000_000))
+                throw Unavailable();
+            return result.Texts;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            if (generation is not null) await RetireAsync(generation).ConfigureAwait(false);
+            throw Unavailable();
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or
+            JsonException or PermissionException)
+        {
+            logger.LogWarning("Markdown projection failed with {FailureType}.",
+                exception.GetType().Name);
+            if (generation is not null) await RetireAsync(generation).ConfigureAwait(false);
+            throw Unavailable();
+        }
+        finally
+        {
+            if (entered) _requests.Release();
+            lock (_stateGate)
+            {
+                if (--_queued == 0 && _closed) _drained.TrySetResult();
+            }
+        }
     }
 
     internal Task<FrontendRenderedMarkdown> RenderPluginFragmentAsync(

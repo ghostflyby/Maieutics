@@ -361,14 +361,18 @@ public sealed class FrontendApiIntegrationTests
         budget.CancelAfter(TimeSpan.FromSeconds(45));
         var token = budget.Token;
         var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
-            answer: "**wo**rld Hello **world** 你**好**世界");
+            answer: "**wo**rld Hello **world** 你**好**世界\n\nmatrix[row][column]\n\n[Linux][Windows]\n\n    **literal**\n    [label](https://example.com)");
         await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
         var sessionId = await harness.GetSessionIdAsync(token);
         var path = $"/v1/agent/sessions/{sessionId}";
         var runId = await harness.SubmitTurnAsync(sessionId, "question", token);
         await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
 
-        foreach (var (query, expected) in new[] { ("world", 2), ("Hello world", 1), ("你好世界", 1) })
+        foreach (var (query, expected) in new[]
+                 {
+                     ("world", 2), ("Hello world", 1), ("你好世界", 1), ("column", 1),
+                     ("[Linux][Windows]", 1), ("literal", 1), ("https://example.com", 1)
+                 })
         {
             var search = await harness.Client.GetFromJsonAsync<JsonElement>(
                 $"{path}/search?q={Uri.EscapeDataString(query)}", token);

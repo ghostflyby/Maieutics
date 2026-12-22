@@ -2,6 +2,7 @@ import { VueComponentError } from "./vueComponent.ts";
 import { captureTemplate, TemplateInputError } from "./template.ts";
 import { timingSafeEqual } from "node:crypto";
 import { type OutputRenderer, OutputRenderingError } from "./mod.ts";
+import { MaximumSourceCharacters } from "./renderer.ts";
 import type { SsrActorAccess } from "./vueSsr.ts";
 import {
   actorErrorFromPayload,
@@ -40,7 +41,8 @@ export function createRenderHandler(
     }
     const path = new URL(request.url).pathname;
     if (
-      !["/v1/markdown", "/v1/template", "/v1/vue", "/v1/assistant"].includes(path) ||
+      !["/v1/markdown", "/v1/template", "/v1/vue", "/v1/assistant", "/v1/search-text"]
+        .includes(path) ||
       request.method !== "POST"
     ) {
       return Response.json({ code: "not_found" }, { status: 404 });
@@ -74,6 +76,24 @@ export function createRenderHandler(
       const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
       if (typeof value !== "object" || value === null) throw new SyntaxError();
       const body = value as Record<string, unknown>;
+      if (path === "/v1/search-text") {
+        const sources = body.sources;
+        if (
+          body.version !== 1 || !Array.isArray(sources) || sources.length > 64 ||
+          sources.some((source) =>
+            typeof source !== "string" || source.length > MaximumSourceCharacters
+          ) ||
+          sources.reduce<number>(
+              (total, source) => total + (typeof source === "string" ? source.length : 0),
+              0,
+            ) > 500_000
+        ) return Response.json({ code: "invalid_request" }, { status: 400 });
+        const texts: string[] = [];
+        for (const source of sources) {
+          texts.push(await renderer.projectSearchText(source as string, request.signal));
+        }
+        return Response.json({ version: 1, texts });
+      }
       if (
         body.version !== 1 || typeof body.documentId !== "string" || typeof body.source !== "string"
       ) {

@@ -159,9 +159,10 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         SkillCatalog? skillCatalog = null,
         Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null,
         MemoryStore? memory = null,
-        Execution.AgentPlanStore? plans = null)
+        Execution.AgentPlanStore? plans = null,
+        FrontendOutputRenderer? outputRenderer = null)
     {
-        History = new FrontendCommittedHistory(sessionManager);
+        History = new FrontendCommittedHistory(sessionManager, outputRenderer);
         _sessionManager = sessionManager;
         _commandExecutor = commandExecutor;
         _presentationRouter = presentationRouter;

@@ -408,6 +408,12 @@ internal sealed record FrontendRenderingCapability(int Version, int? TemplateVer
 /// <summary>A stateless display request; it does not submit a turn or change canonical history.</summary>
 internal sealed record FrontendRenderMarkdown(int Version, string? DocumentId, string? Source, FrontendTemplateContext? Template = null, FrontendVueRequest? Vue = null, bool? Progressive = null, bool? CompileOnly = null, bool? ExternalStyles = null, string? ReplyId = null, string[]? ReplyOnce = null, string? ActorPluginId = null, string? ActorGrant = null);
 
+/// <summary>Batched Markdown-to-visible-text projection for committed history search.</summary>
+internal sealed record FrontendMarkdownProjectionRequest(int Version, string[] Sources);
+
+/// <summary>Visible-text projections in the same order as the requested Markdown sources.</summary>
+internal sealed record FrontendMarkdownProjectionResponse(int Version, string[]? Texts);
+
 /// <summary>Explicit selection of a live Vue-in-Markdown or SFC component runtime.</summary>
 internal sealed record FrontendVueRequest(int Version, string? Format);
 
@@ -1038,6 +1044,8 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendViewContent))]
 [JsonSerializable(typeof(FrontendViewFrame))]
 [JsonSerializable(typeof(FrontendRenderMarkdown))]
+[JsonSerializable(typeof(FrontendMarkdownProjectionRequest))]
+[JsonSerializable(typeof(FrontendMarkdownProjectionResponse))]
 [JsonSerializable(typeof(FrontendViewTool))]
 [JsonSerializable(typeof(FrontendRenderedMarkdown))]
 [JsonSerializable(typeof(FrontendRenderStyles))]

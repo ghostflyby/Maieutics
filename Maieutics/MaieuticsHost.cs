@@ -925,7 +925,8 @@ public static class MaieuticsHost
             services.GetService<Skills.SkillCatalog>(),
             () => services.GetService<IMcpPromptServerSource>()?.GetPromptServers() ?? [],
             services.GetService<MemoryStore>(),
-            services.GetService<AgentPlanStore>());
+            services.GetService<AgentPlanStore>(),
+            services.GetService<FrontendOutputRenderer>());
     }
 
     private static MaieuticsAgentSessionManager CreateAgentSessionManager(IServiceProvider services)

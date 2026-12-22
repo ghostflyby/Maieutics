@@ -18,6 +18,7 @@ import { installCodeGroups } from "./codeGroups.ts";
 import { installContentPlugins } from "./contentPlugins.ts";
 import { installInterpolation, type TemplateEnvironment } from "./interpolation.ts";
 import { captureTemplate, type TemplateContext, type TemplateResult } from "./template.ts";
+import { projectSearchText, stripSealedFrontmatter } from "./searchText.ts";
 
 /** A complete derived presentation, independent of the frontend transport. */
 export interface RenderedOutput {
@@ -42,6 +43,7 @@ export interface RenderedHeading {
 /** An explicitly owned highlighter and Markdown pipeline. */
 export interface OutputRenderer extends Disposable {
   render(documentId: string, source: string, signal?: AbortSignal): Promise<RenderedOutput>;
+  projectSearchText(source: string, signal?: AbortSignal): Promise<string>;
   renderTemplate(
     documentId: string,
     source: string,
@@ -378,6 +380,18 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
     };
     return await Promise.resolve<OutputRenderer>({
       render,
+      async projectSearchText(source, signal) {
+        signal?.throwIfAborted();
+        if (disposed) throw new OutputRenderingError("disposed");
+        if (source.length > MaximumSourceCharacters) {
+          throw new OutputRenderingError("source_too_large");
+        }
+        const content = stripSealedFrontmatter(source);
+        return projectSearchText(md, content, {
+          documentId: "search-text",
+          originalSource: content,
+        });
+      },
       async renderTemplate(documentId, source, context, signal) {
         return await render(documentId, source, signal, {
           context: captureTemplate(context),

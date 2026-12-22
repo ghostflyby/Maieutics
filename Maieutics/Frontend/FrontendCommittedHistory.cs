@@ -8,12 +8,23 @@ namespace Maieutics.Frontend;
 
 /// <summary>Bounded committed history reads. Durable cursors hold a prefix watermark and volatile
 /// cursors are valid only for the captured version of the live transcript.</summary>
-internal sealed class FrontendCommittedHistory(MaieuticsAgentSessionManager sessions)
+internal sealed class FrontendCommittedHistory(
+    MaieuticsAgentSessionManager sessions,
+    FrontendOutputRenderer? outputRenderer = null)
 {
     private const int SearchScanTurns = 16;
     private const int PageByteBudget = 6 * 1024 * 1024;
     private const int CursorLifetimeSeconds = 600;
+    private const int ProjectionCacheCharacters = 1_000_000;
+    private const int ProjectionBatchCount = 64;
+    private const int ProjectionBatchCharacters = 500_000;
+    private const int ProjectionSourceCharacters = 200_000;
     private readonly byte[] _cursorKey = RandomNumberGenerator.GetBytes(32);
+    private readonly FrontendOutputRenderer? _outputRenderer = outputRenderer;
+    private readonly Lock _projectionLock = new();
+    private readonly Dictionary<string, string> _projectionCache = new(StringComparer.Ordinal);
+    private readonly Queue<string> _projectionCacheOrder = new();
+    private int _projectionCacheCharacters;
 
     internal ReadOnlyMemory<byte> Read(string sessionId, string? cursor, int limit, long start)
     {
@@ -61,51 +72,188 @@ internal sealed class FrontendCommittedHistory(MaieuticsAgentSessionManager sess
         return output.WrittenMemory;
     }
 
-    internal FrontendHistorySearchPage Search(string sessionId, string query, string? cursor, int limit)
+    internal async Task<FrontendHistorySearchPage> SearchAsync(string sessionId, string query, string? cursor,
+        int limit, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(query) || query.Length > 256)
             throw Invalid("Search requires 1–256 characters.");
         var state = Begin(sessionId, cursor, query, limit, 0);
         var (position, turns) = Load(state, SearchScanTurns);
-        var hits = new List<FrontendHistoryHit>();
-        var offset = position.Offset;
-        var messageIndex = position.MessageIndex;
-        var occurrence = position.Occurrence;
-        foreach (var turn in turns)
+        var turnList = turns.ToList();
+        var contexts = new List<SearchContext>();
+        var markdownTexts = new List<string>();
+        for (var turnIndex = 0; turnIndex < turnList.Count; turnIndex++)
         {
-            var mapped = FrontendTranscriptMapper.ToTurn(turn, sanitize: position.Durable);
-            for (; messageIndex < mapped.Messages.Count; messageIndex++, occurrence = 0)
+            cancellationToken.ThrowIfCancellationRequested();
+            var mapped = FrontendTranscriptMapper.ToTurn(turnList[turnIndex],
+                sanitize: position.Durable);
+            var startMessage = turnIndex == 0 ? position.MessageIndex : 0;
+            for (var messageIndex = startMessage; messageIndex < mapped.Messages.Count; messageIndex++)
             {
                 var message = mapped.Messages[messageIndex];
-                var matches = FindOccurrences(message, messageIndex == 0 ? mapped.AuthoredInput : null,
-                    query, occurrence, limit - hits.Count);
-                foreach (var match in matches.Selected)
+                contexts.Add(new SearchContext(
+                    mapped.RunId,
+                    position.Offset + turnIndex,
+                    messageIndex,
+                    mapped.Messages.Count,
+                    message,
+                    messageIndex == 0 ? mapped.AuthoredInput : null,
+                    turnIndex == 0 && messageIndex == position.MessageIndex
+                        ? position.Occurrence
+                        : 0));
+                if (message.Role == "user") continue;
+                foreach (var part in message.Parts)
+                    if (part.Text is { } text) markdownTexts.Add(text);
+            }
+        }
+        var projections = await ProjectMarkdownAsync(markdownTexts, cancellationToken).ConfigureAwait(false);
+        var hits = new List<FrontendHistoryHit>();
+        foreach (var context in contexts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var matches = FindOccurrences(context.Message, context.Input, query,
+                context.OccurrenceFloor, limit - hits.Count, projections);
+            foreach (var match in matches.Selected)
+            {
+                hits.Add(new(context.RunId, context.MessageIndex, context.Message.Role, match.Excerpt,
+                    query, match.Occurrence, matches.Count));
+                if (hits.Count == limit)
                 {
-                    hits.Add(new(mapped.RunId, messageIndex, message.Role, match.Excerpt, query,
-                        match.Occurrence, matches.Count));
-                    if (hits.Count == limit)
-                    {
-                        var next = match.Occurrence + 1 < matches.Count
-                            ? position with { Offset = offset, MessageIndex = messageIndex, Occurrence = match.Occurrence + 1 }
-                            : messageIndex + 1 == mapped.Messages.Count
-                                ? position with { Offset = offset + 1, MessageIndex = 0, Occurrence = 0 }
-                                : position with { Offset = offset, MessageIndex = messageIndex + 1, Occurrence = 0 };
-                        return SearchPage(position, hits, next);
-                    }
+                    var next = match.Occurrence + 1 < matches.Count
+                        ? position with
+                        {
+                            Offset = context.TurnOffset,
+                            MessageIndex = context.MessageIndex,
+                            Occurrence = match.Occurrence + 1
+                        }
+                        : context.MessageIndex + 1 == context.MessageCount
+                            ? position with
+                            {
+                                Offset = context.TurnOffset + 1,
+                                MessageIndex = 0,
+                                Occurrence = 0
+                            }
+                            : position with
+                            {
+                                Offset = context.TurnOffset,
+                                MessageIndex = context.MessageIndex + 1,
+                                Occurrence = 0
+                            };
+                    return SearchPage(position, hits, next);
                 }
             }
-            messageIndex = 0;
-            offset++;
         }
-        return SearchPage(position, hits, position with { Offset = offset, MessageIndex = 0, Occurrence = 0 });
+        return SearchPage(position, hits,
+            position with
+            {
+                Offset = position.Offset + turnList.Count,
+                MessageIndex = 0,
+                Occurrence = 0
+            });
     }
+
+    private sealed record SearchContext(
+        string RunId,
+        long TurnOffset,
+        int MessageIndex,
+        int MessageCount,
+        FrontendMessage Message,
+        FrontendStructuredInput? Input,
+        int OccurrenceFloor);
 
     private FrontendHistorySearchPage SearchPage(FrontendHistoryCursor position, List<FrontendHistoryHit> hits,
         FrontendHistoryCursor next) => new(position.Durable ? "durable" : "retained", hits.ToArray(),
             next.Offset < position.Total ? Encode(next) : null);
 
-    private static (int Count, (int Occurrence, string Excerpt)[] Selected) FindOccurrences(
-        FrontendMessage message, FrontendStructuredInput? input, string query, int occurrenceFloor, int limit)
+    private async Task<IReadOnlyDictionary<string, string>> ProjectMarkdownAsync(
+        IReadOnlyCollection<string> texts, CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        var missing = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        lock (_projectionLock)
+        {
+            foreach (var text in texts)
+            {
+                if (!seen.Add(text)) continue;
+                if (_projectionCache.TryGetValue(text, out var cached)) result[text] = cached;
+                else missing.Add(text);
+            }
+        }
+        if (missing.Count == 0) return result;
+        if (_outputRenderer is null)
+        {
+            foreach (var text in missing)
+            {
+                result[text] = text;
+                CacheProjection(text, text);
+            }
+            return result;
+        }
+        var batch = new List<string>();
+        var characters = 0;
+        foreach (var text in missing)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (text.Length > ProjectionSourceCharacters)
+            {
+                result[text] = text;
+                CacheProjection(text, text);
+                continue;
+            }
+            if (batch.Count > 0 && (batch.Count == ProjectionBatchCount ||
+                characters + text.Length > ProjectionBatchCharacters))
+            {
+                await ProjectMarkdownBatchAsync(batch, result, cancellationToken).ConfigureAwait(false);
+                batch.Clear();
+                characters = 0;
+            }
+            batch.Add(text);
+            characters += text.Length;
+        }
+        if (batch.Count > 0)
+            await ProjectMarkdownBatchAsync(batch, result, cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    private async Task ProjectMarkdownBatchAsync(List<string> batch,
+        Dictionary<string, string> result, CancellationToken cancellationToken)
+    {
+        var renderer = _outputRenderer ?? throw new FrontendFailureException(
+            "render_unavailable", "The output renderer is unavailable.");
+        var projected = await renderer.ProjectSearchTextAsync(batch, cancellationToken).ConfigureAwait(false);
+        if (projected.Length != batch.Count)
+            throw new FrontendFailureException("render_unavailable",
+                "The output renderer returned an incomplete Markdown projection.");
+        for (var index = 0; index < batch.Count; index++)
+        {
+            result[batch[index]] = projected[index];
+            CacheProjection(batch[index], projected[index]);
+        }
+    }
+
+    private void CacheProjection(string text, string projection)
+    {
+        var size = text.Length + projection.Length;
+        if (size > ProjectionCacheCharacters) return;
+        lock (_projectionLock)
+        {
+            if (_projectionCache.ContainsKey(text)) return;
+            while (_projectionCacheCharacters + size > ProjectionCacheCharacters &&
+                _projectionCacheOrder.TryDequeue(out var oldest))
+            {
+                if (_projectionCache.Remove(oldest, out var oldProjection))
+                    _projectionCacheCharacters -= oldest.Length + oldProjection.Length;
+            }
+            _projectionCache[text] = projection;
+            _projectionCacheOrder.Enqueue(text);
+            _projectionCacheCharacters += size;
+        }
+    }
+
+    private (int Count, (int Occurrence, string Excerpt)[] Selected) FindOccurrences(
+        FrontendMessage message, FrontendStructuredInput? input, string query, int occurrenceFloor,
+        int limit, IReadOnlyDictionary<string, string> projections)
     {
         var selected = new List<(int Occurrence, string Excerpt)>();
         var count = 0;
@@ -118,7 +266,9 @@ internal sealed class FrontendCommittedHistory(MaieuticsAgentSessionManager sess
         foreach (var part in message.Parts)
         {
             if (part.Text is { } text)
-                AddMatches(markdown ? MarkdownSearchText.Project(text) : text);
+                AddMatches(markdown
+                    ? (projections.TryGetValue(text, out var projected) ? projected : text)
+                    : text);
             if (part.Name is { } name) AddMatches(name);
             if (part.Value is { } value) AddMatches(value.GetRawText());
         }

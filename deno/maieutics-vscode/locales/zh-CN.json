@@ -104,5 +104,14 @@
   "workspaceNoUnassignedSessions": "Maieutics：没有可关联的未归属会话。",
   "workspaceAssignTitle": "将会话关联到当前工作区",
   "workspaceAssignPlaceholder": "选择未关联的会话",
-  "workspaceAssigned": "Maieutics：已将 {0} 关联到 {1}。"
+  "workspaceAssigned": "Maieutics：已将 {0} 关联到 {1}。",
+  "searchCommittedHistory": "搜索已提交历史",
+  "searchQueryInvalid": "请输入 1–256 个字符。",
+  "searchNoMatches": "没有匹配的已提交消息。",
+  "searchNoMatchesProjectionIncomplete": "没有匹配的已提交消息；部分消息仅按源码文本搜索。",
+  "searchStoredHistory": "搜索持久化历史",
+  "searchRetainedHistory": "搜索内存保留历史",
+  "searchHistoryTitleIncomplete": "{0} — 部分消息仅按源码文本搜索",
+  "searchMoreResults": "更多结果",
+  "searchMessageOutsideView": "该消息不在当前视图中。"
 }

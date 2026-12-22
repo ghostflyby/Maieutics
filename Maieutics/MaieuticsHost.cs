@@ -926,7 +926,8 @@ public static class MaieuticsHost
             () => services.GetService<IMcpPromptServerSource>()?.GetPromptServers() ?? [],
             services.GetService<MemoryStore>(),
             services.GetService<AgentPlanStore>(),
-            services.GetService<FrontendOutputRenderer>());
+            services.GetService<FrontendOutputRenderer>(),
+            services.GetService<ISearchTextProjector>());
     }
 
     private static MaieuticsAgentSessionManager CreateAgentSessionManager(IServiceProvider services)

@@ -262,6 +262,23 @@ public sealed class FrontendApiIntegrationTests
                 services.GetRequiredService<ILogger<MaieuticsAgentSessionManager>>());
         }));
 
+    private sealed class SwitchingProjector : ISearchTextProjector
+    {
+        internal SearchTextProjectionQuality Quality { get; set; } =
+            SearchTextProjectionQuality.Unavailable;
+
+        public Task<SearchTextProjection[]> ProjectAsync(IReadOnlyList<string> sources,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(sources.Select(source => new SearchTextProjection(
+                Quality == SearchTextProjectionQuality.Exact
+                    ? source.Replace("(https://needle.example)", "", StringComparison.Ordinal)
+                    : source,
+                Quality)).ToArray());
+        }
+    }
+
     private sealed class PausedProfileProvider(
         IAgentRunProfileProvider inner, TaskCompletionSource entered, Task release) : IAgentRunProfileProvider
     {
@@ -406,6 +423,54 @@ public sealed class FrontendApiIntegrationTests
         var hit = Assert.Single(search.GetProperty("hits").EnumerateArray());
         Assert.Equal("needle", hit.GetProperty("query").GetString());
     }
+
+    [Fact(Timeout = 60_000)]
+    public async Task HistorySearchPinsMatchModeAcrossSameMessagePages()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = budget.Token;
+        var projector = new SwitchingProjector();
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+            answer: string.Concat(Enumerable.Repeat("[needle](https://needle.example)\n\n", 20)));
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false,
+            configureBuilder: builder => builder.Services.Replace(
+                ServiceDescriptor.Singleton<ISearchTextProjector>(projector)));
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var runId = await harness.SubmitTurnAsync(sessionId, "question", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        var first = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/search?q=needle", token);
+        Assert.True(first.GetProperty("incomplete").GetBoolean());
+        Assert.Equal(Enumerable.Range(0, 16), Occurrences(first));
+        var cursor = Assert.IsType<string>(first.GetProperty("cursor").GetString());
+
+        projector.Quality = SearchTextProjectionQuality.Exact;
+        var second = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&cursor={Uri.EscapeDataString(cursor)}", token);
+        Assert.True(second.GetProperty("incomplete").GetBoolean());
+        Assert.Equal(Enumerable.Range(16, 16), Occurrences(second));
+        var next = Assert.IsType<string>(second.GetProperty("cursor").GetString());
+
+        var third = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&cursor={Uri.EscapeDataString(next)}", token);
+        Assert.True(third.GetProperty("incomplete").GetBoolean());
+        Assert.Equal(Enumerable.Range(32, 8), Occurrences(third));
+        Assert.False(third.TryGetProperty("cursor", out var end) && end.ValueKind != JsonValueKind.Null);
+
+        var projected = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle", token);
+        Assert.Equal(Enumerable.Range(0, 16), Occurrences(projected));
+        var projectedCursor = Assert.IsType<string>(projected.GetProperty("cursor").GetString());
+        projector.Quality = SearchTextProjectionQuality.Unavailable;
+        using var expired = await harness.Client.GetAsync(
+            $"{path}/search?q=needle&cursor={Uri.EscapeDataString(projectedCursor)}", token);
+        Assert.Equal(HttpStatusCode.Conflict, expired.StatusCode);
+    }
+
+    private static IEnumerable<int> Occurrences(JsonElement page) =>
+        page.GetProperty("hits").EnumerateArray().Select(hit => hit.GetProperty("occurrence").GetInt32());
 
     [Fact(Timeout = 60_000)]
     public async Task RetainedHistoryRejectsTamperedAndSupersededCursors()

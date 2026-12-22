@@ -1334,9 +1334,11 @@ export class ConversationPanel {
     try {
       const query = await ui.input(
         {
-          title: "Search committed history",
+          title: vscode.l10n.t(messages.searchCommittedHistory),
           validateInput: (value) =>
-            !value.trim() || value.length > 256 ? "Enter 1–256 characters." : undefined,
+            !value.trim() || value.length > 256
+              ? vscode.l10n.t(messages.searchQueryInvalid)
+              : undefined,
         },
         undefined,
         { signal: selection },
@@ -1361,24 +1363,22 @@ export class ConversationPanel {
               description: hit.role,
               hit,
             }));
-        if (cursor) rows.push({ label: "More results", more: true });
+        if (cursor) rows.push({ label: vscode.l10n.t(messages.searchMoreResults), more: true });
         if (!rows.length) {
           await vscode.window.showInformationMessage(
             incomplete
-              ? "No matching committed messages; some messages were searched as source text only."
-              : "No matching committed messages.",
+              ? vscode.l10n.t(messages.searchNoMatchesProjectionIncomplete)
+              : vscode.l10n.t(messages.searchNoMatches),
           );
           return;
         }
         const title = page.coverage === "durable"
-          ? "Search stored history"
-          : "Search retained history";
+          ? vscode.l10n.t(messages.searchStoredHistory)
+          : vscode.l10n.t(messages.searchRetainedHistory);
         const selected = await ui.pick(
           rows,
           {
-            title: incomplete
-              ? `${title} — some messages were searched as source text only`
-              : title,
+            title: incomplete ? vscode.l10n.t(messages.searchHistoryTitleIncomplete, title) : title,
           },
           undefined,
           { signal: selection },
@@ -1395,10 +1395,13 @@ export class ConversationPanel {
             if (!location.available) break;
             if (location.epoch === this.epoch) return location;
           }
-          await vscode.window.showInformationMessage("This message is outside the current view.", {
-            detail: hit.excerpt,
-            modal: true,
-          });
+          await vscode.window.showInformationMessage(
+            vscode.l10n.t(messages.searchMessageOutsideView),
+            {
+              detail: hit.excerpt,
+              modal: true,
+            },
+          );
           return;
         }
         if (!selected?.more) return;

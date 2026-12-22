@@ -85,8 +85,13 @@ internal sealed class FrontendCommittedHistory(
                 var message = mapped.Messages[messageIndex];
                 var input = messageIndex == 0 ? mapped.AuthoredInput : null;
                 var messageText = input is null ? FrontendTranscriptMapper.MessageText(message) : "";
+                var isContinuation = turnIndex == 0 && messageIndex == position.MessageIndex &&
+                    position.Occurrence > 0;
+                var sourceContinuation = isContinuation &&
+                    position.MatchMode == SearchMatchMode.Source;
                 var projectionIndex = -1;
-                if (input is null && message.Role != "user" && messageText.Length > 0)
+                if (input is null && message.Role != "user" && messageText.Length > 0 &&
+                    !sourceContinuation)
                 {
                     projectionIndex = markdownTexts.Count;
                     markdownTexts.Add(messageText);
@@ -102,15 +107,36 @@ internal sealed class FrontendCommittedHistory(
                         ? position.Occurrence
                         : 0,
                     messageText,
-                    projectionIndex));
+                    projectionIndex,
+                    isContinuation,
+                    SearchMatchMode.Source));
             }
         }
         var projected = await _projector.ProjectAsync(markdownTexts, cancellationToken).ConfigureAwait(false);
         var incomplete = false;
-        foreach (var context in contexts)
+        for (var index = 0; index < contexts.Count; index++)
         {
-            if (context.ProjectionIndex >= 0 &&
-                projected[context.ProjectionIndex].Quality != SearchTextProjectionQuality.Exact)
+            var context = contexts[index];
+            var mode = SearchMatchMode.Source;
+            if (context.Input is null && context.Message.Role != "user")
+            {
+                if (context.IsContinuation && position.MatchMode == SearchMatchMode.Source)
+                {
+                    mode = SearchMatchMode.Source;
+                }
+                else if (context.ProjectionIndex >= 0 &&
+                    projected[context.ProjectionIndex].Quality == SearchTextProjectionQuality.Exact)
+                {
+                    mode = SearchMatchMode.Projected;
+                }
+                else if (context.IsContinuation && position.MatchMode == SearchMatchMode.Projected)
+                {
+                    throw Expired();
+                }
+            }
+            contexts[index] = context with { Mode = mode };
+            if (context.Input is null && context.Message.Role != "user" &&
+                context.MessageText.Length > 0 && mode == SearchMatchMode.Source)
                 incomplete = true;
         }
         var hits = new List<FrontendHistoryHit>();
@@ -119,7 +145,8 @@ internal sealed class FrontendCommittedHistory(
             cancellationToken.ThrowIfCancellationRequested();
             var matches = FindOccurrences(context.Message, context.Input, query,
                 context.OccurrenceFloor, limit - hits.Count, context.MessageText,
-                context.ProjectionIndex >= 0 ? projected[context.ProjectionIndex] : null);
+                context.ProjectionIndex >= 0 ? projected[context.ProjectionIndex] : null,
+                context.Mode);
             foreach (var match in matches.Selected)
             {
                 hits.Add(new(context.RunId, context.MessageIndex, context.Message.Role, match.Excerpt,
@@ -131,20 +158,23 @@ internal sealed class FrontendCommittedHistory(
                         {
                             Offset = context.TurnOffset,
                             MessageIndex = context.MessageIndex,
-                            Occurrence = match.Occurrence + 1
+                            Occurrence = match.Occurrence + 1,
+                            MatchMode = context.Mode
                         }
                         : context.MessageIndex + 1 == context.MessageCount
                             ? position with
                             {
                                 Offset = context.TurnOffset + 1,
                                 MessageIndex = 0,
-                                Occurrence = 0
+                                Occurrence = 0,
+                                MatchMode = SearchMatchMode.Projected
                             }
                             : position with
                             {
                                 Offset = context.TurnOffset,
                                 MessageIndex = context.MessageIndex + 1,
-                                Occurrence = 0
+                                Occurrence = 0,
+                                MatchMode = SearchMatchMode.Projected
                             };
                     return SearchPage(position, hits, next, incomplete);
                 }
@@ -155,7 +185,8 @@ internal sealed class FrontendCommittedHistory(
             {
                 Offset = position.Offset + turnList.Count,
                 MessageIndex = 0,
-                Occurrence = 0
+                Occurrence = 0,
+                MatchMode = SearchMatchMode.Projected
             }, incomplete);
     }
 
@@ -168,7 +199,9 @@ internal sealed class FrontendCommittedHistory(
         FrontendStructuredInput? Input,
         int OccurrenceFloor,
         string MessageText,
-        int ProjectionIndex);
+        int ProjectionIndex,
+        bool IsContinuation,
+        SearchMatchMode Mode);
 
     private FrontendHistorySearchPage SearchPage(FrontendHistoryCursor position, List<FrontendHistoryHit> hits,
         FrontendHistoryCursor next, bool incomplete) => new(position.Durable ? "durable" : "retained",
@@ -176,7 +209,7 @@ internal sealed class FrontendCommittedHistory(
 
     private (int Count, (int Occurrence, string Excerpt)[] Selected) FindOccurrences(
         FrontendMessage message, FrontendStructuredInput? input, string query, int occurrenceFloor,
-        int limit, string messageText, SearchTextProjection? projection)
+        int limit, string messageText, SearchTextProjection? projection, SearchMatchMode mode)
     {
         var selected = new List<(int Occurrence, string Excerpt)>();
         var count = 0;
@@ -185,10 +218,11 @@ internal sealed class FrontendCommittedHistory(
             AddMatches(authored.Text);
             return (count, selected.ToArray());
         }
-        var markdown = message.Role != "user";
         if (messageText.Length > 0)
         {
-            AddMatches(markdown ? projection?.Text ?? messageText : messageText);
+            AddMatches(mode == SearchMatchMode.Projected
+                ? projection?.Text ?? messageText
+                : messageText);
         }
         foreach (var part in message.Parts)
         {

@@ -104,5 +104,14 @@
   "workspaceNoUnassignedSessions": "Maieutics: no unassociated sessions are available.",
   "workspaceAssignTitle": "Assign session to current workspace",
   "workspaceAssignPlaceholder": "Select an unassociated session",
-  "workspaceAssigned": "Maieutics: assigned {0} to {1}."
+  "workspaceAssigned": "Maieutics: assigned {0} to {1}.",
+  "searchCommittedHistory": "Search committed history",
+  "searchQueryInvalid": "Enter 1–256 characters.",
+  "searchNoMatches": "No matching committed messages.",
+  "searchNoMatchesProjectionIncomplete": "No matching committed messages; some messages were searched as source text only.",
+  "searchStoredHistory": "Search stored history",
+  "searchRetainedHistory": "Search retained history",
+  "searchHistoryTitleIncomplete": "{0} — some messages were searched as source text only",
+  "searchMoreResults": "More results",
+  "searchMessageOutsideView": "This message is outside the current view."
 }

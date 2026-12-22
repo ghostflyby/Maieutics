@@ -355,7 +355,8 @@ internal sealed record FrontendHistoryHit(string RunId, int MessageIndex, string
 internal sealed record FrontendHistorySearchPage(string Coverage, FrontendHistoryHit[] Hits, string? Cursor,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Incomplete = false);
 internal sealed record FrontendHistoryCursor(string SessionId, string? Query, int Limit, long Offset, int MessageIndex,
-    long Total, long Version, bool Durable, long Expires, int Occurrence = 0);
+    long Total, long Version, bool Durable, long Expires, int Occurrence = 0,
+    SearchMatchMode MatchMode = SearchMatchMode.Projected);
 internal sealed record FrontendHistoryLocation(bool Available, string? Epoch = null, string? EntryId = null,
     int? Ordinal = null, string? Revision = null, string? Query = null, int? Occurrence = null,
     int? OccurrenceCount = null);

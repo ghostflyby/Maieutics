@@ -160,9 +160,11 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null,
         MemoryStore? memory = null,
         Execution.AgentPlanStore? plans = null,
-        FrontendOutputRenderer? outputRenderer = null)
+        FrontendOutputRenderer? outputRenderer = null,
+        ISearchTextProjector? searchTextProjector = null)
     {
-        History = new FrontendCommittedHistory(sessionManager, new SearchTextProjector(outputRenderer));
+        History = new FrontendCommittedHistory(sessionManager,
+            searchTextProjector ?? new SearchTextProjector(outputRenderer));
         _sessionManager = sessionManager;
         _commandExecutor = commandExecutor;
         _presentationRouter = presentationRouter;

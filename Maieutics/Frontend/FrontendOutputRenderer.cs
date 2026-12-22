@@ -316,7 +316,15 @@ internal sealed class FrontendOutputRenderer(
     private async Task<SearchTextProjection[]> ProjectSearchTextBatchesAsync(IReadOnlyList<string> sources,
         CancellationToken cancellationToken)
     {
-        var result = await SendProjectionBatchAsync(sources, cancellationToken).ConfigureAwait(false);
+        SearchTextProjection[]? result;
+        try
+        {
+            result = await SendProjectionBatchAsync(sources, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FrontendFailureException)
+        {
+            return UnavailableProjection(sources);
+        }
         if (result is not null) return result;
         if (sources.Count == 1)
             return [new SearchTextProjection(sources[0], SearchTextProjectionQuality.SourceFallback)];
@@ -327,6 +335,10 @@ internal sealed class FrontendOutputRenderer(
             .ConfigureAwait(false);
         return [.. left, .. right];
     }
+
+    private static SearchTextProjection[] UnavailableProjection(IReadOnlyList<string> sources) =>
+        sources.Select(source => new SearchTextProjection(source,
+            SearchTextProjectionQuality.Unavailable)).ToArray();
 
     private async Task<SearchTextProjection[]?> SendProjectionBatchAsync(IReadOnlyList<string> sources,
         CancellationToken cancellationToken)

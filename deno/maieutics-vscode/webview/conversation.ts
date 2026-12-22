@@ -99,7 +99,6 @@ const forms = config.readonly
     localize,
     log: (message) => console.warn(message),
   });
-let notifyBlockCommit: (() => void) | undefined;
 const surfaces = createConversationSurfaces(
   (message) => {
     void rendering.deliver(message as OutputMessage).catch((error) => {
@@ -114,7 +113,7 @@ const surfaces = createConversationSurfaces(
     mountVueIsland: (element, code, progressive, signal) =>
       components.mount(element, code, progressive, signal),
     forms,
-    onCommit: () => notifyBlockCommit?.(),
+    onCommit: notifyBlockCommit,
   },
 );
 
@@ -158,9 +157,9 @@ const state = reactive<ConversationAppState>({
   composerActions: undefined,
   blockCommitSequence: 0,
 });
-notifyBlockCommit = () => {
+function notifyBlockCommit(): void {
   state.blockCommitSequence = (state.blockCommitSequence ?? 0) + 1;
-};
+}
 
 let runtime: ConversationRuntime | undefined;
 let view: ConversationViewState | undefined;

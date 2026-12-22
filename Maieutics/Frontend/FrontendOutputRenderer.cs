@@ -1,5 +1,5 @@
-using System.IO.Compression;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -41,6 +41,13 @@ internal sealed class FrontendOutputRenderer(
     private bool _closed;
     private readonly ReplyOnceLedger _replyOnceLedger = new();
     private const int MaximumReplyOnceExecuted = 64;
+    private const int MaximumProjectionSources = 64;
+    private const int MaximumProjectionSourceCharacters = 200_000;
+    private const int MaximumProjectionBatchCharacters = 500_000;
+    private const int MaximumProjectionRequestBytes = 2 * 1024 * 1024 - 4096;
+    private static readonly int ProjectionRequestOverhead = JsonSerializer.SerializeToUtf8Bytes(
+        new FrontendMarkdownProjectionRequest(1, Array.Empty<string>()),
+        FrontendJsonContext.Default.FrontendMarkdownProjectionRequest).Length;
     private static readonly Lazy<(string Version, string Css)> Styles = new(() =>
     {
         using var stream = OpenResource("styles.css");
@@ -253,6 +260,180 @@ internal sealed class FrontendOutputRenderer(
                     character is not '.' and not '_' and not ':' and not '-')))
             throw Unavailable();
         lease.Record(executed);
+    }
+
+    internal async Task<SearchTextProjection[]> ProjectSearchTextAsync(IReadOnlyList<string> sources,
+        CancellationToken cancellationToken)
+    {
+        if (sources.Count is 0) return [];
+        var results = new SearchTextProjection[sources.Count];
+        var index = 0;
+        while (index < sources.Count)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var source = sources[index];
+            if (source.Length > MaximumProjectionSourceCharacters)
+            {
+                results[index] = new SearchTextProjection(source,
+                    SearchTextProjectionQuality.SourceFallback);
+                index++;
+                continue;
+            }
+            var batch = new List<string>();
+            var characters = 0;
+            var batchBytes = ProjectionRequestOverhead;
+            while (index < sources.Count && batch.Count < MaximumProjectionSources)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                source = sources[index];
+                if (source.Length > MaximumProjectionSourceCharacters) break;
+                if (batch.Count > 0 &&
+                    characters + source.Length > MaximumProjectionBatchCharacters) break;
+                var additionalBytes = ProjectionSourceBytes(source) + (batch.Count > 0 ? 1 : 0);
+                if (batchBytes + additionalBytes > MaximumProjectionRequestBytes) break;
+                batch.Add(source);
+                batchBytes += additionalBytes;
+                characters += source.Length;
+                index++;
+            }
+            if (batch.Count == 0)
+            {
+                results[index] = new SearchTextProjection(sources[index],
+                    SearchTextProjectionQuality.SourceFallback);
+                index++;
+                continue;
+            }
+            var batchResults = await ProjectSearchTextBatchesAsync(batch, cancellationToken)
+                .ConfigureAwait(false);
+            Array.Copy(batchResults, 0, results, index - batch.Count, batch.Count);
+        }
+        return results;
+    }
+
+    private static int ProjectionSourceBytes(string source) =>
+        JsonEncodedText.Encode(source, FrontendJsonContext.Default.Options.Encoder).EncodedUtf8Bytes.Length + 2;
+
+    private async Task<SearchTextProjection[]> ProjectSearchTextBatchesAsync(IReadOnlyList<string> sources,
+        CancellationToken cancellationToken)
+    {
+        SearchTextProjection[]? result;
+        try
+        {
+            result = await SendProjectionBatchAsync(sources, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FrontendFailureException)
+        {
+            return UnavailableProjection(sources);
+        }
+        if (result is not null) return result;
+        if (sources.Count == 1)
+            return [new SearchTextProjection(sources[0], SearchTextProjectionQuality.SourceFallback)];
+        var middle = sources.Count / 2;
+        var left = await ProjectSearchTextBatchesAsync(sources.Take(middle).ToArray(), cancellationToken)
+            .ConfigureAwait(false);
+        var right = await ProjectSearchTextBatchesAsync(sources.Skip(middle).ToArray(), cancellationToken)
+            .ConfigureAwait(false);
+        return [.. left, .. right];
+    }
+
+    private static SearchTextProjection[] UnavailableProjection(IReadOnlyList<string> sources) =>
+        sources.Select(source => new SearchTextProjection(source,
+            SearchTextProjectionQuality.Unavailable)).ToArray();
+
+    private async Task<SearchTextProjection[]?> SendProjectionBatchAsync(IReadOnlyList<string> sources,
+        CancellationToken cancellationToken)
+    {
+        if (sources.Count is 0) return [];
+        if (sources.Count > MaximumProjectionSources ||
+            sources.Any(source => source.Length > MaximumProjectionSourceCharacters) ||
+            sources.Sum(source => source.Length) > MaximumProjectionBatchCharacters)
+            throw new FrontendFailureException("invalid_request", "Invalid Markdown projection request.");
+        var lifetime = Admit();
+        var entered = false;
+        Generation? generation = null;
+        try
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken, lifetime, budget.Token);
+            await _requests.WaitAsync(operation.Token).ConfigureAwait(false);
+            entered = true;
+            await _startup.WaitAsync(operation.Token).ConfigureAwait(false);
+            try
+            {
+                generation = await AcquireGenerationAsync(operation.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _startup.Release();
+            }
+            using var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(
+                operation.Token, generation.Token);
+            int port;
+            lock (_stateGate)
+            {
+                if (generation is not { Exited: false, Stopping: false, Port: { } readyPort })
+                    throw Unavailable();
+                port = readyPort;
+            }
+            using var message = new HttpRequestMessage(
+                HttpMethod.Post, $"http://127.0.0.1:{port}/v1/search-text");
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", generation.Nonce);
+            message.Content = JsonContent.Create(
+                new FrontendMarkdownProjectionRequest(1, sources.ToArray()),
+                FrontendJsonContext.Default.FrontendMarkdownProjectionRequest);
+            using var response = await _http.SendAsync(message, requestLifetime.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                if (response.StatusCode == HttpStatusCode.RequestEntityTooLarge) return null;
+                if (response.StatusCode == HttpStatusCode.BadRequest)
+                    throw new FrontendFailureException("invalid_request",
+                        "Invalid Markdown projection request.");
+                throw Unavailable();
+            }
+            var result = await response.Content.ReadFromJsonAsync(
+                FrontendJsonContext.Default.FrontendMarkdownProjectionResponse,
+                requestLifetime.Token).ConfigureAwait(false);
+            if (result is null || result.Version != 1 || result.Results is null ||
+                result.Results.Length != sources.Count)
+                throw Unavailable();
+            var projections = new SearchTextProjection[sources.Count];
+            for (var index = 0; index < sources.Count; index++)
+            {
+                var item = result.Results[index];
+                if (item is null || item.Text is null || item.Text.Length > 4_000_000)
+                    throw Unavailable();
+                projections[index] = item.Kind switch
+                {
+                    "projected" => new SearchTextProjection(item.Text, SearchTextProjectionQuality.Exact),
+                    "fallback" => new SearchTextProjection(item.Text,
+                        SearchTextProjectionQuality.SourceFallback),
+                    _ => throw Unavailable()
+                };
+            }
+            return projections;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            if (generation is not null) await RetireAsync(generation).ConfigureAwait(false);
+            throw Unavailable();
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or
+            JsonException or PermissionException)
+        {
+            logger.LogWarning("Markdown projection failed with {FailureType}.",
+                exception.GetType().Name);
+            if (generation is not null) await RetireAsync(generation).ConfigureAwait(false);
+            throw Unavailable();
+        }
+        finally
+        {
+            if (entered) _requests.Release();
+            lock (_stateGate)
+            {
+                if (--_queued == 0 && _closed) _drained.TrySetResult();
+            }
+        }
     }
 
     internal Task<FrontendRenderedMarkdown> RenderPluginFragmentAsync(

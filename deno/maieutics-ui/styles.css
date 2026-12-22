@@ -49,6 +49,13 @@
     --mui-color-scheme: light;
   }
 
+  ::highlight(maieutics-find-secondary) {
+    background-color: color-mix(in srgb, var(--mui-warning) 28%, transparent);
+  }
+  ::highlight(maieutics-find-active) {
+    background-color: color-mix(in srgb, var(--mui-accent) 40%, transparent);
+  }
+
   :where(.mui-conversation, .mui-history, .mui-composer, .mui-context-picker, .mui-option-picker, .mui-toolbar, .mui-dock, .mui-session-explorer, .mui-menu, .mui-api, .mui-api-section),
   :where(.mui-conversation, .mui-history, .mui-composer, .mui-context-picker, .mui-option-picker, .mui-toolbar, .mui-dock, .mui-session-explorer, .mui-menu, .mui-api, .mui-api-section) * {
     box-sizing: border-box;
@@ -261,6 +268,61 @@
     font-weight: 600;
     color: var(--mui-muted);
     margin: 0;
+  }
+  .mui-find {
+    position: absolute;
+    inset-block-start: 8px;
+    inset-inline-end: 16px;
+    z-index: 3;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--mui-space-1);
+    max-inline-size: min(520px, calc(100% - 2 * var(--mui-block-inset)));
+    padding: 4px;
+    border: 1px solid var(--mui-border);
+    border-radius: var(--mui-control-radius);
+    background: var(--mui-surface-elevated);
+    box-shadow: var(--mui-shadow-lg);
+  }
+  .mui-find-input {
+    inline-size: min(220px, 34vw);
+    min-inline-size: 120px;
+    block-size: var(--mui-control-height);
+    border: 1px solid var(--mui-border-subtle);
+    border-radius: var(--mui-control-radius);
+    background: var(--mui-input-surface);
+    color: inherit;
+    padding: 4px 8px;
+    font: inherit;
+    font-size: 12.5px;
+  }
+  .mui-find-input:focus-visible {
+    outline: 2px solid var(--mui-focus);
+    outline-offset: 1px;
+  }
+  .mui-find-count {
+    min-inline-size: 72px;
+    font-size: 11.5px;
+    color: var(--mui-muted);
+    white-space: nowrap;
+  }
+  .mui-find-count:empty {
+    display: none;
+  }
+  .mui-find-button {
+    min-block-size: 28px;
+    min-inline-size: 28px;
+    padding: 2px;
+    border-color: transparent;
+  }
+  .mui-find-notice {
+    flex: 1 0 100%;
+    margin: 0;
+    padding: 2px 6px;
+    color: var(--mui-warning);
+    font-size: 11.5px;
+    line-height: 1.35;
   }
   .mui-viewport {
     flex: 1;

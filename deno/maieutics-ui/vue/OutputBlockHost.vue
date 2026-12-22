@@ -43,6 +43,10 @@ const props = withDefaults(
   },
 );
 
+const emit = defineEmits<{
+  rendered: [entryId: string];
+}>();
+
 const localize: ConversationLocalizer = (template, ...values) =>
   (props.localize ?? formatConversationMessage)(template, ...values);
 
@@ -102,7 +106,10 @@ const load = async () => {
       }
       try {
         const value = await props.runtime.readContent(current.id, current.contentRevision, signal);
-        if (!signal.aborted) content.value = value;
+        if (!signal.aborted) {
+          content.value = value;
+          emit("rendered", props.entryId);
+        }
       } catch (error) {
         if (!signal.aborted) failure.value = messages[historyErrorMessageKey(error)];
       }
@@ -135,10 +142,12 @@ watch(
     try {
       surface ??= mount(element);
       await surface.render(current, value, signal);
+      if (!signal.aborted) emit("rendered", props.entryId);
     } catch (error) {
       if (!signal.aborted) {
         failure.value = messages[historyErrorMessageKey(error)];
         content.value = { ...value, presentation: undefined };
+        emit("rendered", props.entryId);
       }
     }
   },

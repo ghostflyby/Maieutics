@@ -212,6 +212,7 @@
   "search": "搜索",
   "storedHistory": "持久化历史",
   "retainedHistory": "内存保留历史",
+  "searchProjectionIncomplete": "部分消息仅按源码文本搜索。",
   "moreResults": "更多结果",
   "firstTurnOptional": "起始回合（可选）",
   "numberOfTurnsOptional": "回合数量（可选）",

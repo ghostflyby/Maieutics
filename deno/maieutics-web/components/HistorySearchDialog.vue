@@ -55,8 +55,14 @@ const t: Localizer = (key, ...args) => (props.localize ?? defaultLocalizer)(key,
     <p v-if="results" class="mweb-muted">
       {{ t(results.coverage === "durable" ? "storedHistory" : "retainedHistory") }}
     </p>
+    <p v-if="results?.incomplete" class="mweb-muted" role="status">
+      {{ t("searchProjectionIncomplete") }}
+    </p>
     <ul v-if="results?.hits.length" class="mweb-history-hits">
-      <li v-for="hit in results.hits" :key="`${hit.runId}:${hit.messageIndex}`">
+      <li
+        v-for="hit in results.hits"
+        :key="`${hit.runId}:${hit.messageIndex}:${hit.occurrence}`"
+      >
         <button
           type="button"
           class="mweb-ghost"

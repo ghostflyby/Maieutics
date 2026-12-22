@@ -35,13 +35,39 @@ export function readSearch(
   return read(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/search?${params}`, signal);
 }
 
+export function accumulateHistorySearchIncomplete(
+  previous: boolean,
+  page: HistorySearchPage,
+): boolean {
+  return previous || page.incomplete === true;
+}
+
+export function mergeHistorySearchPage(
+  previous: HistorySearchPage | undefined,
+  page: HistorySearchPage,
+  maximumHits?: number,
+): HistorySearchPage {
+  const hits = previous ? [...previous.hits, ...page.hits] : page.hits;
+  return {
+    ...page,
+    hits: maximumHits === undefined ? hits : hits.slice(-maximumHits),
+    incomplete: accumulateHistorySearchIncomplete(previous?.incomplete === true, page),
+  };
+}
+
 export function locateHit(
   read: HistoryReader,
   sessionId: string,
   hit: HistoryHit,
   signal: AbortSignal,
 ): Promise<HistoryLocation> {
-  const params = new URLSearchParams({ runId: hit.runId, messageIndex: String(hit.messageIndex) });
+  const params = new URLSearchParams({
+    runId: hit.runId,
+    messageIndex: String(hit.messageIndex),
+    q: hit.query,
+    occurrence: String(hit.occurrence),
+    occurrences: String(hit.occurrenceCount),
+  });
   return read(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/view/locate?${params}`, signal);
 }
 

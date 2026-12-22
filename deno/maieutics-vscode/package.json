@@ -274,6 +274,30 @@
         "enablement": "maieutics.conversationLive && maieutics.conversationHistory"
       },
       {
+        "command": "maieutics.findConversation",
+        "title": "Find in Conversation",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationFindAvailable && maieutics.conversationLive && maieutics.conversationHistory"
+      },
+      {
+        "command": "maieutics.findNextMatch",
+        "title": "Find Next Match",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationFindOpen && maieutics.conversationLive"
+      },
+      {
+        "command": "maieutics.findPreviousMatch",
+        "title": "Find Previous Match",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationFindOpen && maieutics.conversationLive"
+      },
+      {
+        "command": "maieutics.closeConversationFind",
+        "title": "Close Conversation Find",
+        "category": "Maieutics",
+        "enablement": "maieutics.conversationFindOpen && maieutics.conversationLive"
+      },
+      {
         "command": "maieutics.exportConversationHistory",
         "title": "Export Conversation History",
         "category": "Maieutics",
@@ -579,6 +603,27 @@
         "key": "ctrl+enter",
         "mac": "cmd+enter",
         "when": "maieutics.composerFocus && maieutics.conversationLive && maieutics.conversationCanSubmit && !maieutics.composerComposing"
+      },
+      {
+        "command": "maieutics.findConversation",
+        "key": "ctrl+f",
+        "mac": "cmd+f",
+        "when": "maieutics.conversationFindAvailable && maieutics.conversationLive && maieutics.conversationHistory"
+      },
+      {
+        "command": "maieutics.findNextMatch",
+        "key": "f3",
+        "when": "maieutics.conversationFindOpen && maieutics.conversationLive && !maieutics.conversationFindBlocked && !maieutics.composerFocus && !maieutics.quickInputActive"
+      },
+      {
+        "command": "maieutics.findPreviousMatch",
+        "key": "shift+f3",
+        "when": "maieutics.conversationFindOpen && maieutics.conversationLive && !maieutics.conversationFindBlocked && !maieutics.composerFocus && !maieutics.quickInputActive"
+      },
+      {
+        "command": "maieutics.closeConversationFind",
+        "key": "escape",
+        "when": "maieutics.conversationFindOpen && maieutics.conversationLive && !maieutics.conversationFindBlocked && !maieutics.composerFocus && !maieutics.quickInputActive"
       }
     ]
   },

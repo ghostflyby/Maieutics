@@ -152,6 +152,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         MaieuticsCommandExecutor commandExecutor,
         FrontendDenoReplPresentationRouter presentationRouter,
         ILogger<FrontendSessionService> logger,
+        ISearchTextProjector searchTextProjector,
         IMaieuticsRuntimeConfiguration? runtimeConfiguration = null,
         MaieuticsStatusProvider? statusProvider = null,
         Func<string?>? workspaceRootAccessor = null,
@@ -161,7 +162,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         MemoryStore? memory = null,
         Execution.AgentPlanStore? plans = null)
     {
-        History = new FrontendCommittedHistory(sessionManager);
+        History = new FrontendCommittedHistory(sessionManager, searchTextProjector);
         _sessionManager = sessionManager;
         _commandExecutor = commandExecutor;
         _presentationRouter = presentationRouter;
@@ -1089,10 +1090,14 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             target.Input is { } input ? FrontendTranscriptMapper.ToInput(input) : null);
     }
 
-    internal FrontendHistoryLocation LocateHistory(string sessionId, string runId, int messageIndex)
+    internal FrontendHistoryLocation LocateHistory(string sessionId, string runId, int messageIndex,
+        string? query = null, int occurrence = 0, int? occurrenceCount = null)
     {
-        if (!Guid.TryParseExact(runId, "N", out var parsed) || parsed == Guid.Empty || messageIndex < 0)
+        if (!Guid.TryParseExact(runId, "N", out var parsed) || parsed == Guid.Empty || messageIndex < 0 ||
+            occurrence < 0 || occurrenceCount is < 0)
             throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Invalid history target.");
+        if (query is not null && (string.IsNullOrWhiteSpace(query) || query.Length > 256))
+            throw new FrontendFailureException(FrontendErrors.InvalidRequest, "Search requires 1–256 characters.");
         var session = ResolveSession(sessionId);
         using var reservation = OpenConversation(session);
         var run = new AgentRunId(parsed);
@@ -1101,11 +1106,24 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         if (turn is null && stored is null)
             return new(false);
         var location = reservation.View.Locate(run.ToString(), messageIndex);
-        if (location.Available || messageIndex == 0) return location;
+        if (location.Available || messageIndex == 0)
+            return location with
+            {
+                Query = query,
+                Occurrence = query is null ? null : occurrence,
+                OccurrenceCount = query is null ? null : occurrenceCount
+            };
         if (turn is null && stored is { } boundary)
             turn = _sessionManager.ReadStoredHistory(session.Id, boundary.KeepCount - 1, 1, null)?.Turns.FirstOrDefault();
         if (turn is null || messageIndex >= turn.Messages.Count) return new(false);
-        return reservation.View.Locate(run.ToString(), messageIndex, FrontendTranscriptMapper.ToMessage(turn.Messages[messageIndex]));
+        var located = reservation.View.Locate(run.ToString(), messageIndex,
+            FrontendTranscriptMapper.ToMessage(turn.Messages[messageIndex]));
+        return located with
+        {
+            Query = query,
+            Occurrence = query is null ? null : occurrence,
+            OccurrenceCount = query is null ? null : occurrenceCount
+        };
     }
 
     /// <summary>Resumes a stored session and makes it active.</summary>

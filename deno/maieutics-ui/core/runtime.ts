@@ -529,6 +529,8 @@ export function isActivity(entry: ConversationEntry): boolean {
   return entry.kind === "tool" || entry.kind === "reasoning-summary" || entry.kind === "child-run";
 }
 
+export type ConversationRevealSource = "history" | "find";
+
 /** Local draft, selection, expansion and pins belong to one independent view. */
 export class ConversationViewState {
   readonly #owner = new AbortController();
@@ -537,7 +539,13 @@ export class ConversationViewState {
   #visible: readonly number[] = [];
   readonly input = new ConversationDraft(this.signal, () => this.#changed());
   #selection: ConversationSelection | undefined;
-  #reveal: { readonly sequence: number; readonly target: HistoryLocation } | undefined;
+  #reveal:
+    | {
+      readonly sequence: number;
+      readonly target: HistoryLocation;
+      readonly source: ConversationRevealSource;
+    }
+    | undefined;
   #revealSequence = 0;
   readonly #release: () => void;
   constructor(readonly id: string, readonly runtime: ConversationRuntime, release: () => void) {
@@ -558,9 +566,12 @@ export class ConversationViewState {
   get revealSequence(): number {
     return this.#reveal?.sequence ?? 0;
   }
-  reveal(target: HistoryLocation): void {
+  get revealSource(): ConversationRevealSource | undefined {
+    return this.#reveal?.source;
+  }
+  reveal(target: HistoryLocation, source: ConversationRevealSource = "history"): void {
     this.signal.throwIfAborted();
-    this.#reveal = { sequence: ++this.#revealSequence, target };
+    this.#reveal = { sequence: ++this.#revealSequence, target, source };
     this.#changed();
   }
   consumeReveal(sequence: number): void {

@@ -8,12 +8,15 @@ namespace Maieutics.Frontend;
 
 /// <summary>Bounded committed history reads. Durable cursors hold a prefix watermark and volatile
 /// cursors are valid only for the captured version of the live transcript.</summary>
-internal sealed class FrontendCommittedHistory(MaieuticsAgentSessionManager sessions)
+internal sealed class FrontendCommittedHistory(
+    MaieuticsAgentSessionManager sessions,
+    ISearchTextProjector projector)
 {
     private const int SearchScanTurns = 16;
     private const int PageByteBudget = 6 * 1024 * 1024;
     private const int CursorLifetimeSeconds = 600;
     private readonly byte[] _cursorKey = RandomNumberGenerator.GetBytes(32);
+    private readonly ISearchTextProjector _projector = projector;
 
     internal ReadOnlyMemory<byte> Read(string sessionId, string? cursor, int limit, long start)
     {
@@ -61,59 +64,190 @@ internal sealed class FrontendCommittedHistory(MaieuticsAgentSessionManager sess
         return output.WrittenMemory;
     }
 
-    internal FrontendHistorySearchPage Search(string sessionId, string query, string? cursor, int limit)
+    internal async Task<FrontendHistorySearchPage> SearchAsync(string sessionId, string query, string? cursor,
+        int limit, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(query) || query.Length > 256)
             throw Invalid("Search requires 1–256 characters.");
         var state = Begin(sessionId, cursor, query, limit, 0);
         var (position, turns) = Load(state, SearchScanTurns);
-        var hits = new List<FrontendHistoryHit>();
-        var offset = position.Offset;
-        var messageIndex = position.MessageIndex;
-        foreach (var turn in turns)
+        var turnList = turns.ToList();
+        var contexts = new List<SearchContext>();
+        var markdownTexts = new List<string>();
+        for (var turnIndex = 0; turnIndex < turnList.Count; turnIndex++)
         {
-            var mapped = FrontendTranscriptMapper.ToTurn(turn, sanitize: position.Durable);
-            for (; messageIndex < mapped.Messages.Count; messageIndex++)
+            cancellationToken.ThrowIfCancellationRequested();
+            var mapped = FrontendTranscriptMapper.ToTurn(turnList[turnIndex],
+                sanitize: position.Durable);
+            var startMessage = turnIndex == 0 ? position.MessageIndex : 0;
+            for (var messageIndex = startMessage; messageIndex < mapped.Messages.Count; messageIndex++)
             {
                 var message = mapped.Messages[messageIndex];
-                if (FindExcerpt(message, messageIndex == 0 ? mapped.AuthoredInput : null, query) is not { } excerpt) continue;
-                hits.Add(new(mapped.RunId, messageIndex, message.Role, excerpt));
-                if (hits.Count == limit)
+                var input = messageIndex == 0 ? mapped.AuthoredInput : null;
+                var messageText = input is null ? FrontendTranscriptMapper.MessageText(message) : "";
+                var isContinuation = turnIndex == 0 && messageIndex == position.MessageIndex &&
+                    position.Occurrence > 0;
+                var sourceContinuation = isContinuation &&
+                    position.MatchMode == SearchMatchMode.Source;
+                var projectionIndex = -1;
+                if (input is null && message.Role != "user" && messageText.Length > 0 &&
+                    !sourceContinuation)
                 {
-                    var next = messageIndex + 1 == mapped.Messages.Count
-                        ? position with { Offset = offset + 1, MessageIndex = 0 }
-                        : position with { Offset = offset, MessageIndex = messageIndex + 1 };
-                    return SearchPage(position, hits, next);
+                    projectionIndex = markdownTexts.Count;
+                    markdownTexts.Add(messageText);
+                }
+                contexts.Add(new SearchContext(
+                    mapped.RunId,
+                    position.Offset + turnIndex,
+                    messageIndex,
+                    mapped.Messages.Count,
+                    message,
+                    input,
+                    turnIndex == 0 && messageIndex == position.MessageIndex
+                        ? position.Occurrence
+                        : 0,
+                    messageText,
+                    projectionIndex,
+                    isContinuation,
+                    SearchMatchMode.Source));
+            }
+        }
+        var projected = await _projector.ProjectAsync(markdownTexts, cancellationToken).ConfigureAwait(false);
+        for (var index = 0; index < contexts.Count; index++)
+        {
+            var context = contexts[index];
+            var mode = SearchMatchMode.Source;
+            if (context.Input is null && context.Message.Role != "user")
+            {
+                if (context.IsContinuation && position.MatchMode == SearchMatchMode.Source)
+                {
+                    mode = SearchMatchMode.Source;
+                }
+                else if (context.ProjectionIndex >= 0 &&
+                    projected[context.ProjectionIndex].Quality == SearchTextProjectionQuality.Exact)
+                {
+                    mode = SearchMatchMode.Projected;
+                }
+                else if (context.IsContinuation && position.MatchMode == SearchMatchMode.Projected)
+                {
+                    throw Expired();
                 }
             }
-            messageIndex = 0;
-            offset++;
+            contexts[index] = context with { Mode = mode };
         }
-        return SearchPage(position, hits, position with { Offset = offset, MessageIndex = 0 });
+        var incomplete = false;
+        var hits = new List<FrontendHistoryHit>();
+        foreach (var context in contexts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (context.Input is null && context.Message.Role != "user" &&
+                context.MessageText.Length > 0 && context.Mode == SearchMatchMode.Source)
+                incomplete = true;
+            var matches = FindOccurrences(context.Message, context.Input, query,
+                context.OccurrenceFloor, limit - hits.Count, context.MessageText,
+                context.ProjectionIndex >= 0 ? projected[context.ProjectionIndex] : null,
+                context.Mode);
+            foreach (var match in matches.Selected)
+            {
+                hits.Add(new(context.RunId, context.MessageIndex, context.Message.Role, match.Excerpt,
+                    query, match.Occurrence, matches.Count));
+                if (hits.Count == limit)
+                {
+                    var next = match.Occurrence + 1 < matches.Count
+                        ? position with
+                        {
+                            Offset = context.TurnOffset,
+                            MessageIndex = context.MessageIndex,
+                            Occurrence = match.Occurrence + 1,
+                            MatchMode = context.Mode
+                        }
+                        : context.MessageIndex + 1 == context.MessageCount
+                            ? position with
+                            {
+                                Offset = context.TurnOffset + 1,
+                                MessageIndex = 0,
+                                Occurrence = 0,
+                                MatchMode = SearchMatchMode.Projected
+                            }
+                            : position with
+                            {
+                                Offset = context.TurnOffset,
+                                MessageIndex = context.MessageIndex + 1,
+                                Occurrence = 0,
+                                MatchMode = SearchMatchMode.Projected
+                            };
+                    return SearchPage(position, hits, next, incomplete);
+                }
+            }
+        }
+        return SearchPage(position, hits,
+            position with
+            {
+                Offset = position.Offset + turnList.Count,
+                MessageIndex = 0,
+                Occurrence = 0,
+                MatchMode = SearchMatchMode.Projected
+            }, incomplete);
     }
+
+    private sealed record SearchContext(
+        string RunId,
+        long TurnOffset,
+        int MessageIndex,
+        int MessageCount,
+        FrontendMessage Message,
+        FrontendStructuredInput? Input,
+        int OccurrenceFloor,
+        string MessageText,
+        int ProjectionIndex,
+        bool IsContinuation,
+        SearchMatchMode Mode);
 
     private FrontendHistorySearchPage SearchPage(FrontendHistoryCursor position, List<FrontendHistoryHit> hits,
-        FrontendHistoryCursor next) => new(position.Durable ? "durable" : "retained", hits.ToArray(),
-            next.Offset < position.Total ? Encode(next) : null);
+        FrontendHistoryCursor next, bool incomplete) => new(position.Durable ? "durable" : "retained",
+            hits.ToArray(), next.Offset < position.Total ? Encode(next) : null, incomplete);
 
-    private static string? FindExcerpt(FrontendMessage message, FrontendStructuredInput? input, string query)
+    private (int Count, (int Occurrence, string Excerpt)[] Selected) FindOccurrences(
+        FrontendMessage message, FrontendStructuredInput? input, string query, int occurrenceFloor,
+        int limit, string messageText, SearchTextProjection? projection, SearchMatchMode mode)
     {
-        if (input is { } authored && Excerpt(authored.Text, query) is { } original) return original;
+        var selected = new List<(int Occurrence, string Excerpt)>();
+        var count = 0;
+        if (input is { } authored)
+        {
+            AddMatches(authored.Text);
+            return (count, selected.ToArray());
+        }
+        if (messageText.Length > 0)
+        {
+            AddMatches(mode == SearchMatchMode.Projected
+                ? projection?.Text ?? messageText
+                : messageText);
+        }
         foreach (var part in message.Parts)
         {
-            if (part.Text is { } text && Excerpt(text, query) is { } excerpt) return excerpt;
-            if (part.Name is { } name && Excerpt(name, query) is { } named) return named;
-            if (part.Value is { } value && Excerpt(value.GetRawText(), query) is { } structured) return structured;
+            if (part.Name is { } name) AddMatches(name);
+            if (part.Value is { } value) AddMatches(value.GetRawText());
         }
-        return null;
-    }
+        return (count, selected.ToArray());
 
-    private static string? Excerpt(string text, string query)
-    {
-        var match = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
-        if (match < 0) return null;
-        var start = Math.Max(0, match - 80);
-        return text.Substring(start, Math.Min(400, text.Length - start));
+        void AddMatches(string text)
+        {
+            var start = 0;
+            while (start < text.Length)
+            {
+                var match = text.IndexOf(query, start, StringComparison.OrdinalIgnoreCase);
+                if (match < 0) return;
+                if (count >= occurrenceFloor && selected.Count < limit)
+                {
+                    var excerptStart = Math.Max(0, match - 80);
+                    selected.Add((count,
+                        text.Substring(excerptStart, Math.Min(400, text.Length - excerptStart))));
+                }
+                count++;
+                start = match + query.Length;
+            }
+        }
     }
 
     private FrontendHistoryCursor Begin(string sessionId, string? cursor, string? query, int limit, long start)

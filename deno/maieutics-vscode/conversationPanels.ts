@@ -1,5 +1,6 @@
 import { pluginApprovalActive, pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
 import {
+  accumulateHistorySearchIncomplete,
   exportHistory,
   HistoryExportCapacityError,
   locateHit,
@@ -130,6 +131,8 @@ interface ConversationCommandState {
   readonly history: boolean;
   readonly management: boolean;
   readonly pendingInput: boolean;
+  readonly findOpen: boolean;
+  readonly findBlocked: boolean;
 }
 
 /** Editor-area host; browser code receives only addressed capabilities, never kernel credentials. */
@@ -269,6 +272,15 @@ export class ConversationPanels implements vscode.Disposable {
     this.setContext("maieutics.conversationProfile", live && state?.profile === true);
     this.setContext("maieutics.conversationHistory", live && state?.history === true);
     this.setContext("maieutics.conversationManagement", live && state?.management === true);
+    this.setContext("maieutics.conversationFindOpen", live && state?.findOpen === true);
+    this.setContext("maieutics.conversationFindBlocked", live && state?.findBlocked === true);
+    this.setContext(
+      "maieutics.conversationFindAvailable",
+      live && state?.history === true && state?.composer.focused !== true &&
+        state?.composer.composing !== true && state?.findBlocked !== true &&
+        this.quickInputs.activeCount === 0,
+    );
+    this.setContext("maieutics.quickInputActive", this.quickInputs.activeCount > 0);
     this.setContext(
       "maieutics.conversationPendingInput",
       live && state?.pendingInput === true,
@@ -453,6 +465,8 @@ export class ConversationPanel {
   private typedManagement = false;
   private historyEnabled = false;
   private managementEnabled = false;
+  private findOpen = false;
+  private findBlocked = false;
   private readonly composerPickers = new ComposerPickerRegistry();
   private activeQuickPick:
     | { readonly kind: "profile" | "context"; readonly cancel: AbortController }
@@ -563,6 +577,8 @@ export class ConversationPanel {
       history: this.historyEnabled,
       management: this.managementEnabled,
       pendingInput: this.native?.quickInputs.hasPaused(this.sessionId) === true,
+      findOpen: this.findOpen,
+      findBlocked: this.findBlocked,
     };
   }
 
@@ -629,6 +645,8 @@ export class ConversationPanel {
     this.typedManagement = false;
     this.historyEnabled = false;
     this.managementEnabled = false;
+    this.findOpen = false;
+    this.findBlocked = false;
     this.composerPickers.clear();
     this.composerUi = EmptyComposerState;
     this.contextChanged();
@@ -718,6 +736,14 @@ export class ConversationPanel {
       branch: (runId, signal) => this.run("branch", { runId }, signal),
       switchBranch: (sessionId, signal) => this.run("switchBranch", { sessionId }, signal),
       continueTurn: (runId, signal) => this.run("continueTurn", { runId }, signal),
+      search: (query, cursor, signal) =>
+        this.run(
+          "searchHistory",
+          cursor === undefined ? { query } : { query, cursor },
+          signal,
+        ),
+      locate: (hit, signal) => this.run("locateHistory", { hit }, signal),
+      findState: (value) => this.run("findState", { value }),
     };
   }
   private managementSurface(): ManagementSurface {
@@ -752,6 +778,13 @@ export class ConversationPanel {
     }
     if (request.method === "composerState") {
       this.composerUi = readComposerState(params.value);
+      this.contextChanged();
+      return null;
+    }
+    if (request.method === "findState") {
+      const value = readFindState(params.value);
+      this.findOpen = value.open;
+      this.findBlocked = value.blocked;
       this.contextChanged();
       return null;
     }
@@ -845,6 +878,26 @@ export class ConversationPanel {
         request.method === "pluginPage") &&
       !vscode.workspace.isTrusted
     ) throw new Error("workspace_not_trusted");
+    if (request.method === "searchHistory") {
+      const query = text(params.query, 256);
+      if (!query.trim()) throw new Error(vscode.l10n.t(messages.invalidText));
+      const cursor = params.cursor === undefined ? undefined : text(params.cursor, 4096);
+      return await readSearch(
+        (path, caller) => client.get(path, caller),
+        this.sessionId,
+        query,
+        signal,
+        cursor,
+      );
+    }
+    if (request.method === "locateHistory") {
+      return await locateHit(
+        (path, caller) => client.get(path, caller),
+        this.sessionId,
+        readHistoryHit(params.hit),
+        signal,
+      );
+    }
     if (request.method === "pluginViews") {
       const { plugins } = await client.plugins(signal);
       const selected = this.requestedPlugin;
@@ -1281,15 +1334,18 @@ export class ConversationPanel {
     try {
       const query = await ui.input(
         {
-          title: "Search committed history",
+          title: vscode.l10n.t(messages.searchCommittedHistory),
           validateInput: (value) =>
-            !value.trim() || value.length > 256 ? "Enter 1–256 characters." : undefined,
+            !value.trim() || value.length > 256
+              ? vscode.l10n.t(messages.searchQueryInvalid)
+              : undefined,
         },
         undefined,
         { signal: selection },
       );
       if (!query) return;
       let cursor: string | undefined;
+      let incomplete = false;
       do {
         const page = await readSearch(
           (path, caller) => client.get(path, caller),
@@ -1298,6 +1354,7 @@ export class ConversationPanel {
           selection,
           cursor,
         );
+        incomplete = accumulateHistorySearchIncomplete(incomplete, page);
         cursor = page.cursor;
         const rows: { label: string; description?: string; hit?: HistoryHit; more?: boolean }[] =
           page
@@ -1306,17 +1363,22 @@ export class ConversationPanel {
               description: hit.role,
               hit,
             }));
-        if (cursor) rows.push({ label: "More results", more: true });
+        if (cursor) rows.push({ label: vscode.l10n.t(messages.searchMoreResults), more: true });
         if (!rows.length) {
-          await vscode.window.showInformationMessage("No matching committed messages.");
+          await vscode.window.showInformationMessage(
+            incomplete
+              ? vscode.l10n.t(messages.searchNoMatchesProjectionIncomplete)
+              : vscode.l10n.t(messages.searchNoMatches),
+          );
           return;
         }
+        const title = page.coverage === "durable"
+          ? vscode.l10n.t(messages.searchStoredHistory)
+          : vscode.l10n.t(messages.searchRetainedHistory);
         const selected = await ui.pick(
           rows,
           {
-            title: page.coverage === "durable"
-              ? "Search stored history"
-              : "Search retained history",
+            title: incomplete ? vscode.l10n.t(messages.searchHistoryTitleIncomplete, title) : title,
           },
           undefined,
           { signal: selection },
@@ -1333,10 +1395,13 @@ export class ConversationPanel {
             if (!location.available) break;
             if (location.epoch === this.epoch) return location;
           }
-          await vscode.window.showInformationMessage("This message is outside the current view.", {
-            detail: hit.excerpt,
-            modal: true,
-          });
+          await vscode.window.showInformationMessage(
+            vscode.l10n.t(messages.searchMessageOutsideView),
+            {
+              detail: hit.excerpt,
+              modal: true,
+            },
+          );
           return;
         }
         if (!selected?.more) return;
@@ -2234,6 +2299,41 @@ function readComposerState(value: unknown): ComposerState {
     canAddContext: boolean("canAddContext"),
     hasDraft: boolean("hasDraft"),
     hasAttachments: boolean("hasAttachments"),
+  };
+}
+
+function readFindState(value: unknown): { open: boolean; blocked: boolean } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("invalid_find_state");
+  }
+  const record = value as Record<string, unknown>;
+  if (typeof record.open !== "boolean" || typeof record.blocked !== "boolean") {
+    throw new Error("invalid_find_state");
+  }
+  return { open: record.open, blocked: record.blocked };
+}
+
+function readHistoryHit(value: unknown): HistoryHit {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("invalid_history_hit");
+  }
+  const record = value as Record<string, unknown>;
+  const messageIndex = record.messageIndex;
+  const occurrence = record.occurrence;
+  const occurrenceCount = record.occurrenceCount;
+  if (
+    !Number.isSafeInteger(messageIndex) || (messageIndex as number) < 0 ||
+    !Number.isSafeInteger(occurrence) || (occurrence as number) < 0 ||
+    !Number.isSafeInteger(occurrenceCount) || (occurrenceCount as number) < 0
+  ) throw new Error("invalid_history_hit");
+  return {
+    runId: text(record.runId, 64),
+    messageIndex: messageIndex as number,
+    role: text(record.role, 64),
+    excerpt: text(record.excerpt, 1024),
+    query: text(record.query, 256),
+    occurrence: occurrence as number,
+    occurrenceCount: occurrenceCount as number,
   };
 }
 

@@ -15,6 +15,7 @@ export interface ConversationSurfaceOptions {
   readonly mountVueIsland?: OutputRendererOptions["mountVueIsland"];
   readonly forms?: ActorFormRenderer;
   readonly resources?: PresentationResources;
+  readonly onCommit?: OutputRendererOptions["onCommit"];
 }
 
 const templateMime = "application/vnd.maieutics.template+json";
@@ -49,6 +50,7 @@ export function createConversationSurfaces(
     stylesheetUrl,
     localize,
     offline: readonly,
+    onCommit: options.onCommit,
   });
   const forms = options.forms ?? detachedForms(localize);
   return {

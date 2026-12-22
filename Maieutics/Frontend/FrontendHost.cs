@@ -245,12 +245,16 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 Task.FromResult(Results.Bytes(_service.History.Read(sessionId, cursor, limit ?? 8, start ?? 0),
                     "application/json; charset=utf-8"))));
         frontend.MapGet("/v1/agent/sessions/{sessionId}/search",
-            (HttpContext context, string sessionId, string? q, string? cursor, int? limit) => GuardAsync(context, () =>
-                Task.FromResult(Results.Json(_service.History.Search(sessionId, q ?? "", cursor, limit ?? 16),
-                    FrontendJsonContext.Default.FrontendHistorySearchPage))));
+            (HttpContext context, string sessionId, string? q, string? cursor, int? limit) => GuardAsync(context,
+                async () => Results.Json(
+                    await _service.History.SearchAsync(sessionId, q ?? "", cursor, limit ?? 16,
+                        context.RequestAborted),
+                    FrontendJsonContext.Default.FrontendHistorySearchPage)));
         frontend.MapGet("/v1/agent/sessions/{sessionId}/view/locate",
-            (HttpContext context, string sessionId, string runId, int messageIndex) => GuardAsync(context, () =>
-                Task.FromResult(Results.Json(_service.LocateHistory(sessionId, runId, messageIndex),
+            (HttpContext context, string sessionId, string runId, int messageIndex, string? q, int? occurrence,
+                int? occurrences) => GuardAsync(context, () =>
+                Task.FromResult(Results.Json(_service.LocateHistory(sessionId, runId, messageIndex, q,
+                        occurrence ?? 0, occurrences),
                     FrontendJsonContext.Default.FrontendHistoryLocation))));
         frontend.MapPost("/v1/agent/sessions/{sessionId}/gc", HandleGcSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/repair", HandleRepairSession);

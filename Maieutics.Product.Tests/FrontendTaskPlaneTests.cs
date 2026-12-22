@@ -354,7 +354,7 @@ public sealed class FrontendTaskPlaneTests
                 manager,
                 new MaieuticsCommandExecutor(manager, null, null, null, null),
                 new FrontendDenoReplPresentationRouter(),
-                NullLogger<FrontendSessionService>.Instance);
+                NullLogger<FrontendSessionService>.Instance, new SearchTextProjector());
             var turnQueue = new FrontendTurnQueue(
                 service, manager, NullLogger<FrontendTurnQueue>.Instance);
             var taskResources = new TaskResourceProvider(

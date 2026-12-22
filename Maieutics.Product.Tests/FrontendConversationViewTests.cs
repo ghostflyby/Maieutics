@@ -7,6 +7,17 @@ namespace Maieutics.Product.Tests;
 public sealed class FrontendConversationViewTests
 {
     [Fact]
+    public void MessageTextJoinsEveryTextPartForDisplayAndSearch()
+    {
+        var message = new FrontendMessage("assistant", [
+            new FrontendMessagePart("text", Text: "[Documentation][ref]"),
+            new FrontendMessagePart("text", Text: "[ref]: https://example.com")
+        ]);
+        Assert.Equal("[Documentation][ref]\n[ref]: https://example.com",
+            FrontendTranscriptMapper.MessageText(message));
+    }
+
+    [Fact]
     public void CancelledToolResultLocatesTheLiveRowByTranscriptIdentity()
     {
         var view = new FrontendConversationView("session");

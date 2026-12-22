@@ -28,6 +28,7 @@ export type {
   ComposerState,
   ConversationAnchorRestoration,
   ConversationBlockSurface,
+  ConversationFindRequest,
   ConversationHost,
   ConversationSubmission,
   SessionExplorerGroup,

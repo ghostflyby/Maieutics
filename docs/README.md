@@ -31,7 +31,6 @@ Other active architecture notes:
 Each proposal scopes one independently reviewable pull request. Follow the dependencies
 in each document. Remaining proposals build on archived design contracts.
 
-- [Find and highlight conversation text](https://github.com/ghostflyby/Maieutics/blob/main/docs/vscode-conversation-search.md)
 - [Stable streaming output and scroll position](https://github.com/ghostflyby/Maieutics/blob/main/docs/conversation-rendering-stability.md)
 
 ## Build the documentation

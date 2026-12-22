@@ -96,6 +96,7 @@ export function createOutputRenderer(options: OutputRendererOptions): OutputRend
     localize: options.localize,
     offline: options.offline,
     mountVue: options.mountVueIsland,
+    onCommit: options.onCommit,
   });
   return {
     async render(output, element, signal) {

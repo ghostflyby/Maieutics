@@ -180,7 +180,7 @@ public sealed class FrontendEventsSendGateTests
                 string FrameType,
                 bool EndOfMessage,
                 WebSocketMessageType MessageType)
-            // ReSharper restore NotAccessedPositionalProperty.Local
+        // ReSharper restore NotAccessedPositionalProperty.Local
         {
             private readonly TaskCompletionSource _release = NewSignal();
 
@@ -474,7 +474,7 @@ public sealed class FrontendEventsSendGateTests
                 manager,
                 new MaieuticsCommandExecutor(manager, null, null, null, null),
                 new FrontendDenoReplPresentationRouter(),
-                NullLogger<FrontendSessionService>.Instance);
+                NullLogger<FrontendSessionService>.Instance, new SearchTextProjector());
             var turnQueue = new FrontendTurnQueue(service, manager, NullLogger<FrontendTurnQueue>.Instance);
             var ideSockets = new FrontendIdeSockets();
             var host = new FrontendHost(

@@ -19,6 +19,9 @@ internal static class FrontendTranscriptMapper
     private static readonly JsonTypeInfo<object?> ObjectTypeInfo =
         (JsonTypeInfo<object?>)AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(object));
 
+    internal static string MessageText(FrontendMessage message) =>
+        string.Join("\n", message.Parts.Where(part => part.Kind == "text").Select(part => part.Text));
+
     internal static FrontendMessage ToMessage(ChatMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);

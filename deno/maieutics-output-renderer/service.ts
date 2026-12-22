@@ -2,6 +2,8 @@ import { VueComponentError } from "./vueComponent.ts";
 import { captureTemplate, TemplateInputError } from "./template.ts";
 import { timingSafeEqual } from "node:crypto";
 import { type OutputRenderer, OutputRenderingError } from "./mod.ts";
+import { MaximumSourceCharacters } from "./renderer.ts";
+import { MaximumSearchTextItemBytes, MaximumSearchTextResponseBytes } from "./searchText.ts";
 import type { SsrActorAccess } from "./vueSsr.ts";
 import {
   actorErrorFromPayload,
@@ -19,6 +21,7 @@ import {
 } from "../maieutics-plugin-sdk/actor_wire.ts";
 
 export const MaximumRequestBytes = 2 * 1024 * 1024;
+const searchTextEncoder = new TextEncoder();
 
 export interface RendererHostAccess {
   readonly actorBaseUrl: string;
@@ -40,7 +43,8 @@ export function createRenderHandler(
     }
     const path = new URL(request.url).pathname;
     if (
-      !["/v1/markdown", "/v1/template", "/v1/vue", "/v1/assistant"].includes(path) ||
+      !["/v1/markdown", "/v1/template", "/v1/vue", "/v1/assistant", "/v1/search-text"]
+        .includes(path) ||
       request.method !== "POST"
     ) {
       return Response.json({ code: "not_found" }, { status: 404 });
@@ -74,6 +78,57 @@ export function createRenderHandler(
       const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
       if (typeof value !== "object" || value === null) throw new SyntaxError();
       const body = value as Record<string, unknown>;
+      if (path === "/v1/search-text") {
+        const sources = body.sources;
+        if (
+          body.version !== 1 || !Array.isArray(sources) || sources.length > 64 ||
+          sources.some((source) => typeof source !== "string") ||
+          sources.reduce<number>(
+              (total, source) => total + (typeof source === "string" ? source.length : 0),
+              0,
+            ) > 500_000
+        ) return Response.json({ code: "invalid_request" }, { status: 400 });
+        type ProjectionResult =
+          | { kind: "projected"; text: string }
+          | { kind: "fallback"; text: string; reason: string };
+        const results: ProjectionResult[] = [];
+        let responseBytes =
+          searchTextEncoder.encode(JSON.stringify({ version: 1, results: [] })).length;
+        const appendResult = (result: ProjectionResult): boolean => {
+          const itemBytes = searchTextEncoder.encode(JSON.stringify(result)).length;
+          const nextBytes = responseBytes + itemBytes + (results.length > 0 ? 1 : 0);
+          if (nextBytes > MaximumSearchTextResponseBytes) return false;
+          results.push(result);
+          responseBytes = nextBytes;
+          return true;
+        };
+        for (const source of sources as string[]) {
+          let result: ProjectionResult;
+          if (source.length > MaximumSourceCharacters) {
+            result = { kind: "fallback", text: source, reason: "source_too_large" };
+          } else {
+            try {
+              const text = await renderer.projectSearchText(source, request.signal);
+              result =
+                searchTextEncoder.encode(JSON.stringify({ kind: "projected", text })).length >
+                    MaximumSearchTextItemBytes
+                  ? { kind: "fallback", text: source, reason: "output_too_large" }
+                  : { kind: "projected", text };
+            } catch (error) {
+              request.signal.throwIfAborted();
+              result = {
+                kind: "fallback",
+                text: source,
+                reason: projectionFallbackReason(error),
+              };
+            }
+          }
+          if (!appendResult(result)) {
+            return Response.json({ code: "projection_too_large" }, { status: 413 });
+          }
+        }
+        return Response.json({ version: 1, results });
+      }
       if (
         body.version !== 1 || typeof body.documentId !== "string" || typeof body.source !== "string"
       ) {
@@ -207,6 +262,12 @@ export function createRenderHandler(
       return Response.json({ code: "render_failed" }, { status: 503 });
     }
   };
+}
+
+function projectionFallbackReason(error: unknown): string {
+  if (error instanceof OutputRenderingError) return error.code;
+  if (error instanceof TemplateInputError) return "invalid_template";
+  return "projection_failed";
 }
 
 function createActorAccess(

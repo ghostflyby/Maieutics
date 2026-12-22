@@ -84,6 +84,71 @@ Deno.test("internal render API authenticates, validates versions and renders wit
   assertEquals(oversized.status, 413);
 });
 
+Deno.test("internal search text endpoint projects a validated Markdown batch", async () => {
+  using renderer = await createOutputRenderer();
+  const handle = createRenderHandler(renderer, "secret");
+  const request = (body: unknown) =>
+    new Request("http://localhost/v1/search-text", {
+      method: "POST",
+      headers: { authorization: "Bearer secret" },
+      body: JSON.stringify(body),
+    });
+  const response = await handle(request({
+    version: 1,
+    sources: ["Hello **world**", "    **code**", "matrix[row][column]"],
+  }));
+  assertEquals(response.status, 200);
+  assertEquals(await response.json(), {
+    version: 1,
+    results: [
+      { kind: "projected", text: "Hello world" },
+      { kind: "projected", text: "**code**" },
+      { kind: "projected", text: "matrix[row][column]" },
+    ],
+  });
+  assertEquals((await handle(request({ version: 2, sources: ["x"] }))).status, 400);
+  const oversized = await handle(request({ version: 1, sources: ["x".repeat(200_001)] }));
+  assertEquals(oversized.status, 200);
+  assertEquals(await oversized.json(), {
+    version: 1,
+    results: [{ kind: "fallback", text: "x".repeat(200_001), reason: "source_too_large" }],
+  });
+  const mixed = await handle(request({
+    version: 1,
+    sources: ["Hello **world**", "---\nfoo: [\n---\nbody"],
+  }));
+  assertEquals(mixed.status, 200);
+  const mixedBody = await mixed.json();
+  assertEquals(mixedBody.results[0], { kind: "projected", text: "Hello world" });
+  assertEquals(mixedBody.results[1], {
+    kind: "fallback",
+    text: "---\nfoo: [\n---\nbody",
+    reason: "invalid_frontmatter",
+  });
+  const expanding = "---\nvalue: " + "中".repeat(4000) + "\n---\n\n" +
+    "{{ $frontmatter.value }}".repeat(256);
+  const projectedFallback = await handle(request({
+    version: 1,
+    sources: ["Hello **world**", expanding],
+  }));
+  assertEquals(projectedFallback.status, 200);
+  const fallbackBody = await projectedFallback.json();
+  assertEquals(fallbackBody.results[0], { kind: "projected", text: "Hello world" });
+  assertEquals(fallbackBody.results[1], {
+    kind: "fallback",
+    text: expanding,
+    reason: "output_too_large",
+  });
+  const nearLimit = "---\nvalue: " + "中".repeat(2000) + "\n---\n\n" +
+    "{{ $frontmatter.value }}".repeat(256);
+  const tooLarge = await handle(request({ version: 1, sources: Array(6).fill(nearLimit) }));
+  assertEquals(tooLarge.status, 413);
+  assertEquals(
+    (await handle(request({ version: 1, sources: Array(65).fill("x") }))).status,
+    400,
+  );
+});
+
 Deno.test("the explicit template endpoint validates bindings and leaves Markdown expressions passive", async () => {
   using renderer = await createOutputRenderer();
   const handler = createRenderHandler(renderer, "secret");

@@ -262,6 +262,23 @@ public sealed class FrontendApiIntegrationTests
                 services.GetRequiredService<ILogger<MaieuticsAgentSessionManager>>());
         }));
 
+    private sealed class SwitchingProjector : ISearchTextProjector
+    {
+        internal SearchTextProjectionQuality Quality { get; set; } =
+            SearchTextProjectionQuality.Unavailable;
+
+        public Task<SearchTextProjection[]> ProjectAsync(IReadOnlyList<string> sources,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(sources.Select(source => new SearchTextProjection(
+                Quality == SearchTextProjectionQuality.Exact
+                    ? source.Replace("(https://needle.example)", "", StringComparison.Ordinal)
+                    : source,
+                Quality)).ToArray());
+        }
+    }
+
     private sealed class PausedProfileProvider(
         IAgentRunProfileProvider inner, TaskCompletionSource entered, Task release) : IAgentRunProfileProvider
     {
@@ -306,6 +323,180 @@ public sealed class FrontendApiIntegrationTests
             Assert.Equal(row.GetProperty("id").GetString(), location.GetProperty("entryId").GetString());
         }
     }
+
+    [Fact(Timeout = 60_000)]
+    public async Task HistorySearchEnumeratesAndLocatesRepeatedMessageOccurrences()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = budget.Token;
+        await using var harness = await StartHostAsync(token);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var runId = await harness.SubmitTurnAsync(sessionId, "needle needle", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        var first = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&limit=1", token);
+        var firstHit = Assert.Single(first.GetProperty("hits").EnumerateArray());
+        Assert.Equal("needle", firstHit.GetProperty("query").GetString());
+        Assert.Equal(0, firstHit.GetProperty("occurrence").GetInt32());
+        Assert.Equal(2, firstHit.GetProperty("occurrenceCount").GetInt32());
+        var messageIndex = firstHit.GetProperty("messageIndex").GetInt32();
+        var cursor = Assert.IsType<string>(first.GetProperty("cursor").GetString());
+
+        var second = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&limit=1&cursor={Uri.EscapeDataString(cursor)}", token);
+        var secondHit = Assert.Single(second.GetProperty("hits").EnumerateArray());
+        Assert.Equal(messageIndex, secondHit.GetProperty("messageIndex").GetInt32());
+        Assert.Equal(1, secondHit.GetProperty("occurrence").GetInt32());
+        Assert.Equal(2, secondHit.GetProperty("occurrenceCount").GetInt32());
+        var secondCursor = Assert.IsType<string>(second.GetProperty("cursor").GetString());
+        var last = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&limit=1&cursor={Uri.EscapeDataString(secondCursor)}", token);
+        Assert.Empty(last.GetProperty("hits").EnumerateArray());
+        Assert.True(!last.TryGetProperty("cursor", out var nextCursor) ||
+            nextCursor.ValueKind == JsonValueKind.Null);
+
+        var location = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/view/locate?runId={runId}&messageIndex={messageIndex}&q=needle&occurrence=1&occurrences=2",
+            token);
+        Assert.True(location.GetProperty("available").GetBoolean());
+        Assert.Equal("needle", location.GetProperty("query").GetString());
+        Assert.Equal(1, location.GetProperty("occurrence").GetInt32());
+        Assert.Equal(2, location.GetProperty("occurrenceCount").GetInt32());
+        var page = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/view/entries", token);
+        var input = Assert.Single(page.GetProperty("entries").EnumerateArray(),
+            entry => entry.GetProperty("kind").GetString() == "input");
+        Assert.Equal(input.GetProperty("id").GetString(), location.GetProperty("entryId").GetString());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task HistorySearchProjectsRenderedMarkdownInlineFormatting()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = budget.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+            answer: "**wo**rld Hello **world** 你**好**世界\n\nmatrix[row][column]\n\n[Linux][Windows]\n\n    **literal**\n    [label](https://example.com)");
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var runId = await harness.SubmitTurnAsync(sessionId, "question", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        foreach (var (query, expected) in new[]
+                 {
+                     ("world", 2), ("Hello world", 1), ("你好世界", 1), ("column", 1),
+                     ("[Linux][Windows]", 1), ("literal", 1), ("https://example.com", 1)
+                 })
+        {
+            var search = await harness.Client.GetFromJsonAsync<JsonElement>(
+                $"{path}/search?q={Uri.EscapeDataString(query)}", token);
+            var hits = search.GetProperty("hits").EnumerateArray().ToArray();
+            Assert.Equal(expected, hits.Length);
+            for (var index = 0; index < hits.Length; index++)
+            {
+                Assert.Equal(query, hits[index].GetProperty("query").GetString());
+                Assert.Equal(index, hits[index].GetProperty("occurrence").GetInt32());
+                Assert.Equal(expected, hits[index].GetProperty("occurrenceCount").GetInt32());
+            }
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task HistorySearchMarksProjectionFallbackIncomplete()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = budget.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+            answer: "---\nfoo: [\n---\n\nbody needle");
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var runId = await harness.SubmitTurnAsync(sessionId, "question", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        var search = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/search?q=needle", token);
+        Assert.True(search.GetProperty("incomplete").GetBoolean());
+        var hit = Assert.Single(search.GetProperty("hits").EnumerateArray());
+        Assert.Equal("needle", hit.GetProperty("query").GetString());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task HistorySearchIncompleteCoversOnlyVisitedMessages()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = budget.Token;
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+            answer: "---\nfoo: [\n---\n\nbody needle");
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var runId = await harness.SubmitTurnAsync(sessionId,
+            string.Join(" ", Enumerable.Repeat("needle", 20)), token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        var first = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/search?q=needle", token);
+        Assert.False(first.TryGetProperty("incomplete", out var firstIncomplete) &&
+            firstIncomplete.GetBoolean());
+        Assert.Equal(16, first.GetProperty("hits").GetArrayLength());
+        var cursor = Assert.IsType<string>(first.GetProperty("cursor").GetString());
+        var second = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&cursor={Uri.EscapeDataString(cursor)}", token);
+        Assert.True(second.GetProperty("incomplete").GetBoolean());
+        Assert.Equal(5, second.GetProperty("hits").GetArrayLength());
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task HistorySearchPinsMatchModeAcrossSameMessagePages()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = budget.Token;
+        var projector = new SwitchingProjector();
+        var provider = new GatedModelProvider(ModelApiFlavor.ChatCompletions, ProviderGateMode.Scripted,
+            answer: string.Concat(Enumerable.Repeat("[needle](https://needle.example)\n\n", 20)));
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false,
+            configureBuilder: builder => builder.Services.Replace(
+                ServiceDescriptor.Singleton<ISearchTextProjector>(projector)));
+        var sessionId = await harness.GetSessionIdAsync(token);
+        var path = $"/v1/agent/sessions/{sessionId}";
+        var runId = await harness.SubmitTurnAsync(sessionId, "question", token);
+        await harness.WaitForTurnCommittedAsync(sessionId, token, runId);
+
+        var first = await harness.Client.GetFromJsonAsync<JsonElement>($"{path}/search?q=needle", token);
+        Assert.True(first.GetProperty("incomplete").GetBoolean());
+        Assert.Equal(Enumerable.Range(0, 16), Occurrences(first));
+        var cursor = Assert.IsType<string>(first.GetProperty("cursor").GetString());
+
+        projector.Quality = SearchTextProjectionQuality.Exact;
+        var second = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&cursor={Uri.EscapeDataString(cursor)}", token);
+        Assert.True(second.GetProperty("incomplete").GetBoolean());
+        Assert.Equal(Enumerable.Range(16, 16), Occurrences(second));
+        var next = Assert.IsType<string>(second.GetProperty("cursor").GetString());
+
+        var third = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle&cursor={Uri.EscapeDataString(next)}", token);
+        Assert.True(third.GetProperty("incomplete").GetBoolean());
+        Assert.Equal(Enumerable.Range(32, 8), Occurrences(third));
+        Assert.False(third.TryGetProperty("cursor", out var end) && end.ValueKind != JsonValueKind.Null);
+
+        var projected = await harness.Client.GetFromJsonAsync<JsonElement>(
+            $"{path}/search?q=needle", token);
+        Assert.Equal(Enumerable.Range(0, 16), Occurrences(projected));
+        var projectedCursor = Assert.IsType<string>(projected.GetProperty("cursor").GetString());
+        projector.Quality = SearchTextProjectionQuality.Unavailable;
+        using var expired = await harness.Client.GetAsync(
+            $"{path}/search?q=needle&cursor={Uri.EscapeDataString(projectedCursor)}", token);
+        Assert.Equal(HttpStatusCode.Conflict, expired.StatusCode);
+    }
+
+    private static IEnumerable<int> Occurrences(JsonElement page) =>
+        page.GetProperty("hits").EnumerateArray().Select(hit => hit.GetProperty("occurrence").GetInt32());
 
     [Fact(Timeout = 60_000)]
     public async Task RetainedHistoryRejectsTamperedAndSupersededCursors()

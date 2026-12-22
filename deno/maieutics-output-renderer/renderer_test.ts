@@ -3,6 +3,8 @@ import { assert, assertEquals, assertRejects, assertStringIncludes } from "@std/
 import { createOutputRenderer, OutputRenderingError } from "./mod.ts";
 import { TemplateInputError } from "./template.ts";
 import { MaximumSourceCharacters } from "./renderer.ts";
+import MarkdownIt from "markdown-it";
+import { projectSearchTextInline } from "./searchText.ts";
 
 Deno.test("SSR preserves content structure and scopes heading references per document", async () => {
   using renderer = await createOutputRenderer();
@@ -1022,4 +1024,45 @@ Deno.test("late ClientOnly templates retain the sealed setup identity and compil
   );
   assertEquals(passive.vue, undefined);
   assertStringIncludes(passive.html, "&lt;ClientOnly&gt;");
+});
+
+Deno.test("search text projects rendered Markdown tokens without reparsing markup as visible text", async () => {
+  using renderer = await createOutputRenderer();
+  const cases: [string, string][] = [
+    ["Hello **world**", "Hello world"],
+    ["`**x**`", "**x**"],
+    ["[label](https://example.com)", "label"],
+    ["matrix[row][column]", "matrix[row][column]"],
+    ["[Linux][Windows]", "[Linux][Windows]"],
+    ["[label][ref]\n\n[ref]: https://example.com", "label"],
+    [
+      "    **literal**\n    [label](https://example.com)",
+      "**literal**\n[label](https://example.com)",
+    ],
+    ["| x | y |\n| - | - |\n| c | d |", "x\ny\nc\nd"],
+    ["&amp; \\*", "& *"],
+    ["![alt](https://example.com/image.png)", ""],
+    ["---\ntitle: test\n---\nbody", "body"],
+    ["---\ntitle: Quarterly Report\n---\n\n# {{ $frontmatter.title }}", "Quarterly Report"],
+    ["---\nfoo: bar\nhello", "foo: bar\nhello"],
+  ];
+  for (const [source, expected] of cases) {
+    assertEquals(await renderer.projectSearchText(source), expected, source);
+  }
+});
+
+Deno.test("search text uses inline token parsing and handles large token streams iteratively", async () => {
+  const markdown = new MarkdownIt({ html: false });
+  assertEquals(
+    projectSearchTextInline(markdown, "**wo**rld &amp; [x](https://example.com)"),
+    "world & x",
+  );
+  using renderer = await createOutputRenderer();
+  const nested = "- ".repeat(40) + "needle";
+  assertEquals(await renderer.projectSearchText(nested), "needle");
+  const large = "paragraph\n\n".repeat(2000) + "needle";
+  assertEquals(
+    await renderer.projectSearchText(large),
+    Array(2000).fill("paragraph").join("\n") + "\nneedle",
+  );
 });

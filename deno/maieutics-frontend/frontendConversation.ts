@@ -95,17 +95,24 @@ export interface HistoryLocation {
   entryId?: string;
   ordinal?: number;
   revision?: string;
+  query?: string;
+  occurrence?: number;
+  occurrenceCount?: number;
 }
 export interface HistoryHit {
   runId: string;
   messageIndex: number;
   role: string;
   excerpt: string;
+  query: string;
+  occurrence: number;
+  occurrenceCount: number;
 }
 export interface HistorySearchPage {
   coverage: "durable" | "retained";
   hits: HistoryHit[];
   cursor?: string;
+  incomplete?: boolean;
 }
 export interface HistoryPage {
   coverage: "durable" | "retained";

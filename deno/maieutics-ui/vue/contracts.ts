@@ -1,5 +1,10 @@
 import type { ConversationEntry, TextContent } from "../core/types.ts";
 import type {
+  HistoryHit,
+  HistoryLocation,
+  HistorySearchPage,
+} from "../../maieutics-frontend/frontendConversation.ts";
+import type {
   CommandCompletion,
   InputContext,
   PromptChoice,
@@ -24,6 +29,18 @@ export interface ConversationHost {
   /** Appends a continuation turn after the interrupted run. */
   continueTurn?(runId: string): void;
   mountBlock?(element: HTMLElement): ConversationBlockSurface;
+  /** Committed-history find support; hosts without it do not expose the find surface. */
+  find?: {
+    search(
+      query: string,
+      cursor: string | undefined,
+      signal: AbortSignal,
+    ): Promise<HistorySearchPage>;
+    locate(hit: HistoryHit, signal: AbortSignal): Promise<HistoryLocation>;
+    state?(value: { open: boolean; blocked: boolean }): void;
+    hostShortcuts?: boolean;
+    highlightStylesheetUrl?: string;
+  };
 }
 /** The draft snapshot remains provisional until the host confirms acceptance. */
 export interface ConversationSubmission {
@@ -63,6 +80,12 @@ export interface ConversationAnchorRestoration {
   readonly ordinal: number;
   readonly entryId?: string;
   readonly offset: number;
+}
+
+/** Host-routed find commands preserve active-panel and keyboard-binding ownership. */
+export interface ConversationFindRequest {
+  readonly sequence: number;
+  readonly kind: "open" | "next" | "previous" | "close";
 }
 
 export type UiButtonVariant = "default" | "primary" | "ghost" | "danger" | "composer";

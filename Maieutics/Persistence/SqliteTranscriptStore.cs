@@ -22,7 +22,7 @@ internal sealed record StoredTurnUsage(AgentModelIdentity? Model, AgentTurnUsage
 /// </summary>
 internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedReportStore, IDisposable
 {
-    private const int CurrentSchemaVersion = 13;
+    private const int CurrentSchemaVersion = 14;
     private const string ChildReportSchema = """
         CREATE TABLE IF NOT EXISTS turn_child_reports (
             session_id TEXT NOT NULL,
@@ -399,10 +399,13 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             command.CommandText = """
                 INSERT INTO sessions(
                     id, created_at, last_activity_at, turn_count, title, preview, workspace_root,
-                    parent_session_id, fork_point_seq, title_manual, title_mode, title_source, title_initial)
-                VALUES($id, $now, $now, 0, $title, NULL, $workspace, $parent, $forkPoint, $manual, $mode,
+                    parent_session_id, fork_point_seq, title_manual, title_mode, title_source, title_initial,
+                    workspace_id, workspace_label)
+                SELECT $id, $now, $now, 0, $title, NULL, $workspace, $parent, $forkPoint, $manual, $mode,
                     CASE WHEN $manual = 1 THEN 'manual' ELSE 'derived' END,
-                    CASE WHEN $manual = 1 THEN 'settled' ELSE 'eligible' END);
+                    CASE WHEN $manual = 1 THEN 'settled' ELSE 'eligible' END,
+                    workspace_id, workspace_label
+                FROM sessions WHERE id = $parent;
                 """;
             command.Parameters.AddWithValue("$id", forkId.Value.ToString("N"));
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
@@ -414,6 +417,46 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             command.Parameters.AddWithValue("$mode", (object?)titleMode ?? DBNull.Value);
             command.ExecuteNonQuery();
             transaction.Commit();
+        }
+    }
+
+    /// <summary>Associates an unassociated session row with an editor workspace, creating a
+    /// zero-turn row when the live session has not persisted yet. An existing association is
+    /// never replaced.</summary>
+    internal bool AssignWorkspace(AgentSessionId sessionId, string workspaceId, string workspaceLabel)
+    {
+        var id = sessionId.Value.ToString("N");
+        using var reservation = Reserve();
+        lock (_gate)
+        {
+            using var lease = Enter();
+            using var transaction = _connection.BeginTransaction();
+            using var ensure = _connection.CreateCommand();
+            ensure.Transaction = transaction;
+            ensure.CommandText = """
+                INSERT INTO sessions(id, created_at, last_activity_at, turn_count, workspace_root)
+                VALUES($id, $now, $now, 0, $workspace)
+                ON CONFLICT(id) DO NOTHING;
+                """;
+            ensure.Parameters.AddWithValue("$id", id);
+            ensure.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            ensure.Parameters.AddWithValue("$workspace", (object?)_workspaceRootAccessor?.Invoke() ?? DBNull.Value);
+            ensure.ExecuteNonQuery();
+
+            using var update = _connection.CreateCommand();
+            update.Transaction = transaction;
+            update.CommandText = """
+                UPDATE sessions
+                SET workspace_id = $workspaceId, workspace_label = $workspaceLabel
+                WHERE id = $id AND deleted_at IS NULL
+                    AND (workspace_id IS NULL OR workspace_id = '');
+                """;
+            update.Parameters.AddWithValue("$id", id);
+            update.Parameters.AddWithValue("$workspaceId", workspaceId);
+            update.Parameters.AddWithValue("$workspaceLabel", workspaceLabel);
+            var changed = update.ExecuteNonQuery() == 1;
+            transaction.Commit();
+            return changed;
         }
     }
 
@@ -827,7 +870,7 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
             using var query = _connection.CreateCommand();
             query.CommandText = """
                 SELECT id, created_at, last_activity_at, turn_count, title, preview, workspace_root,
-                       parent_session_id, fork_point_seq, archived, pinned
+                       parent_session_id, fork_point_seq, archived, pinned, workspace_id, workspace_label
                 FROM sessions
                 WHERE deleted_at IS NULL
                 ORDER BY pinned DESC, last_activity_at DESC;
@@ -849,7 +892,9 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                         : new AgentSessionId(Guid.ParseExact(reader.GetString(7), "N")),
                     reader.IsDBNull(8) ? null : reader.GetInt32(8),
                     reader.GetInt64(9) != 0,
-                    reader.GetInt64(10) != 0));
+                    reader.GetInt64(10) != 0,
+                    reader.IsDBNull(11) ? null : reader.GetString(11),
+                    reader.IsDBNull(12) ? null : reader.GetString(12)));
             }
 
             return sessions;
@@ -1116,6 +1161,23 @@ internal sealed class SqliteTranscriptStore : IAgentTranscriptStore, IDetachedRe
                 script += """
                     ALTER TABLE turns ADD COLUMN summary_coverage TEXT;
                     """;
+            }
+
+            if (current < 14)
+            {
+                var sessionColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using (var columns = _connection.CreateCommand())
+                {
+                    columns.Transaction = transaction;
+                    columns.CommandText = "PRAGMA table_info(sessions);";
+                    using var reader = columns.ExecuteReader();
+                    while (reader.Read()) sessionColumns.Add(reader.GetString(1));
+                }
+                if (!sessionColumns.Contains("workspace_id"))
+                    script += "ALTER TABLE sessions ADD COLUMN workspace_id TEXT;\n";
+                if (!sessionColumns.Contains("workspace_label"))
+                    script += "ALTER TABLE sessions ADD COLUMN workspace_label TEXT;\n";
+                script += "CREATE INDEX IF NOT EXISTS sessions_by_workspace ON sessions(workspace_id);\n";
             }
 
             script += ChildReportSchema;

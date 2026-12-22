@@ -10,6 +10,8 @@ export interface SessionsSnapshotItem {
   pinned?: boolean;
   archived?: boolean;
   workspaceRoot?: string;
+  workspaceId?: string;
+  workspaceLabel?: string;
 }
 
 export interface SessionsSnapshotGroup {
@@ -22,6 +24,9 @@ export interface SessionsSnapshotGroup {
 
 export interface SessionsSnapshot {
   workspaceRoot?: string;
+  workspaceId?: string;
+  workspaceLabel?: string;
+  workspaceOwnershipSupported: boolean;
   currentOnly: boolean;
   /** Whether archived sessions are included in this snapshot. */
   includeArchived: boolean;
@@ -58,6 +63,7 @@ export type SessionsMethod =
   | "pin"
   | "archive"
   | "delete"
+  | "assignWorkspace"
   | "mountFolder";
 
 export interface SessionsRequest {
@@ -83,6 +89,7 @@ const allowedMethods = new Set<SessionsMethod>([
   "pin",
   "archive",
   "delete",
+  "assignWorkspace",
   "mountFolder",
 ]);
 
@@ -94,6 +101,7 @@ const sessionScopedMethods = new Set<SessionsMethod>([
   "pin",
   "archive",
   "delete",
+  "assignWorkspace",
 ]);
 
 /** Validate a message posted from the sessions sidebar webview against the active generation. */

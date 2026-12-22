@@ -4,9 +4,9 @@
  * module decides what the hierarchy looks like.
  *
  * Display-name fallback chain: title → preview (one line, truncated) → id
- * prefix. Workspace grouping sorts the current workspace first and expanded,
- * then other workspaces by most recent activity, with the "without workspace"
- * group last.
+ * prefix. Workspace grouping sorts the current editor workspace first and
+ * expanded, then other workspaces by most recent activity, with unassociated
+ * sessions last.
  */
 
 /** The subset of the wire's StoredSession the grouping needs. */
@@ -17,6 +17,10 @@ export interface SessionLike {
   title?: string;
   preview?: string;
   workspaceRoot?: string;
+  /** Optional editor workspace identity recorded when the session was created. */
+  workspaceId?: string;
+  /** Display label recorded with the editor workspace identity. */
+  workspaceLabel?: string;
   /** The session this one forked from; absent for root sessions. */
   parentSessionId?: string;
   /** How many of the parent's turns the fork keeps; absent for roots. */
@@ -27,8 +31,7 @@ export interface SessionLike {
   pinned?: boolean;
 }
 
-/** One collapsible workspace group; `key: null` is the "Without workspace"
- * group (old rows carry no root). */
+/** One collapsible workspace group; `key: null` is the "Unassigned" group. */
 export interface SessionGroup {
   key: string | null;
   label: string;
@@ -72,6 +75,15 @@ export function matchesWorkspace(
   if (sessionRoot === undefined) return false;
   return normalizeRoot(sessionRoot, caseInsensitive) ===
     normalizeRoot(currentRoot, caseInsensitive);
+}
+
+/** Whether a session's editor workspace identity matches the current workspace. */
+export function matchesWorkspaceIdentity(
+  sessionWorkspaceId: string | undefined,
+  currentWorkspaceId: string | undefined,
+): boolean {
+  return sessionWorkspaceId !== undefined && currentWorkspaceId !== undefined &&
+    sessionWorkspaceId === currentWorkspaceId;
 }
 
 function byRecency(a: SessionLike, b: SessionLike): number {
@@ -118,25 +130,26 @@ export function orderWithLineage(sessions: SessionLike[]): SessionLike[] {
 }
 
 /**
- * Groups stored sessions for the tree. Groups order: the current workspace,
- * other workspaces by their most recent session, and the null-root group last.
- * Sessions inside a group are most recent first. With `currentOnly`, only the
- * current group survives (an empty list when the current root matches nothing).
+ * Groups stored sessions for the tree. Groups order: the current editor
+ * workspace, other workspaces by their most recent session, and unassociated
+ * sessions last. Sessions inside a group are most recent first. With
+ * `currentOnly`, only the current workspace group survives (an empty list when
+ * the current workspace matches nothing).
  */
 export function groupSessions(
   sessions: SessionLike[],
-  currentRoot: string | undefined,
-  caseInsensitive: boolean,
+  currentWorkspaceId: string | undefined,
   currentOnly = false,
 ): SessionGroup[] {
   const groups = new Map<string, SessionGroup>();
   for (const session of sessions) {
-    const key = session.workspaceRoot ?? null;
+    const key = session.workspaceId?.trim() || null;
     let group = groups.get(key ?? "\u0000null");
     if (group === undefined) {
+      const recordedLabel = session.workspaceLabel?.trim();
       group = {
         key,
-        label: key === null ? "Without workspace" : workspaceGroupLabel(key),
+        label: key === null ? "Unassigned" : recordedLabel || "Workspace",
         current: false,
         sessions: [],
       };
@@ -148,8 +161,7 @@ export function groupSessions(
   const all = [...groups.values()];
   for (const group of all) {
     group.sessions = orderWithLineage(group.sessions);
-    group.current = currentRoot !== undefined && group.key !== null &&
-      matchesWorkspace(group.key, currentRoot, caseInsensitive);
+    group.current = matchesWorkspaceIdentity(group.key ?? undefined, currentWorkspaceId);
   }
 
   const current = all.filter((group) => group.current);

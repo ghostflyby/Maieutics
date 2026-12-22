@@ -36,7 +36,11 @@ internal sealed record FrontendCapabilities(
     FrontendContextCapability? Context = null,
     FrontendMemoryCapability? Memory = null,
     FrontendTerminalCapability? Terminal = null,
-    FrontendProvidersCapability? Providers = null);
+    FrontendProvidersCapability? Providers = null,
+    FrontendWorkspaceOwnershipCapability? WorkspaceOwnership = null);
+
+/// <summary>Advertises optional editor workspace ownership on sessions.</summary>
+internal sealed record FrontendWorkspaceOwnershipCapability(int Version);
 
 /// <summary>Advertises the provider and profile configuration management endpoints.</summary>
 internal sealed record FrontendProvidersCapability(int Version);
@@ -475,7 +479,9 @@ internal sealed record FrontendSessionInfo(
     [property: JsonPropertyName("pinned")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     bool Pinned = false,
-    [property: JsonPropertyName("plan")] FrontendPlanState? Plan = null);
+    [property: JsonPropertyName("plan")] FrontendPlanState? Plan = null,
+    [property: JsonPropertyName("workspaceId")] string? WorkspaceId = null,
+    [property: JsonPropertyName("workspaceLabel")] string? WorkspaceLabel = null);
 
 internal sealed record FrontendSessionProfileRequest([property: JsonRequired] string? ProfileId);
 internal sealed record FrontendSessionProfile(
@@ -504,7 +510,15 @@ internal sealed record FrontendStoredSession(
     bool Archived = false,
     [property: JsonPropertyName("pinned")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    bool Pinned = false);
+    bool Pinned = false,
+    [property: JsonPropertyName("workspaceId")] string? WorkspaceId = null,
+    [property: JsonPropertyName("workspaceLabel")] string? WorkspaceLabel = null);
+
+/// <summary>Editor workspace identity and display label supplied on session creation or
+/// explicit unassigned-session assignment.</summary>
+internal sealed record FrontendSessionWorkspaceRequest(
+    [property: JsonPropertyName("workspaceId")] string? WorkspaceId = null,
+    [property: JsonPropertyName("workspaceLabel")] string? WorkspaceLabel = null);
 
 /// <summary>Mounts one external directory as a managed project link.</summary>
 internal sealed record FrontendProjectMountRequest(
@@ -1073,6 +1087,7 @@ internal sealed record FrontendPromptList(
 [JsonSerializable(typeof(FrontendTranscriptTurn))]
 [JsonSerializable(typeof(FrontendStoredSession))]
 [JsonSerializable(typeof(FrontendStoredSession[]))]
+[JsonSerializable(typeof(FrontendSessionWorkspaceRequest))]
 [JsonSerializable(typeof(FrontendSessionArchiveRequest))]
 [JsonSerializable(typeof(FrontendSessionPinRequest))]
 [JsonSerializable(typeof(FrontendSessionDeleteResponse))]

@@ -174,7 +174,15 @@ prevent commands or conversation turns from using the kernel. Identical warnings
 Failed projects are retried on later client access or folder changes; successfully registered
 projects are not repeated. Connection shutdown still cancels pending registration.
 
-The session tree's current-workspace filter uses the root reported by the kernel. Remote and virtual
+The session tree's current-workspace filter uses the editor workspace identity recorded when a
+session is created: the saved workspace-file URI, a single folder URI, or the sorted distinct set of
+an untitled multi-root window's folder URIs. Credentials are omitted and path casing follows the
+extension host platform. The kernel's fixed Agent home remains separate metadata and never defines
+session ownership. Sessions without an association, including sessions created by older clients,
+appear under **All workspaces → Unassigned**. **Maieutics: Assign Session to Current Workspace**
+explicitly associates an unassigned session without claiming sessions that already belong to another
+workspace; forks inherit their source's association. Kernels without the `workspaceOwnership`
+capability keep the scope unavailable instead of guessing from mounted paths. Remote and virtual
 folders stay on the IDE filesystem plane; they are not passed off as local disk projects. Closing an
 editor folder or disconnecting leaves persisted links intact; use `%workspace close <name>` to
 retire one explicitly. Opening a project in VS Code does not create `projects/`, `scratch/` or

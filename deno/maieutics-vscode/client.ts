@@ -6,6 +6,7 @@ import { openCommSocket } from "../maieutics-output-client/commTransport.ts";
 import { readRenderedMarkdown, RenderStyles } from "../maieutics-output-client/renderProtocol.ts";
 import { readRenderDiagnostics } from "./protocol.ts";
 import type { ViewContent, ViewFrame, ViewPage } from "./conversationProtocol.ts";
+import type { WorkspaceAssociation } from "./workspaceIdentity.ts";
 import type {
   CommandCompletion,
   PromptChoice,
@@ -304,8 +305,27 @@ export class FrontendClient {
     );
   }
 
-  async newSession(signal?: AbortSignal): Promise<SessionInfo> {
-    return await this.post("/v1/agent/sessions", undefined, signal);
+  async newSession(
+    signal?: AbortSignal,
+    workspace?: WorkspaceAssociation,
+  ): Promise<SessionInfo> {
+    const body = workspace === undefined
+      ? undefined
+      : { workspaceId: workspace.id, workspaceLabel: workspace.label };
+    return await this.post("/v1/agent/sessions", body, signal);
+  }
+
+  /** Assigns an unassociated session to the current editor workspace. */
+  async assignWorkspace(
+    sessionId: string,
+    workspace: WorkspaceAssociation,
+    signal?: AbortSignal,
+  ): Promise<SessionInfo> {
+    return await this.post(
+      `/v1/agent/sessions/${sessionId}/workspace`,
+      { workspaceId: workspace.id, workspaceLabel: workspace.label },
+      signal,
+    );
   }
 
   async resumeSession(sessionId: string, signal?: AbortSignal): Promise<SessionInfo> {

@@ -3283,6 +3283,100 @@ public sealed class FrontendApiIntegrationTests
         }
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task WorkspaceOwnershipIsRecordedOnceListedAndInheritedByForks()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+            TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var provider = new GatedModelProvider(
+            ModelApiFlavor.ChatCompletions,
+            ProviderGateMode.Scripted,
+            answer: Answer);
+        await using var harness = await FrontendHarness.StartAsync(token, provider, hanging: false);
+
+        using (var capabilitiesResponse = await harness.Client.GetAsync("/v1/agent/capabilities", token))
+        {
+            capabilitiesResponse.EnsureSuccessStatusCode();
+            var capabilities = await capabilitiesResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.Equal(1, capabilities.GetProperty("workspaceOwnership").GetProperty("version").GetInt32());
+        }
+
+        using var legacyResponse = await harness.Client.PostAsync("/v1/agent/sessions", null, token);
+        legacyResponse.EnsureSuccessStatusCode();
+        var legacy = await legacyResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+        var legacyId = legacy.GetProperty("id").GetString();
+        Assert.False(legacy.TryGetProperty("workspaceId", out _));
+        using (var renameLegacy = await harness.Client.PostAsJsonAsync(
+            $"/v1/agent/sessions/{legacyId}/rename",
+            new { title = "Legacy unassigned" },
+            token))
+        {
+            renameLegacy.EnsureSuccessStatusCode();
+        }
+
+        using var createdResponse = await harness.Client.PostAsJsonAsync(
+            "/v1/agent/sessions",
+            new { workspaceId = "file:///repos/alpha", workspaceLabel = "Alpha" },
+            token);
+        createdResponse.EnsureSuccessStatusCode();
+        var created = await createdResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+        var createdId = created.GetProperty("id").GetString();
+        Assert.Equal("file:///repos/alpha", created.GetProperty("workspaceId").GetString());
+        Assert.Equal("Alpha", created.GetProperty("workspaceLabel").GetString());
+
+        var listed = await harness.Client.GetFromJsonAsync<JsonElement>(
+            "/v1/agent/sessions?includeArchived=1",
+            token);
+        var rows = listed.EnumerateArray().ToArray();
+        Assert.Contains(rows, row => row.GetProperty("id").GetString() == createdId &&
+            row.GetProperty("workspaceId").GetString() == "file:///repos/alpha" &&
+            row.GetProperty("workspaceLabel").GetString() == "Alpha");
+        Assert.Contains(rows, row => row.GetProperty("id").GetString() == legacyId &&
+            !row.TryGetProperty("workspaceId", out _));
+
+        using var invalidCreate = await harness.Client.PostAsJsonAsync(
+            "/v1/agent/sessions",
+            new { workspaceId = "file:///repos/alpha" },
+            token);
+        Assert.Equal(HttpStatusCode.BadRequest, invalidCreate.StatusCode);
+
+        using var forkResponse = await harness.Client.PostAsJsonAsync(
+            $"/v1/agent/sessions/{createdId}/fork",
+            new { seq = 0 },
+            token);
+        forkResponse.EnsureSuccessStatusCode();
+        var fork = await forkResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+        var forkId = fork.GetProperty("id").GetString();
+        using (var forkInfoResponse = await harness.Client.GetAsync(
+            $"/v1/agent/sessions/{forkId}",
+            token))
+        {
+            forkInfoResponse.EnsureSuccessStatusCode();
+            var forkInfo = await forkInfoResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.Equal("file:///repos/alpha", forkInfo.GetProperty("workspaceId").GetString());
+            Assert.Equal("Alpha", forkInfo.GetProperty("workspaceLabel").GetString());
+        }
+
+        using var assignResponse = await harness.Client.PostAsJsonAsync(
+            $"/v1/agent/sessions/{legacyId}/workspace",
+            new { workspaceId = "file:///repos/alpha", workspaceLabel = "Alpha" },
+            token);
+        assignResponse.EnsureSuccessStatusCode();
+        var assigned = await assignResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+        Assert.Equal("file:///repos/alpha", assigned.GetProperty("workspaceId").GetString());
+        Assert.Equal("Alpha", assigned.GetProperty("workspaceLabel").GetString());
+
+        using var reassignedResponse = await harness.Client.PostAsJsonAsync(
+            $"/v1/agent/sessions/{legacyId}/workspace",
+            new { workspaceId = "file:///repos/beta", workspaceLabel = "Beta" },
+            token);
+        Assert.Equal(HttpStatusCode.Conflict, reassignedResponse.StatusCode);
+        var reassigned = await reassignedResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+        Assert.Equal("workspace_already_assigned", reassigned.GetProperty("code").GetString());
+    }
+
     /// <summary>The harness points at a loopback endpoint, and an unknown endpoint is assumed to
     /// host nothing, so a test that needs a hosted capability declares it explicitly here.</summary>
     private static string DeclareEndpointCapability(string body, Uri endpoint, string capability)

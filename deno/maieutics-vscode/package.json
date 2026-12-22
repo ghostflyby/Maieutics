@@ -50,6 +50,7 @@
     "onCommand:maieutics.pinSession",
     "onCommand:maieutics.archiveSession",
     "onCommand:maieutics.deleteSession",
+    "onCommand:maieutics.assignSessionWorkspace",
     "onCommand:maieutics.refreshModelDiscovery",
     "onCommand:maieutics.manageModelProbes",
     "onCommand:maieutics.manageProviders",
@@ -314,6 +315,12 @@
         "icon": "$(trash)"
       },
       {
+        "command": "maieutics.assignSessionWorkspace",
+        "title": "Assign Session to Current Workspace",
+        "category": "Maieutics",
+        "icon": "$(folder)"
+      },
+      {
         "command": "maieutics.refreshModelDiscovery",
         "title": "Refresh Model Discovery",
         "category": "Maieutics",
@@ -497,6 +504,11 @@
         {
           "command": "maieutics.deleteSession",
           "group": "3_delete@1",
+          "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
+        },
+        {
+          "command": "maieutics.assignSessionWorkspace",
+          "group": "1_session@6",
           "when": "webviewId == 'maieutics.sessions' && webviewSection == 'session'"
         }
       ]

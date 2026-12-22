@@ -87,6 +87,7 @@ export interface SessionExplorerItem {
   readonly branch?: boolean;
   readonly pinned?: boolean;
   readonly archived?: boolean;
+  readonly workspaceId?: string;
   readonly context?: string;
 }
 

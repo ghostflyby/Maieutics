@@ -40,6 +40,9 @@ const collapsed = ref<ReadonlySet<string>>(new Set(explicitCollapsed));
 
 const state = reactive<SessionsSnapshot>({
   workspaceRoot: undefined,
+  workspaceId: undefined,
+  workspaceLabel: undefined,
+  workspaceOwnershipSupported: true,
   currentOnly: false,
   includeArchived: false,
   loading: true,
@@ -107,6 +110,7 @@ const app = createApp({
       onPin: (id: string) => send("pin", id),
       onArchive: (id: string) => send("archive", id),
       onDelete: (id: string) => send("delete", id),
+      onAssignWorkspace: (id: string) => send("assignWorkspace", id),
     }),
 });
 app.mount(appRoot);
@@ -118,6 +122,9 @@ globalThis.addEventListener("message", (event: MessageEvent<SessionsViewEvent>) 
     message.event !== "snapshot"
   ) return;
   state.workspaceRoot = message.state.workspaceRoot;
+  state.workspaceId = message.state.workspaceId;
+  state.workspaceLabel = message.state.workspaceLabel;
+  state.workspaceOwnershipSupported = message.state.workspaceOwnershipSupported;
   state.currentOnly = message.state.currentOnly;
   state.includeArchived = message.state.includeArchived;
   state.loading = message.state.loading;

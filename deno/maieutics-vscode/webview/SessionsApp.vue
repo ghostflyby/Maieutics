@@ -28,18 +28,24 @@ const props = defineProps<{
   onPin: (id: string) => void;
   onArchive: (id: string) => void;
   onDelete: (id: string) => void;
+  onAssignWorkspace: (id: string) => void;
 }>();
 
 const openMenuId = ref<string | null>(null);
 const menuItems = (item: SessionExplorerItem): ActionMenuItem[] => [
   { id: "pin", label: item.pinned ? "Unpin session" : "Pin session", icon: "pin" },
   { id: "archive", label: item.archived ? "Unarchive session" : "Archive session", icon: "archive" },
+  ...(!item.workspaceId && props.state.workspaceId &&
+      props.state.workspaceOwnershipSupported !== false
+    ? [{ id: "assignWorkspace", label: "Assign to current workspace", icon: "folder" as const }]
+    : []),
   { id: "delete", label: "Delete session", icon: "trash" },
 ];
 const handleMenuAction = (item: SessionExplorerItem, actionId: string) => {
   if (actionId === "pin") props.onPin(item.id);
   else if (actionId === "archive") props.onArchive(item.id);
   else if (actionId === "delete") props.onDelete(item.id);
+  else if (actionId === "assignWorkspace") props.onAssignWorkspace(item.id);
 };
 
 const needle = computed(() => props.filter.trim().toLowerCase());
@@ -73,6 +79,7 @@ const groups = computed<SessionExplorerGroup[]>(() => {
       branch: item.branch,
       pinned: item.pinned,
       archived: item.archived,
+      workspaceId: item.workspaceId,
       context: JSON.stringify({
         webviewSection: "session",
         sessionId: item.id,
@@ -136,9 +143,14 @@ const handleSelect = (item: SessionExplorerItem) => {
     @toggle-group="handleToggleGroup"
   >
     <template #toolbar>
+      <div
+        v-if="state.workspaceId && state.workspaceOwnershipSupported === false"
+        class="vscode-sidebar-note"
+        role="note"
+      >Workspace scope unavailable in this kernel version.</div>
       <div class="vscode-sidebar-filters">
         <UiButton
-          v-if="state.workspaceRoot"
+          v-if="state.workspaceId && state.workspaceOwnershipSupported !== false"
           variant="composer"
           icon="filter"
           class="vscode-filter-pill"

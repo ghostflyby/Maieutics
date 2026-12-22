@@ -26,6 +26,7 @@ import { FrontendError, type TaskListEntry, type Transcript } from "./protocol.t
 import { SessionSynchronizer } from "./sessionSync.ts";
 import { sessionLabel, type SessionLike } from "./sessionGroups.ts";
 import { MaieuticsSessionsViewProvider, type SidebarEnvironment } from "./sessionsView.ts";
+import { editorWorkspaceAssociation, type WorkspaceAssociation } from "./workspaceIdentity.ts";
 import { shortTaskId, taskDetailText, taskPicks, TasksEmptyHint } from "./taskPicks.ts";
 import { type PluginPick, pluginPicks, PluginsEmptyHint } from "./pluginPicks.ts";
 import { showMemoryInspector } from "./memoryInspector.ts";
@@ -69,10 +70,25 @@ let providersPanel: ProvidersPanel | undefined;
 let sessionSynchronizer: SessionSynchronizer | undefined;
 let refreshSessionsView: (() => void) | undefined;
 const treeEnvironment: SidebarEnvironment = {
+  workspaceOwnershipSupported: true,
   caseInsensitive: false,
   currentOnly: false,
   includeArchived: false,
 };
+
+function caseInsensitivePaths(): boolean {
+  return platform() === "win32" || platform() === "darwin";
+}
+
+function currentWorkspaceAssociation(): WorkspaceAssociation | undefined {
+  return editorWorkspaceAssociation(vscode.workspace, caseInsensitivePaths());
+}
+
+function refreshEditorWorkspace(): void {
+  const workspace = currentWorkspaceAssociation();
+  treeEnvironment.workspaceId = workspace?.id;
+  treeEnvironment.workspaceLabel = workspace?.label;
+}
 
 export function activate(context: vscode.ExtensionContext): void {
   const quickInputs = new QuickInputCoordinator();
@@ -189,6 +205,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   treeEnvironment.currentOnly = context.workspaceState.get(CurrentOnlyStateKey, false);
   treeEnvironment.includeArchived = context.workspaceState.get(ArchivedStateKey, false);
+  refreshEditorWorkspace();
   // Reflect the persisted filter in `when` clauses from the start.
   void vscode.commands.executeCommand(
     "setContext",
@@ -225,6 +242,8 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
+    refreshEditorWorkspace();
+    treeProvider.refreshFromCache();
     refreshConnectionStatusBar();
     // Registration work is serialized and owned by the connection; folder changes
     // do not start an otherwise-unused kernel or close persisted project links.
@@ -250,7 +269,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("maieutics.newSession", async () => {
       const client = await clientOf();
-      const session = await client.newSession();
+      const session = await client.newSession(undefined, currentWorkspaceAssociation());
       treeProvider.refresh();
       conversations?.open(session.id);
     }),
@@ -940,6 +959,73 @@ export function activate(context: vscode.ExtensionContext): void {
       },
     ),
     vscode.commands.registerCommand(
+      "maieutics.assignSessionWorkspace",
+      async (argument?: CommandArgument) => {
+        const client = await clientOf();
+        const capabilities = await client.capabilities();
+        if (capabilities.workspaceOwnership?.version !== 1) {
+          await vscode.window.showWarningMessage(
+            "Maieutics: workspace ownership requires a newer kernel.",
+          );
+          return;
+        }
+        const workspace = currentWorkspaceAssociation();
+        if (workspace === undefined) {
+          await vscode.window.showWarningMessage(
+            "Maieutics: open a workspace folder or saved workspace to assign a session.",
+          );
+          return;
+        }
+        let sessionId = unwrapSessionRef(argument);
+        let label: string | undefined;
+        if (sessionId === undefined) {
+          const unassigned = (await client.listSessions()).filter((session) =>
+            !session.workspaceId
+          );
+          if (unassigned.length === 0) {
+            await vscode.window.showInformationMessage(
+              "Maieutics: no unassociated sessions are available.",
+            );
+            return;
+          }
+          const picked = await quickInputs.pick(
+            unassigned.map((session) => ({
+              label: sessionLabel(session),
+              description: pickDescription(session),
+              session,
+            })),
+            {
+              title: "Assign session to current workspace",
+              placeHolder: "Select an unassociated session",
+            },
+          );
+          if (picked === undefined) return;
+          sessionId = picked.session.id;
+          label = sessionLabel(picked.session);
+        }
+        try {
+          const updated = await client.assignWorkspace(sessionId, workspace);
+          treeProvider.refresh();
+          await vscode.window.showInformationMessage(
+            `Maieutics: assigned ${
+              label ?? sessionLabel({
+                id: updated.id,
+                turns: updated.turns,
+                title: updated.title,
+                lastActivityAt: "",
+              })
+            } to ${workspace.label}.`,
+          );
+        } catch (error) {
+          if (!(error instanceof DOMException && error.name === "AbortError")) {
+            void vscode.window.showErrorMessage(
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        }
+      },
+    ),
+    vscode.commands.registerCommand(
       "maieutics.deleteSession",
       async (argument?: CommandArgument) => {
         const client = await clientOf();
@@ -1354,10 +1440,8 @@ async function pickSession(
 }
 
 function pickDescription(session: SessionLike): string {
-  const root = session.workspaceRoot === undefined
-    ? "no workspace"
-    : session.workspaceRoot.split(/[\\/]/).pop();
-  return `${session.turns} turn(s) · ${root} · last active ${session.lastActivityAt}`;
+  const workspace = session.workspaceLabel ?? "Unassigned";
+  return `${session.turns} turn(s) · ${workspace} · last active ${session.lastActivityAt}`;
 }
 
 /** Refreshes the descriptor cache and re-lists every mounted lens. Content
@@ -1718,6 +1802,8 @@ async function openConnection(cancellation: AbortSignal): Promise<Connection> {
   try {
     const capabilities = await handle.capabilities(signal);
     treeEnvironment.workspaceRoot = capabilities.workspaceRoot;
+    treeEnvironment.workspaceOwnershipSupported = capabilities.workspaceOwnership?.version === 1;
+    refreshSessionsView?.();
     output?.appendLine(`Connected to ${sanitizeDiagnostic(handle.client.baseUrl)}.`);
     return handle;
   } catch (error) {

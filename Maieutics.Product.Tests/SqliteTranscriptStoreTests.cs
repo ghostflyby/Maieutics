@@ -59,6 +59,40 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Single(transcript.Turns);
     }
 
+    [Fact]
+    public void WorkspaceOwnershipIsWriteOnceAndInheritedByForks()
+    {
+        var root = AgentSessionId.Create();
+        var fork = AgentSessionId.Create();
+        var legacy = AgentSessionId.Create();
+        using (var store = new SqliteTranscriptStore(_databasePath))
+        {
+            store.AssignWorkspace(legacy, "file:///alpha", "Alpha");
+            store.SetTitle(legacy, "legacy unassigned");
+            Assert.False(store.AssignWorkspace(legacy, "file:///beta", "Beta"));
+            Assert.True(store.AssignWorkspace(root, "file:///alpha", "Alpha"));
+            store.SetTitle(root, "assigned root");
+            store.CreateForkSession(fork, root, forkPointSeq: 0, title: "branch");
+            Assert.False(store.AssignWorkspace(fork, "file:///beta", "Beta"));
+        }
+
+        using var reopened = new SqliteTranscriptStore(_databasePath);
+        var sessions = reopened.ListSessions().ToDictionary(session => session.Id);
+        Assert.Equal("file:///alpha", sessions[root].WorkspaceId);
+        Assert.Equal("Alpha", sessions[root].WorkspaceLabel);
+        Assert.Equal("file:///alpha", sessions[fork].WorkspaceId);
+        Assert.Equal("Alpha", sessions[fork].WorkspaceLabel);
+        Assert.Equal("file:///alpha", sessions[legacy].WorkspaceId);
+        Assert.Equal("Alpha", sessions[legacy].WorkspaceLabel);
+
+        var missing = AgentSessionId.Create();
+        Assert.True(reopened.AssignWorkspace(missing, "file:///beta", "Beta"));
+        var created = Assert.Single(reopened.ListSessions(), session => session.Id == missing);
+        Assert.Equal("file:///beta", created.WorkspaceId);
+        Assert.Equal("Beta", created.WorkspaceLabel);
+        Assert.Equal(0, created.TurnCount);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task RetainedChildReportsSurviveReopenAndFollowTheForkBoundary()
     {
@@ -346,7 +380,7 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         check.Open();
         using var version = check.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(13, Convert.ToInt32(version.ExecuteScalar()));
+        Assert.Equal(14, Convert.ToInt32(version.ExecuteScalar()));
     }
 
     [Theory]
@@ -415,6 +449,8 @@ public sealed class SqliteTranscriptStoreTests : IAsyncDisposable
         Assert.Equal("v3 title", descriptor.Title);
         Assert.True(store.GetTitleState(sessionId).Manual);
         Assert.Equal("/repos/v3", descriptor.WorkspaceRoot);
+        Assert.Null(descriptor.WorkspaceId);
+        Assert.Null(descriptor.WorkspaceLabel);
         Assert.Null(descriptor.ParentSessionId);
         Assert.Null(descriptor.ForkPointSeq);
     }

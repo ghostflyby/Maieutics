@@ -48,6 +48,8 @@ export interface Capabilities {
     assistantVersion?: number;
     progressiveVersion?: number;
   };
+  /** Optional editor workspace ownership on session creation and listing. */
+  workspaceOwnership?: { version: number };
 }
 
 export interface SessionProfile {
@@ -109,6 +111,9 @@ export interface SessionInfo {
   pinned?: boolean;
   /** The model's current task checklist, absent before it plans. */
   plan?: PlanState;
+  /** The editor workspace association recorded at creation, absent when unassociated. */
+  workspaceId?: string;
+  workspaceLabel?: string;
 }
 
 export interface StoredSession {
@@ -134,6 +139,9 @@ export interface StoredSession {
   archived?: boolean;
   /** The user pinned this session to the top of the session list. */
   pinned?: boolean;
+  /** The editor workspace association recorded at creation, absent when unassociated. */
+  workspaceId?: string;
+  workspaceLabel?: string;
 }
 
 export interface TranscriptMessagePart {

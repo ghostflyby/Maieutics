@@ -2,11 +2,7 @@
 
 import { assert, assertEquals, assertNotEquals } from "@std/assert";
 import { createHash } from "node:crypto";
-import {
-  canonicalWorkspaceUri,
-  editorWorkspaceAssociation,
-  type WorkspaceUriLike,
-} from "./workspaceIdentity.ts";
+import { editorWorkspaceAssociation, type WorkspaceUriLike } from "./workspaceIdentity.ts";
 
 function uri(
   scheme: string,
@@ -17,31 +13,33 @@ function uri(
   return { scheme, authority, path, ...extra };
 }
 
-Deno.test("canonical workspace URIs omit credentials and normalize provider casing", () => {
+Deno.test("workspace identities omit credentials and normalize provider casing", () => {
   assertEquals(
-    canonicalWorkspaceUri(uri("FILE", "user:secret@DIEGO.local", "/Users/Dev/Repo"), true),
+    editorWorkspaceAssociation({
+      workspaceFolders: [{
+        uri: uri("FILE", "user:secret@DIEGO.local", "/Users/Dev/Repo"),
+      }],
+    }, true)?.id,
     "file://diego.local/users/dev/repo",
   );
   assertEquals(
-    canonicalWorkspaceUri(uri("file", "", "/Users/Dev/Repo"), false),
+    editorWorkspaceAssociation({
+      workspaceFolders: [{ uri: uri("file", "", "/Users/Dev/Repo") }],
+    }, false)?.id,
     "file:///Users/Dev/Repo",
   );
   assertEquals(
-    canonicalWorkspaceUri(
-      uri("vscode-remote", "SSH-Remote+Build", "/home/Dev/repo", { query: "q=1" }),
-      false,
-    ),
-    "vscode-remote://ssh-remote+build/home/Dev/repo?q=1",
-  );
-  assertEquals(
-    canonicalWorkspaceUri(
-      uri("vscode-remote", "SSH-Remote+Build", "/home/Dev/repo"),
-      true,
-    ),
+    editorWorkspaceAssociation({
+      workspaceFolders: [{
+        uri: uri("vscode-remote", "SSH-Remote+Build", "/home/Dev/repo"),
+      }],
+    }, true)?.id,
     "vscode-remote://ssh-remote+build/home/Dev/repo",
   );
   assertEquals(
-    canonicalWorkspaceUri(uri("provider", "Server", "/projects/Foo"), true),
+    editorWorkspaceAssociation({
+      workspaceFolders: [{ uri: uri("provider", "Server", "/projects/Foo") }],
+    }, true)?.id,
     "provider://server/projects/Foo",
   );
 });
@@ -96,7 +94,10 @@ Deno.test("untitled multi-root sets sort distinct folders and change with member
     workspaceFolders: [{ uri: alpha }, { uri: beta }],
   }, false);
   const expected = createHash("sha256").update(
-    JSON.stringify(["file:///repos/Alpha", "file:///repos/Beta"]),
+    JSON.stringify([
+      JSON.stringify(["file", "", "/repos/Alpha", "", ""]),
+      JSON.stringify(["file", "", "/repos/Beta", "", ""]),
+    ]),
     "utf8",
   ).digest("hex");
   assertEquals(association?.id, `workspace-set-sha256:${expected}`);
@@ -111,49 +112,88 @@ Deno.test("untitled multi-root sets sort distinct folders and change with member
   assertEquals(changed?.id, "file:///repos/Alpha");
 });
 
-Deno.test("sensitive URI query and fragment data is replaced by an irreversible digest", () => {
-  const first = editorWorkspaceAssociation({
-    workspaceFolders: [{
-      uri: uri("provider", "server", "/tenant/repo", {
-        query: "access_token=top-secret",
-        fragment: "credential=also-secret",
-      }),
-    }],
-  }, false);
-  const differentQuery = editorWorkspaceAssociation({
-    workspaceFolders: [{
-      uri: uri("provider", "server", "/tenant/repo", {
-        query: "access_token=another-secret",
-        fragment: "credential=also-secret",
-      }),
-    }],
-  }, false);
-  const differentFragment = editorWorkspaceAssociation({
-    workspaceFolders: [{
-      uri: uri("provider", "server", "/tenant/repo", {
-        query: "access_token=top-secret",
-        fragment: "credential=different-secret",
-      }),
-    }],
-  }, false);
-  assert(first?.id.startsWith("workspace-sha256:"));
-  assertEquals(first?.id.length, 81);
-  assert(!first?.id.includes("secret"));
-  assert(!first?.id.includes("token"));
-  assert(!first?.id.includes("credential"));
-  assertEquals(
-    first?.id,
+Deno.test("credential rotation preserves workspace identity while resource parameters distinguish it", () => {
+  const association = (query?: string, fragment?: string) =>
     editorWorkspaceAssociation({
       workspaceFolders: [{
-        uri: uri("provider", "server", "/tenant/repo", {
-          query: "access_token=top-secret",
-          fragment: "credential=also-secret",
-        }),
+        uri: uri("provider", "server", "/tenant/repo", { query, fragment }),
       }],
+    }, false);
+  const oldToken = association(
+    "access_token=top-secret&branch=dev",
+    "section=main&credential=also-secret",
+  );
+  const newToken = association(
+    "access_token=new-secret&branch=dev",
+    "section=main&credential=other-secret",
+  );
+  const reordered = association(
+    "branch=dev&access_token=third-secret",
+    "credential=fourth-secret&section=main",
+  );
+  const noCredentials = association("branch=dev", "section=main");
+  assert(oldToken?.id.startsWith("workspace-sha256:"));
+  assertEquals(oldToken?.id.length, 81);
+  assert(!oldToken?.id.includes("secret"));
+  assert(!oldToken?.id.includes("token"));
+  assert(!oldToken?.id.includes("credential"));
+  assertEquals(oldToken?.id, newToken?.id);
+  assertEquals(oldToken?.id, reordered?.id);
+  assertEquals(oldToken?.id, noCredentials?.id);
+
+  const differentBranch = association(
+    "access_token=top-secret&branch=prod",
+    "section=main&credential=also-secret",
+  );
+  const differentSection = association(
+    "access_token=top-secret&branch=dev",
+    "section=docs&credential=also-secret",
+  );
+  assertNotEquals(oldToken?.id, differentBranch?.id);
+  assertNotEquals(oldToken?.id, differentSection?.id);
+
+  const credentialOnly = association("access_token=top-secret");
+  const plain = association();
+  assert(!credentialOnly?.id.includes("secret"));
+  assertEquals(credentialOnly?.id, plain?.id);
+  assertEquals(plain?.id, "provider://server/tenant/repo");
+});
+
+Deno.test("structured URI serialization keeps field boundaries unambiguous", () => {
+  const left = editorWorkspaceAssociation({
+    workspaceFolders: [{
+      uri: uri("provider", "server", "/repo", {
+        query: "branch=dev",
+        fragment: "main",
+      }),
+    }],
+  }, false);
+  const right = editorWorkspaceAssociation({
+    workspaceFolders: [{
+      uri: uri("provider", "server", "/repo?branch=dev", { fragment: "main" }),
+    }],
+  }, false);
+  assertNotEquals(left?.id, right?.id);
+});
+
+Deno.test("overlong single-folder and saved-workspace identities fall back to a digest", () => {
+  const longPath = `/repos/${"x".repeat(2100)}`;
+  const folder = editorWorkspaceAssociation({
+    workspaceFolders: [{ uri: uri("file", "", longPath) }],
+  }, false);
+  assert(folder?.id.startsWith("workspace-sha256:"));
+  assertEquals(folder?.id.length, 81);
+  const saved = editorWorkspaceAssociation({
+    workspaceFile: uri("file", "", `${longPath}.code-workspace`),
+  }, false);
+  assert(saved?.id.startsWith("workspace-sha256:"));
+  assertEquals(saved?.id.length, 81);
+  assertNotEquals(
+    saved?.id,
+    editorWorkspaceAssociation({
+      workspaceFile: uri("file", "", `${longPath}y.code-workspace`),
     }, false)?.id,
   );
-  assertNotEquals(first?.id, differentQuery?.id);
-  assertNotEquals(first?.id, differentFragment?.id);
 });
 
 Deno.test("unknown providers keep case-sensitive paths even on case-insensitive hosts", () => {

@@ -50,37 +50,139 @@ function digestIdentity(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-/**
- * Serializes one workspace URI for identity comparison. Scheme and authority use their
- * case-insensitive spelling, authority userinfo is omitted, and only the local file provider
- * folds paths on case-insensitive hosts. Query and fragment stay in this preimage only so
- * callers can hash them; do not persist the return value directly.
- */
-export function canonicalWorkspaceUri(
+const MaxWorkspaceIdentityLength = 2048;
+
+const credentialParameterNames = new Set([
+  "auth",
+  "authorization",
+  "code",
+  "credential",
+  "credentials",
+  "expires",
+  "expiry",
+  "key",
+  "nonce",
+  "password",
+  "passwd",
+  "pwd",
+  "secret",
+  "session",
+  "sessionid",
+  "sig",
+  "signature",
+  "state",
+  "ticket",
+  "token",
+]);
+
+const credentialParameterSegments = new Set([
+  "auth",
+  "authorization",
+  "credential",
+  "credentials",
+  "key",
+  "nonce",
+  "password",
+  "passwd",
+  "pwd",
+  "secret",
+  "session",
+  "sessionid",
+  "sig",
+  "signature",
+  "ticket",
+  "token",
+]);
+
+function isCredentialParameter(name: string): boolean {
+  const normalized = name.toLowerCase();
+  if (
+    normalized.startsWith("x-amz-") || normalized.startsWith("x-goog-") ||
+    normalized.startsWith("x-ms-") || normalized.startsWith("expires") ||
+    normalized.startsWith("expiry") || normalized.startsWith("issued")
+  ) return true;
+  if (credentialParameterNames.has(normalized)) return true;
+  const segments = normalized.split(/[^a-z0-9]+/).filter(Boolean);
+  return segments.some((segment) =>
+    credentialParameterSegments.has(segment) ||
+    segment.endsWith("token") ||
+    segment.endsWith("secret") ||
+    segment.endsWith("password") ||
+    segment.endsWith("signature") ||
+    segment.endsWith("credential") ||
+    segment.endsWith("session") ||
+    segment.endsWith("apikey")
+  );
+}
+
+function compareStrings(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function canonicalParameters(value: string | undefined, fragment: boolean): string {
+  if (!value) return "";
+  if (fragment && !value.includes("=") && !value.includes("&")) return value;
+  const parameters = [...new URLSearchParams(value)]
+    .filter(([name]) => !isCredentialParameter(name))
+    .sort(([leftName, leftValue], [rightName, rightValue]) =>
+      compareStrings(leftName, rightName) || compareStrings(leftValue, rightValue)
+    );
+  const canonical = new URLSearchParams();
+  for (const [name, parameterValue] of parameters) canonical.append(name, parameterValue);
+  return canonical.toString();
+}
+
+type CanonicalWorkspaceUri = [
+  scheme: string,
+  authority: string,
+  path: string,
+  query: string,
+  fragment: string,
+];
+
+function canonicalUriFields(
   uri: WorkspaceUriLike,
   caseInsensitivePaths: boolean,
-): string {
+): CanonicalWorkspaceUri {
   const scheme = uri.scheme.toLowerCase();
   let authority = uri.authority;
   const credentials = authority.lastIndexOf("@");
   if (credentials >= 0) authority = authority.slice(credentials + 1);
   authority = authority.toLowerCase();
   const path = scheme === "file" && caseInsensitivePaths ? uri.path.toLowerCase() : uri.path;
+  return [
+    scheme,
+    authority,
+    path,
+    canonicalParameters(uri.query, false),
+    canonicalParameters(uri.fragment, true),
+  ];
+}
+
+function readableWorkspaceUri(
+  [scheme, authority, path]: CanonicalWorkspaceUri,
+): string {
   let result = `${scheme}:`;
-  if (authority.length > 0) result += `//${authority}`;
-  else if (path.startsWith("/")) result += "//";
+  if (authority.length > 0) {
+    result += `//${authority}`;
+    if (path.length > 0 && !path.startsWith("/")) result += "/";
+  } else if (path.startsWith("/")) {
+    result += "//";
+  }
   result += path;
-  if (uri.query) result += `?${uri.query}`;
-  if (uri.fragment) result += `#${uri.fragment}`;
   return result;
 }
 
 function identityForUri(uri: WorkspaceUriLike, caseInsensitivePaths: boolean): string {
-  const canonical = canonicalWorkspaceUri(uri, caseInsensitivePaths);
-  if ((uri.query?.length ?? 0) > 0 || (uri.fragment?.length ?? 0) > 0) {
-    return `workspace-sha256:${digestIdentity(canonical)}`;
+  const fields = canonicalUriFields(uri, caseInsensitivePaths);
+  const readable = readableWorkspaceUri(fields);
+  if (fields[3].length > 0 || fields[4].length > 0) {
+    return `workspace-sha256:${digestIdentity(JSON.stringify(fields))}`;
   }
-  return canonical;
+  if (readable.length > MaxWorkspaceIdentityLength) {
+    return `workspace-sha256:${digestIdentity(JSON.stringify(fields))}`;
+  }
+  return readable;
 }
 
 /**
@@ -119,7 +221,9 @@ export function editorWorkspaceAssociation(
   }
 
   const uris = [
-    ...new Set(folders.map((folder) => canonicalWorkspaceUri(folder.uri, caseInsensitivePaths))),
+    ...new Set(
+      folders.map((folder) => JSON.stringify(canonicalUriFields(folder.uri, caseInsensitivePaths))),
+    ),
   ].sort();
   return {
     id: `workspace-set-sha256:${digestIdentity(JSON.stringify(uris))}`,

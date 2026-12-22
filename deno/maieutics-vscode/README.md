@@ -177,21 +177,23 @@ projects are not repeated. Connection shutdown still cancels pending registratio
 The session tree's current-workspace filter uses the editor workspace identity recorded when a
 session is created: the saved workspace-file URI, a single folder URI, or the sorted distinct set of
 an untitled multi-root window's folder URIs. Credentials are omitted and path casing follows the
-local file provider's platform semantics; other providers preserve path case. URI query/fragment
-data and untitled multi-root folder sets are reduced to fixed-length SHA-256 identities before
-persistence or display. The kernel's fixed Agent home remains separate metadata and never defines
-session ownership. Sessions without an association, including sessions created by older clients,
-appear under **All workspaces → Unassigned**. **Maieutics: Assign Session to Current Workspace**
-explicitly associates an unassigned session without claiming sessions that already belong to another
-workspace; forks inherit their source's association, and deleting the foreground session creates a
-replacement with the deleting client's current workspace association. Kernels without the
-`workspaceOwnership` capability keep the scope and its native title action unavailable instead of
-guessing from mounted paths. Remote and virtual folders stay on the IDE filesystem plane; they are
-not passed off as local disk projects. Closing an editor folder or disconnecting leaves persisted
-links intact; use `%workspace close <name>` to retire one explicitly. Opening a project in VS Code
-does not create `projects/`, `scratch/` or `.maieutics/` inside that project. `%workspace current`
-shows the actual home and registered project links. Task-title metadata uses the same authenticated
-frontend connection; it adds no Deno permission grants.
+local file provider's platform semantics; other providers preserve path case. Known credential
+query/fragment fields are excluded before identity calculation so token rotation keeps the same
+workspace; remaining URI parameters and untitled multi-root folder sets are reduced to fixed-length
+SHA-256 identities before persistence or display. Overlong single-folder and saved workspace
+identities also fall back to the same bounded digest. The kernel's fixed Agent home remains separate
+metadata and never defines session ownership. Sessions without an association, including sessions
+created by older clients, appear under **All workspaces → Unassigned**. **Maieutics: Assign Session
+to Current Workspace** explicitly associates an unassigned session without claiming sessions that
+already belong to another workspace; forks inherit their source's association, and deleting the
+foreground session creates a replacement with the deleting client's current workspace association.
+Kernels without the `workspaceOwnership` capability keep the scope and its native title action
+unavailable instead of guessing from mounted paths. Remote and virtual folders stay on the IDE
+filesystem plane; they are not passed off as local disk projects. Closing an editor folder or
+disconnecting leaves persisted links intact; use `%workspace close <name>` to retire one explicitly.
+Opening a project in VS Code does not create `projects/`, `scratch/` or `.maieutics/` inside that
+project. `%workspace current` shows the actual home and registered project links. Task-title
+metadata uses the same authenticated frontend connection; it adds no Deno permission grants.
 
 The tests use a loopback mock server, temporary bundles, and discovery files. The packaged extension
 connects to the executable over HTTP and WebSocket, and starts it via Node's child process API.

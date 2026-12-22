@@ -18,7 +18,7 @@ import { installCodeGroups } from "./codeGroups.ts";
 import { installContentPlugins } from "./contentPlugins.ts";
 import { installInterpolation, type TemplateEnvironment } from "./interpolation.ts";
 import { captureTemplate, type TemplateContext, type TemplateResult } from "./template.ts";
-import { projectSearchText } from "./searchText.ts";
+import { MaximumSearchTextItemBytes, projectSearchText } from "./searchText.ts";
 
 /** A complete derived presentation, independent of the frontend transport. */
 export interface RenderedOutput {
@@ -393,7 +393,11 @@ export async function createOutputRenderer(): Promise<OutputRenderer> {
           throw new OutputRenderingError("source_too_large");
         }
         const env: Record<string, unknown> = { documentId: "search-text" };
-        return projectSearchText(md, prepareMarkdown(source, env), env);
+        const text = projectSearchText(md, prepareMarkdown(source, env), env);
+        if (new TextEncoder().encode(text).byteLength > MaximumSearchTextItemBytes) {
+          throw new OutputRenderingError("output_too_large");
+        }
+        return text;
       },
       async renderTemplate(documentId, source, context, signal) {
         return await render(documentId, source, signal, {

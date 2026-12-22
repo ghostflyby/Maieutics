@@ -749,6 +749,19 @@ public sealed class FrontendOutputRendererTests
             Assert.Equal(SearchTextProjectionQuality.Exact, item.Quality);
             Assert.Equal(source, item.Text);
         });
+        var pid = harness.OutputRenderer.ProcessId;
+        Assert.NotNull(pid);
+        var nearLimit = "---\nvalue: " + new string('中', 2000) + "\n---\n\n" +
+            string.Concat(Enumerable.Repeat("{{ $frontmatter.value }}", 256));
+        var split = await harness.OutputRenderer.ProjectSearchTextAsync(
+            Enumerable.Repeat(nearLimit, 6).ToArray(), budget.Token);
+        Assert.Equal(6, split.Length);
+        Assert.All(split, item =>
+        {
+            Assert.Equal(SearchTextProjectionQuality.Exact, item.Quality);
+            Assert.Equal(512_000, item.Text.Length);
+        });
+        Assert.Equal(pid, harness.OutputRenderer.ProcessId);
         const string invalid = "---\nfoo: [\n---\nbody";
         var oversized = new string('x', 200_001);
         var mixed = await harness.OutputRenderer.ProjectSearchTextAsync(

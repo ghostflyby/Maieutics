@@ -39,15 +39,23 @@ internal sealed class SearchTextProjector(FrontendOutputRenderer? renderer = nul
         if (renderer is null)
         {
             projected = missing.Select(text => new SearchTextProjection(text,
-                SearchTextProjectionQuality.SourceFallback)).ToArray();
+                SearchTextProjectionQuality.Unavailable)).ToArray();
         }
         else
         {
-            projected = await renderer.ProjectSearchTextAsync(missing, cancellationToken)
-                .ConfigureAwait(false);
-            if (projected.Length != missing.Count)
-                throw new FrontendFailureException("render_unavailable",
-                    "The output renderer returned an incomplete Markdown projection.");
+            try
+            {
+                projected = await renderer.ProjectSearchTextAsync(missing, cancellationToken)
+                    .ConfigureAwait(false);
+                if (projected.Length != missing.Count)
+                    throw new FrontendFailureException("render_unavailable",
+                        "The output renderer returned an incomplete Markdown projection.");
+            }
+            catch (FrontendFailureException)
+            {
+                projected = missing.Select(text => new SearchTextProjection(text,
+                    SearchTextProjectionQuality.Unavailable)).ToArray();
+            }
         }
         for (var index = 0; index < missing.Count; index++)
         {

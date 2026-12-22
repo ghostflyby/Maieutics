@@ -212,6 +212,7 @@
   "search": "Search",
   "storedHistory": "Stored history",
   "retainedHistory": "Retained history",
+  "searchProjectionIncomplete": "Some messages were searched as source text only.",
   "moreResults": "More results",
   "firstTurnOptional": "First turn (optional)",
   "numberOfTurnsOptional": "Number of turns (optional)",

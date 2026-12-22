@@ -2,6 +2,9 @@
 import type MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
 
+export const MaximumSearchTextItemBytes = 2 * 1024 * 1024;
+export const MaximumSearchTextResponseBytes = 8 * 1024 * 1024;
+
 const inlineTextTokens = new Set([
   "text",
   "text_special",

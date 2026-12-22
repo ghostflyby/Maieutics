@@ -60,6 +60,7 @@ import {
   exportHistory,
   type HistoryReader,
   locateHit,
+  mergeHistorySearchPage,
   readSearch,
 } from "../maieutics-frontend/frontendHistory.ts";
 
@@ -1851,10 +1852,7 @@ export class BrowserApplication {
         const page = await readSearch(read, sessionId, query, signal, cursor);
         signal.throwIfAborted();
         panel.capturedQuery = query;
-        panel.results = {
-          ...page,
-          hits: cursor ? [...(panel.results?.hits ?? []), ...page.hits].slice(-128) : page.hits,
-        };
+        panel.results = mergeHistorySearchPage(panel.results, page, 128);
       });
     const reveal = (hit: HistoryHit) =>
       this.historyRequest(panel, async (read, signal) => {

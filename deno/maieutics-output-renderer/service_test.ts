@@ -125,6 +125,24 @@ Deno.test("internal search text endpoint projects a validated Markdown batch", a
     text: "---\nfoo: [\n---\nbody",
     reason: "invalid_frontmatter",
   });
+  const expanding = "---\nvalue: " + "中".repeat(4000) + "\n---\n\n" +
+    "{{ $frontmatter.value }}".repeat(256);
+  const projectedFallback = await handle(request({
+    version: 1,
+    sources: ["Hello **world**", expanding],
+  }));
+  assertEquals(projectedFallback.status, 200);
+  const fallbackBody = await projectedFallback.json();
+  assertEquals(fallbackBody.results[0], { kind: "projected", text: "Hello world" });
+  assertEquals(fallbackBody.results[1], {
+    kind: "fallback",
+    text: expanding,
+    reason: "output_too_large",
+  });
+  const nearLimit = "---\nvalue: " + "中".repeat(2000) + "\n---\n\n" +
+    "{{ $frontmatter.value }}".repeat(256);
+  const tooLarge = await handle(request({ version: 1, sources: Array(6).fill(nearLimit) }));
+  assertEquals(tooLarge.status, 413);
   assertEquals(
     (await handle(request({ version: 1, sources: Array(65).fill("x") }))).status,
     400,

@@ -17,6 +17,12 @@ import { type ConversationRevealSource, ConversationViewState } from "../core/ru
 import { FrozenScrollLayout } from "../core/scroll_layout.ts";
 import { ConversationFindHighlights, findTextMatches } from "../core/find.ts";
 import {
+  pointerInScrollableDescendant,
+  rangeInViewport as findRangeInViewport,
+  scrollRangeIntoAncestors,
+  scrollViewportToRange,
+} from "../core/findViewport.ts";
+import {
   ConversationError,
   type ConversationRow,
   type PageLoadProgress,
@@ -224,20 +230,12 @@ const findStatusText = computed(() => {
   if (findStatus.value === "error") return localize(messages.findFailed);
   if (findStatus.value === "empty") {
     return localize(
-      findProjectionIncomplete.value
-        ? messages.findProjectionIncompleteNoMatches
-        : findIncomplete.value
-        ? messages.findIncompleteNoMatches
-        : messages.findNoMatches,
+      findIncomplete.value ? messages.findIncompleteNoMatches : messages.findNoMatches,
     );
   }
   if (findHits.value.length && findIndex.value >= 0) {
     return localize(
-      findProjectionIncomplete.value
-        ? messages.findProjectionIncompleteCount
-        : findIncomplete.value
-        ? messages.findIncompleteCount
-        : messages.findCount,
+      findIncomplete.value ? messages.findIncompleteCount : messages.findCount,
       findIndex.value + 1,
       findHits.value.length,
     );
@@ -245,150 +243,20 @@ const findStatusText = computed(() => {
   return "";
 });
 
-interface ClipRect {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-}
-
-const clipRect = (element: HTMLElement): ClipRect => {
-  const rect = element.getBoundingClientRect();
-  const left = rect.left + element.clientLeft;
-  const top = rect.top + element.clientTop;
-  return { left, top, right: left + element.clientWidth, bottom: top + element.clientHeight };
-};
-
-const isScrollableOverflow = (value: string): boolean =>
-  value === "auto" || value === "scroll" || value === "overlay";
-
-const pointerInScrollableDescendant = (event: MouseEvent): boolean => {
-  const element = viewport.value;
-  for (const node of event.composedPath()) {
-    if (node === element) break;
-    if (node instanceof HTMLElement) {
-      const style = getComputedStyle(node);
-      if (isScrollableOverflow(style.overflowX) || isScrollableOverflow(style.overflowY)) {
-        return true;
-      }
-    }
-  }
-  return false;
-};
-
-const clippingAncestors = (range: Range, stop: HTMLElement): HTMLElement[] => {
-  const ancestors: HTMLElement[] = [];
-  let current: Node | null = range.commonAncestorContainer;
-  while (current && current !== stop) {
-    if (current instanceof HTMLElement) {
-      const style = getComputedStyle(current);
-      if (style.overflowX !== "visible" || style.overflowY !== "visible") ancestors.push(current);
-    }
-    if (current.parentNode) current = current.parentNode;
-    else if (current instanceof ShadowRoot) current = current.host;
-    else break;
-  }
-  return ancestors;
-};
-
-const visibleRangeRect = (range: Range, stop: HTMLElement): DOMRect | undefined => {
-  const rects = Array.from(range.getClientRects()).filter((rect) =>
-    rect.width > 0 || rect.height > 0
-  );
-  if (!rects.length) {
-    const rect = range.getBoundingClientRect();
-    if (rect.width > 0 || rect.height > 0) rects.push(rect);
-  }
-  if (!rects.length) return undefined;
-  const clips = [...clippingAncestors(range, stop).map(clipRect), clipRect(stop)];
-  for (const rect of rects) {
-    if (
-      clips.every((clip) =>
-        rect.right > clip.left && rect.left < clip.right &&
-        rect.bottom > clip.top && rect.top < clip.bottom
-      )
-    ) return rect;
-  }
-  return undefined;
-};
-
-const scrollRangeIntoAncestors = (range: Range, stop: HTMLElement): void => {
-  const margin = 12;
-  for (const ancestor of clippingAncestors(range, stop)) {
-    const style = getComputedStyle(ancestor);
-    const rect = range.getBoundingClientRect();
-    if (!rect.width && !rect.height) return;
-    const clip = clipRect(ancestor);
-    if (isScrollableOverflow(style.overflowX)) {
-      const marginX = Math.min(margin, Math.max(0, (clip.right - clip.left - rect.width) / 2));
-      if (rect.left < clip.left + marginX || rect.right > clip.right - marginX) {
-        const delta = rect.left - clip.left -
-          Math.max(0, (clip.right - clip.left - rect.width) / 2);
-        const next = Math.max(
-          0,
-          Math.min(
-            ancestor.scrollLeft + delta,
-            Math.max(0, ancestor.scrollWidth - ancestor.clientWidth),
-          ),
-        );
-        if (Math.abs(next - ancestor.scrollLeft) >= 1) ancestor.scrollLeft = next;
-      }
-    }
-    if (isScrollableOverflow(style.overflowY)) {
-      const marginY = Math.min(margin, Math.max(0, (clip.bottom - clip.top - rect.height) / 2));
-      if (rect.top < clip.top + marginY || rect.bottom > clip.bottom - marginY) {
-        const delta = rect.top - clip.top -
-          Math.max(0, (clip.bottom - clip.top - rect.height) / 2);
-        const next = Math.max(
-          0,
-          Math.min(
-            ancestor.scrollTop + delta,
-            Math.max(0, ancestor.scrollHeight - ancestor.clientHeight),
-          ),
-        );
-        if (Math.abs(next - ancestor.scrollTop) >= 1) ancestor.scrollTop = next;
-      }
-    }
-  }
-};
-
-const scrollViewportToRange = (range: Range, element: HTMLElement): void => {
-  const rect = range.getBoundingClientRect();
-  if (!rect.width && !rect.height) return;
-  const clip = clipRect(element);
-  const margin = 24;
-  const marginX = Math.min(margin, Math.max(0, (clip.right - clip.left - rect.width) / 2));
-  if (rect.left < clip.left + marginX || rect.right > clip.right - marginX) {
-    const delta = rect.left - clip.left -
-      Math.max(0, (clip.right - clip.left - rect.width) / 2);
-    const next = Math.max(
-      0,
-      Math.min(element.scrollLeft + delta, Math.max(0, element.scrollWidth - element.clientWidth)),
-    );
-    if (Math.abs(next - element.scrollLeft) >= 1) element.scrollLeft = next;
-  }
-  const marginY = Math.min(margin, Math.max(0, (clip.bottom - clip.top - rect.height) / 2));
-  if (rect.top >= clip.top + marginY && rect.bottom <= clip.bottom - marginY) return;
-  const target = element.scrollTop + rect.top - clip.top -
-    Math.max(0, (clip.bottom - clip.top - rect.height) / 2);
-  const clamped = Math.max(0, Math.min(target, element.scrollHeight - element.clientHeight));
-  if (Math.abs(clamped - element.scrollTop) < 1) return;
-  navigation++;
-  programmaticOffset = clamped;
-  element.scrollTop = clamped;
-};
-
 const scrollFindRange = (range: Range): void => {
   const element = viewport.value;
   if (!element) return;
   if (!range.getClientRects().length && !range.getBoundingClientRect().width) return;
   scrollRangeIntoAncestors(range, element);
-  scrollViewportToRange(range, element);
+  scrollViewportToRange(range, element, (scrollTop) => {
+    navigation++;
+    programmaticOffset = scrollTop;
+  });
 };
 
 const rangeInViewport = (range: Range): boolean => {
   const element = viewport.value;
-  return element ? visibleRangeRect(range, element) !== undefined : false;
+  return element ? findRangeInViewport(range, element) : false;
 };
 
 const markFindUserScrolled = (): void => {
@@ -1325,7 +1193,7 @@ const onFocusout = (event: FocusEvent) => {
 
 const onViewportPointerdown = (event: PointerEvent) => {
   const scrollbar = onScrollbar(event);
-  if (scrollbar || pointerInScrollableDescendant(event)) markFindUserScrolled();
+  if (scrollbar || pointerInScrollableDescendant(event, viewport.value)) markFindUserScrolled();
   if (scrollbar) {
     heldPointer = event.pointerId;
     beginScrollGesture();
@@ -1334,7 +1202,7 @@ const onViewportPointerdown = (event: PointerEvent) => {
 
 const onViewportMousedown = (event: MouseEvent) => {
   const scrollbar = onScrollbar(event);
-  if (scrollbar || pointerInScrollableDescendant(event)) markFindUserScrolled();
+  if (scrollbar || pointerInScrollableDescendant(event, viewport.value)) markFindUserScrolled();
   if (scrollbar) {
     heldMouse = true;
     beginScrollGesture();
@@ -1449,6 +1317,9 @@ const measureRow = (element: HTMLElement) => virtual.value.measureElement(elemen
         @click="closeFind(true)"
       ><UiIcon name="close" :size="13" /></button>
       <p v-if="findNotice" class="mui-find-notice" role="status">{{ localize(findNotice) }}</p>
+      <p v-if="findProjectionIncomplete" class="mui-find-notice" data-find-quality role="status">
+        {{ localize(messages.findProjectionIncompleteNotice) }}
+      </p>
     </form>
     <div
       ref="viewport"

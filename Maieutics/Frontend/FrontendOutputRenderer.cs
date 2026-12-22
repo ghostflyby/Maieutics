@@ -45,6 +45,9 @@ internal sealed class FrontendOutputRenderer(
     private const int MaximumProjectionSourceCharacters = 200_000;
     private const int MaximumProjectionBatchCharacters = 500_000;
     private const int MaximumProjectionRequestBytes = 2 * 1024 * 1024 - 4096;
+    private static readonly int ProjectionRequestOverhead = JsonSerializer.SerializeToUtf8Bytes(
+        new FrontendMarkdownProjectionRequest(1, Array.Empty<string>()),
+        FrontendJsonContext.Default.FrontendMarkdownProjectionRequest).Length;
     private static readonly Lazy<(string Version, string Css)> Styles = new(() =>
     {
         using var stream = OpenResource("styles.css");
@@ -278,18 +281,18 @@ internal sealed class FrontendOutputRenderer(
             }
             var batch = new List<string>();
             var characters = 0;
+            var batchBytes = ProjectionRequestOverhead;
             while (index < sources.Count && batch.Count < MaximumProjectionSources)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 source = sources[index];
                 if (source.Length > MaximumProjectionSourceCharacters) break;
                 if (batch.Count > 0 &&
                     characters + source.Length > MaximumProjectionBatchCharacters) break;
+                var additionalBytes = ProjectionSourceBytes(source) + (batch.Count > 0 ? 1 : 0);
+                if (batchBytes + additionalBytes > MaximumProjectionRequestBytes) break;
                 batch.Add(source);
-                if (ProjectionRequestBytes(batch) > MaximumProjectionRequestBytes)
-                {
-                    batch.RemoveAt(batch.Count - 1);
-                    break;
-                }
+                batchBytes += additionalBytes;
                 characters += source.Length;
                 index++;
             }
@@ -307,10 +310,8 @@ internal sealed class FrontendOutputRenderer(
         return results;
     }
 
-    private static int ProjectionRequestBytes(IReadOnlyList<string> sources) =>
-        JsonSerializer.SerializeToUtf8Bytes(
-            new FrontendMarkdownProjectionRequest(1, sources.ToArray()),
-            FrontendJsonContext.Default.FrontendMarkdownProjectionRequest).Length;
+    private static int ProjectionSourceBytes(string source) =>
+        JsonEncodedText.Encode(source, FrontendJsonContext.Default.Options.Encoder).EncodedUtf8Bytes.Length + 2;
 
     private async Task<SearchTextProjection[]> ProjectSearchTextBatchesAsync(IReadOnlyList<string> sources,
         CancellationToken cancellationToken)
@@ -333,8 +334,7 @@ internal sealed class FrontendOutputRenderer(
         if (sources.Count is 0) return [];
         if (sources.Count > MaximumProjectionSources ||
             sources.Any(source => source is null || source.Length > MaximumProjectionSourceCharacters) ||
-            sources.Sum(source => source.Length) > MaximumProjectionBatchCharacters ||
-            ProjectionRequestBytes(sources) > MaximumProjectionRequestBytes)
+            sources.Sum(source => source.Length) > MaximumProjectionBatchCharacters)
             throw new FrontendFailureException("invalid_request", "Invalid Markdown projection request.");
         var lifetime = Admit();
         var entered = false;

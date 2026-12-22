@@ -14,7 +14,7 @@ public sealed class FrontendConversationViewTests
             new FrontendMessagePart("text", Text: "[ref]: https://example.com")
         ]);
         Assert.Equal("[Documentation][ref]\n[ref]: https://example.com",
-            FrontendConversationView.MessageText(message));
+            FrontendTranscriptMapper.MessageText(message));
     }
 
     [Fact]

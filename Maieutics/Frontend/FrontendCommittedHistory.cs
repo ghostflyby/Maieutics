@@ -84,6 +84,13 @@ internal sealed class FrontendCommittedHistory(
             {
                 var message = mapped.Messages[messageIndex];
                 var input = messageIndex == 0 ? mapped.AuthoredInput : null;
+                var messageText = input is null ? FrontendTranscriptMapper.MessageText(message) : "";
+                var projectionIndex = -1;
+                if (input is null && message.Role != "user" && messageText.Length > 0)
+                {
+                    projectionIndex = markdownTexts.Count;
+                    markdownTexts.Add(messageText);
+                }
                 contexts.Add(new SearchContext(
                     mapped.RunId,
                     position.Offset + turnIndex,
@@ -93,24 +100,17 @@ internal sealed class FrontendCommittedHistory(
                     input,
                     turnIndex == 0 && messageIndex == position.MessageIndex
                         ? position.Occurrence
-                        : 0));
-                if (message.Role == "user" || input is not null) continue;
-                var messageText = FrontendConversationView.MessageText(message);
-                if (messageText.Length > 0) markdownTexts.Add(messageText);
+                        : 0,
+                    messageText,
+                    projectionIndex));
             }
         }
         var projected = await _projector.ProjectAsync(markdownTexts, cancellationToken).ConfigureAwait(false);
-        var projections = new Dictionary<string, SearchTextProjection>(StringComparer.Ordinal);
-        for (var index = 0; index < markdownTexts.Count; index++)
-            projections.TryAdd(markdownTexts[index], projected[index]);
         var incomplete = false;
         foreach (var context in contexts)
         {
-            if (context.Message.Role == "user" || context.Input is not null) continue;
-            var messageText = FrontendConversationView.MessageText(context.Message);
-            if (messageText.Length > 0 &&
-                projections.TryGetValue(messageText, out var projection) &&
-                projection.Quality != SearchTextProjectionQuality.Exact)
+            if (context.ProjectionIndex >= 0 &&
+                projected[context.ProjectionIndex].Quality != SearchTextProjectionQuality.Exact)
                 incomplete = true;
         }
         var hits = new List<FrontendHistoryHit>();
@@ -118,7 +118,8 @@ internal sealed class FrontendCommittedHistory(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var matches = FindOccurrences(context.Message, context.Input, query,
-                context.OccurrenceFloor, limit - hits.Count, projections);
+                context.OccurrenceFloor, limit - hits.Count, context.MessageText,
+                context.ProjectionIndex >= 0 ? projected[context.ProjectionIndex] : null);
             foreach (var match in matches.Selected)
             {
                 hits.Add(new(context.RunId, context.MessageIndex, context.Message.Role, match.Excerpt,
@@ -165,7 +166,9 @@ internal sealed class FrontendCommittedHistory(
         int MessageCount,
         FrontendMessage Message,
         FrontendStructuredInput? Input,
-        int OccurrenceFloor);
+        int OccurrenceFloor,
+        string MessageText,
+        int ProjectionIndex);
 
     private FrontendHistorySearchPage SearchPage(FrontendHistoryCursor position, List<FrontendHistoryHit> hits,
         FrontendHistoryCursor next, bool incomplete) => new(position.Durable ? "durable" : "retained",
@@ -173,7 +176,7 @@ internal sealed class FrontendCommittedHistory(
 
     private (int Count, (int Occurrence, string Excerpt)[] Selected) FindOccurrences(
         FrontendMessage message, FrontendStructuredInput? input, string query, int occurrenceFloor,
-        int limit, IReadOnlyDictionary<string, SearchTextProjection> projections)
+        int limit, string messageText, SearchTextProjection? projection)
     {
         var selected = new List<(int Occurrence, string Excerpt)>();
         var count = 0;
@@ -183,14 +186,9 @@ internal sealed class FrontendCommittedHistory(
             return (count, selected.ToArray());
         }
         var markdown = message.Role != "user";
-        var messageText = FrontendConversationView.MessageText(message);
         if (messageText.Length > 0)
         {
-            AddMatches(markdown
-                ? (projections.TryGetValue(messageText, out var projection)
-                    ? projection.Text
-                    : messageText)
-                : messageText);
+            AddMatches(markdown ? projection?.Text ?? messageText : messageText);
         }
         foreach (var part in message.Parts)
         {

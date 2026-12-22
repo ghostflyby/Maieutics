@@ -6,8 +6,9 @@ import {
   HistoryExportCapacityError,
   type HistoryReader,
   MaximumPortableHistoryTurns,
+  mergeHistorySearchPage,
 } from "./frontendHistory.ts";
-import type { HistoryPage } from "./frontendConversation.ts";
+import type { HistoryHit, HistoryPage, HistorySearchPage } from "./frontendConversation.ts";
 import type { TranscriptTurn } from "./frontendProtocol.ts";
 
 const id = "1".repeat(32);
@@ -85,4 +86,36 @@ Deno.test("portable history requires an explicit range when its reader limit wou
     () => exportHistory(read, id, new AbortController().signal),
     HistoryExportCapacityError,
   );
+});
+
+Deno.test("history search pagination preserves projection quality while applying a hit cap", () => {
+  const hit: HistoryHit = {
+    runId: "2".repeat(32),
+    messageIndex: 0,
+    role: "assistant",
+    excerpt: "first",
+    query: "needle",
+    occurrence: 0,
+    occurrenceCount: 2,
+  };
+  const first: HistorySearchPage = {
+    coverage: "durable",
+    hits: [hit],
+    cursor: "next",
+    incomplete: true,
+  };
+  const second: HistorySearchPage = {
+    coverage: "durable",
+    hits: [{ ...hit, occurrence: 1 }],
+    cursor: "next",
+  };
+  const merged = mergeHistorySearchPage(first, second, 1);
+  assertEquals(merged.hits.map((item) => item.occurrence), [1]);
+  assertEquals(merged.incomplete, true);
+  assertEquals(merged.cursor, "next");
+  const complete = mergeHistorySearchPage(undefined, {
+    coverage: "durable",
+    hits: [hit],
+  }, 128);
+  assertEquals(complete.incomplete, false);
 });

@@ -3,6 +3,7 @@ import { captureTemplate, TemplateInputError } from "./template.ts";
 import { timingSafeEqual } from "node:crypto";
 import { type OutputRenderer, OutputRenderingError } from "./mod.ts";
 import { MaximumSourceCharacters } from "./renderer.ts";
+import { MaximumSearchTextItemBytes, MaximumSearchTextResponseBytes } from "./searchText.ts";
 import type { SsrActorAccess } from "./vueSsr.ts";
 import {
   actorErrorFromPayload,
@@ -20,6 +21,7 @@ import {
 } from "../maieutics-plugin-sdk/actor_wire.ts";
 
 export const MaximumRequestBytes = 2 * 1024 * 1024;
+const searchTextEncoder = new TextEncoder();
 
 export interface RendererHostAccess {
   readonly actorBaseUrl: string;
@@ -90,23 +92,39 @@ export function createRenderHandler(
           | { kind: "projected"; text: string }
           | { kind: "fallback"; text: string; reason: string };
         const results: ProjectionResult[] = [];
+        let responseBytes =
+          searchTextEncoder.encode(JSON.stringify({ version: 1, results: [] })).length;
+        const appendResult = (result: ProjectionResult): boolean => {
+          const itemBytes = searchTextEncoder.encode(JSON.stringify(result)).length;
+          const nextBytes = responseBytes + itemBytes + (results.length > 0 ? 1 : 0);
+          if (nextBytes > MaximumSearchTextResponseBytes) return false;
+          results.push(result);
+          responseBytes = nextBytes;
+          return true;
+        };
         for (const source of sources as string[]) {
+          let result: ProjectionResult;
           if (source.length > MaximumSourceCharacters) {
-            results.push({ kind: "fallback", text: source, reason: "source_too_large" });
-            continue;
+            result = { kind: "fallback", text: source, reason: "source_too_large" };
+          } else {
+            try {
+              const text = await renderer.projectSearchText(source, request.signal);
+              result =
+                searchTextEncoder.encode(JSON.stringify({ kind: "projected", text })).length >
+                    MaximumSearchTextItemBytes
+                  ? { kind: "fallback", text: source, reason: "output_too_large" }
+                  : { kind: "projected", text };
+            } catch (error) {
+              request.signal.throwIfAborted();
+              result = {
+                kind: "fallback",
+                text: source,
+                reason: projectionFallbackReason(error),
+              };
+            }
           }
-          try {
-            results.push({
-              kind: "projected",
-              text: await renderer.projectSearchText(source, request.signal),
-            });
-          } catch (error) {
-            request.signal.throwIfAborted();
-            results.push({
-              kind: "fallback",
-              text: source,
-              reason: projectionFallbackReason(error),
-            });
+          if (!appendResult(result)) {
+            return Response.json({ code: "projection_too_large" }, { status: 413 });
           }
         }
         return Response.json({ version: 1, results });

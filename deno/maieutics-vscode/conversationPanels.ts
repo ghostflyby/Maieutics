@@ -1,5 +1,6 @@
 import { pluginApprovalActive, pluginPagePath } from "../maieutics-frontend/pluginPage.ts";
 import {
+  accumulateHistorySearchIncomplete,
   exportHistory,
   HistoryExportCapacityError,
   locateHit,
@@ -1342,6 +1343,7 @@ export class ConversationPanel {
       );
       if (!query) return;
       let cursor: string | undefined;
+      let incomplete = false;
       do {
         const page = await readSearch(
           (path, caller) => client.get(path, caller),
@@ -1350,6 +1352,7 @@ export class ConversationPanel {
           selection,
           cursor,
         );
+        incomplete = accumulateHistorySearchIncomplete(incomplete, page);
         cursor = page.cursor;
         const rows: { label: string; description?: string; hit?: HistoryHit; more?: boolean }[] =
           page
@@ -1360,15 +1363,22 @@ export class ConversationPanel {
             }));
         if (cursor) rows.push({ label: "More results", more: true });
         if (!rows.length) {
-          await vscode.window.showInformationMessage("No matching committed messages.");
+          await vscode.window.showInformationMessage(
+            incomplete
+              ? "No matching committed messages; some messages were searched as source text only."
+              : "No matching committed messages.",
+          );
           return;
         }
+        const title = page.coverage === "durable"
+          ? "Search stored history"
+          : "Search retained history";
         const selected = await ui.pick(
           rows,
           {
-            title: page.coverage === "durable"
-              ? "Search stored history"
-              : "Search retained history",
+            title: incomplete
+              ? `${title} — some messages were searched as source text only`
+              : title,
           },
           undefined,
           { signal: selection },

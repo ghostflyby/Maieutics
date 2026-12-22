@@ -54,9 +54,6 @@ internal sealed class FrontendConversationView(string sessionId)
     internal void Reserve() { lock (_gate) _reservations++; }
     internal void Release() { lock (_gate) _reservations--; }
 
-    internal static string MessageText(FrontendMessage message) =>
-        string.Join("\n", message.Parts.Where(part => part.Kind == "text").Select(part => part.Text));
-
     internal void Seed(FrontendTranscript transcript, IReadOnlyDictionary<string, FrontendBranchTarget>? targets = null)
     {
         lock (_gate)
@@ -66,7 +63,7 @@ internal sealed class FrontendConversationView(string sessionId)
                 {
                     var message = turn.Messages[index];
                     var authored = index == 0 ? turn.AuthoredInput : null;
-                    var text = authored?.Text ?? MessageText(message);
+                    var text = authored?.Text ?? FrontendTranscriptMapper.MessageText(message);
                     // A message carrying only tool activity has no transcript message row: its
                     // tool rows below are the addressable projection, so rendering it here
                     // would duplicate the activity under a second identity.

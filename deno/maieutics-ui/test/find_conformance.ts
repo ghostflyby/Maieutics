@@ -239,10 +239,14 @@ async function checkFindSurface(
             coverage: "durable",
             hits: Array.from({ length: 32 }, (_, index) => hits[index % hits.length]),
             cursor: cursor ?? "more",
+            incomplete: true,
           };
         }
         if (query === "projection-incomplete") {
           return { coverage: "durable", hits: [hits[0]], incomplete: true };
+        }
+        if (query === "projection-empty") {
+          return { coverage: "durable", hits: [], incomplete: true };
         }
         return {
           coverage: "durable",
@@ -509,13 +513,35 @@ async function checkFindSurface(
           "1 of 500+ (more matches exist)",
       "find presented a capped page as a complete count",
     );
+    await waitFor(
+      () =>
+        root.querySelector("[data-find-quality]")?.textContent?.trim() ===
+          "Some messages were searched as source text only.",
+      "find hid projection quality when the result count was also truncated",
+    );
     reopened.value = "projection-incomplete";
     reopened.dispatchEvent(new Event("input", { bubbles: true }));
     await waitFor(
-      () =>
-        root.querySelector(".mui-find-count")?.textContent ===
-          "1 of 1 (some messages were searched as source text only)",
+      () => root.querySelector(".mui-find-count")?.textContent === "1 of 1",
       "find did not mark a projection fallback as incomplete",
+    );
+    await waitFor(
+      () =>
+        root.querySelector("[data-find-quality]")?.textContent?.trim() ===
+          "Some messages were searched as source text only.",
+      "find did not show the projection quality notice",
+    );
+    reopened.value = "projection-empty";
+    reopened.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => root.querySelector(".mui-find-count")?.textContent === "No matches",
+      "find did not preserve the no-match state for a projection fallback",
+    );
+    await waitFor(
+      () =>
+        root.querySelector("[data-find-quality]")?.textContent?.trim() ===
+          "Some messages were searched as source text only.",
+      "find hid projection quality when there were no matches",
     );
     handle.update({ view, host, findRequest: { sequence: 7, kind: "close" } });
     await waitFor(() => !root.querySelector(".mui-find"), "find did not close after error states");

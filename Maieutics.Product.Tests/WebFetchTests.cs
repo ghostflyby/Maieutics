@@ -51,28 +51,28 @@ public sealed class WebFetchTests
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task PrivateAddressIsRejectedBeforeTheTransportRuns()
+    public async Task PrivateAddressIsRejectedBeforeTheInnerHandlerRuns()
     {
         var resolver = new SequenceResolver([IPAddress.Loopback]);
-        var transport = new ScriptedTransport(TextResponse("should not be reached"));
-        using var client = new WebFetchClient(resolver: resolver, transport: transport);
+        var handler = new ScriptedHandler(TextResponse("should not be reached"));
+        using var client = new WebFetchClient(resolver: resolver, innerHandler: handler);
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
             client.FetchAsync(new Uri("https://internal.example/"), null, null,
                 TestContext.Current.CancellationToken));
 
         Assert.Equal("web_fetch_forbidden_address", failure.Code);
-        Assert.Empty(transport.Requests);
+        Assert.Empty(handler.Requests);
     }
 
     [Fact(Timeout = 30_000)]
     public async Task RedirectToPrivateAddressIsRejected()
     {
         var resolver = new SequenceResolver([PublicAddress], [IPAddress.Parse("10.1.2.3")]);
-        var transport = new ScriptedTransport(
+        var handler = new ScriptedHandler(
             RedirectResponse("http://internal.example/secret"),
             TextResponse("secret"));
-        using var client = new WebFetchClient(resolver: resolver, transport: transport);
+        using var client = new WebFetchClient(resolver: resolver, innerHandler: handler);
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
             client.FetchAsync(new Uri("https://public.example/"), null, null,
@@ -80,15 +80,15 @@ public sealed class WebFetchTests
 
         Assert.Equal("web_fetch_forbidden_address", failure.Code);
         Assert.Equal(["public.example", "internal.example"], resolver.Hosts);
-        Assert.Single(transport.Requests);
+        Assert.Single(handler.Requests);
     }
 
     [Fact(Timeout = 30_000)]
     public async Task DnsAnswerChangeOnRedirectIsRejected()
     {
         var resolver = new SequenceResolver([PublicAddress], [IPAddress.Loopback]);
-        var transport = new ScriptedTransport(RedirectResponse("/next"), TextResponse("secret"));
-        using var client = new WebFetchClient(resolver: resolver, transport: transport);
+        var handler = new ScriptedHandler(RedirectResponse("/next"), TextResponse("secret"));
+        using var client = new WebFetchClient(resolver: resolver, innerHandler: handler);
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
             client.FetchAsync(new Uri("https://public.example/start"), null, null,
@@ -96,36 +96,38 @@ public sealed class WebFetchTests
 
         Assert.Equal("web_fetch_forbidden_address", failure.Code);
         Assert.Equal(["public.example", "public.example"], resolver.Hosts);
-        Assert.Single(transport.Requests);
+        Assert.Single(handler.Requests);
     }
 
     [Fact(Timeout = 30_000)]
     public async Task EveryResolvedAddressMustBePublic()
     {
         var resolver = new SequenceResolver([PublicAddress, IPAddress.Loopback]);
-        var transport = new ScriptedTransport(TextResponse("should not be reached"));
-        using var client = new WebFetchClient(resolver: resolver, transport: transport);
+        var handler = new ScriptedHandler(TextResponse("should not be reached"));
+        using var client = new WebFetchClient(resolver: resolver, innerHandler: handler);
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
             client.FetchAsync(new Uri("https://mixed.example/"), null, null,
                 TestContext.Current.CancellationToken));
 
         Assert.Equal("web_fetch_forbidden_address", failure.Code);
-        Assert.Empty(transport.Requests);
+        Assert.Empty(handler.Requests);
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task TransportReceivesTheValidatedAddressWithoutResolvingAgain()
+    public async Task HandlerPinsValidatedAddressesAndHttp11WithoutResolvingAgain()
     {
         var resolver = new SequenceResolver([PublicAddress, SecondPublicAddress]);
-        var transport = new ScriptedTransport(TextResponse("ok"));
-        using var client = new WebFetchClient(resolver: resolver, transport: transport);
+        var handler = new ScriptedHandler(TextResponse("ok"));
+        using var client = new WebFetchClient(resolver: resolver, innerHandler: handler);
 
         await client.FetchAsync(new Uri("https://public.example/"), null, null,
             TestContext.Current.CancellationToken);
 
-        var request = Assert.Single(transport.Requests);
-        Assert.Equal([PublicAddress, SecondPublicAddress], request.Addresses);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal([PublicAddress, SecondPublicAddress], request.PinnedAddresses);
+        Assert.Equal(HttpVersion.Version11, request.Version);
+        Assert.Equal(HttpVersionPolicy.RequestVersionExact, request.VersionPolicy);
         Assert.Equal(["public.example"], resolver.Hosts);
     }
 
@@ -135,42 +137,42 @@ public sealed class WebFetchTests
     [InlineData("https://user:secret@public.example/")]
     public async Task NonHttpOrCredentialedTargetsAreRejected(string url)
     {
-        var transport = new ScriptedTransport(TextResponse("should not be reached"));
-        using var client = new WebFetchClient(resolver: new SequenceResolver([PublicAddress]), transport: transport);
+        var handler = new ScriptedHandler(TextResponse("should not be reached"));
+        using var client = new WebFetchClient(resolver: new SequenceResolver([PublicAddress]), innerHandler: handler);
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
             client.FetchAsync(new Uri(url), null, null, TestContext.Current.CancellationToken));
 
         Assert.Equal("web_fetch_scheme_forbidden", failure.Code);
-        Assert.Empty(transport.Requests);
+        Assert.Empty(handler.Requests);
     }
 
     [Fact(Timeout = 30_000)]
     public async Task RedirectCountIsBounded()
     {
         var resolver = new SequenceResolver([PublicAddress]);
-        var transport = new ScriptedTransport(
+        var handler = new ScriptedHandler(
             RedirectResponse("https://public.example/1"),
             RedirectResponse("https://public.example/2"),
             RedirectResponse("https://public.example/3"),
             TextResponse("never"));
         var options = new WebFetchOptions { MaximumRedirects = 2 };
-        using var client = new WebFetchClient(options, resolver, transport);
+        using var client = new WebFetchClient(options, resolver, handler);
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
             client.FetchAsync(new Uri("https://public.example/"), null, null,
                 TestContext.Current.CancellationToken));
 
         Assert.Equal("web_fetch_too_many_redirects", failure.Code);
-        Assert.Equal(3, transport.Requests.Count);
+        Assert.Equal(3, handler.Requests.Count);
     }
 
     [Fact(Timeout = 30_000)]
     public async Task RedirectWithoutLocationIsATypedFailure()
     {
         var resolver = new SequenceResolver([PublicAddress]);
-        var transport = new ScriptedTransport(new WebFetchTransportResponse(302, null, null, null, [], false));
-        using var client = new WebFetchClient(resolver: resolver, transport: transport);
+        var handler = new ScriptedHandler(RedirectResponse(null));
+        using var client = new WebFetchClient(resolver: resolver, innerHandler: handler);
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
             client.FetchAsync(new Uri("https://public.example/"), null, null,
@@ -183,11 +185,9 @@ public sealed class WebFetchTests
     public async Task OversizedBodyIsTruncatedAtTheByteCeiling()
     {
         var resolver = new SequenceResolver([PublicAddress]);
-        var body = Encoding.UTF8.GetBytes(new string('x', 500));
-        var transport = new ScriptedTransport(
-            new WebFetchTransportResponse(200, null, "text/plain", null, body, false));
+        var handler = new ScriptedHandler(TextResponse(new string('x', 500)));
         var options = new WebFetchOptions { MaximumResponseBytes = 32 };
-        using var client = new WebFetchClient(options, resolver, transport);
+        using var client = new WebFetchClient(options, resolver, handler);
 
         var result = await client.FetchAsync(new Uri("https://public.example/"), null, null,
             TestContext.Current.CancellationToken);
@@ -203,9 +203,8 @@ public sealed class WebFetchTests
     public async Task TextCharacterLimitIsReportedSeparatelyFromBodyBytes()
     {
         var resolver = new SequenceResolver([PublicAddress]);
-        var transport = new ScriptedTransport(new WebFetchTransportResponse(
-            200, null, "text/plain", null, Encoding.UTF8.GetBytes("a long response"), false));
-        using var client = new WebFetchClient(new WebFetchOptions(), resolver, transport);
+        var handler = new ScriptedHandler(TextResponse("a long response"));
+        using var client = new WebFetchClient(new WebFetchOptions(), resolver, handler);
 
         var result = await client.FetchAsync(new Uri("https://public.example/"), null, 5,
             TestContext.Current.CancellationToken);
@@ -216,31 +215,64 @@ public sealed class WebFetchTests
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task TransportSendsGetAndCapsTheDecodedBody()
+    public async Task TypedClientSendsGetWithUserAgentAndCapsTheDecodedBody()
     {
-        string? method = null;
-        string? userAgent = null;
-        using var handler = new StubHandler(request =>
+        var options = new WebFetchOptions
         {
-            method = request.Method.Method;
-            userAgent = request.Headers.UserAgent.ToString();
-            var response = new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent(Encoding.UTF8.GetBytes(new string('x', 100)))
-            };
-            response.Content.Headers.TryAddWithoutValidation("Content-Type", "text/plain");
-            return response;
-        });
-        using var transport = new HttpWebFetchTransport(new WebFetchOptions(), handler);
+            MaximumResponseBytes = 32,
+            UserAgent = "test-agent"
+        };
+        var handler = new ScriptedHandler(TextResponse(new string('x', 100)));
+        using var httpClient = WebFetchClient.CreateHttpClient(
+            options,
+            new SequenceResolver([PublicAddress]),
+            handler);
+        using (var client = new WebFetchClient(httpClient, options))
+        {
+            var result = await client.FetchAsync(
+                new Uri("https://public.example/"),
+                null,
+                null,
+                TestContext.Current.CancellationToken);
 
-        var result = await transport.SendAsync(
-            new WebFetchTransportRequest(new Uri("https://public.example/"), [PublicAddress], 32, "test-agent"),
+            var request = Assert.Single(handler.Requests);
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("test-agent", request.UserAgent);
+            Assert.Equal(32, result.Bytes);
+            Assert.True(result.BodyTruncated);
+        }
+
+        // Disposing the typed client must not dispose a caller-owned HttpClient.
+        using var followUp = await httpClient.GetAsync(
+            new Uri("https://public.example/after-dispose"),
             TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, followUp.StatusCode);
+    }
 
-        Assert.Equal("GET", method);
-        Assert.Equal("test-agent", userAgent);
-        Assert.Equal(32, result.Body.Length);
-        Assert.True(result.BodyTruncated);
+    [Fact(Timeout = 30_000)]
+    public async Task GuardHandlerEnforcesAddressPolicyWhenUsedDirectlyWithHttpClient()
+    {
+        var resolver = new SequenceResolver([IPAddress.Loopback], [PublicAddress]);
+        var inner = new ScriptedHandler(TextResponse("ok"));
+        using var httpClient = new HttpClient(new WebFetchHttpHandler(resolver: resolver, innerHandler: inner));
+
+        var localFailure = await Assert.ThrowsAsync<WebFetchGuardException>(() =>
+            httpClient.GetAsync(new Uri("https://localhost/secret"), TestContext.Current.CancellationToken));
+        Assert.Equal("web_fetch_forbidden_address", localFailure.Code);
+
+        var privateFailure = await Assert.ThrowsAsync<WebFetchGuardException>(() =>
+            httpClient.GetAsync(new Uri("https://private.example/"), TestContext.Current.CancellationToken));
+        Assert.Equal("web_fetch_forbidden_address", privateFailure.Code);
+        Assert.Empty(inner.Requests);
+
+        using var ok = await httpClient.GetAsync(
+            new Uri("https://public.example/"),
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        var request = Assert.Single(inner.Requests);
+        Assert.Equal([PublicAddress], request.PinnedAddresses);
+        Assert.Equal(HttpVersion.Version11, request.Version);
+        Assert.Equal(HttpVersionPolicy.RequestVersionExact, request.VersionPolicy);
     }
 
     [Fact(Timeout = 30_000)]
@@ -256,7 +288,7 @@ public sealed class WebFetchTests
         using var client = new WebFetchClient(
             options,
             new SequenceResolver([PublicAddress]),
-            new BlockingTransport(started));
+            new BlockingHandler(started));
 
         var fetch = client.FetchAsync(new Uri("https://public.example/"), null, null,
             TestContext.Current.CancellationToken);
@@ -274,7 +306,7 @@ public sealed class WebFetchTests
         using var cancellation = new CancellationTokenSource();
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new BlockingTransport(started));
+            innerHandler: new BlockingHandler(started));
 
         var fetch = client.FetchAsync(new Uri("https://public.example/"), null, null, cancellation.Token);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -290,7 +322,7 @@ public sealed class WebFetchTests
     {
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(TextResponse("unused")));
+            innerHandler: new ScriptedHandler(TextResponse("unused")));
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
             client.FetchAsync(new Uri("https://public.example/"), null, maximumCharacters,
@@ -314,7 +346,7 @@ public sealed class WebFetchTests
                             """;
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(Response(200, "text/html; charset=utf-8", html)));
+            innerHandler: new ScriptedHandler(Response(200, "text/html; charset=utf-8", html)));
 
         var result = await client.FetchAsync(new Uri("https://example.com/start"), null, null,
             TestContext.Current.CancellationToken);
@@ -388,8 +420,7 @@ public sealed class WebFetchTests
         var body = Encoding.Latin1.GetBytes("caf\u00e9");
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(new WebFetchTransportResponse(
-                200, null, "text/plain; charset=iso-8859-1", null, body, false)));
+            innerHandler: new ScriptedHandler(BytesResponse(200, "text/plain; charset=iso-8859-1", body)));
 
         var result = await client.FetchAsync(new Uri("https://example.com/notes.txt"), null, null,
             TestContext.Current.CancellationToken);
@@ -404,7 +435,7 @@ public sealed class WebFetchTests
         const string html = "<html><body><h2>Sniffed</h2></body></html>";
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(Response(200, null, html)));
+            innerHandler: new ScriptedHandler(Response(200, null, html)));
 
         var result = await client.FetchAsync(new Uri("https://example.com/page"), null, null,
             TestContext.Current.CancellationToken);
@@ -419,8 +450,8 @@ public sealed class WebFetchTests
         var body = Encoding.ASCII.GetBytes("\u0000\u0001PNG");
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(
-                new WebFetchTransportResponse(200, null, "image/png", "attachment; filename=\"photo.png\"", body, false)));
+            innerHandler: new ScriptedHandler(
+                BytesResponse(200, "image/png", body, "attachment; filename=\"photo.png\"")));
 
         var result = await client.FetchAsync(new Uri("https://example.com/photo"), null, null,
             TestContext.Current.CancellationToken);
@@ -440,8 +471,7 @@ public sealed class WebFetchTests
         var body = Encoding.ASCII.GetBytes("\u0000PNG");
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(new WebFetchTransportResponse(
-                200, null, "image/png", contentDisposition, body, false)));
+            innerHandler: new ScriptedHandler(BytesResponse(200, "image/png", body, contentDisposition)));
 
         var result = await client.FetchAsync(new Uri("https://example.com/photo"), null, null,
             TestContext.Current.CancellationToken);
@@ -455,7 +485,7 @@ public sealed class WebFetchTests
     {
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(TextResponse("not found", statusCode: 404)));
+            innerHandler: new ScriptedHandler(TextResponse("not found", statusCode: 404)));
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
             client.FetchAsync(new Uri("https://example.com/missing"), null, null,
@@ -465,12 +495,12 @@ public sealed class WebFetchTests
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task AuthorizerRunsOnEveryRedirectHop()
+    public async Task AuthorizerRunsOnEveryRedirectHopBeforeDnsResolution()
     {
         var calls = 0;
         var resolver = new SequenceResolver([PublicAddress]);
-        var transport = new ScriptedTransport(RedirectResponse("/next"), TextResponse("never"));
-        using var client = new WebFetchClient(resolver: resolver, transport: transport);
+        var handler = new ScriptedHandler(RedirectResponse("/next"), TextResponse("never"));
+        using var client = new WebFetchClient(resolver: resolver, innerHandler: handler);
 
         ValueTask Authorize(Uri uri, CancellationToken cancellationToken)
         {
@@ -486,7 +516,8 @@ public sealed class WebFetchTests
 
         Assert.Equal("web_fetch_forbidden", failure.Code);
         Assert.Equal(2, calls);
-        Assert.Single(transport.Requests);
+        Assert.Single(resolver.Hosts);
+        Assert.Single(handler.Requests);
     }
 
     [Fact]
@@ -544,7 +575,7 @@ public sealed class WebFetchTests
             new NoVariables());
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(TextResponse("should not be reached")));
+            innerHandler: new ScriptedHandler(TextResponse("should not be reached")));
         var functions = new WebFetchFunctions(client, acquirer);
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
@@ -560,7 +591,7 @@ public sealed class WebFetchTests
     {
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(TextResponse("should not be reached")));
+            innerHandler: new ScriptedHandler(TextResponse("should not be reached")));
         var functions = new WebFetchFunctions(
             client,
             TestPermissionPolicies.Unconfigured());
@@ -578,7 +609,7 @@ public sealed class WebFetchTests
     {
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(TextResponse("should not be reached")));
+            innerHandler: new ScriptedHandler(TextResponse("should not be reached")));
         var functions = new WebFetchFunctions(client);
 
         var failure = await Assert.ThrowsAsync<AgentToolException>(() =>
@@ -604,7 +635,7 @@ public sealed class WebFetchTests
             new NoVariables());
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(TextResponse("allowed")));
+            innerHandler: new ScriptedHandler(TextResponse("allowed")));
         var functions = new WebFetchFunctions(client, acquirer);
 
         var result = await functions.Functions[0].InvokeAsync(
@@ -622,7 +653,7 @@ public sealed class WebFetchTests
     {
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(TextResponse("full access")));
+            innerHandler: new ScriptedHandler(TextResponse("full access")));
         var functions = new WebFetchFunctions(
             client,
             TestPermissionPolicies.Unconfigured(PermissionPreset.FullAccess));
@@ -642,7 +673,7 @@ public sealed class WebFetchTests
     {
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(TextResponse("should not be reached")));
+            innerHandler: new ScriptedHandler(TextResponse("should not be reached")));
         var functions = new WebFetchFunctions(
             client,
             TestPermissionPolicies.Unconfigured(PermissionPreset.ReadOnly));
@@ -670,7 +701,7 @@ public sealed class WebFetchTests
             new NoVariables());
         using var client = new WebFetchClient(
             resolver: new SequenceResolver([PublicAddress]),
-            transport: new ScriptedTransport(Response(200, "text/plain", "hello")));
+            innerHandler: new ScriptedHandler(Response(200, "text/plain", "hello")));
         var functions = new WebFetchFunctions(client, acquirer);
 
         var result = await functions.Functions[0].InvokeAsync(
@@ -702,14 +733,42 @@ public sealed class WebFetchTests
         };
     }
 
-    private static WebFetchTransportResponse TextResponse(string body, int statusCode = 200) =>
+    private static Func<HttpResponseMessage> TextResponse(string body, int statusCode = 200) =>
         Response(statusCode, "text/plain", body);
 
-    private static WebFetchTransportResponse Response(int statusCode, string? contentType, string body) =>
-        new(statusCode, null, contentType, null, Encoding.UTF8.GetBytes(body), false);
+    private static Func<HttpResponseMessage> Response(
+        int statusCode,
+        string? contentType,
+        string body,
+        string? contentDisposition = null) =>
+        BytesResponse(statusCode, contentType, Encoding.UTF8.GetBytes(body), contentDisposition);
 
-    private static WebFetchTransportResponse RedirectResponse(string location) =>
-        new(302, location, null, null, [], false);
+    private static Func<HttpResponseMessage> BytesResponse(
+        int statusCode,
+        string? contentType,
+        byte[] body,
+        string? contentDisposition = null) =>
+        () =>
+        {
+            var response = new HttpResponseMessage((HttpStatusCode)statusCode)
+            {
+                Content = new ByteArrayContent(body)
+            };
+            if (contentType is not null)
+                response.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+            if (contentDisposition is not null)
+                response.Content.Headers.TryAddWithoutValidation("Content-Disposition", contentDisposition);
+            return response;
+        };
+
+    private static Func<HttpResponseMessage> RedirectResponse(string? location) =>
+        () =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.Found);
+            if (location is not null)
+                response.Headers.TryAddWithoutValidation("Location", location);
+            return response;
+        };
 
     private static EffectivePolicy Policy(
         (string Host, string[] Allow, string[] Deny) rule,
@@ -747,35 +806,40 @@ public sealed class WebFetchTests
         }
     }
 
-    private sealed class ScriptedTransport(params WebFetchTransportResponse[] responses) : IWebFetchTransport
-    {
-        internal List<WebFetchTransportRequest> Requests { get; } = [];
+    private sealed record RecordedRequest(
+        Uri? Uri,
+        HttpMethod Method,
+        Version Version,
+        HttpVersionPolicy VersionPolicy,
+        string UserAgent,
+        IReadOnlyList<IPAddress>? PinnedAddresses);
 
-        public Task<WebFetchTransportResponse> SendAsync(
-            WebFetchTransportRequest request,
-            CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Requests.Add(request);
-            return Task.FromResult(responses[Math.Min(Requests.Count - 1, responses.Length - 1)]);
-        }
-    }
-
-    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    private sealed class ScriptedHandler(params Func<HttpResponseMessage>[] responses) : HttpMessageHandler
     {
+        internal List<RecordedRequest> Requests { get; } = [];
+
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(respond(request));
+            WebFetchHttpHandler.TryGetPinnedAddresses(request, out var addresses);
+            Requests.Add(new RecordedRequest(
+                request.RequestUri,
+                request.Method,
+                request.Version,
+                request.VersionPolicy,
+                request.Headers.UserAgent.ToString(),
+                addresses));
+            var factory = responses[Math.Min(Requests.Count - 1, responses.Length - 1)];
+            return Task.FromResult(factory());
         }
     }
 
-    private sealed class BlockingTransport(TaskCompletionSource started) : IWebFetchTransport
+    private sealed class BlockingHandler(TaskCompletionSource started) : HttpMessageHandler
     {
-        public async Task<WebFetchTransportResponse> SendAsync(
-            WebFetchTransportRequest request,
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
             started.TrySetResult();

@@ -1,4 +1,3 @@
-using System.Net;
 using System.Text.Json.Serialization;
 
 namespace Maieutics.Web;
@@ -44,34 +43,6 @@ internal sealed record WebFetchOptions
         ArgumentException.ThrowIfNullOrWhiteSpace(UserAgent);
         ArgumentNullException.ThrowIfNull(TimeProvider);
     }
-}
-
-/// <summary>One validated hop handed to a fetch transport. The address list is the DNS answer
-/// the caller already judged; the transport must connect to one of those addresses and must
-/// not resolve the host again.</summary>
-internal sealed record WebFetchTransportRequest(
-    Uri Uri,
-    IReadOnlyList<IPAddress> Addresses,
-    int MaximumResponseBytes,
-    string UserAgent);
-
-/// <summary>The bounded wire result of one hop.</summary>
-internal sealed record WebFetchTransportResponse(
-    int StatusCode,
-    string? Location,
-    string? ContentType,
-    string? ContentDisposition,
-    byte[] Body,
-    bool BodyTruncated);
-
-/// <summary>Sends one validated HTTP GET and returns its bounded response. The production
-/// transport pins the connection to the supplied addresses; tests substitute a transport that
-/// returns scripted responses without opening a socket.</summary>
-internal interface IWebFetchTransport
-{
-    Task<WebFetchTransportResponse> SendAsync(
-        WebFetchTransportRequest request,
-        CancellationToken cancellationToken);
 }
 
 /// <summary>The model-facing result of one web fetch.</summary>

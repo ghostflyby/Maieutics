@@ -107,7 +107,7 @@ internal interface IWebAddressResolver
     ValueTask<IReadOnlyList<IPAddress>> ResolveAsync(string host, CancellationToken cancellationToken);
 }
 
-/// <summary>The process resolver used by the production fetch transport.</summary>
+/// <summary>The process resolver used by the production web fetch handler.</summary>
 internal sealed class SystemWebAddressResolver : IWebAddressResolver
 {
     public async ValueTask<IReadOnlyList<IPAddress>> ResolveAsync(

@@ -2,7 +2,6 @@ using System.Threading.Channels;
 using Maieutics.Plugins;
 using Maieutics.Providers.ChatGpt;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Primitives;
 
@@ -22,7 +21,7 @@ internal sealed class MaieuticsConfigurationReloader(
     PluginHostManager pluginHosts,
     ILogger<MaieuticsConfigurationReloader> logger,
     ChatGptAuthService chatGptAuth)
-    : IHostedService, IAsyncDisposable
+    : IAsyncDisposable
 {
     private static readonly TimeSpan ReloadDrainTimeout = TimeSpan.FromSeconds(10);
 
@@ -52,10 +51,6 @@ internal sealed class MaieuticsConfigurationReloader(
     internal long ReloadAttempt => Interlocked.Read(ref _reloadAttempt);
     internal long CompletedReloadAttempt => Interlocked.Read(ref _completedReloadAttempt);
     internal long ReloadRequest => Interlocked.Read(ref _reloadRequest);
-
-    public Task StartAsync(CancellationToken cancellationToken) => InitializeAsync(cancellationToken);
-
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     internal Task InitializeAsync(CancellationToken cancellationToken)
     {

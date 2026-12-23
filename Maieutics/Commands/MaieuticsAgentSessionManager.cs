@@ -4,7 +4,6 @@ using Maieutics.Control;
 using Maieutics.Execution;
 using Maieutics.Memory;
 using Maieutics.Persistence;
-using Maieutics.Plugins;
 using Maieutics.Plugins.Contributions;
 using Maieutics.Prompts;
 using Maieutics.Skills;
@@ -99,7 +98,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     private TaskCompletionSource _profileChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public MaieuticsAgentSessionManager(
-        IAgentRunProfileProvider profileProvider,
+        IMaieuticsRunProfileProvider profileProvider,
         AgentSessionRegistry sessionRegistry,
         IConfiguration configuration,
         ILogger<MaieuticsAgentSessionManager> logger,
@@ -110,6 +109,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         MemoryStore memory,
         WorkspaceCheckpointStore checkpoints,
         ISystemPromptSource systemPrompts,
+        ICompactionPromptSource compactionPrompts,
+        ISessionTitleSource sessionTitles,
         IMaieuticsRuntimeConfiguration runtimeConfiguration,
         IMaieuticsModelProfileController modelProfiles,
         ApplicationPaths paths,
@@ -131,12 +132,14 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             persistence.Enabled ? paths.AgentObjectsRoot : null,
             runtimeConfiguration,
             modelProfiles,
-            profileProvider as IMaieuticsRunProfileProvider,
+            profileProvider,
             subagentSettings.Options,
             skillCatalog,
             SessionTitleService.ValidateMode(configuration["Maieutics:Agent:Title:Mode"] ??
                 (configuration.GetValue<bool?>("Maieutics:Agent:AutoTitle") == false ? "manual" : "auto")),
             systemPrompts,
+            compactionPrompts,
+            sessionTitles,
             new AgentRequestFunctions(
                 requestRegistry,
                 configuration.GetValue<bool?>("Maieutics:Agent:Interaction:HumanRequests") ?? true).Tools,
@@ -173,7 +176,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         PromptCompositionReportStore? promptReports = null,
         SubagentProfileRegistry? subagentProfiles = null,
         IMaieuticsModelProfileController? modelProfiles = null,
-        IMaieuticsRunProfileProvider? runProfileProvider = null)
+        IMaieuticsRunProfileProvider? runProfileProvider = null,
+        ICompactionPromptSource? compactionPrompts = null,
+        ISessionTitleSource? sessionTitles = null)
         : this(
             profileProvider,
             new AgentSessionRegistry(familiesRoot, storeFactory),
@@ -190,6 +195,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             skillCatalog,
             titleMode,
             systemPrompts,
+            compactionPrompts,
+            sessionTitles ?? systemPrompts as ISessionTitleSource,
             interactionTools,
             readTextTool,
             memory,
@@ -217,6 +224,8 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         SkillCatalog? skillCatalog,
         string titleMode,
         ISystemPromptSource? systemPrompts,
+        ICompactionPromptSource? compactionPrompts,
+        ISessionTitleSource? sessionTitles,
         AgentInteractionTools? interactionTools,
         AIFunction? readTextTool,
         MemoryStore? memory,
@@ -242,10 +251,10 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         _interactionTools = interactionTools;
         _systemPrompts = systemPrompts;
         Titles = new SessionTitleService(
-            this, titleMode, logger, systemPrompts as ISessionTitleSource, runtimeConfiguration);
+            this, titleMode, logger, sessionTitles, runtimeConfiguration);
         _workspaceRootAccessor = workspaceRootAccessor;
         _compactionPromptOrchestrator = new CompactionPromptOrchestrator(
-            systemPrompts as ICompactionPromptSource, runtimeConfiguration, _logger);
+            compactionPrompts, runtimeConfiguration, _logger);
         PromptReports = promptReports ?? new PromptCompositionReportStore();
         var contributors = new List<IPromptContributor>
         {
@@ -271,8 +280,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
 
     private bool OutputTargetFallbackNeeded()
     {
-        return _systemPrompts is not PluginHostManager pluginHosts ||
-               !pluginHosts.IsBuiltInPluginAvailable("builtin:output-target");
+        return _systemPrompts?.IsBuiltInPluginAvailable("builtin:output-target") != true;
     }
 
     private string? FamiliesRoot => _sessionRegistry.FamiliesRoot;

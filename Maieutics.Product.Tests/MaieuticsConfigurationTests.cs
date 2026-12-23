@@ -155,7 +155,7 @@ public sealed class MaieuticsConfigurationTests
         Assert.NotNull(app.Services.GetRequiredService<MaieuticsRuntimeConfiguration>());
         Assert.NotNull(app.Services.GetRequiredService<MaieuticsModelCatalog>());
         Assert.NotNull(app.Services.GetRequiredService<MaieuticsConfigurationReloader>());
-        Assert.NotNull(app.Services.GetRequiredService<MaieuticsRunProfileProvider>());
+        Assert.NotNull(app.Services.GetRequiredService<IMaieuticsRunProfileProvider>());
         Assert.NotNull(app.Services.GetRequiredService<PluginHostManager>());
         Assert.NotNull(app.Services.GetRequiredService<PluginViewService>());
         Assert.NotNull(app.Services.GetRequiredService<ReplControlHost>());
@@ -861,7 +861,7 @@ public sealed class MaieuticsConfigurationTests
         try
         {
             var reloader = host.Services.GetRequiredService<MaieuticsConfigurationReloader>();
-            var runProfiles = host.Services.GetRequiredService<MaieuticsRunProfileProvider>();
+            var runProfiles = host.Services.GetRequiredService<IMaieuticsRunProfileProvider>();
             await reloader.InitializeAsync(deadline.Token);
 
             var acquisition = runProfiles.AcquireAsync(cancellation.Token);
@@ -2153,7 +2153,7 @@ public sealed class MaieuticsConfigurationTests
         MaieuticsRuntimeConfiguration config,
         MaieuticsModelCatalog models,
         MaieuticsConfigurationReloader reloader,
-        MaieuticsRunProfileProvider runProfiles)
+        IMaieuticsRunProfileProvider runProfiles)
     {
         internal long Version => config.Version;
         internal long ReloadRequest => reloader.ReloadRequest;
@@ -2219,7 +2219,7 @@ public sealed class MaieuticsConfigurationTests
         var config = services.GetRequiredService<MaieuticsRuntimeConfiguration>();
         var models = services.GetRequiredService<MaieuticsModelCatalog>();
         var reloader = services.GetRequiredService<MaieuticsConfigurationReloader>();
-        var runProfiles = services.GetRequiredService<MaieuticsRunProfileProvider>();
+        var runProfiles = services.GetRequiredService<IMaieuticsRunProfileProvider>();
         var pluginHosts = services.GetRequiredService<PluginHostManager>();
         await pluginHosts.StartAsync(cancellationToken);
         await reloader.InitializeAsync(cancellationToken);

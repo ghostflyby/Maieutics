@@ -258,7 +258,8 @@ public sealed class ModelCapabilityTests
         fixture.PluginHosts.SetContributionsEnabled(false);
         Assert.Empty(await fixture.PluginHosts.GetCompactionPromptsAsync(
             new CompactionPromptContext(null, "auto", 2, 1, 1, 512), null, token));
-        var orchestrator = new CompactionPromptOrchestrator(fixture.PluginHosts, fixture.Runtime);
+        var orchestrator = new CompactionPromptOrchestrator(
+            new PluginCompactionPromptSource(fixture.PluginHosts), fixture.Runtime);
         var session = new AgentSession(
             client,
             new AgentSessionOptions
@@ -324,7 +325,8 @@ public sealed class ModelCapabilityTests
             NullLogger<MaieuticsAgentSessionManager>.Instance,
             runtimeConfiguration: fixture.Runtime,
             titleMode: "auto",
-            systemPrompts: fixture.PluginHosts);
+            systemPrompts: new PluginSystemPromptSource(fixture.PluginHosts),
+            sessionTitles: new PluginSessionTitleSource(fixture.PluginHosts));
         await using (var run = await manager.Resolve(manager.Id).StartTurnAsync(
                          AgentTurn.FromText("initial request"), token))
         {

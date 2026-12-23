@@ -15,7 +15,6 @@ using Maieutics.Processes;
 using Maieutics.Providers.Plugins;
 using Maieutics.Skills;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using static Maieutics.Plugins.PluginHostConnection;
 
@@ -152,8 +151,7 @@ internal readonly record struct ReplDeriveOutcome(bool Failed, string Message, i
 ///     host connections are attached here so the kernel can call into plugin workers without a
 ///     reverse dependency. The generic host starts and stops this same instance.
 /// </summary>
-internal sealed partial class PluginHostManager
-    : IHostedService, IAsyncDisposable, IReplPolicyRegistrar, ISystemPromptSource, ICompactionPromptSource, ISessionTitleSource
+internal sealed partial class PluginHostManager : IAsyncDisposable
 {
     internal sealed record PluginViewContext(
         PluginUiFormDefinition? Form,
@@ -1003,16 +1001,6 @@ internal sealed partial class PluginHostManager
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         if (_replPolicies.TryRemove(sessionId, out _))
             _logger.LogDebug("Removed the cached REPL policy for session '{SessionId}'.", sessionId);
-    }
-
-    void IReplPolicyRegistrar.RegisterReplPolicy(string sessionId, EffectivePolicy policy)
-    {
-        RegisterReplPolicy(sessionId, policy);
-    }
-
-    void IReplPolicyRegistrar.UnregisterReplPolicy(string sessionId)
-    {
-        UnregisterReplPolicy(sessionId);
     }
 
     public IReadOnlyList<PluginRegistration> GetRegistrations(string extensionPoint)

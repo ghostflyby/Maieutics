@@ -392,8 +392,7 @@ public sealed class PluginApprovalTests
             Assert.Null(review.Approved);
             await Assert.ThrowsAsync<PluginDeclarationChangedException>(() =>
                 manager.ApproveAsync(pluginId, TestContext.Current.CancellationToken, new string('0', 64)));
-            using var views = new PluginViewService(manager);
-            var adapter = new FrontendPluginSurfaceAdapter(manager, views);
+            var adapter = new FrontendPluginManagement(manager);
             var gate = ReconcileGate(manager);
             await gate.WaitAsync(TestContext.Current.CancellationToken);
             try

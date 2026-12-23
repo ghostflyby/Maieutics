@@ -26,17 +26,13 @@ public static partial class MaieuticsHost
             IncludeBuiltInPlugins: true));
         builder.Services.AddSingleton<PluginManifestVariables>();
         builder.Services.AddSingleton<PluginHostManager>();
-        builder.Services.AddSingleton<IReplPolicyRegistrar>(static services =>
-            services.GetRequiredService<PluginHostManager>());
-        builder.Services.AddSingleton<ISystemPromptSource>(static services =>
-            services.GetRequiredService<PluginHostManager>());
-        builder.Services.AddSingleton<McpRuntimeState>();
-        builder.Services.AddSingleton<IMaieuticsMcpController>(static services =>
-            services.GetRequiredService<McpRuntimeState>());
-        builder.Services.AddSingleton<IMcpResourceCatalogSource>(static services =>
-            services.GetRequiredService<McpRuntimeState>());
-        builder.Services.AddSingleton<IMcpPromptServerSource>(static services =>
-            services.GetRequiredService<McpRuntimeState>());
+        builder.Services.AddSingleton<IReplPolicyRegistrar, PluginReplPolicyRegistrar>();
+        builder.Services.AddSingleton<ISystemPromptSource, PluginSystemPromptSource>();
+        builder.Services.AddSingleton<ICompactionPromptSource, PluginCompactionPromptSource>();
+        builder.Services.AddSingleton<ISessionTitleSource, PluginSessionTitleSource>();
+        builder.Services.AddSingleton<IMaieuticsMcpController, McpController>();
+        builder.Services.AddSingleton<IMcpResourceCatalogSource, McpResourceCatalogSource>();
+        builder.Services.AddSingleton<IMcpPromptServerSource, McpPromptServerSource>();
         builder.Services.AddSingleton<InstructionSurfaceRegistry>();
 
         builder.Services.AddSingleton<PluginWorkspaceCapabilities>();
@@ -44,6 +40,6 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<PluginModelCapabilities>();
         builder.Services.AddSingleton<PluginSessionCapabilities>();
         builder.Services.AddSingleton<PluginViewService>();
-        builder.Services.AddHostedService(static services => services.GetRequiredService<PluginHostManager>());
+        builder.Services.AddHostedService<PluginHostHostedService>();
     }
 }

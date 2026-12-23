@@ -56,23 +56,17 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<IdeRequestRegistry>();
         builder.Services.AddSingleton<IdeDebugTools>();
         builder.Services.AddSingleton<IdeFunctions>();
-        builder.Services.AddSingleton<IWorkspaceSavePreparation>(static services =>
-            services.GetRequiredService<IdeFunctions>());
+        builder.Services.AddSingleton<IWorkspaceSavePreparation, IdeWorkspaceSavePreparation>();
         builder.Services.AddSingleton<IdeToolFamily>();
 
-        builder.Services.AddSingleton<FrontendWorkspaceBridge>();
-        builder.Services.AddSingleton<IWorkspaceIoBridge>(static services =>
-            services.GetRequiredService<FrontendWorkspaceBridge>());
+        builder.Services.AddSingleton<IWorkspaceIoBridge, FrontendWorkspaceBridge>();
         builder.Services.AddSingleton<WorkspaceBridgeFunctions>();
 
         builder.Services.AddSingleton<FrontendSessionService>();
         builder.Services.AddSingleton<IPluginUiFramePublisher, PluginUiFramePublisher>();
         builder.Services.AddSingleton<FrontendTurnQueue>();
-        builder.Services.AddSingleton<FrontendPluginSurfaceAdapter>();
-        builder.Services.AddSingleton<IFrontendPluginSurface>(static services =>
-            services.GetRequiredService<FrontendPluginSurfaceAdapter>());
-        builder.Services.AddSingleton<IFrontendPluginManagement>(static services =>
-            services.GetRequiredService<FrontendPluginSurfaceAdapter>());
+        builder.Services.AddSingleton<IFrontendPluginSurface, FrontendPluginSurface>();
+        builder.Services.AddSingleton<IFrontendPluginManagement, FrontendPluginManagement>();
         builder.Services.AddSingleton<FrontendManagement>();
         builder.Services.AddSingleton<FrontendHost>();
         builder.Services.AddSingleton<FrontendOutputRenderer>();

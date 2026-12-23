@@ -46,7 +46,7 @@ public sealed class DenoReplPolicyCacheTests
                 WindowsPipeNameForTests(),
                 TestPermissionPolicies.Unconfigured(),
                 ownerSessionId: null);
-            DenoReplPolicyCache.Cache(manager, "prepared-session", policy);
+            DenoReplPolicyCache.Cache(new PluginReplPolicyRegistrar(manager), "prepared-session", policy);
 
             await using var process = await StartProbeAsync(broker, root, deadline.Token);
             var outputTask = ReadProbeAsync(process, deadline.Token);
@@ -83,7 +83,7 @@ public sealed class DenoReplPolicyCacheTests
         try
         {
             var policy = await DenoReplPolicyCache.PrepareAsync(
-                manager,
+                new PluginReplPolicyRegistrar(manager),
                 "deno",
                 modules.ModuleDirectory,
                 root,
@@ -135,7 +135,7 @@ public sealed class DenoReplPolicyCacheTests
         try
         {
             var policy = await DenoReplPolicyCache.PrepareAsync(
-                manager,
+                new PluginReplPolicyRegistrar(manager),
                 "deno",
                 modules.ModuleDirectory,
                 root,
@@ -177,8 +177,9 @@ public sealed class DenoReplPolicyCacheTests
         var root = CreateProbeRoot();
         try
         {
-            DenoReplPolicyCache.Cache(manager, "closed-session", CreateBaselinePolicy(root));
-            DenoReplPolicyCache.Clear(manager, "closed-session");
+            var registrar = new PluginReplPolicyRegistrar(manager);
+            DenoReplPolicyCache.Cache(registrar, "closed-session", CreateBaselinePolicy(root));
+            DenoReplPolicyCache.Clear(registrar, "closed-session");
 
             await using var process = await StartProbeAsync(broker, root, deadline.Token);
             var outputTask = ReadProbeAsync(process, deadline.Token);
@@ -212,12 +213,13 @@ public sealed class DenoReplPolicyCacheTests
         Directory.CreateDirectory(currentRoot);
         try
         {
-            DenoReplPolicyCache.Cache(manager, "restarted-session", CreateBaselinePolicy(previousRoot));
+            var registrar = new PluginReplPolicyRegistrar(manager);
+            DenoReplPolicyCache.Cache(registrar, "restarted-session", CreateBaselinePolicy(previousRoot));
 
             // Restart: the old policy is cleared and the new generation pre-caches for the current
             // working directory (the session-start path on restart).
-            DenoReplPolicyCache.Clear(manager, "restarted-session");
-            DenoReplPolicyCache.Cache(manager, "restarted-session", CreateBaselinePolicy(currentRoot));
+            DenoReplPolicyCache.Clear(registrar, "restarted-session");
+            DenoReplPolicyCache.Cache(registrar, "restarted-session", CreateBaselinePolicy(currentRoot));
 
             await using var process = await StartProbeAsync(broker, currentRoot, deadline.Token);
             var outputTask = ReadProbeAsync(process, deadline.Token);

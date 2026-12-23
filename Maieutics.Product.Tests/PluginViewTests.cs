@@ -51,7 +51,7 @@ public sealed class PluginViewTests
                     await released.Task.WaitAsync(cancel);
                     return JsonSerializer.SerializeToElement(new { ok = true });
                 });
-            var adapter = new FrontendPluginSurfaceAdapter(manager, views);
+            var adapter = new FrontendPluginSurface(manager, views);
             var plugin = Assert.Single(adapter.GetPluginSurfaces());
             Assert.Equal(0, Assert.Single(manager.ListPluginApprovals()).WorkerCount);
             Assert.Equal(scope, plugin.Scope);

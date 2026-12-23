@@ -21,7 +21,7 @@ public sealed class BuiltInPromptPluginTests
         await File.WriteAllTextAsync(Path.Combine(temp.Path, "AGENTS.md"), "root rules\n", deadline.Token);
         var workspace = Workspace.Create(temp.Path, temp.Path);
         await using var host = await BuiltInHost.StartAsync(workspace, deadline.Token);
-        var orchestrator = new PromptOrchestrator([new PluginPromptContributor(host.Manager)]);
+        var orchestrator = new PromptOrchestrator([new PluginPromptContributor(new PluginSystemPromptSource(host.Manager))]);
         var context = PromptComposeContext.Create(
             new AgentPromptComposeRequest(
                 AgentSessionId.Create(),

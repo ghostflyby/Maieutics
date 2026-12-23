@@ -69,7 +69,7 @@ public sealed class PluginSurfaceTests
             Assert.Equal("scoped-token", Assert.Single(Assert.IsType<PluginHttpGatewayPayload>(harness.Manager.GetHttpGateway()).Mounts).AccessToken);
             using var views = new PluginViewService(harness.Manager);
             Assert.Equal($"http://127.0.0.1:1234/scoped-token/plugins/{id}/",
-                Assert.Single(new FrontendPluginSurfaceAdapter(harness.Manager, views).GetPluginSurfaces()).PageUrl);
+                Assert.Single(new FrontendPluginSurface(harness.Manager, views).GetPluginSurfaces()).PageUrl);
             Assert.Equal($"http://127.0.0.1:1234/scoped-token/plugins/{id}/",
                 Assert.Single(harness.Manager.GetPluginSurfaces(scoped)).PageUrl);
             Assert.Null(Assert.Single(harness.Manager.GetPluginSurfaces(scoped with

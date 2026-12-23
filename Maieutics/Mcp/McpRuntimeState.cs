@@ -2,17 +2,19 @@ using Maieutics.Plugins;
 
 namespace Maieutics.Mcp;
 
-/// <summary>Projects live MCP server, resource, and prompt snapshots directly from the
-/// active plugin host.</summary>
-internal sealed class McpRuntimeState(PluginHostManager pluginHosts)
-    : IMaieuticsMcpController, IMcpResourceCatalogSource, IMcpPromptServerSource
+/// <summary>Controls and inspects dynamic MCP servers hosted by the active plugin host.</summary>
+internal sealed class McpController(PluginHostManager pluginHosts) : IMaieuticsMcpController
 {
     public Task<bool> ReloadMcpServersAsync(CancellationToken cancellationToken) =>
         pluginHosts.RefreshDynamicMcpAsync(cancellationToken);
 
     public IReadOnlyList<MaieuticsMcpServerInfo> GetMcpServers() =>
         pluginHosts.GetDynamicMcpServerInfos();
+}
 
+/// <summary>Projects live MCP resource catalogs from the active plugin host.</summary>
+internal sealed class McpResourceCatalogSource(PluginHostManager pluginHosts) : IMcpResourceCatalogSource
+{
     public IReadOnlyList<McpResourceServerAccess> GetResourceServers()
     {
         return pluginHosts.SnapshotDynamicMcpGenerations()
@@ -22,7 +24,11 @@ internal sealed class McpRuntimeState(PluginHostManager pluginHosts)
                 generation))
             .ToArray();
     }
+}
 
+/// <summary>Projects live MCP prompt catalogs from the active plugin host.</summary>
+internal sealed class McpPromptServerSource(PluginHostManager pluginHosts) : IMcpPromptServerSource
+{
     public IReadOnlyList<McpPromptServerAccess> GetPromptServers()
     {
         return pluginHosts.SnapshotDynamicMcpGenerations()

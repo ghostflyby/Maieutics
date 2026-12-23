@@ -1,4 +1,3 @@
-using Maieutics.Agent;
 using Maieutics.Configuration;
 using Maieutics.DenoRepl;
 using Maieutics.Execution;
@@ -11,7 +10,7 @@ using Maieutics.Skills;
 namespace Maieutics.Commands;
 
 internal sealed class MaieuticsStatusProvider(
-    IAgentSession session,
+    MaieuticsAgentSessionManager session,
     IMaieuticsRuntimeConfiguration runtimeConfiguration,
     MaieuticsModelCatalog modelCatalog,
     IProcessSandboxPolicy processSandbox,
@@ -22,21 +21,14 @@ internal sealed class MaieuticsStatusProvider(
     SkillCatalog skillCatalog,
     SubagentProfileRegistry subagentProfiles)
 {
-    private readonly MaieuticsAgentSessionManager? _promptSessions =
-        session as MaieuticsAgentSessionManager;
-
     internal MaieuticsStatusSnapshot Capture()
     {
         var skills = skillCatalog.Current;
-        PromptStatus? prompts = null;
-        if (_promptSessions is { } promptSessions)
-        {
-            var contributors = promptSessions.PromptOrchestrator.DescribeContributors();
-            prompts = new PromptStatus(
-                contributors.Count,
-                contributors.Count(static contributor => contributor.Enabled),
-                promptSessions.PromptReports.Get(session.Id));
-        }
+        var contributors = session.PromptOrchestrator.DescribeContributors();
+        var prompts = new PromptStatus(
+            contributors.Count,
+            contributors.Count(static contributor => contributor.Enabled),
+            session.PromptReports.Get(session.Id));
         var profiles = subagentProfiles.Snapshot()
             .Select(static profile => new SubagentProfileStatus(
                 profile.Name, profile.Source, profile.IsBuiltIn, profile.Enabled))

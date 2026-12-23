@@ -526,12 +526,11 @@ public static partial class MaieuticsHost
 }
 
 /// <summary>
-///     Binds the Frontend plugin-surface seam (ADR 0038 stage 4) to the plugin host
-///     manager and view service, translating the Plugins-side snapshot into Frontend-owned records.
+///     Exposes plugin management operations to the frontend through <see cref="PluginHostManager" />,
+///     translating Plugins-side snapshots into Frontend-owned records.
 /// </summary>
-internal sealed class FrontendPluginSurfaceAdapter(
-    PluginHostManager manager,
-    PluginViewService views) : IFrontendPluginSurface, IFrontendPluginManagement
+internal sealed class FrontendPluginManagement(
+    PluginHostManager manager) : IFrontendPluginManagement
 {
     public FrontendPluginStatus[] GetStatus() => manager.ContributionsEnabled
         ? manager.ListPluginApprovals().Take(256)
@@ -590,6 +589,16 @@ internal sealed class FrontendPluginSurfaceAdapter(
             throw new FrontendFailureException("plugin_approval_unavailable", "The plugin approval could not be saved.");
         }
     }
+}
+
+/// <summary>
+///     Binds the Frontend plugin-surface seam (ADR 0038 stage 4) to the plugin host
+///     manager and view service, translating the Plugins-side snapshot into Frontend-owned records.
+/// </summary>
+internal sealed class FrontendPluginSurface(
+    PluginHostManager manager,
+    PluginViewService views) : IFrontendPluginSurface
+{
 
     public FrontendPluginGateway? GetHttpGateway()
     {

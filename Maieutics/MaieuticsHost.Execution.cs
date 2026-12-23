@@ -35,8 +35,7 @@ public static partial class MaieuticsHost
         builder.Services.AddSingleton<IMaieuticsModelProfileController>(static services =>
             services.GetRequiredService<MaieuticsModelCatalog>());
         builder.Services.AddSingleton<MaieuticsConfigurationReloader>();
-        builder.Services.AddHostedService(static services =>
-            services.GetRequiredService<MaieuticsConfigurationReloader>());
+        builder.Services.AddHostedService<MaieuticsConfigurationReloaderHostedService>();
         builder.Services.AddSingleton<ProviderConfigurationService>();
 
         builder.Services.AddSingleton<WorkspaceFunctions>();
@@ -62,15 +61,9 @@ public static partial class MaieuticsHost
             .. services.GetRequiredService<PlanFunctions>().Functions
         ]);
 
-        builder.Services.AddSingleton<MaieuticsRunProfileProvider>();
-        builder.Services.AddSingleton<IMaieuticsRunProfileProvider>(static services =>
-            services.GetRequiredService<MaieuticsRunProfileProvider>());
-        builder.Services.AddSingleton<IAgentRunProfileProvider>(static services =>
-            services.GetRequiredService<MaieuticsRunProfileProvider>());
+        builder.Services.AddSingleton<IMaieuticsRunProfileProvider, MaieuticsRunProfileProvider>();
 
         builder.Services.AddSingleton<MaieuticsAgentSessionManager>();
-        builder.Services.AddSingleton<IAgentSession>(static services =>
-            services.GetRequiredService<MaieuticsAgentSessionManager>());
         builder.Services.AddSingleton<MaieuticsStatusProvider>();
         builder.Services.AddSingleton<MaieuticsCommandExecutor>();
 

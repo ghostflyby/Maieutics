@@ -246,25 +246,26 @@ public sealed class WebFetchTests
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task GuardHandlerEnforcesAddressPolicyWhenUsedDirectlyWithHttpClient()
+    public async Task GuardHandlerEnforcesAddressPolicyWhenUsedDirectly()
     {
         var resolver = new SequenceResolver([IPAddress.Loopback], [PublicAddress]);
         var inner = new ScriptedHandler(TextResponse("ok"));
-        using var httpClient = new HttpClient(
+        using var invoker = new HttpMessageInvoker(
             WebFetchHttpHandler.CreateForTesting(resolver: resolver, innerHandler: inner));
 
+        using var localRequest = new HttpRequestMessage(HttpMethod.Get, new Uri("https://localhost/secret"));
         var localFailure = await Assert.ThrowsAsync<WebFetchGuardException>(() =>
-            httpClient.GetAsync(new Uri("https://localhost/secret"), TestContext.Current.CancellationToken));
+            invoker.SendAsync(localRequest, TestContext.Current.CancellationToken));
         Assert.Equal("web_fetch_forbidden_address", localFailure.Code);
 
+        using var privateRequest = new HttpRequestMessage(HttpMethod.Get, new Uri("https://private.example/"));
         var privateFailure = await Assert.ThrowsAsync<WebFetchGuardException>(() =>
-            httpClient.GetAsync(new Uri("https://private.example/"), TestContext.Current.CancellationToken));
+            invoker.SendAsync(privateRequest, TestContext.Current.CancellationToken));
         Assert.Equal("web_fetch_forbidden_address", privateFailure.Code);
         Assert.Empty(inner.Requests);
 
-        using var ok = await httpClient.GetAsync(
-            new Uri("https://public.example/"),
-            TestContext.Current.CancellationToken);
+        using var publicRequest = new HttpRequestMessage(HttpMethod.Get, new Uri("https://public.example/"));
+        using var ok = await invoker.SendAsync(publicRequest, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
         var request = Assert.Single(inner.Requests);
         Assert.Equal([PublicAddress], request.PinnedAddresses);
@@ -277,11 +278,11 @@ public sealed class WebFetchTests
     {
         var resolver = new SequenceResolver([PublicAddress]);
         var inner = new ScriptedHandler(TextResponse("should not be reached"));
-        using var httpClient = new HttpClient(
+        using var invoker = new HttpMessageInvoker(
             WebFetchHttpHandler.CreateForTesting(resolver: resolver, innerHandler: inner));
 
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("https://public.example/"));
-        Assert.Throws<NotSupportedException>(() => httpClient.Send(request, TestContext.Current.CancellationToken));
+        Assert.Throws<NotSupportedException>(() => invoker.Send(request, TestContext.Current.CancellationToken));
         Assert.Empty(resolver.Hosts);
         Assert.Empty(inner.Requests);
     }
@@ -1017,7 +1018,6 @@ public sealed class WebFetchTests
     }
 
     private sealed record RecordedRequest(
-        Uri? Uri,
         HttpMethod Method,
         Version Version,
         HttpVersionPolicy VersionPolicy,
@@ -1044,7 +1044,6 @@ public sealed class WebFetchTests
             cancellationToken.ThrowIfCancellationRequested();
             WebFetchHttpHandler.TryGetPinnedAddresses(request, out var addresses);
             Requests.Add(new RecordedRequest(
-                request.RequestUri,
                 request.Method,
                 request.Version,
                 request.VersionPolicy,

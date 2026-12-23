@@ -276,7 +276,7 @@ public sealed class ProcessSandboxTests : IDisposable
         var functions = new ProcessSpawnFunctions(new ProcessExecution(sandbox, presenter),
             TestPermissionPolicies.Unconfigured(), Workspace.Create(_workspace.Path, _workspace.Path));
         var owner = AgentSessionId.Create();
-        const string command = """{"executable":"sh","arguments":["-c","printf '已启动' >> canary.txt"]}""";
+        const string command = """{"executable":"sh","arguments":["-c","printf '已启动' >> canary.txt"],"environmentNames":["PATH"]}""";
         var canary = Path.Combine(_workspace.Path, "canary.txt");
 
         var deniedLaunch = InvokeAsync(functions, "process_spawn", command, owner, budget.Token);

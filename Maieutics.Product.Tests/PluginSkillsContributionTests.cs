@@ -122,6 +122,19 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
             workspaceRootAccessor: () => null);
     }
 
+    private static async Task<PluginCapabilityService> StartCapabilitiesAsync(
+        PluginHostManager manager,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        var capabilities = new PluginCapabilityService(
+            manager,
+            new PluginCapabilityDispatcher(manager, NullLogger<PluginCapabilityService>.Instance),
+            clock);
+        await capabilities.StartAsync(cancellationToken);
+        return capabilities;
+    }
+
     private static async Task AwaitCatalogAsync(
         SkillCatalog catalog,
         Func<SkillCatalogSnapshot, bool> predicate,
@@ -497,6 +510,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
         try
         {
             await manager.StartAsync(TestContext.Current.CancellationToken);
+            await using var capabilities = await StartCapabilitiesAsync(manager, clock, TestContext.Current.CancellationToken);
             var attached = manager.HostConnectionAttached;
             var attach = manager.AttachHostAsync(fakeSocket, TestContext.Current.CancellationToken);
             await attached.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
@@ -598,6 +612,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
         try
         {
             await manager.StartAsync(TestContext.Current.CancellationToken);
+            await using var capabilities = await StartCapabilitiesAsync(manager, clock, TestContext.Current.CancellationToken);
             var attached = manager.HostConnectionAttached;
             var attach = manager.AttachHostAsync(fakeSocket, TestContext.Current.CancellationToken);
             await attached.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
@@ -706,6 +721,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
         try
         {
             await manager.StartAsync(TestContext.Current.CancellationToken);
+            await using var capabilities = await StartCapabilitiesAsync(manager, clock, TestContext.Current.CancellationToken);
             var attached = manager.HostConnectionAttached;
             var attach = manager.AttachHostAsync(fakeSocket, TestContext.Current.CancellationToken);
             await attached.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
@@ -1180,6 +1196,7 @@ public sealed class PluginSkillsContributionTests : IAsyncDisposable
         try
         {
             await manager.StartAsync(TestContext.Current.CancellationToken);
+            await using var capabilities = await StartCapabilitiesAsync(manager, clock, TestContext.Current.CancellationToken);
             var attached = manager.HostConnectionAttached;
             var attach = manager.AttachHostAsync(fakeSocket, TestContext.Current.CancellationToken);
             await attached.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);

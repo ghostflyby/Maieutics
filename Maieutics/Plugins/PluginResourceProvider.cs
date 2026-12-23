@@ -12,6 +12,7 @@ internal sealed class PluginResourceProvider(PluginHostManager manager) : IResou
 
     public string Id => "plugins";
     public ResourceProviderClass Class => ResourceProviderClass.Custom;
+    public bool FilterCatalogByOwnership => true;
     private IReadOnlyList<Provider> Active => manager.Providers(ReplExtensionPointName.ResourceProvider);
     public IReadOnlyList<ResourceClaim> Claims => Active.Select(item => new ResourceClaim(item.Name)).ToArray();
 

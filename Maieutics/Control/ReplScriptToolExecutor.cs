@@ -96,7 +96,7 @@ internal sealed class ReplScriptToolExecutor : IPluginToolExecutor
         string tool,
         JsonElement requestArguments,
         string? correlationId,
-        Func<object, CancellationToken, ValueTask>? progressSink,
+        Func<ToolProgressPayload, CancellationToken, ValueTask>? progressSink,
         CancellationToken cancellationToken,
         string? sessionId = null,
         AgentSessionId? processOwner = null,

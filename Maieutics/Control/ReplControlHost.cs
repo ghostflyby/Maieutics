@@ -872,7 +872,7 @@ internal sealed partial class ReplControlHost : IDisposable
         AgentSessionId? processOwner = null,
         bool capabilityCallback = false)
     {
-        Func<object, CancellationToken, ValueTask>? progressSink =
+        Func<ToolProgressPayload, CancellationToken, ValueTask>? progressSink =
             progressConnection is not null && !string.IsNullOrWhiteSpace(correlationId)
                 ? (progress, ct) => new ValueTask(
                     PushAsync(

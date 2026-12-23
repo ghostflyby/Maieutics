@@ -23,17 +23,12 @@ internal sealed class AgentSubagentFunctions
     private readonly PermissionOverrideRegistry? _permissionOverrides;
     private readonly AgentTaskWaitCoordinator _waitCoordinator;
     private readonly SubagentProfileRegistry? _profiles;
-
-    /// <summary>The approval gate's parent link, resolved lazily. The registry is the frontend
-    /// presenter, which depends (through the session service) on the run-profile provider that
-    /// consumes this very tool list — resolving it in the constructor would close a DI cycle.
-    /// Per-spawn resolution is long after composition has settled.</summary>
-    private readonly Func<IAgentChildScopeRegistry?>? _childScopes;
+    private readonly IAgentChildScopeRegistry? _childScopes;
 
     public AgentSubagentFunctions(
         TaskResourceProvider taskResources,
         PermissionOverrideRegistry? permissionOverrides = null,
-        Func<IAgentChildScopeRegistry?>? childScopes = null,
+        IAgentChildScopeRegistry? childScopes = null,
         AgentRequestRegistry? requests = null,
         SubagentProfileRegistry? profiles = null)
     {
@@ -108,7 +103,7 @@ internal sealed class AgentSubagentFunctions
                     onChildSessionCreated: childSessionId =>
                     {
                         _permissionOverrides?.RegisterChildScope(childSessionId, context.SessionId);
-                        _childScopes?.Invoke()?.RegisterChildScope(childSessionId, context.SessionId);
+                        _childScopes?.RegisterChildScope(childSessionId, context.SessionId);
                     })
                 .ConfigureAwait(false);
         }

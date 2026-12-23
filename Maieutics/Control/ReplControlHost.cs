@@ -27,6 +27,7 @@ internal sealed partial class ReplControlHost : IDisposable
     private const string AuthorizedIdentityItem = "Maieutics.Control.AuthorizedIdentity";
 
     private readonly ConcurrentDictionary<string, SessionBusConnection> _connections = new(StringComparer.Ordinal);
+    private readonly ReplCommConnections _commConnections;
     private readonly Func<string, ReplCommMessage, CancellationToken, ValueTask>? _commFrontendSink;
     private readonly ILogger<ReplControlHost> _logger;
     private readonly ReplControlCredentialRegistry? _credentialRegistry;
@@ -50,7 +51,8 @@ internal sealed partial class ReplControlHost : IDisposable
         IWindowsPipeBootstrap? windowsPipeBootstrap = null,
         Func<string, ReplCommMessage, CancellationToken, ValueTask>? commFrontendSink = null,
         ResourceRegistry? resources = null,
-        ModelOrchestrationSurface? orchestration = null)
+        ModelOrchestrationSurface? orchestration = null,
+        ReplCommConnections? commConnections = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(socketPath);
         SocketPath = socketPath;
@@ -63,6 +65,7 @@ internal sealed partial class ReplControlHost : IDisposable
         _commFrontendSink = commFrontendSink;
         _resources = resources;
         _orchestration = orchestration;
+        _commConnections = commConnections ?? new ReplCommConnections();
     }
 
     /// <summary>Gets the Unix socket path used by the process-wide channel on Unix.</summary>

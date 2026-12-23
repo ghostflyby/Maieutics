@@ -20,6 +20,12 @@ internal sealed class PluginModelCapabilities(
     private readonly Lock _gate = new();
     private readonly Dictionary<string, int> _inFlight = new(StringComparer.Ordinal);
 
+    internal PluginModelCapabilities(RuntimeConfigurationAccess runtime)
+        : this(() => runtime.Current)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+    }
+
     internal async Task<JsonElement> ExecuteAsync(
         string pluginId,
         JsonElement payload,

@@ -25,10 +25,6 @@ namespace Maieutics.Configuration;
 
 internal sealed class MaieuticsRuntimeConfiguration :
     IMaieuticsRuntimeConfiguration,
-    IMaieuticsMcpController,
-    IMcpResourceCatalogSource,
-    IMcpPromptServerSource,
-    IPermissionLayerSource,
     IAsyncDisposable
 {
     private const string TerminalShellCapability = "Shell";
@@ -48,6 +44,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
     private readonly Lock _gate = new();
     private readonly Lock _initializationGate = new();
     private readonly ILogger<MaieuticsRuntimeConfiguration> _logger;
+    private readonly McpRuntimeState _mcpRuntimeState;
+    private readonly RuntimePermissionLayers _permissionLayers;
     private PluginHostManager? _pluginHosts;
 
     // The bounded channel is only an edge trigger. reloadRequest remains authoritative when duplicate
@@ -78,7 +76,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
     private TaskCompletionSource _profileChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private IDisposable? _reloadSubscription;
     private ProfileOverride? _sessionOverride;
-    private PermissionPreset? _permissionPresetOverride;
 
     // Registered automatic profiles referenced by explicit acquisition (session overrides), keyed
     // by selector in registration order. Distinct from _sessionOverride on purpose: process
@@ -91,7 +88,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
     private readonly List<string> _automaticOverrideOrder = [];
 
-    private readonly PermissionOverrideRegistry? _permissionOverrides;
     private readonly EndpointProbeStore? _endpointProbes;
     private readonly ChatGptAuthService? _chatGptAuth;
 
@@ -116,7 +112,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         WebFetchFunctions webFetchFunctions,
         Processes.IProcessSandboxPolicy processSandbox,
         ILogger<MaieuticsRuntimeConfiguration> logger,
-        PermissionOverrideRegistry? permissionOverrides = null,
+        RuntimePermissionLayers permissionLayers,
+        McpRuntimeState mcpRuntimeState,
         IdeToolFamily? ideTools = null,
         IAgentToolApprovalGate? toolApprovalGate = null,
         AgentToolApprovalMemory? toolApprovalMemory = null,
@@ -128,7 +125,8 @@ internal sealed class MaieuticsRuntimeConfiguration :
         _configurationFile = configurationFile ?? throw new ArgumentNullException(nameof(configurationFile));
         _fileErrors = fileErrors ?? throw new ArgumentNullException(nameof(fileErrors));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _permissionOverrides = permissionOverrides;
+        _permissionLayers = permissionLayers ?? throw new ArgumentNullException(nameof(permissionLayers));
+        _mcpRuntimeState = mcpRuntimeState ?? throw new ArgumentNullException(nameof(mcpRuntimeState));
         _endpointProbes = endpointProbes;
         _chatGptAuth = chatGptAuth;
         _factories = CreateFactoryRegistry(factories);
@@ -263,47 +261,6 @@ internal sealed class MaieuticsRuntimeConfiguration :
 
         var currentRetirements = generations.Select(static generation => generation.Retire());
         await Task.WhenAll(retired.Concat(currentRetirements)).ConfigureAwait(false);
-    }
-
-    /// <summary>Re-runs plugin MCP discovery and reconnects every server.</summary>
-    public Task<bool> ReloadMcpServersAsync(CancellationToken cancellationToken) =>
-        Volatile.Read(ref _pluginHosts)?.RefreshDynamicMcpAsync(cancellationToken) ??
-        Task.FromResult(false);
-
-    /// <summary>Status of the plugin-discovered MCP servers (ADR 0033): the plugin data
-    /// files are the only MCP configuration form, so server status reads flow through the
-    /// active plugin host. Reconnecting servers still appear: their tool list is empty
-    /// until the connection returns.</summary>
-    public IReadOnlyList<MaieuticsMcpServerInfo> GetMcpServers()
-    {
-        return Volatile.Read(ref _pluginHosts)?.GetDynamicMcpServerInfos() ?? [];
-    }
-
-    /// <summary>The live MCP resource servers in id order (ADR 0026 decision 3).
-    /// Reconnecting servers still appear: their catalog is empty and reads fail with the
-    /// typed unavailable error until the connection returns.</summary>
-    public IReadOnlyList<McpResourceServerAccess> GetResourceServers()
-    {
-        return Volatile.Read(ref _pluginHosts)?.SnapshotDynamicMcpGenerations()
-            .Select(static generation => new McpResourceServerAccess(
-                generation.Id,
-                generation.GetResourceCatalog(),
-                generation))
-            .ToArray() ?? [];
-    }
-
-    /// <summary>The live MCP prompt surfaces in id order (ADR 0041): server id, prompt
-    /// catalog, and the generation that can expand a prompt. Reconnecting servers
-    /// appear with an empty catalog — the tools/resources precedent, no
-    /// last-known-good.</summary>
-    public IReadOnlyList<McpPromptServerAccess> GetPromptServers()
-    {
-        return Volatile.Read(ref _pluginHosts)?.SnapshotDynamicMcpGenerations()
-            .Select(static generation => new McpPromptServerAccess(
-                generation.Id,
-                generation.GetPromptCatalog(),
-                generation))
-            .ToArray() ?? [];
     }
 
     public long Version
@@ -1151,6 +1108,7 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 throw new InvalidOperationException(
                     "The runtime configuration is already bound to a different plugin host manager.");
 
+            _mcpRuntimeState.Bind(activePluginHosts);
             Volatile.Write(ref _pluginHosts, activePluginHosts);
             activePluginHosts.SettingsResolver = ResolvePluginSettings;
             if (_processSandbox is Processes.PolicyProcessSandboxPolicy sandbox)
@@ -1407,6 +1365,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
             {
                 ObjectDisposedException.ThrowIf(_disposed != 0, this);
                 _current = snapshot;
+                _permissionLayers.Publish(
+                    snapshot.AppPermissionsDefaults,
+                    snapshot.WorkspacePermissionsProfile,
+                    snapshot.Key.Preset);
                 snapshot = null;
             }
 
@@ -1685,6 +1647,10 @@ internal sealed class MaieuticsRuntimeConfiguration :
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                 previous = GetCurrent();
                 _current = replacement;
+                _permissionLayers.Publish(
+                    replacement.AppPermissionsDefaults,
+                    replacement.WorkspacePermissionsProfile,
+                    replacement.Key.Preset);
                 if (sandbox is not null && launchSettings is not null) sandbox.Publish(launchSettings);
                 committed = true;
                 Volatile.Write(ref _toolApproval, CreateApprovalOptions());
@@ -3327,46 +3293,15 @@ internal sealed class MaieuticsRuntimeConfiguration :
         return left.SequenceEqual(right, StringComparer.Ordinal);
     }
 
-    PermissionLayer? IPermissionLayerSource.AppDefaults => GetCurrent().AppPermissionsDefaults;
-
-    PermissionLayer? IPermissionLayerSource.WorkspaceProfile => GetCurrent().WorkspacePermissionsProfile;
-
-    PermissionPreset IPermissionLayerSource.Preset
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _permissionPresetOverride ?? GetCurrent().Key.Preset;
-            }
-        }
-    }
-
     PermissionPreset IMaieuticsRuntimeConfiguration.ConfiguredPermissionPreset =>
-        GetCurrent().Key.Preset;
+        _permissionLayers.ConfiguredPreset;
 
-    PermissionPreset? IMaieuticsRuntimeConfiguration.PermissionPresetOverride
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _permissionPresetOverride;
-            }
-        }
-    }
+    PermissionPreset? IMaieuticsRuntimeConfiguration.PermissionPresetOverride =>
+        _permissionLayers.PresetOverride;
 
     void IMaieuticsRuntimeConfiguration.SetPermissionPreset(PermissionPreset? preset)
     {
-        lock (_gate)
-        {
-            _permissionPresetOverride = preset;
-        }
-    }
-
-    PermissionLayer? IPermissionLayerSource.GetSessionOverride(AgentSessionId sessionId)
-    {
-        return _permissionOverrides?.TryGet(sessionId);
+        _permissionLayers.SetPresetOverride(preset);
     }
 
     /// <summary>Loads the workspace <c>permissions.json</c> beside the active maieutics.json

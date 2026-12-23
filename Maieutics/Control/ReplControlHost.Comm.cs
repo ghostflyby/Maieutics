@@ -1,8 +1,5 @@
-using System.Collections.Concurrent;
 using System.Net.WebSockets;
-using System.Text;
 using System.Text.Json;
-using System.Threading.Channels;
 using Maieutics.DenoRepl;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -19,7 +16,6 @@ namespace Maieutics.Control;
 internal sealed partial class ReplControlHost
 {
     private const string CommHelloProperty = "sessionId";
-    private readonly ConcurrentDictionary<string, CommBusConnection> _commConnections = new(StringComparer.Ordinal);
 
     private void MapCommEndpoint(WebApplication application)
     {
@@ -54,26 +50,7 @@ internal sealed partial class ReplControlHost
             return;
         }
 
-        var connection = new CommBusConnection(socket);
-        if (_commConnections.TryGetValue(sessionId, out var previous) && previous.State == WebSocketState.Open)
-        {
-            // A replaced connection closes under a bounded budget: a REPL that stopped
-            // reading must not stall the new connection's registration for a
-            // retransmit-scale time (mirrors the control-bus replacement budget).
-            using var replacementBudget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            try
-            {
-                await previous
-                    .CloseAsync(WebSocketCloseStatus.NormalClosure, "replaced", replacementBudget.Token)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception exception) when
-                (exception is OperationCanceledException or WebSocketException or InvalidOperationException)
-            {
-            }
-        }
-
-        _commConnections[sessionId] = connection;
+        var connection = await _commConnections.RegisterAsync(sessionId, socket).ConfigureAwait(false);
         try
         {
             await connection.SendTextAsync(
@@ -90,7 +67,7 @@ internal sealed partial class ReplControlHost
         }
         finally
         {
-            _commConnections.TryRemove(KeyValuePair.Create(sessionId, connection));
+            _commConnections.Unregister(sessionId, connection);
         }
     }
 
@@ -135,18 +112,12 @@ internal sealed partial class ReplControlHost
     }
 
     /// <summary>Pushes a comm message to the REPL child of a session over its comm WebSocket.</summary>
-    internal async Task PushCommMessageAsync(
+    internal Task PushCommMessageAsync(
         string sessionId,
         ReplCommMessage message,
         CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        ArgumentNullException.ThrowIfNull(message);
-        if (!_commConnections.TryGetValue(sessionId, out var connection) || connection.State != WebSocketState.Open)
-            throw new InvalidOperationException(
-                $"Session '{sessionId}' does not have an open comm connection.");
-
-        await connection.SendAsync(ReplCommCodec.Encode(message), cancellationToken).ConfigureAwait(false);
+        return _commConnections.PushToReplAsync(sessionId, message, cancellationToken);
     }
 
     private async ValueTask RouteCommToFrontendAsync(
@@ -160,113 +131,4 @@ internal sealed partial class ReplControlHost
         await sink(sessionId, message, cancellationToken).ConfigureAwait(false);
     }
 
-    private sealed record CommOutgoingMessage(byte[] Payload, WebSocketMessageType MessageType);
-
-    private sealed class CommBusConnection : IAsyncDisposable
-    {
-        private readonly TaskCompletionSource _completion =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        private readonly CancellationTokenSource _lifetime = new();
-        private readonly Channel<CommOutgoingMessage> _outgoing;
-        private readonly WebSocket _socket;
-        private readonly Task _writer;
-
-        internal CommBusConnection(WebSocket socket)
-        {
-            _socket = socket ?? throw new ArgumentNullException(nameof(socket));
-            _outgoing = Channel.CreateBounded<CommOutgoingMessage>(new BoundedChannelOptions(
-                ReplControlLimits.QueueCapacity)
-            {
-                SingleReader = true,
-                SingleWriter = false,
-                FullMode = BoundedChannelFullMode.Wait
-            });
-            _writer = RunWriterAsync();
-        }
-
-        internal WebSocketState State => _socket.State;
-
-        internal Task SendTextAsync(string text, CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(text);
-            return SendAsync(
-                Encoding.UTF8.GetBytes(text),
-                WebSocketMessageType.Text,
-                cancellationToken);
-        }
-
-        internal Task SendAsync(byte[] payload, CancellationToken cancellationToken)
-        {
-            return SendAsync(payload, WebSocketMessageType.Binary, cancellationToken);
-        }
-
-        private async Task SendAsync(
-            byte[] payload,
-            WebSocketMessageType messageType,
-            CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(payload);
-            if (payload.Length > ReplControlLimits.MaximumCommMessageBytes)
-                throw new InvalidOperationException("The comm message exceeds the maximum message size.");
-
-            if (_socket.State is not (WebSocketState.Open or WebSocketState.CloseReceived))
-                throw new InvalidOperationException("The comm WebSocket is not open.");
-
-            try
-            {
-                await _outgoing.Writer
-                    .WriteAsync(new CommOutgoingMessage(payload, messageType), cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (ChannelClosedException)
-            {
-                throw new InvalidOperationException("The comm WebSocket channel is closed.");
-            }
-        }
-
-        internal Task CloseAsync(
-            WebSocketCloseStatus closeStatus,
-            string statusDescription,
-            CancellationToken cancellationToken)
-        {
-            if (_socket.State is not (WebSocketState.Open or WebSocketState.CloseReceived))
-                return Task.CompletedTask;
-            return _socket.CloseAsync(closeStatus, statusDescription, cancellationToken);
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await _lifetime.CancelAsync().ConfigureAwait(false);
-            _outgoing.Writer.TryComplete();
-            try
-            {
-                await _writer.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-
-            _lifetime.Dispose();
-            _completion.TrySetResult();
-        }
-
-        private async Task RunWriterAsync()
-        {
-            try
-            {
-                await foreach (var item in _outgoing.Reader.ReadAllAsync(_lifetime.Token).ConfigureAwait(false))
-                    await _socket
-                        .SendAsync(item.Payload, item.MessageType, true, _lifetime.Token)
-                        .ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
-            {
-            }
-            catch (Exception exception)
-            {
-                _completion.TrySetException(exception);
-            }
-        }
-    }
 }

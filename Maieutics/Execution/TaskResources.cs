@@ -565,6 +565,27 @@ internal sealed class AgentTaskResourceSource : ITaskResourceSource
             .Where(report => child is not { } run || report.RunId == run.Value).Take(limit).ToArray() ?? []);
     }
 
+    public AgentTaskResourceSource(RuntimeSessionAccess sessions)
+        : this(
+            sessionId =>
+            {
+                if (sessions.Current is not { } manager) return null;
+                try
+                {
+                    return manager.RuntimeSession(sessionId);
+                }
+                catch (AgentSessionNotFoundException)
+                {
+                    return null;
+                }
+            },
+            () => sessions.Current?.ListLiveSessionIds() ?? [],
+            (sessionId, childRunId, maximumCount) =>
+                sessions.Current?.ReadChildReports(sessionId, childRunId, maximumCount) ?? [])
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+    }
+
     public string Authority => AgentAuthority;
 
     public ImmutableArray<ResourceCatalogEntry> ListTasks(CancellationToken cancellationToken)

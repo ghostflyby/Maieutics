@@ -2,7 +2,6 @@ using System.Text.Json;
 using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Mcp;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Maieutics.Frontend;
 
@@ -202,20 +201,4 @@ internal sealed class FrontendElicitationPresenter(
     public bool TryCompleteInput(string requestId, string? action, string value) =>
         requestId.StartsWith(RequestIdPrefix, StringComparison.Ordinal) &&
         _requests.AnswerLegacy(requestId, action ?? "accept", value);
-}
-
-/// <summary>Deferred composition wrapper: MaieuticsRuntimeConfiguration needs an
-/// IMcpElicitationPresenter at construction time, but the real presenter depends on
-/// FrontendSessionService, which depends back on the runtime configuration. Deferring the
-/// resolution to first use breaks that construction cycle; every caller resolves lazily
-/// per elicitation, long after composition has settled.</summary>
-internal sealed class DeferredElicitationPresenter(IServiceProvider services) : IMcpElicitationPresenter
-{
-    public ValueTask<McpElicitationAnswer> PresentAsync(
-        McpElicitationRequest request,
-        CancellationToken cancellationToken)
-    {
-        return services.GetRequiredService<FrontendElicitationPresenter>()
-            .PresentAsync(request, cancellationToken);
-    }
 }

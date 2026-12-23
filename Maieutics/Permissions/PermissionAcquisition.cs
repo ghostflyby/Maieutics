@@ -38,37 +38,56 @@ internal interface IPermissionLayerSource
 /// <summary>Computes the effective permission of one owning scope from the full acquisition path
 /// (ADR 0018 Phase 5): the consumer's built-in baseline overlaid with the configuration-owned
 /// layers in invariant-20 order (app-wide defaults, workspace profile, session override; denials
-/// win). The layer source resolves lazily — the configuration object that implements it runs
-/// binding work in its own constructor, so resolving it during composition-root construction
-/// would re-enter the service provider from inside that constructor. The variable table expands
-/// every pattern at build time so a malformed token fails the acquisition loudly before any
-/// launch instead of silently widening a grant.</summary>
-internal sealed class PermissionPolicyAcquirer(
-    Func<IPermissionLayerSource> layers,
-    IPermissionVariableSource variables,
-    Func<PermissionPreset>? preset = null)
+/// win). The variable table expands every pattern at build time so a malformed token fails the
+/// acquisition loudly before any launch instead of silently widening a grant.</summary>
+internal sealed class PermissionPolicyAcquirer
 {
+    private readonly Func<IPermissionLayerSource> _layers;
+    private readonly IPermissionVariableSource _variables;
+    private readonly Func<PermissionPreset>? _preset;
+
+    public PermissionPolicyAcquirer(
+        Func<IPermissionLayerSource> layers,
+        IPermissionVariableSource variables,
+        Func<PermissionPreset>? preset = null)
+    {
+        _layers = layers ?? throw new ArgumentNullException(nameof(layers));
+        _variables = variables ?? throw new ArgumentNullException(nameof(variables));
+        _preset = preset;
+    }
+
+    public PermissionPolicyAcquirer(
+        IPermissionLayerSource layers,
+        IPermissionVariableSource variables,
+        PermissionPresetSource? preset = null)
+    {
+        ArgumentNullException.ThrowIfNull(layers);
+        _layers = () => layers;
+        _variables = variables ?? throw new ArgumentNullException(nameof(variables));
+        _preset = preset is null ? null : () => preset.Current;
+    }
+
     /// <summary>The workspace access tier the next acquisition should apply. The optional
     /// resolver is read per access so a configuration reload takes effect at the next owning
     /// scope; consumers without one keep the historical <see cref="PermissionPreset.WorkspaceWrite"/>
     /// posture. The preset is not applied to any baseline implicitly: only consumers that build
     /// their baseline from it (the workspace plane and the Deno REPL) gain workspace access.</summary>
-    internal PermissionPreset Preset => preset is null ? PermissionPreset.WorkspaceWrite : preset();
+    internal PermissionPreset Preset => _preset is null ? PermissionPreset.WorkspaceWrite : _preset();
 
     public EffectivePolicy Acquire(PermissionLayer baseline, AgentSessionId? sessionId = null)
     {
         ArgumentNullException.ThrowIfNull(baseline);
-        ArgumentNullException.ThrowIfNull(layers);
-        ArgumentNullException.ThrowIfNull(variables);
+        ArgumentNullException.ThrowIfNull(_layers);
+        ArgumentNullException.ThrowIfNull(_variables);
 
-        var source = layers();
+        var source = _layers();
         var composed = new List<PermissionLayer>(4) { baseline };
         if (source.AppDefaults is { } appDefaults) composed.Add(appDefaults);
         if (source.WorkspaceProfile is { } workspaceProfile) composed.Add(workspaceProfile);
         if (sessionId is { } id && source.GetSessionOverride(id) is { } sessionOverride)
             composed.Add(sessionOverride);
 
-        return PermissionLayerStore.Build(composed, new VariableTable(variables));
+        return PermissionLayerStore.Build(composed, new VariableTable(_variables));
     }
 }
 

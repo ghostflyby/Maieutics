@@ -30,7 +30,7 @@ public sealed class McpResourceIntegrationTests
         // Hoisted: the harness source is a fixed object, and a local capture keeps the
         // factory lambda from referencing the using-scoped harness.
         var source = harness.Source;
-        var provider = new McpResourceProvider(() => source);
+        var provider = new McpResourceProvider(source);
         Assert.Contains(provider.Claims, claim => claim is { Scheme: "mcp", Authority: null });
         Assert.Contains(provider.Claims, claim => claim is { Scheme: "test", Authority: "static" });
         Assert.Contains(provider.Claims, claim => claim is { Scheme: "test", Authority: "users" });
@@ -48,7 +48,7 @@ public sealed class McpResourceIntegrationTests
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         await using var harness = await ResourceServerHarness.StartAsync(deadline.Token);
         var source = harness.Source;
-        var provider = new McpResourceProvider(() => source);
+        var provider = new McpResourceProvider(source);
 
         var exact = await provider.ReadAsync(
             "test://static/hello",
@@ -104,7 +104,7 @@ public sealed class McpResourceIntegrationTests
         var source = harness.Source;
         var registry = new ResourceRegistry([
             new WorkspaceResourceProvider(Workspace.Create(workspace.Path, workspace.Path)),
-            new McpResourceProvider(() => source)
+            new McpResourceProvider(source)
         ]);
 
         Assert.True(ResourceRegistry.TryParseUri("workspace://local/", out var root));

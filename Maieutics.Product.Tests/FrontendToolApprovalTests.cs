@@ -3,7 +3,6 @@ using Maieutics.Agent;
 using Maieutics.Execution;
 using Maieutics.Frontend;
 using Maieutics.Processes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Maieutics.Product.Tests;
@@ -379,27 +378,6 @@ public sealed class FrontendToolApprovalTests
         var decision = await approval;
         Assert.True(decision.Approved);
         Assert.Equal("Approved by the user.", decision.Reason);
-    }
-
-    [Fact(Timeout = 30_000)]
-    public async Task TheDeferredGateResolvesTheRealPresenter()
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        deadline.CancelAfter(Deadline);
-        var publisher = new RecordingFramePublisher();
-        var presenter = CreatePresenter(publisher);
-        var services = new ServiceCollection();
-        services.AddSingleton(presenter);
-        services.AddSingleton<IAgentToolApprovalGate>(new DeferredToolApprovalGate(services.BuildServiceProvider()));
-
-        var gate = services.BuildServiceProvider().GetRequiredService<IAgentToolApprovalGate>();
-        var approval = gate.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
-        await publisher.WaitForCountAsync(1, deadline.Token);
-        var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
-
-        presenter.TryCompleteInput(requestId, "accept", string.Empty);
-        Assert.True((await approval).Approved);
     }
 
     private static FrontendToolApprovalPresenter CreatePresenter(RecordingFramePublisher publisher) =>

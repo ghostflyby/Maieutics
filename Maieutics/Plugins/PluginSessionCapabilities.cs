@@ -17,6 +17,15 @@ internal sealed class PluginSessionCapabilities(
     private const int DefaultMaxCharacters = 16_384;
     private const int MaximumMaxCharacters = 32_768;
 
+    internal PluginSessionCapabilities(
+        RuntimeSessionAccess sessions,
+        RuntimeConfigurationAccess runtime)
+        : this(() => sessions.Current, () => runtime.Current)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        ArgumentNullException.ThrowIfNull(runtime);
+    }
+
     internal JsonElement Execute(string pluginId, JsonElement payload)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);

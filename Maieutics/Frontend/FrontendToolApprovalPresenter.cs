@@ -18,7 +18,7 @@ namespace Maieutics.Frontend;
 ///     with a typed reason. Denying is the only safe default for an action the user did not
 ///     affirmatively approve.
 /// </remarks>
-internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IAgentChildScopeRegistry, IProcessExecutionApproval
+internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IProcessExecutionApproval
 {
     /// <summary>How long a pending approval waits before denying itself. The composition root
     /// supplies the configured value; this is the fallback for a host that supplies none.</summary>
@@ -29,25 +29,17 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     private readonly TimeSpan _waitTimeout;
     private readonly ToolApprovalWaitTimeout? _waitTimeoutSource;
     private readonly AgentToolApprovalMemory? _memory;
+    private readonly AgentChildScopeRegistry _childScopes;
     private readonly Lock _gate = new();
 
     private readonly AgentRequestRegistry _requests;
-
-    /// <summary>Child session → owning session, so a request raised inside a subagent run is
-    /// presented on the parent's stream. A child session is created by the subagent host and
-    /// never announces a stream of its own (only frontend-submitted turns do), so presenting
-    /// on the child id would find nothing and deny with a false "no frontend" reason. Bounded
-    /// by the same discipline as the permission registry's child scopes.</summary>
-    private readonly Dictionary<AgentSessionId, AgentSessionId> _parents = [];
-
-    private readonly Queue<AgentSessionId> _parentOrder = new();
-    private const int MaximumParentScopes = 256;
 
     internal FrontendToolApprovalPresenter(
         IFrontendSessionFramePublisher publisher,
         ILogger<FrontendToolApprovalPresenter> logger,
         TimeSpan? waitTimeout = null, AgentRequestRegistry? requests = null,
-        AgentToolApprovalMemory? memory = null, ToolApprovalWaitTimeout? waitTimeoutSource = null)
+        AgentToolApprovalMemory? memory = null, ToolApprovalWaitTimeout? waitTimeoutSource = null,
+        AgentChildScopeRegistry? childScopes = null)
     {
         _publisher = publisher;
         _logger = logger;
@@ -55,6 +47,7 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
         _waitTimeoutSource = waitTimeoutSource;
         _requests = requests ?? new AgentRequestRegistry();
         _memory = memory;
+        _childScopes = childScopes ?? new AgentChildScopeRegistry();
     }
 
     /// <summary>The wait budget the next request uses: the hot-reloadable source when the host
@@ -67,34 +60,20 @@ internal sealed class FrontendToolApprovalPresenter : IAgentToolApprovalGate, IA
     /// (the request then denies, which is the safe direction).</summary>
     public void RegisterChildScope(AgentSessionId childSessionId, AgentSessionId parentSessionId)
     {
-        lock (_gate)
-        {
-            if (!_parents.TryAdd(childSessionId, parentSessionId)) return;
-            _parentOrder.Enqueue(childSessionId);
-            while (_parentOrder.Count > MaximumParentScopes) _parents.Remove(_parentOrder.Dequeue());
-        }
+        _childScopes.RegisterChildScope(childSessionId, parentSessionId);
     }
 
     /// <summary>Releases one child registration when its run settles.</summary>
     public void ReleaseChildScope(AgentSessionId childSessionId)
     {
-        lock (_gate)
-        {
-            _parents.Remove(childSessionId);
-        }
+        _childScopes.ReleaseChildScope(childSessionId);
     }
 
     /// <summary>The session whose stream presents this request: the parent for a child run,
     /// the session itself otherwise.</summary>
     private AgentSessionId PresentationSession(AgentSessionId sessionId)
     {
-        lock (_gate)
-        {
-            var resolved = sessionId;
-            for (var hops = 0; hops < MaximumParentScopes && _parents.TryGetValue(resolved, out var parent); hops++)
-                resolved = parent;
-            return resolved;
-        }
+        return _childScopes.PresentationSession(sessionId);
     }
 
     /// <summary>The request-id prefix that routes answers here. Distinct from the elicitation

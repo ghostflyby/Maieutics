@@ -262,42 +262,55 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<IConfiguredChatClientFactory, GeminiChatClientFactory>();
         builder.Services.AddSingleton<IConfiguredChatClientFactory, PluginModelProviderFactory>();
         builder.Services.AddSingleton<PermissionOverrideRegistry>();
-        builder.Services.AddSingleton<MaieuticsRuntimeConfiguration>();
+        builder.Services.AddSingleton(static services =>
+            new RuntimePermissionLayers(services.GetService<PermissionOverrideRegistry>()));
+        builder.Services.AddSingleton<McpRuntimeState>();
+        builder.Services.AddSingleton<RuntimeConfigurationAccess>();
+        builder.Services.AddSingleton<RuntimeSessionAccess>();
+        builder.Services.AddSingleton<PluginHostAccess>();
+        builder.Services.AddSingleton<IMaieuticsMcpController>(static services =>
+            services.GetRequiredService<McpRuntimeState>());
+        builder.Services.AddSingleton(static services =>
+        {
+            var runtime = new MaieuticsRuntimeConfiguration(
+                services.GetRequiredService<IConfiguration>(),
+                services.GetRequiredService<MaieuticsConfigurationFile>(),
+                services.GetRequiredService<MaieuticsConfigurationFileErrors>(),
+                services.GetServices<IConfiguredChatClientFactory>(),
+                services.GetRequiredService<IReadOnlyList<AIFunction>>(),
+                services.GetRequiredService<TerminalFunctions>(),
+                services.GetRequiredService<WebFetchFunctions>(),
+                services.GetRequiredService<Processes.IProcessSandboxPolicy>(),
+                services.GetRequiredService<ILogger<MaieuticsRuntimeConfiguration>>(),
+                services.GetRequiredService<RuntimePermissionLayers>(),
+                services.GetRequiredService<McpRuntimeState>(),
+                services.GetService<IdeToolFamily>(),
+                services.GetService<IAgentToolApprovalGate>(),
+                services.GetService<AgentToolApprovalMemory>(),
+                services.GetService<EndpointProbeStore>(),
+                services.GetService<ToolApprovalWaitTimeout>(),
+                services.GetService<ChatGptAuthService>());
+            services.GetRequiredService<RuntimeConfigurationAccess>().Bind(runtime);
+            return runtime;
+        });
         builder.Services.AddSingleton(static services => new ProviderConfigurationService(
             services.GetRequiredService<MaieuticsConfigurationFile>(),
             services.GetRequiredService<IConfiguration>(),
             services.GetRequiredService<MaieuticsRuntimeConfiguration>(),
             services.GetRequiredService<ApiKeySecretStore>(),
             services.GetService<ILoggerFactory>()?.CreateLogger<ProviderConfigurationService>()));
-        // The configuration object owns the two configuration-derived layers of the overlay, so
-        // it is the layer source the acquirer resolves. Without this registration the acquirer's
-        // lazy lookup fails at the first acquisition — every terminal, REPL, and directive-plane
-        // write path (AGENTS.md invariant 20).
-        builder.Services.AddSingleton<IPermissionLayerSource>(static services =>
-            services.GetRequiredService<MaieuticsRuntimeConfiguration>());
-        // The accepted preset comes from the same runtime snapshot as the permission layers, so
-        // an invalid reload is rejected by the last-known-good pipeline before any acquirer reads
-        // it, and the next acquisition after a valid reload observes the new tier.
         builder.Services.AddSingleton<PermissionPresetSource>(static services =>
-            new PermissionPresetSource(services.GetRequiredService<IPermissionLayerSource>()));
+            new PermissionPresetSource(services.GetRequiredService<RuntimePermissionLayers>()));
         builder.Services.AddSingleton<IPermissionVariableSource>(static services =>
             services.GetRequiredService<Workspace>());
         builder.Services.AddSingleton(static services =>
             new PermissionPolicyAcquirer(
-                services.GetRequiredService<IPermissionLayerSource>,
+                services.GetRequiredService<RuntimePermissionLayers>(),
                 services.GetRequiredService<IPermissionVariableSource>(),
-                () => services.GetRequiredService<PermissionPresetSource>().Current));
+                services.GetRequiredService<PermissionPresetSource>()));
         builder.Services.AddSingleton<IMaieuticsRuntimeConfiguration>(static services =>
             services.GetRequiredService<MaieuticsRuntimeConfiguration>());
         builder.Services.AddSingleton<IAgentRunProfileProvider>(static services =>
-            services.GetRequiredService<MaieuticsRuntimeConfiguration>());
-        builder.Services.AddSingleton<IMaieuticsMcpController>(static services =>
-            services.GetRequiredService<MaieuticsRuntimeConfiguration>());
-        // The prompt face's seam (ADR 0041): without this registration the composed host
-        // resolves null and /v1/prompts answers empty while every prompt reference fails
-        // with agent_configuration_error — the resource face avoids the trap by resolving
-        // the concrete type; the seam gets the explicit registration.
-        builder.Services.AddSingleton<IMcpPromptServerSource>(static services =>
             services.GetRequiredService<MaieuticsRuntimeConfiguration>());
         builder.Services.AddSingleton(Workspace.Create(workspaceHome));
         builder.Services.AddSingleton<IMcpWorkspaceRootsSource>(static services =>
@@ -396,7 +409,9 @@ public static class MaieuticsHost
             OperatingSystem.IsWindows() ? null : controlSocketPath
         }.OfType<string>().Select(Path.GetFullPath).ToArray();
         builder.Services.AddSingleton<Processes.IProcessSandboxPolicy>(services =>
-            new Processes.PolicyProcessSandboxPolicy(processSandboxMode,
+        {
+            var workspace = services.GetRequiredService<Workspace>();
+            return new Processes.PolicyProcessSandboxPolicy(processSandboxMode,
                 bubblewrapPath: processSandboxOptions.BubblewrapPath,
                 readMode: processSandboxOptions.ReadMode,
                 protectedPaths: protectedProcessPaths,
@@ -411,9 +426,10 @@ public static class MaieuticsHost
                 // The registered project roots are kernel-owned mount targets; the sandbox
                 // trusts their spelling so a symlinked ancestor cannot drop their grant.
                 trustedProjectRoots: () => WorkspacePermissionSurface.MountedProjectRoots(
-                    services.GetRequiredService<Workspace>().Capture()),
+                    workspace.Capture()),
                 buildCachePaths: processSandboxOptions.BuildCachePaths,
-                workspaceRoot: () => services.GetRequiredService<Workspace>().Capture().RootPath));
+                workspaceRoot: () => workspace.Capture().RootPath);
+        });
         builder.Services.AddSingleton(frontendOptions);
         builder.Services.AddSingleton<BrowserFrontend>();
         if (frontendOptions.Enabled)
@@ -423,13 +439,13 @@ public static class MaieuticsHost
                 IPAddress.Loopback,
                 frontendOptions.Port,
                 listenOptions => { listenOptions.Protocols = HttpProtocols.Http1; }));
-        builder.Services.AddSingleton(static services => new FrontendCommRouter(async (sessionId, message, cancellationToken) =>
-            await services.GetRequiredService<ReplControlHost>()
-                .PushCommMessageAsync(sessionId, message, cancellationToken)
-                .ConfigureAwait(false)));
+        builder.Services.AddSingleton<ReplCommConnections>();
+        builder.Services.AddSingleton(static services =>
+            new FrontendCommRouter(services.GetRequiredService<ReplCommConnections>()));
         builder.Services.AddSingleton(CreateFrontendSessionService);
+        builder.Services.AddSingleton<FrontendRunStreams>();
         builder.Services.AddSingleton<IFrontendSessionFramePublisher>(static services =>
-            services.GetRequiredService<FrontendSessionService>());
+            services.GetRequiredService<FrontendRunStreams>());
         builder.Services.AddSingleton<FrontendFormModelHost>(static services => new FrontendFormModelHost(
             services.GetRequiredService<FrontendCommRouter>(),
             services.GetRequiredService<IFrontendSessionFramePublisher>()));
@@ -452,13 +468,15 @@ public static class MaieuticsHost
                 services.GetRequiredService<ILogger<FrontendToolApprovalPresenter>>(),
                 waitTimeoutSource: services.GetRequiredService<ToolApprovalWaitTimeout>(),
                 requests: services.GetRequiredService<AgentRequestRegistry>(),
-                memory: services.GetRequiredService<AgentToolApprovalMemory>()));
+                memory: services.GetRequiredService<AgentToolApprovalMemory>(),
+                childScopes: services.GetRequiredService<AgentChildScopeRegistry>()));
         // The session-scoped "always allow" memory outlives individual runs.
         builder.Services.AddSingleton<AgentToolApprovalMemory>();
+        builder.Services.AddSingleton<AgentChildScopeRegistry>();
         // The same presenter is the child-scope registry the spawn paths register into, so an
         // approval raised inside a subagent presents on the owning session's stream.
         builder.Services.AddSingleton<IAgentChildScopeRegistry>(static services =>
-            services.GetRequiredService<FrontendToolApprovalPresenter>());
+            services.GetRequiredService<AgentChildScopeRegistry>());
         // The IDE capability bridge (ADR 0042 stage A): per-socket announcements back the
         // profile gate, and the registry correlates ide.request payloads with their
         // /v1/agent/ide answers. Registered unconditionally so a host without a frontend
@@ -498,18 +516,12 @@ public static class MaieuticsHost
                 // REPL policy when one exists (the same snapshot its child resolves through).
                 services.GetRequiredService<ReplOwnerPolicyCache>().TryGet,
                 services.GetRequiredService<InstructionSurfaceRegistry>()));
-        // Deferred: resolving the real presenter here would close a construction cycle
-        // back into MaieuticsRuntimeConfiguration (it consumes IMcpElicitationPresenter).
         builder.Services.AddSingleton<IMcpElicitationPresenter>(static services =>
-            new DeferredElicitationPresenter(services));
-        // Same cycle for the approval gate: the runtime configuration builds it into every run
-        // profile, and the presenter depends on the session service that depends back on the
-        // configuration. Registered as the gate the Agent runtime sees.
-        builder.Services.AddSingleton<DeferredToolApprovalGate>();
+            services.GetRequiredService<FrontendElicitationPresenter>());
         builder.Services.AddSingleton<IAgentToolApprovalGate>(static services =>
-            services.GetRequiredService<DeferredToolApprovalGate>());
+            services.GetRequiredService<FrontendToolApprovalPresenter>());
         builder.Services.AddSingleton<Processes.IProcessExecutionApproval>(static services =>
-            services.GetRequiredService<DeferredToolApprovalGate>());
+            services.GetRequiredService<FrontendToolApprovalPresenter>());
         builder.Services.AddSingleton<FrontendTurnQueue>();
         builder.Services.AddSingleton<FrontendPluginSurfaceAdapter>();
         builder.Services.AddSingleton<IFrontendPluginSurface>(static services =>
@@ -542,45 +554,54 @@ public static class MaieuticsHost
         { } configuredApprovals and not { Length: 0 }
             ? Path.GetFullPath(configuredApprovals)
             : applicationPaths.PluginApprovalsPath;
-        builder.Services.AddSingleton(services => new PluginHostManager(
-            pluginsRoot,
-            services.GetRequiredService<ApplicationPaths>().PluginDataRoot,
-            controlSocketPath,
-            services.GetRequiredService<DenoReplOptions>(),
-            services.GetRequiredService<PluginHostModule>(),
-            services.GetRequiredService<ReplControlSessionRegistry>(),
-            services.GetRequiredService<ILogger<PluginHostManager>>(),
-            services.GetRequiredService<ILoggerFactory>(),
-            services.GetRequiredService<TimeProvider>(),
-            services.GetService<IMcpWorkspaceRootsSource>(),
-            services.GetService<IMcpElicitationPresenter>(),
-            services.GetService<DenoPermissionBroker>(),
-            pluginApprovalsPath,
-            services.GetService<Skills.SkillCatalog>(),
-            BuildPluginManifestVariables(services, pluginsRoot),
-            () => services.GetRequiredService<Workspace>().RootPath,
-            new PluginWorkspaceCapabilities(
-                services.GetRequiredService<Workspace>(),
-                services.GetRequiredService<PermissionPolicyAcquirer>()),
-            includeBuiltInPlugins: true,
-            windowsPipeBootstrap: OperatingSystem.IsWindows()
-                ? services.GetRequiredService<IWindowsPipeBootstrap>()
-                : null,
-            modelCapabilities: new PluginModelCapabilities(
-                () => services.GetService<IMaieuticsRuntimeConfiguration>()),
-            sessionCapabilities: new PluginSessionCapabilities(
-                () => services.GetService<MaieuticsAgentSessionManager>(),
-                () => services.GetService<IMaieuticsRuntimeConfiguration>()),
-            memoryCapabilities: new PluginMemoryCapabilities(
-                services.GetService<MemoryStore>())));
+        builder.Services.AddSingleton(services =>
+        {
+            var workspace = services.GetRequiredService<Workspace>();
+            var host = new PluginHostManager(
+                pluginsRoot,
+                services.GetRequiredService<ApplicationPaths>().PluginDataRoot,
+                controlSocketPath,
+                services.GetRequiredService<DenoReplOptions>(),
+                services.GetRequiredService<PluginHostModule>(),
+                services.GetRequiredService<ReplControlSessionRegistry>(),
+                services.GetRequiredService<ILogger<PluginHostManager>>(),
+                services.GetRequiredService<ILoggerFactory>(),
+                services.GetRequiredService<TimeProvider>(),
+                services.GetService<IMcpWorkspaceRootsSource>(),
+                services.GetService<IMcpElicitationPresenter>(),
+                services.GetService<DenoPermissionBroker>(),
+                pluginApprovalsPath,
+                services.GetService<Skills.SkillCatalog>(),
+                BuildPluginManifestVariables(services, pluginsRoot),
+                () => workspace.RootPath,
+                new PluginWorkspaceCapabilities(
+                    workspace,
+                    services.GetRequiredService<PermissionPolicyAcquirer>()),
+                includeBuiltInPlugins: true,
+                windowsPipeBootstrap: OperatingSystem.IsWindows()
+                    ? services.GetRequiredService<IWindowsPipeBootstrap>()
+                    : null,
+                modelCapabilities: new PluginModelCapabilities(
+                    services.GetRequiredService<RuntimeConfigurationAccess>()),
+                sessionCapabilities: new PluginSessionCapabilities(
+                    services.GetRequiredService<RuntimeSessionAccess>(),
+                    services.GetRequiredService<RuntimeConfigurationAccess>()),
+                memoryCapabilities: new PluginMemoryCapabilities(
+                    services.GetService<MemoryStore>()));
+            services.GetRequiredService<PluginHostAccess>().Bind(host);
+            return host;
+        });
         // The host manager is the kernel-facing REPL policy registrar (ADR 0020 decision 1): the
         // session factory pre-caches a REPL's policy through it before the host derives the REPL.
         builder.Services.AddSingleton<IReplPolicyRegistrar>(static services =>
             services.GetRequiredService<PluginHostManager>());
         builder.Services.AddSingleton<ISystemPromptSource>(static services =>
             services.GetRequiredService<PluginHostManager>());
-        builder.Services.AddSingleton(services => new InstructionSurfaceRegistry(
-            () => services.GetRequiredService<PluginHostManager>().GetInstructionSurfacePatterns()));
+        builder.Services.AddSingleton(static services =>
+        {
+            var hosts = services.GetRequiredService<PluginHostAccess>();
+            return new InstructionSurfaceRegistry(() => hosts.Current?.GetInstructionSurfacePatterns() ?? []);
+        });
         builder.Services.AddHostedService(static services => services.GetRequiredService<PluginHostManager>());
         builder.Services.AddSingleton(services =>
         {
@@ -609,19 +630,17 @@ public static class MaieuticsHost
                     ? services.GetRequiredService<IWindowsPipeBootstrap>()
                     : null,
                 commFrontendSink: frontendOptions.Enabled
-                    ? (sessionId, message, cancellationToken) =>
-                        services.GetRequiredService<FrontendCommRouter>()
-                            .AcceptFromReplAsync(sessionId, message, cancellationToken)
+                    ? services.GetRequiredService<FrontendCommRouter>().AcceptFromReplAsync
                     : null,
                 resources: services.GetRequiredService<ResourceRegistry>(),
-                orchestration: CreateModelOrchestrationSurface(services));
+                orchestration: CreateModelOrchestrationSurface(services),
+                commConnections: services.GetRequiredService<ReplCommConnections>());
 
             // Plugin capability calls execute kernel script tools through the same
             // invocation path the control bus uses; the manager is resolved lazily so
             // wiring stays side-effect free at registration time.
             services.GetRequiredService<PluginHostManager>().CapabilityExecutor =
-                (tool, arguments, cancellationToken) =>
-                    controlHost.InvokeScriptToolAsync(tool, arguments, cancellationToken);
+                controlHost.InvokeScriptToolAsync;
 
             // Plugin UI frames (ADR 0038 stage 3) cross the Plugins→Frontend boundary
             // here: publish into the foreground session's comm plane with the plugin as
@@ -629,8 +648,7 @@ public static class MaieuticsHost
             // lazily per frame: resolving it here would recurse back into this
             // ReplControlHost factory (its own factory resolves the control host).
             var pluginUiManager = services.GetRequiredService<PluginHostManager>();
-            pluginUiManager.FormToolExecutor = (tool, arguments, session, token) =>
-                controlHost.InvokeFormToolAsync(tool, arguments, session, token);
+            pluginUiManager.FormToolExecutor = controlHost.InvokeFormToolAsync;
             pluginUiManager.UiFrameSink = (pluginId, frame, cancellationToken) =>
             {
                 // Frontend comm and sessions are unconditionally registered when the
@@ -705,9 +723,13 @@ public static class MaieuticsHost
                 // the legacy containment-only posture.
                 acquirer: services.GetRequiredService<PermissionPolicyAcquirer>(),
                 imageStore: services.GetService<IAgentObjectStore>()));
-        builder.Services.AddSingleton(static services => new MemoryStore(
-            services.GetRequiredService<ApplicationPaths>().AgentMemoryPath,
-            () => services.GetService<Workspace>()?.RootPath));
+        builder.Services.AddSingleton(static services =>
+        {
+            var workspace = services.GetService<Workspace>();
+            return new MemoryStore(
+                services.GetRequiredService<ApplicationPaths>().AgentMemoryPath,
+                () => workspace?.RootPath);
+        });
         builder.Services.AddSingleton(static services =>
             new MemoryFunctions(services.GetRequiredService<MemoryStore>()));
         builder.Services.AddSingleton(static services =>
@@ -730,17 +752,14 @@ public static class MaieuticsHost
         builder.Services.AddSingleton<PromptCompositionReportStore>();
         builder.Services.AddSingleton(static services =>
             new SubagentProfileRegistry(
-                () => services.GetService<PluginHostManager>(),
-                () => services.GetService<IMaieuticsRuntimeConfiguration>(),
+                services.GetRequiredService<PluginHostAccess>(),
+                services.GetRequiredService<RuntimeConfigurationAccess>(),
                 services.GetService<ILogger<SubagentProfileRegistry>>()));
         builder.Services.AddSingleton(static services =>
             new AgentSubagentFunctions(
                 services.GetRequiredService<TaskResourceProvider>(),
                 services.GetRequiredService<PermissionOverrideRegistry>(),
-                // Deferred: the registry is the frontend presenter, which reaches back into
-                // this tool list through the run-profile provider. Resolving per spawn breaks
-                // the construction cycle without changing the registration.
-                services.GetService<IAgentChildScopeRegistry>,
+                services.GetRequiredService<IAgentChildScopeRegistry>(),
                 services.GetRequiredService<AgentRequestRegistry>(),
                 services.GetRequiredService<SubagentProfileRegistry>()));
         builder.Services.AddSingleton<AgentPlanStore>();
@@ -844,7 +863,7 @@ public static class MaieuticsHost
                 new TerminalTaskResourceSource(services.GetRequiredService<TerminalRegistry>()),
                 CreateAgentTaskResourceSource(services)
             ]),
-            new McpResourceProvider(services.GetRequiredService<MaieuticsRuntimeConfiguration>),
+            new McpResourceProvider(services.GetRequiredService<McpRuntimeState>()),
             new Skills.SkillResourceProvider(services.GetRequiredService<Skills.SkillCatalog>()),
             new MemoryResourceProvider(services.GetRequiredService<MemoryStore>())
         };
@@ -853,8 +872,7 @@ public static class MaieuticsHost
         foreach (var custom in options.CustomProviders)
             providers.Add(new HttpBridgeResourceProvider(client, custom));
 
-        providers.Add(new PluginResourceProvider(() => services.GetRequiredService<PluginHostManager>(),
-            () => services.GetRequiredService<ResourceRegistry>()));
+        providers.Add(new PluginResourceProvider(services.GetRequiredService<PluginHostAccess>()));
         return providers;
     }
 
@@ -884,36 +902,17 @@ public static class MaieuticsHost
         }
     }
 
-    /// <summary>Composes the task plane's subagent source over the live session registry:
-    /// snapshots, waits, and cancels resolve onto concrete sessions' subagent hosts. The
-    /// session manager resolves lazily inside the delegates — resolving it eagerly here would
-    /// re-enter the container while the resource registry is still being constructed (the
-    /// manager's own registration resolves the same manager), deadlocking startup. A session
-    /// evicted between listing and resolution reads as absent.</summary>
+    /// <summary>Composes the task plane's subagent source over the live session registry.</summary>
     private static AgentTaskResourceSource CreateAgentTaskResourceSource(IServiceProvider services)
     {
-        return new AgentTaskResourceSource(
-            sessionId =>
-            {
-                var sessionManager = services.GetRequiredService<MaieuticsAgentSessionManager>();
-                try
-                {
-                    return sessionManager.RuntimeSession(sessionId);
-                }
-                catch (AgentSessionNotFoundException)
-                {
-                    return null;
-                }
-            },
-            () => services.GetRequiredService<MaieuticsAgentSessionManager>().ListLiveSessionIds(),
-            (sessionId, childRunId, maximumCount) => services.GetRequiredService<MaieuticsAgentSessionManager>()
-                .ReadChildReports(sessionId, childRunId, maximumCount));
+        return new AgentTaskResourceSource(services.GetRequiredService<RuntimeSessionAccess>());
     }
 
     private static FrontendSessionService CreateFrontendSessionService(IServiceProvider services)
     {
-        var runtimeConfiguration = services.GetService<IMaieuticsRuntimeConfiguration>();
+        var runtimeConfiguration = services.GetRequiredService<RuntimeConfigurationAccess>().Current;
         var workspace = services.GetService<Workspace>();
+        var mcpState = services.GetRequiredService<McpRuntimeState>();
         return new FrontendSessionService(
             services.GetRequiredService<MaieuticsAgentSessionManager>(),
             services.GetRequiredService<MaieuticsCommandExecutor>(),
@@ -925,9 +924,10 @@ public static class MaieuticsHost
             workspace is null ? null : () => workspace.RootPath,
             services.GetRequiredService<SubagentEventBuffer>(),
             services.GetService<Skills.SkillCatalog>(),
-            () => services.GetService<IMcpPromptServerSource>()?.GetPromptServers() ?? [],
+            mcpState.GetPromptServers,
             services.GetService<MemoryStore>(),
-            services.GetService<AgentPlanStore>());
+            services.GetService<AgentPlanStore>(),
+            services.GetRequiredService<FrontendRunStreams>());
     }
 
     private static MaieuticsAgentSessionManager CreateAgentSessionManager(IServiceProvider services)
@@ -966,7 +966,7 @@ public static class MaieuticsHost
             reclaimer = services.GetService<IObjectReclaimer>();
         }
 
-        return new MaieuticsAgentSessionManager(
+        var manager = new MaieuticsAgentSessionManager(
             profileProvider,
             familiesRoot,
             storeFactory,
@@ -975,7 +975,7 @@ public static class MaieuticsHost
             reclaimer,
             viewSessionsRoot,
             objectsRoot,
-            services.GetService<IMaieuticsRuntimeConfiguration>(),
+            services.GetRequiredService<RuntimeConfigurationAccess>().Current,
             subagents,
             services.GetService<Skills.SkillCatalog>(), titleMode,
             services.GetRequiredService<ISystemPromptSource>(), interactionTools,
@@ -983,9 +983,11 @@ public static class MaieuticsHost
             services.GetRequiredService<MemoryStore>(),
             services.GetRequiredService<WorkspaceCheckpointStore>(),
             plans: services.GetService<AgentPlanStore>(),
-            workspaceRootAccessor: () => services.GetService<Workspace>()?.RootPath,
+            workspaceRootAccessor: workspace is null ? null : () => workspace.RootPath,
             promptReports: services.GetService<PromptCompositionReportStore>(),
             subagentProfiles: services.GetService<SubagentProfileRegistry>());
+        services.GetRequiredService<RuntimeSessionAccess>().Bind(manager);
+        return manager;
     }
 
     /// <summary>Reads the composition-root subagent configuration (ADR 0030). Enabled by

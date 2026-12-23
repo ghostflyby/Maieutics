@@ -16,16 +16,14 @@ internal sealed class McpResourceProvider : IResourceCatalogProvider
     private const string EscapeHatchScheme = "mcp";
     private const string EscapeHatchPrefix = "mcp://";
 
-    private readonly Func<IMcpResourceCatalogSource> _sourceFactory;
+    private readonly IMcpResourceCatalogSource _source;
 
-    internal McpResourceProvider(Func<IMcpResourceCatalogSource> sourceFactory)
+    internal McpResourceProvider(IMcpResourceCatalogSource source)
     {
-        _sourceFactory = sourceFactory ?? throw new ArgumentNullException(nameof(sourceFactory));
+        _source = source ?? throw new ArgumentNullException(nameof(source));
     }
 
-    /// <summary>Resolved on first use: the composition root wires this provider into the
-    /// registry while the runtime configuration itself is still being constructed.</summary>
-    private IMcpResourceCatalogSource Source => field ??= _sourceFactory();
+    private IMcpResourceCatalogSource Source => _source;
 
     public string Id => "mcp";
 

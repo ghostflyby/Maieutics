@@ -256,7 +256,7 @@ public sealed class FrontendApiIntegrationTests
         Func<IAgentRunProfileProvider, IAgentRunProfileProvider>? decorate = null) =>
         builder.Services.Replace(ServiceDescriptor.Singleton(services =>
         {
-            var provider = services.GetRequiredService<IAgentRunProfileProvider>();
+            var provider = services.GetRequiredService<IMaieuticsRunProfileProvider>();
             return new MaieuticsAgentSessionManager(decorate?.Invoke(provider) ?? provider,
                 familiesRoot: null, storeFactory: null,
                 services.GetRequiredService<ILogger<MaieuticsAgentSessionManager>>());

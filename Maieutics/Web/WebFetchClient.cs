@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Unicode;
@@ -7,32 +8,62 @@ using Maieutics.Agent;
 namespace Maieutics.Web;
 
 /// <summary>
-///     The bounded fetch pipeline behind the model-facing <c>web_fetch</c> tool. Each hop is
-///     authorized, resolved, and judged before its address is pinned for the transport, so a
-///     redirect or a DNS answer change cannot turn an allowed host into a private destination.
-///     The pipeline follows a bounded number of redirects, enforces one deadline, reads a
-///     bounded body, and hands HTML to the Markdown extractor.
+///     Typed client for the bounded fetch pipeline behind the model-facing <c>web_fetch</c> tool.
+///     Owns a hardened <see cref="HttpClient" /> backed by <see cref="WebFetchHttpHandler" />,
+///     enforces per-hop authorization, follows a bounded number of redirects under one deadline,
+///     reads a bounded decoded body, and hands HTML to the Markdown extractor.
 /// </summary>
 internal sealed class WebFetchClient : IDisposable
 {
     private readonly WebFetchOptions _options;
-    private readonly IWebAddressResolver _resolver;
-    private readonly IWebFetchTransport _transport;
+    private readonly HttpClient _httpClient;
 
-    internal WebFetchClient(
+    internal WebFetchClient(WebFetchOptions? options = null)
+        : this(ValidateOptions(options), new WebFetchHttpHandler(options))
+    {
+    }
+
+    private WebFetchClient(WebFetchOptions options, WebFetchHttpHandler handler)
+    {
+        _options = options;
+        _httpClient = new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+    }
+
+    internal static WebFetchClient CreateForTesting(
         WebFetchOptions? options = null,
         IWebAddressResolver? resolver = null,
-        IWebFetchTransport? transport = null)
+        HttpMessageHandler? innerHandler = null)
     {
-        _options = options ?? WebFetchOptions.Default;
-        _options.Validate();
-        _resolver = resolver ?? new SystemWebAddressResolver();
-        _transport = transport ?? new HttpWebFetchTransport(_options);
+        var effective = ValidateOptions(options);
+        return new WebFetchClient(
+            effective,
+            WebFetchHttpHandler.CreateForTesting(effective, resolver, innerHandler));
+    }
+
+    internal static WebFetchClient CreateWithConnectorForTesting(
+        Func<IPEndPoint, CancellationToken, ValueTask<Stream>> connect,
+        WebFetchOptions? options = null,
+        IWebAddressResolver? resolver = null)
+    {
+        var effective = ValidateOptions(options);
+        return new WebFetchClient(
+            effective,
+            WebFetchHttpHandler.CreateWithConnectorForTesting(connect, effective, resolver));
     }
 
     public void Dispose()
     {
-        (_transport as IDisposable)?.Dispose();
+        _httpClient.Dispose();
+    }
+
+    private static WebFetchOptions ValidateOptions(WebFetchOptions? options)
+    {
+        var effective = options ?? WebFetchOptions.Default;
+        effective.Validate();
+        return effective;
     }
 
     internal async Task<WebFetchResult> FetchAsync(
@@ -81,19 +112,20 @@ internal sealed class WebFetchClient : IDisposable
             if (authorize is not null)
                 await authorize(current, cancellationToken).ConfigureAwait(false);
 
-            var addresses = await ResolveAsync(current, cancellationToken).ConfigureAwait(false);
-            var response = await SendAsync(current, addresses, cancellationToken).ConfigureAwait(false);
-            if (IsRedirect(response.StatusCode))
+            using var response = await SendAsync(current, cancellationToken).ConfigureAwait(false);
+            var statusCode = (int)response.StatusCode;
+            if (IsRedirect(statusCode))
             {
                 if (redirects >= _options.MaximumRedirects)
                     throw new AgentToolException(
                         "web_fetch_too_many_redirects",
                         $"The web fetch exceeded its {_options.MaximumRedirects} redirect limit.");
-                if (string.IsNullOrWhiteSpace(response.Location))
+                var location = response.Headers.Location?.ToString() ?? GetHeaderValue(response.Headers, "Location");
+                if (string.IsNullOrWhiteSpace(location))
                     throw new AgentToolException(
                         "web_fetch_redirect_invalid",
                         "The remote server returned a redirect without a Location header.");
-                if (!Uri.TryCreate(current, response.Location.Trim(), out var next))
+                if (!Uri.TryCreate(current, location.Trim(), out var next))
                     throw new AgentToolException(
                         "web_fetch_redirect_invalid",
                         "The remote server returned an invalid redirect location.");
@@ -102,69 +134,56 @@ internal sealed class WebFetchClient : IDisposable
                 continue;
             }
 
-            if (response.StatusCode is < 200 or > 299)
+            if (statusCode is < 200 or > 299)
                 throw new AgentToolException(
                     "web_fetch_http_error",
-                    $"The remote server returned HTTP {response.StatusCode} for '{current.AbsoluteUri}'.");
+                    $"The remote server returned HTTP {statusCode} for '{current.AbsoluteUri}'.");
 
-            return Extract(current, response, redirects, maximumCharacters);
+            var (body, bodyTruncated) = await ReadBodyAsync(current, response.Content, cancellationToken)
+                .ConfigureAwait(false);
+            return Extract(
+                current,
+                statusCode,
+                GetHeaderValue(response.Content.Headers, "Content-Type"),
+                GetHeaderValue(response.Content.Headers, "Content-Disposition"),
+                body,
+                bodyTruncated,
+                redirects,
+                maximumCharacters);
         }
     }
 
-    private void ValidateTarget(Uri uri)
+    private static void ValidateTarget(Uri uri)
     {
-        if (!uri.IsAbsoluteUri ||
-            uri.Scheme is not ("http" or "https") ||
-            string.IsNullOrWhiteSpace(uri.Host) ||
-            !string.IsNullOrEmpty(uri.UserInfo))
-            throw new AgentToolException(
-                "web_fetch_scheme_forbidden",
-                "web_fetch accepts absolute http and https URLs without embedded credentials.");
-        if (WebAddressPolicy.IsLocalHost(uri.DnsSafeHost))
-            throw new AgentToolException(
-                "web_fetch_forbidden_address",
-                $"web_fetch does not allow the local host '{uri.DnsSafeHost}'.");
-    }
-
-    private async Task<IReadOnlyList<IPAddress>> ResolveAsync(Uri uri, CancellationToken cancellationToken)
-    {
-        IReadOnlyList<IPAddress> addresses;
         try
         {
-            addresses = await _resolver.ResolveAsync(uri.DnsSafeHost, cancellationToken).ConfigureAwait(false);
+            WebTargetPolicy.Validate(uri);
         }
-        catch (OperationCanceledException)
+        catch (WebFetchGuardException exception)
         {
-            throw;
+            throw new AgentToolException(exception.Code, exception.Message);
         }
-        catch (Exception exception) when (exception is SocketException or ArgumentException)
-        {
-            throw new AgentToolException(
-                "web_fetch_dns_failed",
-                $"The host '{uri.DnsSafeHost}' could not be resolved.");
-        }
-
-        if (addresses.Count == 0)
-            throw new AgentToolException(
-                "web_fetch_dns_failed",
-                $"The host '{uri.DnsSafeHost}' returned no addresses.");
-        if (addresses.Any(static address => !WebAddressPolicy.IsPublic(address)))
-            throw new AgentToolException(
-                "web_fetch_forbidden_address",
-                $"The host '{uri.DnsSafeHost}' resolves to an address that is not publicly routable.");
-        return addresses;
     }
 
-    private async Task<WebFetchTransportResponse> SendAsync(
+    private async Task<HttpResponseMessage> SendAsync(
         Uri uri,
-        IReadOnlyList<IPAddress> addresses,
         CancellationToken cancellationToken)
     {
         try
         {
-            return await _transport.SendAsync(
-                new WebFetchTransportRequest(uri, addresses, _options.MaximumResponseBytes, _options.UserAgent),
+            using var message = new HttpRequestMessage(HttpMethod.Get, uri);
+            message.Headers.TryAddWithoutValidation("User-Agent", _options.UserAgent);
+            message.Headers.TryAddWithoutValidation(
+                "Accept",
+                "text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8,*/*;q=0.5");
+            return await _httpClient.SendAsync(
+                message,
+                HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken).ConfigureAwait(false);
+        }
+        catch (WebFetchGuardException exception)
+        {
+            throw new AgentToolException(exception.Code, exception.Message);
         }
         catch (OperationCanceledException)
         {
@@ -178,22 +197,71 @@ internal sealed class WebFetchClient : IDisposable
         }
     }
 
-    private WebFetchResult Extract(
+    private async Task<(byte[] Body, bool Truncated)> ReadBodyAsync(
+        Uri uri,
+        HttpContent content,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ReadBoundedAsync(content, _options.MaximumResponseBytes, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or SocketException)
+        {
+            throw new AgentToolException(
+                "web_fetch_transport_failed",
+                $"The request to '{uri.DnsSafeHost}' failed while reading the response.");
+        }
+    }
+
+    private static async Task<(byte[] Body, bool Truncated)> ReadBoundedAsync(
+        HttpContent content,
+        int maximumBytes,
+        CancellationToken cancellationToken)
+    {
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var body = new MemoryStream(Math.Min(maximumBytes, 64 * 1024));
+        var buffer = new byte[16 * 1024];
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (read == 0) return (body.ToArray(), false);
+
+            var remaining = maximumBytes - (int)body.Length;
+            if (read > remaining)
+            {
+                body.Write(buffer, 0, remaining);
+                return (body.ToArray(), true);
+            }
+
+            body.Write(buffer, 0, read);
+        }
+    }
+
+    private static string? GetHeaderValue(HttpHeaders headers, string name)
+    {
+        return headers.TryGetValues(name, out var values)
+            ? string.Join(", ", values)
+            : null;
+    }
+
+    private static WebFetchResult Extract(
         Uri finalUri,
-        WebFetchTransportResponse response,
+        int statusCode,
+        string? contentType,
+        string? contentDisposition,
+        byte[] body,
+        bool bodyTruncated,
         int redirects,
         int maximumCharacters)
     {
-        var body = response.Body;
-        var bodyTruncated = response.BodyTruncated;
-        if (body.Length > _options.MaximumResponseBytes)
-        {
-            body = body[.._options.MaximumResponseBytes];
-            bodyTruncated = true;
-        }
-
-        var (mediaType, charset) = ParseContentType(response.ContentType);
-        var fileName = ParseFileName(response.ContentDisposition);
+        var (mediaType, charset) = ParseContentType(contentType);
+        var fileName = ParseFileName(contentDisposition);
         if (mediaType is "text/html" or "application/xhtml+xml" ||
             (mediaType is "application/octet-stream" or "" && LooksLikeHtml(body)))
         {
@@ -201,7 +269,7 @@ internal sealed class WebFetchClient : IDisposable
             var document = HtmlMarkdown.Convert(html, finalUri, maximumCharacters);
             return new WebFetchResult(
                 finalUri.AbsoluteUri,
-                response.StatusCode,
+                statusCode,
                 mediaType.Length == 0 ? "text/html" : mediaType,
                 "markdown",
                 document.Title,
@@ -221,7 +289,7 @@ internal sealed class WebFetchClient : IDisposable
             if (truncatedText) text = Truncate(text, maximumCharacters) + "\n\n[truncated]";
             return new WebFetchResult(
                 finalUri.AbsoluteUri,
-                response.StatusCode,
+                statusCode,
                 mediaType.Length == 0 ? "text/plain" : mediaType,
                 "text",
                 null,
@@ -238,7 +306,7 @@ internal sealed class WebFetchClient : IDisposable
         if (fileName is not null) summary += $" File name: {fileName}.";
         return new WebFetchResult(
             finalUri.AbsoluteUri,
-            response.StatusCode,
+            statusCode,
             mediaType,
             "binary",
             null,

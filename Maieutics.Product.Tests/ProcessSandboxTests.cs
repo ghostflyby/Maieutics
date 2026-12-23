@@ -282,7 +282,7 @@ public sealed class ProcessSandboxTests : IDisposable
         var deniedLaunch = InvokeAsync(functions, "process_spawn", command, owner, budget.Token);
         await publisher.WaitForCountAsync(1, budget.Token);
         var deniedRequest = Assert.IsType<FrontendInputRequest>(
-            publisher.Single("input.request").Data.Deserialize(FrontendJsonContext.Default.FrontendInputRequest));
+            publisher.Single("input.request").Data.Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest));
         Assert.False(deniedRequest.AllowAlways ?? true);
         var displayed = Assert.IsType<string>(deniedRequest.Schema?.GetProperty("description").GetString());
         Assert.Contains("已启动", displayed, StringComparison.Ordinal);
@@ -302,7 +302,7 @@ public sealed class ProcessSandboxTests : IDisposable
         var approvedLaunch = InvokeAsync(functions, "process_spawn", command, owner, budget.Token);
         await publisher.WaitForCountAsync(2, budget.Token);
         var approvedRequest = Assert.IsType<FrontendInputRequest>(
-            publisher.Published[1].Data.Deserialize(FrontendJsonContext.Default.FrontendInputRequest));
+            publisher.Published[1].Data.Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest));
         Assert.False(presenter.TryCompleteInput(deniedRequest.RequestId, "accept", string.Empty));
         Assert.True(presenter.TryCompleteInput(approvedRequest.RequestId, "accept", string.Empty));
         var result = Assert.IsType<JsonElement>(await approvedLaunch);

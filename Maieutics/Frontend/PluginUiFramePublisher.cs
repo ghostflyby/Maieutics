@@ -99,7 +99,7 @@ internal sealed class PluginUiFramePublisher(
                 "repl.display",
                 JsonSerializer.SerializeToElement(
                     announcement,
-                    FrontendJsonContext.Default.DictionaryStringObject)))
+                    FrontendPluginJsonContext.Default.DictionaryStringObject)))
         {
             await commRouter.PublishFromKernelAsync(
                 sessionId.ToString(),

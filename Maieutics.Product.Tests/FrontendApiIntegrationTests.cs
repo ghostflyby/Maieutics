@@ -61,7 +61,7 @@ public sealed class FrontendApiIntegrationTests
         try
         {
             var change = Assert.Single(await harness.Client.GetFromJsonAsync<FrontendFileChange[]>(
-                $"{changes}?runId={runId}", FrontendJsonContext.Default.FrontendFileChangeArray, token) ?? []);
+                $"{changes}?runId={runId}", FrontendWorkspaceJsonContext.Default.FrontendFileChangeArray, token) ?? []);
             harness.PermissionOverrides.Set(id, new PermissionLayer
             {
                 Kinds = new Dictionary<PermissionKind, PermissionKindRules>
@@ -93,7 +93,7 @@ public sealed class FrontendApiIntegrationTests
             Assert.Equal("created content", await File.ReadAllTextAsync(local, token));
 
             var review = await harness.Client.GetFromJsonAsync<FrontendPluginDeclaration>("/v1/plugins/test/declaration",
-                FrontendJsonContext.Default.FrontendPluginDeclaration, token);
+                FrontendPluginJsonContext.Default.FrontendPluginDeclaration, token);
             Assert.NotNull(review);
             using var stale = await harness.Client.PostAsJsonAsync(approval, new { fingerprint = new string('A', 64) }, token);
             Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
@@ -105,7 +105,7 @@ public sealed class FrontendApiIntegrationTests
             Assert.Equal(HttpStatusCode.OK, revoke.StatusCode);
             Assert.False(plugins.Approved);
             var revoked = await revoke.Content.ReadFromJsonAsync<FrontendPluginDeclaration>(
-                FrontendJsonContext.Default.FrontendPluginDeclaration, token);
+                FrontendPluginJsonContext.Default.FrontendPluginDeclaration, token);
             Assert.Equal("PendingApproval", revoked?.State);
 
             using var disable = await harness.Client.PutAsJsonAsync(
@@ -164,13 +164,13 @@ public sealed class FrontendApiIntegrationTests
                 arguments, token);
 
             var summaries = await harness.Client.GetFromJsonAsync(checkpoints,
-                FrontendJsonContext.Default.FrontendCheckpointSummaryArray, token) ?? [];
+                FrontendWorkspaceJsonContext.Default.FrontendCheckpointSummaryArray, token) ?? [];
             var summary = Assert.Single(summaries);
             Assert.True(summary.Complete);
             Assert.Equal(2, summary.FileCount);
 
             var review = await harness.Client.GetFromJsonAsync($"{checkpoints}/{summary.Id}",
-                FrontendJsonContext.Default.FrontendCheckpointReview, token);
+                FrontendWorkspaceJsonContext.Default.FrontendCheckpointReview, token);
             Assert.NotNull(review);
             Assert.Equal(2, review.Files.Length);
             Assert.Contains(review.Files, file => file.Diff is not null && file.Diff.Contains("+changed one",
@@ -189,7 +189,7 @@ public sealed class FrontendApiIntegrationTests
                 new { expectedRevision = summary.Revision }, token);
             Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
             var response = await restored.Content.ReadFromJsonAsync(
-                FrontendJsonContext.Default.FrontendCheckpointRestoreResponse, token);
+                FrontendWorkspaceJsonContext.Default.FrontendCheckpointRestoreResponse, token);
             Assert.True(response?.Checkpoint.Restored);
             Assert.Equal("one", await File.ReadAllTextAsync(firstPath, token));
             Assert.Equal("two", await File.ReadAllTextAsync(secondPath, token));
@@ -2509,7 +2509,7 @@ public sealed class FrontendApiIntegrationTests
 
         var transcript = await harness.Client.GetFromJsonAsync(
             $"/v1/agent/sessions/{sessionId}/transcript",
-            FrontendJsonContext.Default.FrontendTranscript, TestContext.Current.CancellationToken);
+            FrontendHistoryJsonContext.Default.FrontendTranscript, TestContext.Current.CancellationToken);
         var turn = Assert.Single(transcript?.Turns ?? []);
         Assert.Equal(1, turn.Usage?.InputTokens);
         Assert.Equal(1, turn.Usage?.OutputTokens);
@@ -2517,7 +2517,7 @@ public sealed class FrontendApiIntegrationTests
 
         var info = await harness.Client.GetFromJsonAsync(
             $"/v1/agent/sessions/{sessionId}",
-            FrontendJsonContext.Default.FrontendSessionInfo, TestContext.Current.CancellationToken);
+            FrontendSessionJsonContext.Default.FrontendSessionInfo, TestContext.Current.CancellationToken);
         Assert.Equal(2, info?.Usage?.TotalTokens);
         Assert.Equal(1, info?.Usage?.InputTokens);
         Assert.Equal("test-model", Assert.Single(info?.Usage?.Models ?? []).Model);

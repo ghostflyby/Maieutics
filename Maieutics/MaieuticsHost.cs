@@ -324,7 +324,6 @@ public static partial class MaieuticsHost
             Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"),
             Environment.GetEnvironmentVariable("SSH_AUTH_SOCK"));
         builder.Services.AddSingleton(new ProcessSandboxHostOptions(
-            processSandboxMode,
             protectedProcessPaths,
             optionalProtectedProcessPaths));
         builder.Services.AddSingleton<IProcessSandboxPolicy, PolicyProcessSandboxPolicy>();

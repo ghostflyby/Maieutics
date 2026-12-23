@@ -109,7 +109,7 @@ public sealed class FrontendToolApprovalTests
         var approval = presenter.RequestApprovalAsync(request, deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var input = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest) ??
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest) ??
             throw new InvalidOperationException("Missing input request.");
         Assert.False(input.AllowAlways);
         Assert.True(presenter.TryCompleteInput(input.RequestId, "always", string.Empty));
@@ -135,7 +135,7 @@ public sealed class FrontendToolApprovalTests
         Assert.Equal(sessionId, frame.SessionId);
         var request = JsonSerializer.Deserialize(
             frame.Data.GetRawText(),
-            FrontendJsonContext.Default.FrontendInputRequest)!;
+            FrontendEventJsonContext.Default.FrontendInputRequest)!;
         Assert.StartsWith(FrontendToolApprovalPresenter.RequestIdPrefix, request.RequestId);
         Assert.Equal(FrontendInputKind.Approval, request.Kind);
         Assert.Equal("remove_file", request.Tool);
@@ -161,7 +161,7 @@ public sealed class FrontendToolApprovalTests
         { Scope = new AgentToolApprovalScope("file", "example") }, deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         Assert.True(presenter.TryCompleteInput(requestId, "always", string.Empty));
         var decision = await approval;
@@ -184,7 +184,7 @@ public sealed class FrontendToolApprovalTests
         var approval = presenter.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         Assert.True(presenter.TryCompleteInput(requestId, action, "because"));
         var decision = await approval;
@@ -203,7 +203,7 @@ public sealed class FrontendToolApprovalTests
         var approval = presenter.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         presenter.TryCompleteInput(requestId, "decline", "That file is load-bearing.");
         var decision = await approval;
@@ -281,7 +281,7 @@ public sealed class FrontendToolApprovalTests
         var approval = presenter.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         Assert.True(presenter.TryCompleteInput(requestId, "accept", string.Empty));
         Assert.False(presenter.TryCompleteInput(requestId, "decline", string.Empty));
@@ -319,7 +319,7 @@ public sealed class FrontendToolApprovalTests
         Assert.Equal(parent, frame.SessionId);
 
         var requestId = frame.Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
         Assert.True(presenter.TryCompleteInput(requestId, "accept", string.Empty));
         Assert.True((await approval).Approved);
     }
@@ -364,7 +364,7 @@ public sealed class FrontendToolApprovalTests
         Assert.False(decision.Approved);
 
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         // The wait already claimed the request, so the late answer is a 404 rather than a 200
         // for a decision nobody consumed. Reporting success would tell the user their approval
@@ -383,7 +383,7 @@ public sealed class FrontendToolApprovalTests
         var approval = presenter.RequestApprovalAsync(Request(AgentSessionId.Create(), "remove_file"), deadline.Token);
         await publisher.WaitForCountAsync(1, deadline.Token);
         var requestId = publisher.Single("input.request").Data
-            .Deserialize(FrontendJsonContext.Default.FrontendInputRequest)!.RequestId;
+            .Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest)!.RequestId;
 
         // The answer claims the entry first; the wait then returns that decision rather than
         // its own timeout.

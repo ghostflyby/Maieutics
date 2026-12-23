@@ -438,7 +438,7 @@ public sealed class FrontendRouteAuthenticationTests
                 response.IsSuccessStatusCode,
                 $"The foreground session could not be described: {(int)response.StatusCode}.");
             var session = await response.Content.ReadFromJsonAsync(
-                              FrontendJsonContext.Default.FrontendSessionInfo, cancellationToken)
+                              FrontendSessionJsonContext.Default.FrontendSessionInfo, cancellationToken)
                           ?? throw new InvalidOperationException("The session description body was empty.");
             return session.Id;
         }

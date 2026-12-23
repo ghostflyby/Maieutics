@@ -10,7 +10,6 @@ namespace Maieutics.Processes;
 
 /// <summary>Startup-fixed protection paths for <see cref="PolicyProcessSandboxPolicy" />.</summary>
 internal sealed record ProcessSandboxHostOptions(
-    ProcessSandboxMode StartupMode,
     IReadOnlyList<string> ProtectedPaths,
     IReadOnlyList<string> OptionalProtectedPaths);
 

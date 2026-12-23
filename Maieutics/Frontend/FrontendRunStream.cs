@@ -302,7 +302,7 @@ internal sealed class FrontendRunStream : IAsyncDisposable, IFrontendPresentatio
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (type == "input.request" &&
-            data.Deserialize(FrontendJsonContext.Default.FrontendInputRequest) is { } request)
+            data.Deserialize(FrontendEventJsonContext.Default.FrontendInputRequest) is { } request)
         {
             return PublishCore(
                 new FrontendEventFrame(

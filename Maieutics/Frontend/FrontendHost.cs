@@ -283,7 +283,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapGet("/v1/agent/capabilities", HandleCapabilities);
         frontend.MapGet("/v1/render/styles/{version}", (string version) =>
             _outputRenderer is not null && FrontendOutputRenderer.GetStyles(version) is { } styles
-                ? Results.Json(styles, FrontendJsonContext.Default.FrontendRenderStyles)
+                ? Results.Json(styles, FrontendViewJsonContext.Default.FrontendRenderStyles)
                 : Results.NotFound());
         frontend.MapPost("/v1/render/markdown", HandleRenderMarkdown);
         frontend.MapPost("/v1/render/template", HandleRenderTemplate);
@@ -297,14 +297,14 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         frontend.MapGet("/v1/agent/sessions", HandleListSessions);
         frontend.MapGet("/v1/agent/sessions/{sessionId}", (HttpContext context, string sessionId) =>
             GuardAsync(context, () => Task.FromResult(Results.Json(
-                _service.DescribeSession(sessionId), FrontendJsonContext.Default.FrontendSessionInfo))));
+                _service.DescribeSession(sessionId), FrontendSessionJsonContext.Default.FrontendSessionInfo))));
         frontend.MapPost("/v1/agent/sessions/{sessionId}/resume", HandleResumeSession);
         frontend.MapPut("/v1/agent/sessions/{sessionId}/profile", async (HttpContext context, string sessionId) =>
         {
-            var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendSessionProfileRequest);
+            var request = await ReadJsonAsync(context, FrontendSessionJsonContext.Default.FrontendSessionProfileRequest);
             if (request is null) return;
             await GuardAsync(context, () => Task.FromResult(Results.Json(
-                _service.ChangeProfile(sessionId, request.ProfileId), FrontendJsonContext.Default.FrontendSessionProfile)));
+                _service.ChangeProfile(sessionId, request.ProfileId), FrontendSessionJsonContext.Default.FrontendSessionProfile)));
         });
         frontend.MapPost("/v1/agent/sessions/{sessionId}/rename", HandleRenameSession);
         frontend.MapDelete("/v1/agent/sessions/{sessionId}", HandleDeleteSession);
@@ -315,28 +315,28 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             HandleAssignSessionWorkspace);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/title-policy", async (HttpContext context, string sessionId) =>
         {
-            var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendTitlePolicyRequest);
+            var request = await ReadJsonAsync(context, FrontendSessionJsonContext.Default.FrontendTitlePolicyRequest);
             if (request is null) return;
             await GuardAsync(context, async () => Results.Json(
                 await _service.ChangeTitlePolicyAsync(sessionId, request, context.RequestAborted),
-                FrontendJsonContext.Default.FrontendSessionInfo));
+                FrontendSessionJsonContext.Default.FrontendSessionInfo));
         });
         frontend.MapGet("/v1/agent/sessions/{sessionId}/interaction", (HttpContext context, string sessionId) =>
             GuardAsync(context, () => Task.FromResult(Results.Json(
-                _service.InteractionSettings(sessionId), FrontendJsonContext.Default.FrontendInteractionSettings))));
+                _service.InteractionSettings(sessionId), FrontendSessionJsonContext.Default.FrontendInteractionSettings))));
         frontend.MapPost("/v1/agent/sessions/{sessionId}/interaction", async (HttpContext context, string sessionId) =>
         {
-            var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendInteractionRequest);
+            var request = await ReadJsonAsync(context, FrontendSessionJsonContext.Default.FrontendInteractionRequest);
             if (request is null) return;
             await GuardAsync(context, () => Task.FromResult(Results.Json(
                 _service.ChangeInteractionSettings(sessionId, request),
-                FrontendJsonContext.Default.FrontendInteractionSettings)));
+                FrontendSessionJsonContext.Default.FrontendInteractionSettings)));
         });
         frontend.MapPost("/v1/agent/sessions/{sessionId}/fork", HandleForkSession);
         frontend.MapGet("/v1/agent/sessions/{sessionId}/turns/{runId}/input",
             (HttpContext context, string sessionId, string runId) => GuardAsync(context, () =>
                 Task.FromResult(Results.Json(_service.GetCommittedInput(sessionId, runId),
-                    FrontendJsonContext.Default.FrontendCommittedInput))));
+                    FrontendHistoryJsonContext.Default.FrontendCommittedInput))));
         frontend.MapGet("/v1/agent/sessions/{sessionId}/history",
             (HttpContext context, string sessionId, string? cursor, int? limit, long? start) => GuardAsync(context, () =>
                 Task.FromResult(Results.Bytes(_service.History.Read(sessionId, cursor, limit ?? 8, start ?? 0),
@@ -346,13 +346,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 async () => Results.Json(
                     await _service.History.SearchAsync(sessionId, q ?? "", cursor, limit ?? 16,
                         context.RequestAborted),
-                    FrontendJsonContext.Default.FrontendHistorySearchPage)));
+                    FrontendHistoryJsonContext.Default.FrontendHistorySearchPage)));
         frontend.MapGet("/v1/agent/sessions/{sessionId}/view/locate",
             (HttpContext context, string sessionId, string runId, int messageIndex, string? q, int? occurrence,
                 int? occurrences) => GuardAsync(context, () =>
                 Task.FromResult(Results.Json(_service.LocateHistory(sessionId, runId, messageIndex, q,
                         occurrence ?? 0, occurrences),
-                    FrontendJsonContext.Default.FrontendHistoryLocation))));
+                    FrontendHistoryJsonContext.Default.FrontendHistoryLocation))));
         frontend.MapPost("/v1/agent/sessions/{sessionId}/gc", HandleGcSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/repair", HandleRepairSession);
         frontend.MapPost("/v1/agent/sessions/{sessionId}/turns", HandleTurn);
@@ -386,13 +386,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             (HttpContext context, string sessionId, int? offset, int? limit, string? epoch) => GuardAsync(context, () =>
             {
                 using var reservation = _service.OpenConversation(sessionId);
-                return Task.FromResult(Results.Json(reservation.View.Page(offset, limit ?? 80, epoch), FrontendJsonContext.Default.FrontendViewPage));
+                return Task.FromResult(Results.Json(reservation.View.Page(offset, limit ?? 80, epoch), FrontendViewJsonContext.Default.FrontendViewPage));
             }));
         frontend.MapGet("/v1/agent/sessions/{sessionId}/view/blocks/{blockId}",
             (HttpContext context, string sessionId, string blockId, string revision, string epoch) => GuardAsync(context, () =>
             {
                 using var reservation = _service.OpenConversation(sessionId);
-                return Task.FromResult(Results.Json(reservation.View.Content(blockId, revision, epoch), FrontendJsonContext.Default.FrontendViewContent));
+                return Task.FromResult(Results.Json(reservation.View.Content(blockId, revision, epoch), FrontendViewJsonContext.Default.FrontendViewContent));
             }));
         frontend.MapGet("/v1/agent/sessions/{sessionId}/view/events", HandleConversationEvents)
             .WithMetadata(FrontendQueryTokenMetadata.Instance);
@@ -430,41 +430,41 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             frontend.MapGet("/v1/agent/sessions/{sessionId}/management",
                 (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.Capture(sessionId), FrontendJsonContext.Default.FrontendManagementSnapshot))));
+                    Results.Json(management.Capture(sessionId), FrontendWorkspaceJsonContext.Default.FrontendManagementSnapshot))));
             frontend.MapGet("/v1/agent/sessions/{sessionId}/permissions",
                 (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.Permissions(sessionId),
-                        FrontendJsonContext.Default.FrontendPermissionReport))));
+                        FrontendWorkspaceJsonContext.Default.FrontendPermissionReport))));
             frontend.MapPut("/v1/agent/sessions/{sessionId}/permissions", async (HttpContext context, string sessionId) =>
             {
-                var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPermissionUpdateRequest);
+                var request = await ReadJsonAsync(context, FrontendWorkspaceJsonContext.Default.FrontendPermissionUpdateRequest);
                 if (request is null) return;
                 await GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.UpdatePermissions(sessionId, request),
-                        FrontendJsonContext.Default.FrontendPermissionReport)));
+                        FrontendWorkspaceJsonContext.Default.FrontendPermissionReport)));
             });
             frontend.MapPost("/v1/agent/sessions/{sessionId}/projects/mount",
                 async (HttpContext context, string sessionId) =>
                 {
                     var request = await ReadJsonAsync(context,
-                        FrontendJsonContext.Default.FrontendProjectMountRequest);
+                        FrontendWorkspaceJsonContext.Default.FrontendProjectMountRequest);
                     if (request is null) return;
                     await GuardAsync(context, () => Task.FromResult(Results.Json(
                         management.MountProject(sessionId, request.Path, request.Alias),
-                        FrontendJsonContext.Default.FrontendManagementSnapshot)));
+                        FrontendWorkspaceJsonContext.Default.FrontendManagementSnapshot)));
                 });
             frontend.MapPost("/v1/agent/sessions/{sessionId}/projects/{name}/unmount",
                 (HttpContext context, string sessionId, string name) => GuardAsync(context, () =>
                     Task.FromResult(Results.Json(management.UnmountProject(sessionId, name),
-                        FrontendJsonContext.Default.FrontendManagementSnapshot))));
+                        FrontendWorkspaceJsonContext.Default.FrontendManagementSnapshot))));
             frontend.MapPost("/v1/agent/sessions/{sessionId}/mcp/reload",
                 (HttpContext context, string sessionId) => GuardAsync(context, async () =>
                     Results.Json(await management.ReloadMcpAsync(sessionId, context.RequestAborted),
-                        FrontendJsonContext.Default.FrontendManagementSnapshot)));
+                        FrontendWorkspaceJsonContext.Default.FrontendManagementSnapshot)));
             frontend.MapGet("/v1/agent/sessions/{sessionId}/approvals",
                 (HttpContext context, string sessionId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.Approvals(sessionId),
-                        FrontendJsonContext.Default.FrontendApprovalList))));
+                        FrontendWorkspaceJsonContext.Default.FrontendApprovalList))));
             frontend.MapDelete("/v1/agent/sessions/{sessionId}/approvals/{approvalId}",
                 (HttpContext context, string sessionId, string approvalId) => GuardAsync(context, () =>
                 {
@@ -475,72 +475,72 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             frontend.MapGet("/v1/sandbox/status",
                 (Delegate)((HttpContext context) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.SandboxStatus(),
-                        FrontendJsonContext.Default.FrontendSandboxStatus)))));
+                        FrontendWorkspaceJsonContext.Default.FrontendSandboxStatus)))));
             frontend.MapPut("/v1/plugins/enabled", (Func<HttpContext, Task>)(async context =>
             {
-                var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPluginEnabledRequest);
+                var request = await ReadJsonAsync(context, FrontendPluginJsonContext.Default.FrontendPluginEnabledRequest);
                 if (request is null) return;
                 await GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.SetPluginsEnabled(request.Enabled),
-                        FrontendJsonContext.Default.FrontendPluginStatusArray)));
+                        FrontendPluginJsonContext.Default.FrontendPluginStatusArray)));
             }));
             frontend.MapDelete("/v1/plugins/{pluginId}/approval", async (HttpContext context, string pluginId) =>
             {
                 await GuardAsync(context, async () =>
                     Results.Json(await management.RevokePluginAsync(pluginId, context.RequestAborted),
-                        FrontendJsonContext.Default.FrontendPluginDeclaration));
+                        FrontendPluginJsonContext.Default.FrontendPluginDeclaration));
             });
             frontend.MapGet("/v1/plugins/{pluginId}/declaration",
                 (HttpContext context, string pluginId) => GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.Review(pluginId), FrontendJsonContext.Default.FrontendPluginDeclaration))));
+                    Results.Json(management.Review(pluginId), FrontendPluginJsonContext.Default.FrontendPluginDeclaration))));
             frontend.MapPost("/v1/plugins/{pluginId}/approval",
                 async (HttpContext context, string pluginId) =>
                 {
-                    var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPluginApprovalRequest);
+                    var request = await ReadJsonAsync(context, FrontendPluginJsonContext.Default.FrontendPluginApprovalRequest);
                     if (request is null) return;
                     await GuardAsync(context, async () =>
                         Results.Json(await management.ApproveAsync(pluginId, request.Fingerprint, context.RequestAborted),
-                            FrontendJsonContext.Default.FrontendPluginDeclaration));
+                            FrontendPluginJsonContext.Default.FrontendPluginDeclaration));
                 });
             frontend.MapGet("/v1/agent/sessions/{sessionId}/changes",
                 (HttpContext context, string sessionId, string? runId) => GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.ReadChanges(sessionId, runId), FrontendJsonContext.Default.FrontendFileChangeArray))));
+                    Results.Json(management.ReadChanges(sessionId, runId), FrontendWorkspaceJsonContext.Default.FrontendFileChangeArray))));
             frontend.MapGet("/v1/agent/sessions/{sessionId}/changes/{fileId:guid}",
                 (HttpContext context, string sessionId, Guid fileId) => GuardAsync(context, () => Task.FromResult(
-                    Results.Json(management.ReviewChange(sessionId, fileId), FrontendJsonContext.Default.FrontendFileReview))));
+                    Results.Json(management.ReviewChange(sessionId, fileId), FrontendWorkspaceJsonContext.Default.FrontendFileReview))));
             frontend.MapPost("/v1/agent/sessions/{sessionId}/changes/{fileId:guid}/revert",
                 async (HttpContext context, string sessionId, Guid fileId) =>
                 {
-                    var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendFileRevertRequest);
+                    var request = await ReadJsonAsync(context, FrontendWorkspaceJsonContext.Default.FrontendFileRevertRequest);
                     if (request is null) return;
                     await GuardAsync(context, async () =>
                         Results.Json(await management.RevertChangeAsync(sessionId, fileId, request.ExpectedRevision,
-                            context.RequestAborted), FrontendJsonContext.Default.FrontendFileChange));
+                            context.RequestAborted), FrontendWorkspaceJsonContext.Default.FrontendFileChange));
                 });
             frontend.MapGet("/v1/agent/sessions/{sessionId}/checkpoints",
                 (HttpContext context, string sessionId, string? runId) => GuardAsync(context, () => Task.FromResult(
                     Results.Json(management.ReadCheckpoints(sessionId, runId),
-                        FrontendJsonContext.Default.FrontendCheckpointSummaryArray))));
+                        FrontendWorkspaceJsonContext.Default.FrontendCheckpointSummaryArray))));
             frontend.MapGet("/v1/agent/sessions/{sessionId}/checkpoints/{checkpointId:guid}",
                 (HttpContext context, string sessionId, Guid checkpointId) => GuardAsync(context, async () =>
                     Results.Json(
                         await management.ReviewCheckpointAsync(sessionId, checkpointId, context.RequestAborted),
-                        FrontendJsonContext.Default.FrontendCheckpointReview)));
+                        FrontendWorkspaceJsonContext.Default.FrontendCheckpointReview)));
             frontend.MapPost("/v1/agent/sessions/{sessionId}/checkpoints/{checkpointId:guid}/restore",
                 async (HttpContext context, string sessionId, Guid checkpointId) =>
                 {
                     var request = await ReadJsonAsync(context,
-                        FrontendJsonContext.Default.FrontendCheckpointRestoreRequest);
+                        FrontendWorkspaceJsonContext.Default.FrontendCheckpointRestoreRequest);
                     if (request is null) return;
                     await GuardAsync(context, async () => Results.Json(
                         await management.RestoreCheckpointAsync(sessionId, checkpointId, request.ExpectedRevision,
                             context.RequestAborted),
-                        FrontendJsonContext.Default.FrontendCheckpointRestoreResponse));
+                        FrontendWorkspaceJsonContext.Default.FrontendCheckpointRestoreResponse));
                 });
             frontend.MapGet("/v1/agent/sessions/{sessionId}/workspace/git",
                 (HttpContext context, string sessionId) => GuardAsync(context, async () =>
                     Results.Json(await management.WorkspaceGitStatusAsync(sessionId, context.RequestAborted),
-                        FrontendJsonContext.Default.FrontendGitStatus)));
+                        FrontendWorkspaceJsonContext.Default.FrontendGitStatus)));
         }
         frontend.MapGet("/v1/plugins", HandlePlugins);
         frontend.MapGet("/v1/plugins/{pluginId}/ssr-fragments/{fragmentName}", HandlePluginSsrFragment);
@@ -614,7 +614,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             await context.Response.WriteAsJsonAsync(
                 new FrontendError("unauthorized", "A valid frontend bearer token is required."),
-                FrontendJsonContext.Default.FrontendError).ConfigureAwait(false);
+                FrontendCoreJsonContext.Default.FrontendError).ConfigureAwait(false);
             return;
         }
 
@@ -646,7 +646,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandlePluginView(HttpContext context, string sessionId, string pluginId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendPluginViewRequest);
+        var request = await ReadJsonAsync(context, FrontendPluginJsonContext.Default.FrontendPluginViewRequest);
         if (request is null) return;
         await GuardAsync(context, async () =>
         {
@@ -654,7 +654,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             var session = _service.ResolveSessionId(sessionId).Value.ToString("N");
             var result = await _pluginSurface.ChangeViewAsync(pluginId, session, _service.WorkspaceRoot,
                 request, context.RequestAborted).ConfigureAwait(false);
-            return Results.Json(result, FrontendJsonContext.Default.FrontendPluginViewResponse);
+            return Results.Json(result, FrontendPluginJsonContext.Default.FrontendPluginViewResponse);
         }).ConfigureAwait(false);
     }
 
@@ -665,7 +665,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             return Results.Json(
                 new FrontendPluginsResponse([]),
-                FrontendJsonContext.Default.FrontendPluginsResponse);
+                FrontendPluginJsonContext.Default.FrontendPluginsResponse);
         }
 
         var surfaces = _pluginSurface.GetPluginSurfaces();
@@ -685,7 +685,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             surface.Scope, surface.Slots, surface.HasSubmitTool)).ToArray();
         return Results.Json(
             new FrontendPluginsResponse(plugins),
-            FrontendJsonContext.Default.FrontendPluginsResponse);
+            FrontendPluginJsonContext.Default.FrontendPluginsResponse);
     }
 
     private async Task<IResult> HandlePluginSsrFragment(
@@ -772,7 +772,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             options = await ReadJsonAsync(
                 context,
-                FrontendJsonContext.Default.FrontendPluginFragmentRenderRequest);
+                FrontendPluginJsonContext.Default.FrontendPluginFragmentRenderRequest);
             if (options is null) return;
         }
         await GuardAsync(context, async () =>
@@ -789,7 +789,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 fragmentName,
                 options?.ReplyId,
                 context.RequestAborted).ConfigureAwait(false);
-            return Results.Json(output, FrontendJsonContext.Default.FrontendRenderedMarkdown);
+            return Results.Json(output, FrontendViewJsonContext.Default.FrontendRenderedMarkdown);
         }).ConfigureAwait(false);
     }
 
@@ -802,7 +802,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             return Results.Json(
                 new FrontendError("plugins_unavailable", "The plugin host is not available."),
-                FrontendJsonContext.Default.FrontendError,
+                FrontendCoreJsonContext.Default.FrontendError,
                 statusCode: 404);
         }
 
@@ -811,13 +811,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             await _pluginSurface.PublishUiFormAsync(pluginId, cancellationToken).ConfigureAwait(false);
             return Results.Json(
                 new FrontendPluginFormPublished(pluginId, "*"),
-                FrontendJsonContext.Default.FrontendPluginFormPublished);
+                FrontendPluginJsonContext.Default.FrontendPluginFormPublished);
         }
         catch (InvalidOperationException exception)
         {
             return Results.Json(
                 new FrontendError("plugin_form_unavailable", exception.Message),
-                FrontendJsonContext.Default.FrontendError,
+                FrontendCoreJsonContext.Default.FrontendError,
                 statusCode: 409);
         }
     }
@@ -837,7 +837,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             .ToArray();
         return Results.Json(
             new FrontendSkillList(skills, snapshot.Diagnostics.Length),
-            FrontendJsonContext.Default.FrontendSkillList);
+            FrontendCoreJsonContext.Default.FrontendSkillList);
     }
 
     /// <summary>Serves the live MCP prompt catalog for frontend completion and pickers
@@ -878,7 +878,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             .ToArray();
         return Results.Json(
             new FrontendPromptList(prompts, templates.Length == 0 ? null : templates),
-            FrontendJsonContext.Default.FrontendPromptList);
+            FrontendCoreJsonContext.Default.FrontendPromptList);
     }
 
     private IResult HandleCapabilities()
@@ -915,7 +915,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             Terminal: _terminals is null ? null : new FrontendTerminalCapability(1),
             Providers: _providerConfig is null ? null : new FrontendProvidersCapability(1),
             WorkspaceOwnership: new FrontendWorkspaceOwnershipCapability(1)),
-            FrontendJsonContext.Default.FrontendCapabilities);
+            FrontendCoreJsonContext.Default.FrontendCapabilities);
     }
 
     private Task HandleRenderMarkdown(HttpContext context) => HandleRender(context, template: false);
@@ -930,20 +930,20 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     {
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
             limit.MaxRequestBodySize = 2 * 1024 * 1024;
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendRenderMarkdown);
+        var request = await ReadJsonAsync(context, FrontendViewJsonContext.Default.FrontendRenderMarkdown);
         if (request is null) return;
         await GuardAsync(context, async () => Results.Json(
             await (_outputRenderer ?? throw new FrontendFailureException(
                 "render_unavailable", "This server does not expose Markdown rendering."))
                 .RenderAsync(request, context.RequestAborted, template, vue, assistant).ConfigureAwait(false),
-            FrontendJsonContext.Default.FrontendRenderedMarkdown));
+            FrontendViewJsonContext.Default.FrontendRenderedMarkdown));
     }
 
     private async Task HandleRendererReady(HttpContext context)
     {
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
             limit.MaxRequestBodySize = 4096;
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendRendererReady);
+        var request = await ReadJsonAsync(context, FrontendViewJsonContext.Default.FrontendRendererReady);
         if (request is null) return;
         context.Response.StatusCode = _outputRenderer?.RegisterReady(request) == true
             ? StatusCodes.Status204NoContent
@@ -952,7 +952,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private IResult HandleSession()
     {
-        return Results.Json(_service.DescribeSession(), FrontendJsonContext.Default.FrontendSessionInfo);
+        return Results.Json(_service.DescribeSession(), FrontendSessionJsonContext.Default.FrontendSessionInfo);
     }
 
     private async Task HandleNewSession(HttpContext context)
@@ -963,22 +963,22 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             request = await ReadJsonAsync(
                 context,
-                FrontendJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
+                FrontendSessionJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
             if (request is null) return;
         }
         await GuardAsync(context, () => Task.FromResult(Results.Json(
-            _service.StartNew(request), FrontendJsonContext.Default.FrontendSessionInfo))).ConfigureAwait(false);
+            _service.StartNew(request), FrontendSessionJsonContext.Default.FrontendSessionInfo))).ConfigureAwait(false);
     }
 
     private async Task HandleAssignSessionWorkspace(HttpContext context, string sessionId)
     {
         var request = await ReadJsonAsync(
             context,
-            FrontendJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
+            FrontendSessionJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
         if (request is null) return;
         await GuardAsync(context, () => Task.FromResult(Results.Json(
             _service.AssignWorkspace(sessionId, request),
-            FrontendJsonContext.Default.FrontendSessionInfo))).ConfigureAwait(false);
+            FrontendSessionJsonContext.Default.FrontendSessionInfo))).ConfigureAwait(false);
     }
 
     private IResult HandleListSessions(HttpContext context)
@@ -986,23 +986,23 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         var includeArchived = context.Request.Query.TryGetValue("includeArchived", out var raw) &&
                               (raw == "1" || string.Equals(raw.ToString(), "true", StringComparison.OrdinalIgnoreCase));
         return Results.Json(_service.ListStoredSessions(includeArchived),
-            FrontendJsonContext.Default.FrontendStoredSessionArray);
+            FrontendSessionJsonContext.Default.FrontendStoredSessionArray);
     }
 
     private async Task HandleResumeSession(HttpContext context, string sessionId)
     {
         await GuardAsync(context, () => Task.FromResult(
-            Results.Json(_service.Resume(sessionId), FrontendJsonContext.Default.FrontendSessionInfo)));
+            Results.Json(_service.Resume(sessionId), FrontendSessionJsonContext.Default.FrontendSessionInfo)));
     }
 
     private async Task HandleRenameSession(HttpContext context, string sessionId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendRenameRequest)
+        var request = await ReadJsonAsync(context, FrontendSessionJsonContext.Default.FrontendRenameRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
         await GuardAsync(context, () => Task.FromResult(
-            Results.Json(_service.Rename(sessionId, request.Title), FrontendJsonContext.Default.FrontendRenameResponse)));
+            Results.Json(_service.Rename(sessionId, request.Title), FrontendSessionJsonContext.Default.FrontendRenameResponse)));
     }
 
     private async Task HandleDeleteSession(HttpContext context, string sessionId)
@@ -1013,39 +1013,39 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             request = await ReadJsonAsync(
                 context,
-                FrontendJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
+                FrontendSessionJsonContext.Default.FrontendSessionWorkspaceRequest).ConfigureAwait(false);
             if (request is null) return;
         }
         await GuardAsync(context, () => Task.FromResult(Results.Json(
             _service.Delete(sessionId, request),
-            FrontendJsonContext.Default.FrontendSessionDeleteResponse))).ConfigureAwait(false);
+            FrontendSessionJsonContext.Default.FrontendSessionDeleteResponse))).ConfigureAwait(false);
     }
 
     private async Task HandleArchiveSession(HttpContext context, string sessionId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendSessionArchiveRequest)
+        var request = await ReadJsonAsync(context, FrontendSessionJsonContext.Default.FrontendSessionArchiveRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
         await GuardAsync(context, () => Task.FromResult(Results.Json(
             _service.SetArchived(sessionId, request.Archived),
-            FrontendJsonContext.Default.FrontendSessionInfo)));
+            FrontendSessionJsonContext.Default.FrontendSessionInfo)));
     }
 
     private async Task HandlePinSession(HttpContext context, string sessionId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendSessionPinRequest)
+        var request = await ReadJsonAsync(context, FrontendSessionJsonContext.Default.FrontendSessionPinRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
         await GuardAsync(context, () => Task.FromResult(Results.Json(
             _service.SetPinned(sessionId, request.Pinned),
-            FrontendJsonContext.Default.FrontendSessionInfo)));
+            FrontendSessionJsonContext.Default.FrontendSessionInfo)));
     }
 
     private async Task HandleForkSession(HttpContext context, string sessionId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendForkRequest)
+        var request = await ReadJsonAsync(context, FrontendSessionJsonContext.Default.FrontendForkRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -1056,7 +1056,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     .ForkWithCheckpointAsync(sessionId, request, checkpoint, context.RequestAborted)
                     .ConfigureAwait(false)
                 : await _service.ForkAsync(sessionId, request, context.RequestAborted).ConfigureAwait(false),
-            FrontendJsonContext.Default.FrontendForkResponse));
+            FrontendSessionJsonContext.Default.FrontendForkResponse));
     }
 
     private async Task HandleModelProfiles(HttpContext context)
@@ -1069,14 +1069,14 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             var profiles = discover
                 ? await _service.ListModelProfilesAsync(discover: true, context.RequestAborted).ConfigureAwait(false)
                 : _service.ListModelProfiles();
-            return Results.Json(profiles, FrontendJsonContext.Default.FrontendModelProfileArray);
+            return Results.Json(profiles, FrontendProviderJsonContext.Default.FrontendModelProfileArray);
         });
     }
 
     private async Task HandleModelSources(HttpContext context)
     {
         await GuardAsync(context, () => Task.FromResult(
-            Results.Json(_service.ListModelSources(), FrontendJsonContext.Default.StringArray)));
+            Results.Json(_service.ListModelSources(), FrontendCoreJsonContext.Default.StringArray)));
     }
 
     private async Task HandleDiscoverModels(HttpContext context, string sourceId)
@@ -1085,7 +1085,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             var groups = await _service.DiscoverModelsAsync(sourceId, context.RequestAborted)
                 .ConfigureAwait(false);
-            return Results.Json(groups, FrontendJsonContext.Default.FrontendModelDiscoveryResponseArray);
+            return Results.Json(groups, FrontendProviderJsonContext.Default.FrontendModelDiscoveryResponseArray);
         });
     }
 
@@ -1095,7 +1095,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         if (context.Request.ContentLength is > 0)
         {
             var request = await ReadJsonAsync(
-                    context, FrontendJsonContext.Default.FrontendEndpointProbeRequest)
+                    context, FrontendProviderJsonContext.Default.FrontendEndpointProbeRequest)
                 .ConfigureAwait(false);
             if (request is null) return;
 
@@ -1106,13 +1106,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             Results.Json(
                 await _service.ProbeEndpointAsync(sourceId, model, context.RequestAborted)
                     .ConfigureAwait(false),
-                FrontendJsonContext.Default.FrontendEndpointProbe));
+                FrontendProviderJsonContext.Default.FrontendEndpointProbe));
     }
 
     private async Task HandleEndpointProbes(HttpContext context)
     {
         await GuardAsync(context, () => Task.FromResult(
-            Results.Json(_service.ListEndpointProbes(), FrontendJsonContext.Default.FrontendEndpointProbeArray)));
+            Results.Json(_service.ListEndpointProbes(), FrontendProviderJsonContext.Default.FrontendEndpointProbeArray)));
     }
 
     private async Task HandleClearEndpointProbes(HttpContext context)
@@ -1140,7 +1140,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     auth.StorageBackendWireName,
                     auth.IsNativeProtected,
                     accounts),
-                FrontendJsonContext.Default.FrontendChatGptAccountsResponse));
+                FrontendProviderJsonContext.Default.FrontendChatGptAccountsResponse));
         });
     }
 
@@ -1149,7 +1149,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         FrontendChatGptLoginRequest? request = null;
         if (context.Request.ContentLength is > 0)
         {
-            request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendChatGptLoginRequest)
+            request = await ReadJsonAsync(context, FrontendProviderJsonContext.Default.FrontendChatGptLoginRequest)
                 .ConfigureAwait(false);
             if (request is null) return;
         }
@@ -1171,7 +1171,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                         started.VerificationUrl,
                         started.UserCode,
                         started.ExpiresAt),
-                    FrontendJsonContext.Default.FrontendChatGptLoginStartResponse);
+                    FrontendProviderJsonContext.Default.FrontendChatGptLoginStartResponse);
             }
             catch (ChatGptAuthException exception)
             {
@@ -1195,13 +1195,13 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                              "No active or recent ChatGPT login flow matches this id.");
             return Task.FromResult(Results.Json(
                 ToFrontendLoginStatus(status),
-                FrontendJsonContext.Default.FrontendChatGptLoginFlowStatus));
+                FrontendProviderJsonContext.Default.FrontendChatGptLoginFlowStatus));
         });
     }
 
     private async Task HandleChatGptManualCallback(HttpContext context, string flowId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendChatGptManualCallbackRequest)
+        var request = await ReadJsonAsync(context, FrontendProviderJsonContext.Default.FrontendChatGptManualCallbackRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -1214,7 +1214,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     .ConfigureAwait(false);
                 return Results.Json(
                     ToFrontendLoginStatus(status),
-                    FrontendJsonContext.Default.FrontendChatGptLoginFlowStatus);
+                    FrontendProviderJsonContext.Default.FrontendChatGptLoginFlowStatus);
             }
             catch (ChatGptAuthException exception)
             {
@@ -1264,12 +1264,12 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         GuardAsync(context, async () =>
         {
             var snapshot = await RequireProviderConfig().GetSnapshotAsync(context.RequestAborted).ConfigureAwait(false);
-            return Results.Json(ToFrontendProviderConfig(snapshot), FrontendJsonContext.Default.FrontendProviderConfigResponse);
+            return Results.Json(ToFrontendProviderConfig(snapshot), FrontendProviderJsonContext.Default.FrontendProviderConfigResponse);
         });
 
     private async Task HandleUpsertProviderSource(HttpContext context, string sourceId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendProviderSourceUpsertRequest)
+        var request = await ReadJsonAsync(context, FrontendProviderJsonContext.Default.FrontendProviderSourceUpsertRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -1303,7 +1303,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     .ConfigureAwait(false);
                 return Results.Json(
                     ToFrontendProviderConfig(snapshot),
-                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+                    FrontendProviderJsonContext.Default.FrontendProviderConfigResponse);
             }
             catch (ArgumentException exception)
             {
@@ -1328,7 +1328,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     .ConfigureAwait(false);
                 return Results.Json(
                     ToFrontendProviderConfig(snapshot),
-                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+                    FrontendProviderJsonContext.Default.FrontendProviderConfigResponse);
             }
             catch (KeyNotFoundException exception)
             {
@@ -1346,7 +1346,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandleBatchUpdateProviderProfiles(HttpContext context)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendProviderProfileBatchRequest)
+        var request = await ReadJsonAsync(context, FrontendProviderJsonContext.Default.FrontendProviderProfileBatchRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -1385,7 +1385,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     .ConfigureAwait(false);
                 return Results.Json(
                     ToFrontendProviderConfig(snapshot),
-                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+                    FrontendProviderJsonContext.Default.FrontendProviderConfigResponse);
             }
             catch (ProviderConfigurationConflictException exception)
             {
@@ -1408,7 +1408,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandleUpsertProviderProfile(HttpContext context, string profileId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendProviderProfileUpsertRequest)
+        var request = await ReadJsonAsync(context, FrontendProviderJsonContext.Default.FrontendProviderProfileUpsertRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -1432,7 +1432,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     .ConfigureAwait(false);
                 return Results.Json(
                     ToFrontendProviderConfig(snapshot),
-                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+                    FrontendProviderJsonContext.Default.FrontendProviderConfigResponse);
             }
             catch (ArgumentException exception)
             {
@@ -1456,7 +1456,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     .ConfigureAwait(false);
                 return Results.Json(
                     ToFrontendProviderConfig(snapshot),
-                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+                    FrontendProviderJsonContext.Default.FrontendProviderConfigResponse);
             }
             catch (KeyNotFoundException exception)
             {
@@ -1474,7 +1474,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandleSetDefaultProfile(HttpContext context)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendDefaultProfileRequest)
+        var request = await ReadJsonAsync(context, FrontendProviderJsonContext.Default.FrontendDefaultProfileRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -1488,7 +1488,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                     .ConfigureAwait(false);
                 return Results.Json(
                     ToFrontendProviderConfig(snapshot),
-                    FrontendJsonContext.Default.FrontendProviderConfigResponse);
+                    FrontendProviderJsonContext.Default.FrontendProviderConfigResponse);
             }
             catch (KeyNotFoundException exception)
             {
@@ -1604,7 +1604,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         await GuardAsync(context, () => Task.FromResult(
             Results.Json(new FrontendCommandResponse(
                     $"**GC** removed {_service.PruneObjects(sessionId, graceHours)} unreferenced object(s) (grace {graceHours} h)."),
-                FrontendJsonContext.Default.FrontendCommandResponse)));
+                FrontendCoreJsonContext.Default.FrontendCommandResponse)));
     }
 
     private async Task HandleRepairSession(HttpContext context, string sessionId)
@@ -1612,25 +1612,25 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         await GuardAsync(context, () => Task.FromResult(
             Results.Json(new FrontendCommandResponse(
                     $"**View** ensured {_service.RepairObjectView(sessionId)} object link(s) under view/sessions."),
-                FrontendJsonContext.Default.FrontendCommandResponse)));
+                FrontendCoreJsonContext.Default.FrontendCommandResponse)));
     }
 
     private async Task HandleListMemory(HttpContext context, string sessionId)
     {
         await GuardAsync(context, () => Task.FromResult(
-            Results.Json(_service.ListMemory(sessionId), FrontendJsonContext.Default.FrontendMemoryList)));
+            Results.Json(_service.ListMemory(sessionId), FrontendHistoryJsonContext.Default.FrontendMemoryList)));
     }
 
     private async Task HandleWriteMemory(HttpContext context, string sessionId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendMemoryWriteRequest)
+        var request = await ReadJsonAsync(context, FrontendHistoryJsonContext.Default.FrontendMemoryWriteRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
         await GuardAsync(context, () => Task.FromResult(
             Results.Json(
                 _service.WriteMemory(sessionId, request),
-                FrontendJsonContext.Default.FrontendMemoryWriteResponse)));
+                FrontendHistoryJsonContext.Default.FrontendMemoryWriteResponse)));
     }
 
     private async Task HandleDeleteMemory(HttpContext context, string sessionId, string noteId)
@@ -1639,12 +1639,12 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         await GuardAsync(context, () => Task.FromResult(
             Results.Json(
                 _service.DeleteMemory(sessionId, noteId, scope),
-                FrontendJsonContext.Default.FrontendMemoryDeleteResponse)));
+                FrontendHistoryJsonContext.Default.FrontendMemoryDeleteResponse)));
     }
 
     private async Task HandleTurn(HttpContext context, string sessionId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendTurnRequest)
+        var request = await ReadJsonAsync(context, FrontendSessionJsonContext.Default.FrontendTurnRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -1671,7 +1671,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 context.Response.StatusCode = StatusCodes.Status200OK;
                 await context.Response.WriteAsJsonAsync(
                     new FrontendCommandResponse(markdown, answerSession),
-                    FrontendJsonContext.Default.FrontendCommandResponse).ConfigureAwait(false);
+                    FrontendCoreJsonContext.Default.FrontendCommandResponse).ConfigureAwait(false);
                 return;
             }
 
@@ -1681,7 +1681,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             context.Response.StatusCode = StatusCodes.Status202Accepted;
             await context.Response.WriteAsJsonAsync(
                 accepted,
-                FrontendJsonContext.Default.FrontendTurnAccepted).ConfigureAwait(false);
+                FrontendSessionJsonContext.Default.FrontendTurnAccepted).ConfigureAwait(false);
         }
         catch (MaieuticsCommandException exception)
         {
@@ -1700,7 +1700,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             var accepted = await _service
                 .ContinueTurnAsync(sessionId, runId, context.RequestAborted)
                 .ConfigureAwait(false);
-            return Results.Json(accepted, FrontendJsonContext.Default.FrontendTurnAccepted,
+            return Results.Json(accepted, FrontendSessionJsonContext.Default.FrontendTurnAccepted,
                 statusCode: StatusCodes.Status202Accepted);
         });
     }
@@ -1731,7 +1731,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             context.Response.StatusCode = StatusCodes.Status200OK;
             await context.Response.WriteAsJsonAsync(
                 uploaded,
-                FrontendJsonContext.Default.FrontendObjectUploaded).ConfigureAwait(false);
+                FrontendEventJsonContext.Default.FrontendObjectUploaded).ConfigureAwait(false);
         }
         catch (FrontendFailureException exception)
         {
@@ -1804,7 +1804,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private async Task HandleTranscript(HttpContext context, string sessionId)
     {
         await GuardAsync(context, () => Task.FromResult(
-            Results.Json(_service.GetTranscript(sessionId), FrontendJsonContext.Default.FrontendTranscript)));
+            Results.Json(_service.GetTranscript(sessionId), FrontendHistoryJsonContext.Default.FrontendTranscript)));
     }
 
     /// <summary>Lists live tasks and retained reports for the addressed session. The
@@ -1864,7 +1864,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     /// provider checks, so another session's task is <c>task_forbidden</c>.</summary>
     private async Task HandleCancelTask(HttpContext context, string sessionId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendTaskCancelRequest)
+        var request = await ReadJsonAsync(context, FrontendSessionJsonContext.Default.FrontendTaskCancelRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -1902,7 +1902,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             .ToArray();
         return Task.FromResult(Results.Json(
             new FrontendTerminalList(terminals),
-            FrontendJsonContext.Default.FrontendTerminalList));
+            FrontendTerminalJsonContext.Default.FrontendTerminalList));
     });
 
     /// <summary>Serves one session-owned terminal as a half-duplex view socket: the server
@@ -2021,7 +2021,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private async Task HandleTerminalInput(HttpContext context, string sessionId, string terminalId)
     {
         var request = await ReadJsonAsync(
-            context, FrontendJsonContext.Default.FrontendTerminalInputRequest).ConfigureAwait(false);
+            context, FrontendTerminalJsonContext.Default.FrontendTerminalInputRequest).ConfigureAwait(false);
         if (request is null) return;
 
         await GuardAsync(context, async () =>
@@ -2046,7 +2046,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 var info = terminals.Find(owner, terminalId)?.GetSnapshot() ?? throw TerminalMissing(terminalId);
                 return Results.Json(
                     ProjectTerminalFrame("terminal.frame", info, result.Frame),
-                    FrontendJsonContext.Default.FrontendTerminalFrame);
+                    FrontendTerminalJsonContext.Default.FrontendTerminalFrame);
             }
             catch (AgentToolException exception)
             {
@@ -2077,7 +2077,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 var info = terminal.GetSnapshot();
                 return Results.Json(
                     ProjectTerminalFrame("terminal.frame", info, result.Frame),
-                    FrontendJsonContext.Default.FrontendTerminalFrame);
+                    FrontendTerminalJsonContext.Default.FrontendTerminalFrame);
             }
             catch (AgentToolException exception)
             {
@@ -2096,7 +2096,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private async Task HandleTerminalResize(HttpContext context, string sessionId, string terminalId)
     {
         var request = await ReadJsonAsync(
-            context, FrontendJsonContext.Default.FrontendTerminalResizeRequest).ConfigureAwait(false);
+            context, FrontendTerminalJsonContext.Default.FrontendTerminalResizeRequest).ConfigureAwait(false);
         if (request is null) return;
 
         await GuardAsync(context, () =>
@@ -2119,7 +2119,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 var info = session.GetSnapshot();
                 return Task.FromResult(Results.Json(
                     ProjectTerminalFrame("terminal.frame", info, session.CaptureViewFrame()),
-                    FrontendJsonContext.Default.FrontendTerminalFrame));
+                    FrontendTerminalJsonContext.Default.FrontendTerminalFrame));
             }
             catch (AgentToolException exception)
             {
@@ -2138,7 +2138,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             var owner = _service.ResolveSessionId(sessionId);
             var session = RequireTerminals().Find(owner, terminalId) ?? throw TerminalMissing(terminalId);
             return Task.FromResult(Results.Json(new FrontendTerminalScrollback(session.CaptureScrollback()),
-                FrontendJsonContext.Default.FrontendTerminalScrollback));
+                FrontendTerminalJsonContext.Default.FrontendTerminalScrollback));
         });
 
     private Task HandleTerminalClose(HttpContext context, string sessionId, string terminalId) =>
@@ -2199,7 +2199,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var payload = JsonSerializer.SerializeToUtf8Bytes(
-            frame, FrontendJsonContext.Default.FrontendTerminalFrame);
+            frame, FrontendTerminalJsonContext.Default.FrontendTerminalFrame);
         await socket
             .SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Text, true, cancellationToken)
             .ConfigureAwait(false);
@@ -2245,7 +2245,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             }
             static async Task SendAsync(WebSocket peer, FrontendViewFrame frame, CancellationToken cancellationToken)
             {
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(frame, FrontendJsonContext.Default.FrontendViewFrame);
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(frame, FrontendViewJsonContext.Default.FrontendViewFrame);
                 await peer.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
             }
         }
@@ -2258,7 +2258,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     private Task HandleGetQueue(HttpContext context, string sessionId)
     {
         return GuardAsync(context, () => Task.FromResult(
-            Results.Json(QueueSnapshot(sessionId), FrontendJsonContext.Default.FrontendQueueSnapshot)));
+            Results.Json(QueueSnapshot(sessionId), FrontendSessionJsonContext.Default.FrontendQueueSnapshot)));
     }
 
     /// <summary>Enqueues turn texts (1..64, all or nothing) behind the session's current
@@ -2267,7 +2267,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     /// mirroring the turn endpoint's status shape.</summary>
     private async Task HandleEnqueueTurns(HttpContext context, string sessionId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendQueueEnqueueRequest)
+        var request = await ReadJsonAsync(context, FrontendSessionJsonContext.Default.FrontendQueueEnqueueRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -2288,7 +2288,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
         context.Response.StatusCode = StatusCodes.Status202Accepted;
         await context.Response
-            .WriteAsJsonAsync(response, FrontendJsonContext.Default.FrontendQueueEnqueueResponse)
+            .WriteAsJsonAsync(response, FrontendSessionJsonContext.Default.FrontendQueueEnqueueResponse)
             .ConfigureAwait(false);
     }
 
@@ -2327,7 +2327,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         {
             await _service.CancelRunAsync(runId, context.RequestAborted).ConfigureAwait(false);
             return Results.Json(new FrontendCommandResponse("cancel requested"),
-                FrontendJsonContext.Default.FrontendCommandResponse);
+                FrontendCoreJsonContext.Default.FrontendCommandResponse);
         });
     }
 
@@ -2342,7 +2342,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             return;
         }
 
-        var answer = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendInputAnswer).ConfigureAwait(false);
+        var answer = await ReadJsonAsync(context, FrontendEventJsonContext.Default.FrontendInputAnswer).ConfigureAwait(false);
         if (answer is null) return;
         var failure = _inputRequests is { } requests
             ? requests.AnswerSession(recipient, requestId, answer.Action, answer.Value)
@@ -2355,12 +2355,12 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
         await context.Response.WriteAsJsonAsync(
             new Dictionary<string, object?>(),
-            FrontendJsonContext.Default.DictionaryStringObject).ConfigureAwait(false);
+            FrontendCoreJsonContext.Default.DictionaryStringObject).ConfigureAwait(false);
     }
 
     private async Task HandleInput(HttpContext context, string requestId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendInputAnswer)
+        var request = await ReadJsonAsync(context, FrontendEventJsonContext.Default.FrontendInputAnswer)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -2392,7 +2392,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
         await context.Response.WriteAsJsonAsync(
             new Dictionary<string, object?>(),
-            FrontendJsonContext.Default.DictionaryStringObject).ConfigureAwait(false);
+            FrontendCoreJsonContext.Default.DictionaryStringObject).ConfigureAwait(false);
     }
 
     /// <summary>Delivers an IDE request answer announced by an <c>ide.request</c> payload
@@ -2402,7 +2402,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     /// is a typed 404 that the answering frontend absorbs silently.</summary>
     private async Task HandleIdeAnswer(HttpContext context, string requestId)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendIdeAnswer)
+        var request = await ReadJsonAsync(context, FrontendEventJsonContext.Default.FrontendIdeAnswer)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -2462,12 +2462,12 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
         await context.Response.WriteAsJsonAsync(
             new Dictionary<string, object?>(),
-            FrontendJsonContext.Default.DictionaryStringObject).ConfigureAwait(false);
+            FrontendCoreJsonContext.Default.DictionaryStringObject).ConfigureAwait(false);
     }
 
     private async Task HandleCommand(HttpContext context)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendCommandRequest)
+        var request = await ReadJsonAsync(context, FrontendCoreJsonContext.Default.FrontendCommandRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -2477,7 +2477,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 .ConfigureAwait(false);
             await context.Response.WriteAsJsonAsync(
                 new FrontendCommandResponse(markdown, _service.DescribeSession().Id),
-                FrontendJsonContext.Default.FrontendCommandResponse).ConfigureAwait(false);
+                FrontendCoreJsonContext.Default.FrontendCommandResponse).ConfigureAwait(false);
         }
         catch (MaieuticsCommandException exception)
         {
@@ -2496,7 +2496,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
 
     private async Task HandleComplete(HttpContext context)
     {
-        var request = await ReadJsonAsync(context, FrontendJsonContext.Default.FrontendCompleteRequest)
+        var request = await ReadJsonAsync(context, FrontendCoreJsonContext.Default.FrontendCompleteRequest)
             .ConfigureAwait(false);
         if (request is null) return;
 
@@ -2505,7 +2505,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             var completion = await _service.CompleteAsync(request, context.RequestAborted).ConfigureAwait(false);
             await context.Response.WriteAsJsonAsync(
                 completion,
-                FrontendJsonContext.Default.FrontendCompleteResponse).ConfigureAwait(false);
+                FrontendCoreJsonContext.Default.FrontendCompleteResponse).ConfigureAwait(false);
         }
         catch (FrontendFailureException exception)
         {
@@ -2517,7 +2517,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
     {
         await GuardAsync(context, () => Task.FromResult(
             Results.Json(new FrontendStatusResponse(_service.CaptureStatusMarkdown()),
-                FrontendJsonContext.Default.FrontendStatusResponse)));
+                FrontendCoreJsonContext.Default.FrontendStatusResponse)));
     }
 
     private async Task HandleObject(HttpContext context, string objectId)
@@ -2598,7 +2598,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             await context.Response.WriteAsJsonAsync(
                 new FrontendError(FrontendErrors.NotFound, $"No stored session matches '{sessionId}'."),
-                FrontendJsonContext.Default.FrontendError).ConfigureAwait(false);
+                FrontendCoreJsonContext.Default.FrontendError).ConfigureAwait(false);
             return;
         }
 
@@ -3148,7 +3148,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             await context.Response.WriteAsJsonAsync(
                 new FrontendError(FrontendErrors.NotFound, "The comm plane is not available."),
-                FrontendJsonContext.Default.FrontendError).ConfigureAwait(false);
+                FrontendCoreJsonContext.Default.FrontendError).ConfigureAwait(false);
             return;
         }
 
@@ -3179,7 +3179,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             await context.Response.WriteAsJsonAsync(
                 new FrontendError(FrontendErrors.NotFound, $"No stored session matches '{sessionId}'."),
-                FrontendJsonContext.Default.FrontendError).ConfigureAwait(false);
+                FrontendCoreJsonContext.Default.FrontendError).ConfigureAwait(false);
             return;
         }
 
@@ -3236,7 +3236,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                 socket,
                 JsonSerializer.Serialize(
                     new FrontendCommHello(plane.SnapshotLive(), since > 0, truncated),
-                    FrontendJsonContext.Default.FrontendCommHello),
+                    FrontendEventJsonContext.Default.FrontendCommHello),
                 peer.Token)).ConfigureAwait(false);
             foreach (var record in initial)
             {
@@ -3334,7 +3334,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
                         socket,
                         JsonSerializer.Serialize(
                             new FrontendEventFrame("comm.error", Code: reject.Code, CommId: reject.CommId),
-                            FrontendJsonContext.Default.FrontendEventFrame),
+                            FrontendEventJsonContext.Default.FrontendEventFrame),
                         cancellationToken)).ConfigureAwait(false);
                 }
             }
@@ -3400,7 +3400,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         FrontendEventFrame frame,
         CancellationToken cancellationToken)
     {
-        var payload = JsonSerializer.SerializeToUtf8Bytes(frame, FrontendJsonContext.Default.FrontendEventFrame);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(frame, FrontendEventJsonContext.Default.FrontendEventFrame);
         await socket
             .SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Text, true, cancellationToken)
             .ConfigureAwait(false);
@@ -3576,7 +3576,7 @@ internal sealed partial class FrontendHost : IAsyncDisposable
         await context.Response
             .WriteAsync(JsonSerializer.Serialize(
                     new FrontendError(code, message, diagnostics),
-                    FrontendJsonContext.Default.FrontendError),
+                    FrontendCoreJsonContext.Default.FrontendError),
                 context.RequestAborted)
             .ConfigureAwait(false);
     }

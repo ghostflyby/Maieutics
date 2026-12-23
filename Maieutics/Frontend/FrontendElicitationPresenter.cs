@@ -83,7 +83,7 @@ internal sealed class FrontendElicitationPresenter(
         {
             if (!publisher.TryPublishPresentation(session, "input.request", JsonSerializer.SerializeToElement(
                     FrontendInputProjection.Request(input with { Scoped = false }),
-                    FrontendJsonContext.Default.FrontendInputRequest)))
+                    FrontendEventJsonContext.Default.FrontendInputRequest)))
                 return new HumanPresentation(false);
 
             var fields = DeriveFormFields(request);
@@ -94,7 +94,7 @@ internal sealed class FrontendElicitationPresenter(
                     OnSubmit: (values, _) =>
                     {
                         requests.AnswerLegacy(id, "accept", JsonSerializer.Serialize(
-                            values, FrontendJsonContext.Default.DictionaryStringObject));
+                            values, FrontendPluginJsonContext.Default.DictionaryStringObject));
                         return ValueTask.CompletedTask;
                     },
                     OnCancel: _ =>

@@ -44,7 +44,7 @@ internal sealed class FrontendCommittedHistory(
         {
             scratch.ResetWrittenCount();
             item.Reset(scratch);
-            JsonSerializer.Serialize(item, turn, FrontendJsonContext.Default.FrontendTranscriptTurn);
+            JsonSerializer.Serialize(item, turn, FrontendHistoryJsonContext.Default.FrontendTranscriptTurn);
             item.Flush();
             if (scratch.WrittenCount > remaining)
             {
@@ -292,7 +292,7 @@ internal sealed class FrontendCommittedHistory(
 
     private string Encode(FrontendHistoryCursor cursor)
     {
-        var payload = JsonSerializer.SerializeToUtf8Bytes(cursor, FrontendJsonContext.Default.FrontendHistoryCursor);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(cursor, FrontendHistoryJsonContext.Default.FrontendHistoryCursor);
         var mac = HMACSHA256.HashData(_cursorKey, payload);
         return Convert.ToBase64String([.. mac, .. payload]).Replace('+', '-').Replace('/', '_').TrimEnd('=');
     }
@@ -309,7 +309,7 @@ internal sealed class FrontendCommittedHistory(
         catch (FormatException) { throw Invalid("Invalid history cursor."); }
         if (value.Length <= 32 || !CryptographicOperations.FixedTimeEquals(value.AsSpan(0, 32),
             HMACSHA256.HashData(_cursorKey, value.AsSpan(32)))) throw Expired();
-        var cursor = JsonSerializer.Deserialize(value.AsSpan(32), FrontendJsonContext.Default.FrontendHistoryCursor);
+        var cursor = JsonSerializer.Deserialize(value.AsSpan(32), FrontendHistoryJsonContext.Default.FrontendHistoryCursor);
         if (cursor is null || cursor.Expires < DateTimeOffset.UtcNow.ToUnixTimeSeconds()) throw Expired();
         return cursor;
     }

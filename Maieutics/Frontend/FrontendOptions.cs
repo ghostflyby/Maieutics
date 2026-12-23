@@ -81,7 +81,7 @@ internal sealed class FrontendOptions
             Environment.ProcessId);
         var directory = Path.GetDirectoryName(DiscoveryFile);
         if (directory is { Length: > 0 }) Directory.CreateDirectory(directory);
-        var json = JsonSerializer.Serialize(file, FrontendJsonContext.Default.FrontendDiscoveryFile);
+        var json = JsonSerializer.Serialize(file, FrontendCoreJsonContext.Default.FrontendDiscoveryFile);
         var temporary = $"{DiscoveryFile}.tmp-{Environment.ProcessId}";
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
         {

@@ -111,7 +111,7 @@ internal sealed class FrontendToolApprovalPresenter(
                 {
                     presented = publisher.TryPublishPresentation(recipient, "input.request", JsonSerializer.SerializeToElement(
                         FrontendInputProjection.Request(input with { Scoped = false }),
-                        FrontendJsonContext.Default.FrontendInputRequest));
+                        FrontendEventJsonContext.Default.FrontendInputRequest));
                     return ValueTask.FromResult(new HumanPresentation(presented));
                 }).ConfigureAwait(false);
             if (answer.Outcome == "cancel" && answer.RawValue is null)

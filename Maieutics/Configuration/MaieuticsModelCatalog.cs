@@ -121,7 +121,6 @@ internal sealed class MaieuticsModelCatalog : IMaieuticsModelProfileController, 
         MaieuticsRuntimeConfiguration.ConfigurationSnapshot configSnapshot)
     {
         var root = _configuration.GetSection(MaieuticsOptions.SectionName);
-        var options = configSnapshot.Options;
         var capabilityRegistry = configSnapshot.CapabilityRegistry;
 
         var hasNewSchema = !string.IsNullOrWhiteSpace(root["DefaultProfile"]) ||

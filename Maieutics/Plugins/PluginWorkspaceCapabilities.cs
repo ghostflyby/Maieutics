@@ -16,18 +16,18 @@ namespace Maieutics.Plugins;
 /// permission overrides are not consulted here; plugins cannot supply their own session.</summary>
 internal sealed class PluginWorkspaceCapabilities
 {
-    private readonly Workspace workspace;
-    private readonly PermissionPolicyAcquirer? acquirer;
+    private readonly Workspace _workspace;
+    private readonly PermissionPolicyAcquirer? _acquirer;
 
     public PluginWorkspaceCapabilities(Workspace workspace, PermissionPolicyAcquirer acquirer)
     {
-        this.workspace = workspace;
-        this.acquirer = acquirer;
+        _workspace = workspace;
+        _acquirer = acquirer;
     }
 
     internal PluginWorkspaceCapabilities(Workspace workspace)
     {
-        this.workspace = workspace;
+        _workspace = workspace;
     }
     internal const int DefaultListDepth = 1;
     internal const int MaximumListDepth = 4;
@@ -63,7 +63,7 @@ internal sealed class PluginWorkspaceCapabilities
 
     private JsonElement GetRoots()
     {
-        var snapshot = workspace.Capture();
+        var snapshot = _workspace.Capture();
         var roots = ImmutableArray.CreateBuilder<PluginWorkspaceRoot>();
         roots.Add(new PluginWorkspaceRoot("workspace://local", "workspace",
             Path.GetFileName(Path.TrimEndingDirectorySeparator(snapshot.RootPath)) is { Length: > 0 } workspaceName
@@ -80,7 +80,7 @@ internal sealed class PluginWorkspaceCapabilities
     {
         if (string.IsNullOrWhiteSpace(uri))
             throw new PluginCapabilityException("workspace_invalid_arguments", "stat requires a uri.");
-        var snapshot = workspace.Capture();
+        var snapshot = _workspace.Capture();
         WorkspacePath path;
         try
         {
@@ -135,7 +135,7 @@ internal sealed class PluginWorkspaceCapabilities
                 "workspace_invalid_arguments",
                 $"maxEntries must be between 1 and {MaximumListEntries}.");
 
-        var snapshot = workspace.Capture();
+        var snapshot = _workspace.Capture();
         WorkspacePath directory;
         try
         {
@@ -229,7 +229,7 @@ internal sealed class PluginWorkspaceCapabilities
                 "workspace_invalid_arguments",
                 $"maxBytes must be between 1 and {MaximumReadBytes}.");
 
-        var snapshot = workspace.Capture();
+        var snapshot = _workspace.Capture();
         WorkspacePath path;
         try
         {
@@ -285,8 +285,8 @@ internal sealed class PluginWorkspaceCapabilities
         try
         {
             WorkspacePermissionSurface.Enforce(
-                acquirer,
-                workspace,
+                _acquirer,
+                _workspace,
                 PermissionKind.Read,
                 path.FullPath,
                 WorkspaceSnapshot.ToDisplayPath(path.Segments),

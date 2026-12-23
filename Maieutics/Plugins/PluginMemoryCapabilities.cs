@@ -8,9 +8,9 @@ namespace Maieutics.Plugins;
 /// <summary>Scoped persistent memory access for approved plugins, split into read and write capabilities.</summary>
 internal sealed class PluginMemoryCapabilities
 {
-    private readonly MemoryStore? store;
+    private readonly MemoryStore? _store;
 
-    public PluginMemoryCapabilities(MemoryStore store) => this.store = store;
+    public PluginMemoryCapabilities(MemoryStore store) => _store = store;
 
     internal PluginMemoryCapabilities()
     {
@@ -57,7 +57,7 @@ internal sealed class PluginMemoryCapabilities
     }
 
     private MemoryStore RequireStore() =>
-        store ?? throw new PluginCapabilityException(
+        _store ?? throw new PluginCapabilityException(
             "memory_unavailable", "The kernel memory store is not available.");
 
     private static MemoryScope ParseScope(string? scope)

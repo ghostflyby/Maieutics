@@ -16,8 +16,8 @@ internal sealed class PluginModelCapabilities
     private const int DefaultMaxOutputTokens = 256;
     private const int HardMaximumOutputTokens = 2_048;
 
-    private readonly Func<PluginModelCompleteSettings> settingsAccessor;
-    private readonly Func<string?, CancellationToken, Task<(IChatClient ChatClient, AgentModelIdentity? Identity, IAsyncDisposable Lease)?>> leaseAcquirer;
+    private readonly Func<PluginModelCompleteSettings> _settingsAccessor;
+    private readonly Func<string?, CancellationToken, Task<(IChatClient ChatClient, AgentModelIdentity? Identity, IAsyncDisposable Lease)?>> _leaseAcquirer;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, int> _inFlight = new(StringComparer.Ordinal);
 
@@ -46,7 +46,6 @@ internal sealed class PluginModelCapabilities
             async (profile, ct) =>
             {
                 var provider = profileProviderAccessor?.Invoke()
-                               ?? runtimeAccessor() as IMaieuticsRunProfileProvider
                                ?? throw new InvalidOperationException("Profile provider unavailable.");
                 var lease = profile is null
                     ? await provider.AcquireAsync(ct).ConfigureAwait(false)
@@ -60,8 +59,8 @@ internal sealed class PluginModelCapabilities
         Func<PluginModelCompleteSettings> settingsAccessor,
         Func<string?, CancellationToken, Task<(IChatClient ChatClient, AgentModelIdentity? Identity, IAsyncDisposable Lease)?>> leaseAcquirer)
     {
-        this.settingsAccessor = settingsAccessor;
-        this.leaseAcquirer = leaseAcquirer;
+        _settingsAccessor = settingsAccessor;
+        _leaseAcquirer = leaseAcquirer;
     }
 
     internal async Task<JsonElement> ExecuteAsync(
@@ -102,7 +101,7 @@ internal sealed class PluginModelCapabilities
         PluginModelCompleteSettings settings;
         try
         {
-            settings = settingsAccessor();
+            settings = _settingsAccessor();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -133,7 +132,7 @@ internal sealed class PluginModelCapabilities
             AgentModelIdentity? identity;
             try
             {
-                var acquired = await leaseAcquirer(request.Profile, budget.Token).ConfigureAwait(false);
+                var acquired = await _leaseAcquirer(request.Profile, budget.Token).ConfigureAwait(false);
                 if (acquired is null)
                     throw new PluginCapabilityException(
                         "model_profile_unknown",

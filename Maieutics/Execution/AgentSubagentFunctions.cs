@@ -102,8 +102,8 @@ internal sealed class AgentSubagentFunctions
                     cancellationToken,
                     onChildSessionCreated: childSessionId =>
                     {
-                        _permissionOverrides?.RegisterChildScope(childSessionId, context.SessionId);
-                        _childScopes?.RegisterChildScope(childSessionId, context.SessionId);
+                        _permissionOverrides.RegisterChildScope(childSessionId, context.SessionId);
+                        _childScopes.RegisterChildScope(childSessionId, context.SessionId);
                     })
                 .ConfigureAwait(false);
         }
@@ -142,7 +142,7 @@ internal sealed class AgentSubagentFunctions
         if (name.Length == 0)
             throw new AgentToolException(
                 "agent_spawn_invalid_arguments", "A subagent profile name must not be blank.");
-        return _profiles?.Resolve(name) ??
+        return _profiles.Resolve(name) ??
                throw new AgentToolException(
                    "agent_spawn_invalid_arguments",
                    $"No enabled subagent profile named '{name}' is available.");

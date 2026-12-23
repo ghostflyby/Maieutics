@@ -166,7 +166,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
         ISystemPromptSource? systemPrompts = null,
         AgentInteractionTools? interactionTools = null,
         AIFunction? readTextTool = null,
-        Memory.MemoryStore? memory = null,
+        MemoryStore? memory = null,
         WorkspaceCheckpointStore? checkpoints = null,
         AgentPlanStore? plans = null,
         Func<string?>? workspaceRootAccessor = null,
@@ -184,7 +184,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
             viewSessionsRoot,
             objectsRoot,
             runtimeConfiguration,
-            modelProfiles ?? profileProvider as IMaieuticsModelProfileController,
+            modelProfiles,
             runProfileProvider ?? profileProvider as IMaieuticsRunProfileProvider,
             subagents,
             skillCatalog,
@@ -275,7 +275,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                !pluginHosts.IsBuiltInPluginAvailable("builtin:output-target");
     }
 
-    private string? _familiesRoot => _sessionRegistry.FamiliesRoot;
+    private string? FamiliesRoot => _sessionRegistry.FamiliesRoot;
 
     public bool PersistenceEnabled => _sessionRegistry.PersistenceEnabled;
 
@@ -617,15 +617,15 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// name survives.</summary>
     public IReadOnlyList<AgentSessionDescriptor> ListStoredSessions()
     {
-        if (!PersistenceEnabled || _familiesRoot is null || !Directory.Exists(_familiesRoot)) return [];
+        if (!PersistenceEnabled || FamiliesRoot is null || !Directory.Exists(FamiliesRoot)) return [];
 
         var descriptors = new List<AgentSessionDescriptor>();
-        foreach (var directory in Directory.EnumerateDirectories(_familiesRoot))
+        foreach (var directory in Directory.EnumerateDirectories(FamiliesRoot))
         {
             if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var familyId)) continue;
 
             var family = new AgentSessionId(familyId);
-            if (!File.Exists(SqliteTranscriptStore.FamilyDatabasePath(_familiesRoot, family))) continue;
+            if (!File.Exists(SqliteTranscriptStore.FamilyDatabasePath(FamiliesRoot, family))) continue;
             var members = RequiredStore(family).ListSessions();
             lock (_gate)
             {
@@ -800,7 +800,7 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <see langword="null" /> when the session has no stored row.</summary>
     public AgentSessionDescriptor? FindDescriptor(AgentSessionId sessionId)
     {
-        if (!PersistenceEnabled || _familiesRoot is null || !Directory.Exists(_familiesRoot)) return null;
+        if (!PersistenceEnabled || FamiliesRoot is null || !Directory.Exists(FamiliesRoot)) return null;
 
         var familyId = ResolveFamily(sessionId);
         if (familyId is not { } resolved) return null;
@@ -990,9 +990,9 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
                 "Transcript persistence is disabled; remove the --ephemeral opt-out (or Maieutics:Agent:Persistence:Enabled=false) to reclaim objects.");
 
         var liveIds = new HashSet<string>(StringComparer.Ordinal);
-        if (_familiesRoot is not null && Directory.Exists(_familiesRoot))
+        if (FamiliesRoot is not null && Directory.Exists(FamiliesRoot))
         {
-            foreach (var directory in Directory.EnumerateDirectories(_familiesRoot))
+            foreach (var directory in Directory.EnumerateDirectories(FamiliesRoot))
             {
                 if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var familyId)) continue;
 
@@ -1010,14 +1010,14 @@ internal sealed class MaieuticsAgentSessionManager : IAgentSession, IDisposable,
     /// <exception cref="ArgumentException">Transcript persistence is disabled.</exception>
     public int RepairObjectView()
     {
-        if (!PersistenceEnabled || _familiesRoot is null || _viewSessionsRoot is null || _objectsRoot is null)
+        if (!PersistenceEnabled || FamiliesRoot is null || _viewSessionsRoot is null || _objectsRoot is null)
             throw new ArgumentException(
                 "Transcript persistence is disabled; remove the --ephemeral opt-out (or Maieutics:Agent:Persistence:Enabled=false) to build the object view.");
 
         var familyStores = new List<SqliteTranscriptStore>();
-        if (Directory.Exists(_familiesRoot))
+        if (Directory.Exists(FamiliesRoot))
         {
-            foreach (var directory in Directory.EnumerateDirectories(_familiesRoot))
+            foreach (var directory in Directory.EnumerateDirectories(FamiliesRoot))
             {
                 if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var familyId)) continue;
 

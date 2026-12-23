@@ -2,9 +2,9 @@ namespace Maieutics.Frontend;
 
 internal sealed class SearchTextProjector : ISearchTextProjector
 {
-    private readonly FrontendOutputRenderer? renderer;
+    private readonly FrontendOutputRenderer? _renderer;
 
-    public SearchTextProjector(FrontendOutputRenderer renderer) => this.renderer = renderer;
+    public SearchTextProjector(FrontendOutputRenderer renderer) => _renderer = renderer;
 
     internal SearchTextProjector()
     {
@@ -43,7 +43,7 @@ internal sealed class SearchTextProjector : ISearchTextProjector
         }
         if (missing.Count == 0) return result;
         SearchTextProjection[] projected;
-        if (renderer is null)
+        if (_renderer is null)
         {
             projected = missing.Select(text => new SearchTextProjection(text,
                 SearchTextProjectionQuality.Unavailable)).ToArray();
@@ -52,7 +52,7 @@ internal sealed class SearchTextProjector : ISearchTextProjector
         {
             try
             {
-                projected = await renderer.ProjectSearchTextAsync(missing, cancellationToken)
+                projected = await _renderer.ProjectSearchTextAsync(missing, cancellationToken)
                     .ConfigureAwait(false);
                 if (projected.Length != missing.Count)
                     throw new FrontendFailureException("render_unavailable",

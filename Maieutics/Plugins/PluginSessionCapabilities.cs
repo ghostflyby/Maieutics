@@ -15,8 +15,8 @@ internal sealed class PluginSessionCapabilities
     private const int DefaultMaxCharacters = 16_384;
     private const int MaximumMaxCharacters = 32_768;
 
-    private readonly Func<MaieuticsAgentSessionManager?> sessionsAccessor;
-    private readonly Func<IMaieuticsModelProfileController?>? modelProfilesAccessor;
+    private readonly Func<MaieuticsAgentSessionManager?> _sessionsAccessor;
+    private readonly Func<IMaieuticsModelProfileController?>? _modelProfilesAccessor;
 
     public PluginSessionCapabilities(
         MaieuticsAgentSessionManager sessions,
@@ -29,8 +29,8 @@ internal sealed class PluginSessionCapabilities
         Func<MaieuticsAgentSessionManager?> sessionsAccessor,
         Func<IMaieuticsModelProfileController?>? modelProfilesAccessor = null)
     {
-        this.sessionsAccessor = sessionsAccessor;
-        this.modelProfilesAccessor = modelProfilesAccessor;
+        _sessionsAccessor = sessionsAccessor;
+        _modelProfilesAccessor = modelProfilesAccessor;
     }
 
     internal JsonElement Execute(string pluginId, JsonElement payload)
@@ -54,7 +54,7 @@ internal sealed class PluginSessionCapabilities
         MaieuticsAgentSessionManager? manager;
         try
         {
-            manager = sessionsAccessor();
+            manager = _sessionsAccessor();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -95,7 +95,7 @@ internal sealed class PluginSessionCapabilities
     {
         try
         {
-            return SerializeMetadata(manager, snapshot, modelProfilesAccessor?.Invoke());
+            return SerializeMetadata(manager, snapshot, _modelProfilesAccessor?.Invoke());
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {

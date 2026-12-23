@@ -26,8 +26,9 @@ public sealed class ModelCapabilityTests
         var client = new RecordingModelClient();
         client.Stream = _ => Text(new string('x', 33_000));
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
+        var runtime = fixture.Runtime;
         var profiles = LeaseTrackingRunProfileProvider.Create(fixture.RunProfiles, out var tracker);
-        var capabilities = new PluginModelCapabilities(() => fixture.Runtime, () => profiles);
+        var capabilities = new PluginModelCapabilities(() => runtime, () => profiles);
         using var transcriptClient = new ScriptedChatClient(
             (_, _) => Text("stored answer"));
         var session = new AgentSession(transcriptClient);
@@ -86,8 +87,9 @@ public sealed class ModelCapabilityTests
 
         var client = new RecordingModelClient { Stream = Stream };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
+        var runtime = fixture.Runtime;
         var profiles = LeaseTrackingRunProfileProvider.Create(fixture.RunProfiles, out var tracker);
-        var capabilities = new PluginModelCapabilities(() => fixture.Runtime, () => profiles);
+        var capabilities = new PluginModelCapabilities(() => runtime, () => profiles);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
         var first = capabilities.ExecuteAsync("plugin-1", request, token);
@@ -122,8 +124,9 @@ public sealed class ModelCapabilityTests
             Stream = Blocked
         };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
+        var runtime = fixture.Runtime;
         var profiles = LeaseTrackingRunProfileProvider.Create(fixture.RunProfiles, out var tracker);
-        var capabilities = new PluginModelCapabilities(() => fixture.Runtime, () => profiles);
+        var capabilities = new PluginModelCapabilities(() => runtime, () => profiles);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         var pending = capabilities.ExecuteAsync("plugin-1", request, cancellation.Token);
@@ -153,8 +156,9 @@ public sealed class ModelCapabilityTests
             Stream = Blocked
         };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token, timeoutSeconds: 1);
+        var runtime = fixture.Runtime;
         var profiles = LeaseTrackingRunProfileProvider.Create(fixture.RunProfiles, out var tracker);
-        var capabilities = new PluginModelCapabilities(() => fixture.Runtime, () => profiles);
+        var capabilities = new PluginModelCapabilities(() => runtime, () => profiles);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
         var timeout = await Assert.ThrowsAsync<PluginCapabilityException>(() =>
@@ -180,8 +184,9 @@ public sealed class ModelCapabilityTests
 
         var client = new RecordingModelClient { Stream = _ => Failure() };
         await using var fixture = await RuntimeFixture.CreateAsync(client, token);
+        var runtime = fixture.Runtime;
         var profiles = LeaseTrackingRunProfileProvider.Create(fixture.RunProfiles, out var tracker);
-        var capabilities = new PluginModelCapabilities(() => fixture.Runtime, () => profiles);
+        var capabilities = new PluginModelCapabilities(() => runtime, () => profiles);
         var request = JsonSerializer.SerializeToElement(new { input = "hello" });
 
         var failure = await Assert.ThrowsAsync<PluginCapabilityException>(() =>

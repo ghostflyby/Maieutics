@@ -19,7 +19,7 @@ internal sealed class WebFetchClient : IDisposable
     private readonly HttpClient _httpClient;
 
     public WebFetchClient()
-        : this(ValidateOptions(null), new WebFetchHttpHandler(null))
+        : this(ValidateOptions(null), new WebFetchHttpHandler())
     {
     }
 

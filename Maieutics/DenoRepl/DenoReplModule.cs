@@ -36,7 +36,7 @@ internal sealed class DenoReplModule(DenoModuleCache cache) : IDisposable
     // Deno prunes the workspace lock to the standalone REPL graph on first use.
     private readonly Lazy<string> _lockFile = new(() =>
     {
-        var root = (cache ?? DenoModuleCache.Default).Root;
+        var root = cache.Root;
         var folder = Directory.CreateTempSubdirectory("mc-repl-lock-");
         var path = Path.Combine(folder.FullName, "deno.lock");
         try

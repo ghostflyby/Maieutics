@@ -134,14 +134,12 @@ internal sealed class MaieuticsRunProfileProvider(
             hostedSearch,
             webFetchFunctions.Functions,
             hostedFetch);
-        var approvalOptions = toolApprovalGate is null
-            ? null
-            : new AgentToolApprovalOptions
-            {
-                Gate = toolApprovalGate,
-                Policy = modelLease.ToolApprovalPolicy,
-                Memory = toolApprovalMemory
-            };
+        var approvalOptions = new AgentToolApprovalOptions
+        {
+            Gate = toolApprovalGate,
+            Policy = modelLease.ToolApprovalPolicy,
+            Memory = toolApprovalMemory
+        };
 
         return new RuntimeProfileLease(
             modelLease,

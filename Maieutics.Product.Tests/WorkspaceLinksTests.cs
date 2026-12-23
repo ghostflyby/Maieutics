@@ -238,7 +238,7 @@ public sealed class WorkspaceLinksTests
             TestContext.Current.CancellationToken);
         Assert.Contains("Projects: none", closed.Markdown);
 
-        await Assert.ThrowsAnyAsync<Commands.MaieuticsCommandException>(async () =>
+        await Assert.ThrowsAnyAsync<MaieuticsCommandException>(async () =>
         {
             await executor.ExecuteAsync(
                 "%workspace use somewhere",

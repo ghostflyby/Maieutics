@@ -229,8 +229,8 @@ internal sealed class MaieuticsConfigurationReloader(
         var modelReplacement = await modelCatalog
             .BuildReloadSnapshotAsync(modelCandidate, nextVersion, CancellationToken.None)
             .ConfigureAwait(false);
-        string? removedOverride = null;
-        List<string>? removedRegistered = null;
+        string? removedOverride;
+        List<string>? removedRegistered;
         var committed = false;
         try
         {

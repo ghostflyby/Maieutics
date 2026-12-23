@@ -50,7 +50,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
     private readonly SkillCatalog? _skillCatalog;
     private readonly Func<IReadOnlyList<McpPromptServerAccess>>? _promptServersAccessor;
     private readonly MemoryStore? _memory;
-    private readonly Execution.AgentPlanStore? _plans;
+    private readonly AgentPlanStore? _plans;
     private readonly ILogger _logger;
     private readonly FrontendRunStreams _runStreams;
     // Admissions are serialized per striped shard: the session's single-run gate is claimed
@@ -198,7 +198,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
         SkillCatalog? skillCatalog = null,
         Func<IReadOnlyList<McpPromptServerAccess>>? promptServersAccessor = null,
         MemoryStore? memory = null,
-        Execution.AgentPlanStore? plans = null,
+        AgentPlanStore? plans = null,
         FrontendRunStreams? runStreams = null,
         IMaieuticsModelProfileController? modelProfiles = null,
         MaieuticsConfigurationReloader? reloader = null)
@@ -234,7 +234,7 @@ internal sealed class FrontendSessionService : IFrontendSessionFramePublisher
             ? plans.WaitForChangeAsync(ResolveSession(sessionId).Id, revision, cancellationToken)
             : Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
 
-    private static FrontendPlanState? ToPlan(Execution.AgentPlanState? plan) => plan is null
+    private static FrontendPlanState? ToPlan(AgentPlanState? plan) => plan is null
         ? null
         : new FrontendPlanState(
             plan.Revision,

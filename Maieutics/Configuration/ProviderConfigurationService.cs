@@ -1120,7 +1120,7 @@ internal sealed class ProviderConfigurationService(
         }
         catch (Exception exception)
         {
-            logger?.LogWarning(exception, "Failed to re-sync runtime configuration after rolling back maieutics.json.");
+            logger.LogWarning(exception, "Failed to re-sync runtime configuration after rolling back maieutics.json.");
         }
     }
 
@@ -1405,7 +1405,7 @@ internal sealed class ProviderConfigurationService(
         }
         catch (Exception exception)
         {
-            logger?.LogWarning(exception, "Failed to restore maieutics.json after a rejected update.");
+            logger.LogWarning(exception, "Failed to restore maieutics.json after a rejected update.");
         }
     }
 
@@ -1420,7 +1420,7 @@ internal sealed class ProviderConfigurationService(
         }
         catch (Exception exception)
         {
-            logger?.LogWarning(exception, "Failed to restore API key secret '{SecretName}' after rollback.", secretName);
+            logger.LogWarning(exception, "Failed to restore API key secret '{SecretName}' after rollback.", secretName);
         }
     }
 
@@ -1432,7 +1432,7 @@ internal sealed class ProviderConfigurationService(
         }
         catch (Exception exception)
         {
-            logger?.LogWarning(exception, "Failed to remove API key secret '{SecretName}'.", secretName);
+            logger.LogWarning(exception, "Failed to remove API key secret '{SecretName}'.", secretName);
         }
     }
 
@@ -1532,7 +1532,7 @@ internal sealed class ProviderConfigurationService(
         }
         catch (Exception exception)
         {
-            logger?.LogWarning(exception, "Failed to read active maieutics.json for provider configuration snapshot.");
+            logger.LogWarning(exception, "Failed to read active maieutics.json for provider configuration snapshot.");
             return null;
         }
     }

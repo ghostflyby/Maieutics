@@ -1904,7 +1904,7 @@ public sealed class MaieuticsConfigurationTests
             var runtime = await InitializeRuntimeAsync(host.Services, deadline.Token);
             var waitTimeout = host.Services.GetRequiredService<ToolApprovalWaitTimeout>();
             Assert.Equal(TimeSpan.FromSeconds(30), waitTimeout.Value);
-            var sandbox = host.Services.GetRequiredService<Processes.IProcessSandboxPolicy>();
+            var sandbox = host.Services.GetRequiredService<IProcessSandboxPolicy>();
             var changed = JsonNode.Parse(WithToolApproval(CreateConfiguration("Fake", "one"),
                 ["guarded_tool"], requireForMutating: false, waitTimeout: "00:00:30"))?.AsObject()
                 ?? throw new InvalidOperationException();

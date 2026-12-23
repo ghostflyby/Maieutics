@@ -1030,6 +1030,13 @@ public sealed class WebFetchTests
 
         internal bool Disposed { get; private set; }
 
+        protected override HttpResponseMessage Send(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            throw new InvalidOperationException("Synchronous requests must not reach the inner handler.");
+        }
+
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)

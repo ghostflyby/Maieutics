@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
@@ -8,7 +9,7 @@ namespace Maieutics.Web;
 
 /// <summary>
 ///     Typed client for the bounded fetch pipeline behind the model-facing <c>web_fetch</c> tool.
-///     Wraps a hardened <see cref="HttpClient" /> backed by <see cref="WebFetchHttpHandler" />,
+///     Owns a hardened <see cref="HttpClient" /> backed by <see cref="WebFetchHttpHandler" />,
 ///     enforces per-hop authorization, follows a bounded number of redirects under one deadline,
 ///     reads a bounded decoded body, and hands HTML to the Markdown extractor.
 /// </summary>
@@ -16,47 +17,53 @@ internal sealed class WebFetchClient : IDisposable
 {
     private readonly WebFetchOptions _options;
     private readonly HttpClient _httpClient;
-    private readonly bool _ownsHttpClient;
 
-    /// <summary>Creates a typed client wrapping a caller-owned <see cref="HttpClient" />.</summary>
-    internal WebFetchClient(HttpClient httpClient, WebFetchOptions? options = null)
+    internal WebFetchClient(WebFetchOptions? options = null)
+        : this(ValidateOptions(options), new WebFetchHttpHandler(options))
     {
-        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _options = options ?? WebFetchOptions.Default;
-        _options.Validate();
-        _ownsHttpClient = false;
     }
 
-    /// <summary>Creates a self-contained fetch client backed by <see cref="WebFetchHttpHandler" />.</summary>
-    internal WebFetchClient(
-        WebFetchOptions? options = null,
-        IWebAddressResolver? resolver = null,
-        HttpMessageHandler? innerHandler = null)
+    private WebFetchClient(WebFetchOptions options, WebFetchHttpHandler handler)
     {
-        _options = options ?? WebFetchOptions.Default;
-        _options.Validate();
-        _httpClient = CreateHttpClient(_options, resolver, innerHandler);
-        _ownsHttpClient = true;
-    }
-
-    internal static HttpClient CreateHttpClient(
-        WebFetchOptions? options = null,
-        IWebAddressResolver? resolver = null,
-        HttpMessageHandler? innerHandler = null)
-    {
-        var effectiveOptions = options ?? WebFetchOptions.Default;
-        effectiveOptions.Validate();
-        return new HttpClient(
-            new WebFetchHttpHandler(effectiveOptions, resolver, innerHandler),
-            disposeHandler: true)
+        _options = options;
+        _httpClient = new HttpClient(handler, disposeHandler: true)
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
     }
 
+    internal static WebFetchClient CreateForTesting(
+        WebFetchOptions? options = null,
+        IWebAddressResolver? resolver = null,
+        HttpMessageHandler? innerHandler = null)
+    {
+        var effective = ValidateOptions(options);
+        return new WebFetchClient(
+            effective,
+            WebFetchHttpHandler.CreateForTesting(effective, resolver, innerHandler));
+    }
+
+    internal static WebFetchClient CreateWithConnectorForTesting(
+        Func<IPEndPoint, CancellationToken, ValueTask<Stream>> connect,
+        WebFetchOptions? options = null,
+        IWebAddressResolver? resolver = null)
+    {
+        var effective = ValidateOptions(options);
+        return new WebFetchClient(
+            effective,
+            WebFetchHttpHandler.CreateWithConnectorForTesting(connect, effective, resolver));
+    }
+
     public void Dispose()
     {
-        if (_ownsHttpClient) _httpClient.Dispose();
+        _httpClient.Dispose();
+    }
+
+    private static WebFetchOptions ValidateOptions(WebFetchOptions? options)
+    {
+        var effective = options ?? WebFetchOptions.Default;
+        effective.Validate();
+        return effective;
     }
 
     internal async Task<WebFetchResult> FetchAsync(
@@ -150,7 +157,7 @@ internal sealed class WebFetchClient : IDisposable
     {
         try
         {
-            WebFetchHttpHandler.ValidateTarget(uri);
+            WebTargetPolicy.Validate(uri);
         }
         catch (WebFetchGuardException exception)
         {

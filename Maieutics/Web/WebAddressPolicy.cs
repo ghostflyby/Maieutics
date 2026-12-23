@@ -101,6 +101,43 @@ internal static class WebAddressPolicy
     }
 }
 
+/// <summary>
+///     Reports a policy or DNS rejection raised before a socket connection is opened.
+/// </summary>
+internal sealed class WebFetchGuardException(
+    string code,
+    string message,
+    Exception? innerException = null)
+    : Exception(message, innerException)
+{
+    internal string Code { get; } = code;
+}
+
+/// <summary>
+///     Validates target URLs before authorization or DNS resolution. Shared by
+///     <see cref="WebFetchClient" /> and <see cref="WebFetchHttpHandler" /> so both layers
+///     enforce the same scheme, credential, and local-host rules.
+/// </summary>
+internal static class WebTargetPolicy
+{
+    internal static Uri Validate(Uri? uri)
+    {
+        if (uri is null ||
+            !uri.IsAbsoluteUri ||
+            uri.Scheme is not ("http" or "https") ||
+            string.IsNullOrWhiteSpace(uri.Host) ||
+            !string.IsNullOrEmpty(uri.UserInfo))
+            throw new WebFetchGuardException(
+                "web_fetch_scheme_forbidden",
+                "web_fetch accepts absolute http and https URLs without embedded credentials.");
+        if (WebAddressPolicy.IsLocalHost(uri.DnsSafeHost))
+            throw new WebFetchGuardException(
+                "web_fetch_forbidden_address",
+                $"web_fetch does not allow the local host '{uri.DnsSafeHost}'.");
+        return uri;
+    }
+}
+
 /// <summary>Resolves the addresses of one web fetch hop.</summary>
 internal interface IWebAddressResolver
 {
